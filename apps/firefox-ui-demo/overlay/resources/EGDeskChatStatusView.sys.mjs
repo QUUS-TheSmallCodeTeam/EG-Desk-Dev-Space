@@ -5,10 +5,46 @@
  * Nothing here sends, approves, answers or moves anything.
  */
 
+const STATUS_KO_SECRET_LABELS = [
+  '비밀번호', '패스워드', '비번', '암호', '인증번호', '토큰', '인증키', '인증 키', 'API키', 'API 키', 'api키', 'api 키',
+];
+const STATUS_KO_COUNT_UNIT = ['만', '천', '백', '억'].flatMap(u => [u, u.normalize('NFD')]).join('|');
+const STATUS_SECRET_PATTERNS = [
+  ['[key]', /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY[A-Z ]{0,20}-----[\s\S]*?(?:-----END [A-Z0-9 ]{0,40}PRIVATE KEY[A-Z ]{0,20}-----|$)/g],
+  ['[key]', /(?<![A-Za-z0-9])(?:sk|pk|rk)-[A-Za-z0-9_-]{12,}(?![A-Za-z0-9_-])/gi],
+  ['[key]', /\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})(?![A-Za-z0-9_])/g],
+  ['[key]', /\bxox[abprs]-[A-Za-z0-9-]{10,}(?![A-Za-z0-9-])/g],
+  ['[key]', /\b(?:AKIA|ASIA)[0-9A-Z]{16}(?![A-Za-z0-9_])/g],
+  ['[key]', /(?<![A-Za-z0-9])AIza[0-9A-Za-z_-]{20,}(?![0-9A-Za-z_-])/gi],
+  ['[url]', /(?<![A-Za-z0-9+.-])[a-z][a-z0-9+.-]{0,24}:\/\/[^\s/"'<>?#:@]{1,128}:[^\s/"'<>?#@]{0,256}@[^\s)"'`,]*/gi],
+  ['[token]', /(?<![A-Za-z0-9])ya29\.[A-Za-z0-9._-]{16,}(?![A-Za-z0-9._-])/gi],
+  ['[token]', /(?<![A-Za-z0-9_./-])1\/\/0[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])/g],
+  ['[token]', /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,}={0,2}(?![A-Za-z0-9_=-])/g],
+  ['[token]', /\b(?:set-)?cookie[ \t]*:[ \t]*[^\r\n"']+/gi],
+  ['[token]', /\bBearer[ \t]{1,8}[A-Za-z0-9._~+/=-]{8,}/gi],
+  ['[token]', /\b(?:bearer|token|password|passwd|secret|api[_-]?key|cookie)[ \t]{0,4}[:=][ \t]{0,4}\S+/gi],
+  ['[token]', new RegExp(
+    `(?<![0-9](?:[kKmM]|${STATUS_KO_COUNT_UNIT})?)(?:${[...new Set(STATUS_KO_SECRET_LABELS.flatMap(w => [w, w.normalize('NFD')]))].join('|')})[ \\t]{0,4}[:=][ \\t]{0,4}(?!\\[(?:token|key|url|redacted|REDACTED)\\])\\S+`,
+    'g',
+  )],
+];
+
+const redactInline = (value) => {
+  if (typeof value !== 'string' || !value) return '';
+  let out = value
+    .toWellFormed()
+    .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '')
+    .replace(/\b(Bearer|Basic)[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]+/gi, '$1 ')
+    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '');
+  for (const [mark, re] of STATUS_SECRET_PATTERNS) out = out.replace(re, mark);
+  return out;
+};
+
 const oneLine = (value, limit = 120) => {
-  const text = typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : '';
+  const safeLimit = Number.isInteger(limit) && limit >= 1 ? limit : 120;
+  const text = typeof value === 'string' ? redactInline(value).replace(/\s+/g, ' ').trim() : '';
   const points = [...text];
-  return points.length > limit ? `${points.slice(0, limit - 1).join('')}…` : text;
+  return points.length > safeLimit ? `${points.slice(0, safeLimit - 1).join('')}…` : text;
 };
 
 const count = value => (Number.isSafeInteger(value) && value > 0 ? value : 0);
@@ -18,10 +54,11 @@ const count = value => (Number.isSafeInteger(value) && value > 0 ? value : 0);
  * attention: no run yet, or a finished run whose result is whole. Anything in
  * progress, stopped, failed, unconfirmed or waiting on 대표님 keeps the line.
  */
-export function statusRowQuiet({
-  status = 'ready', bindingHeld = false, unobservedPreviousRun = false,
-  approvals = 0, questions = 0, blocked = 0, scope = null,
-} = {}) {
+export function statusRowQuiet(input = {}) {
+  const {
+    status = 'ready', bindingHeld = false, unobservedPreviousRun = false,
+    approvals = 0, questions = 0, blocked = 0, scope = null,
+  } = input && typeof input === 'object' ? input : {};
   if (status !== 'ready' && status !== 'completed') return false;
   if (bindingHeld || unobservedPreviousRun) return false;
   if (count(approvals) || count(questions) || count(blocked)) return false;
@@ -37,7 +74,8 @@ export const LOCAL_HISTORY_ONLY_TEXT = '이 컴퓨터에 있는 대화만 표시
  * '응답 완료' above the composer even when no answer bubble carries the way into its record: the row rests ('done') and keeps only
  * the quiet way into the record. '' = the row is drawn as before. A row that is already quiet (hidden) is left alone.
  */
-export function statusRowRest({ designOn = false, quiet = false, ...row } = {}) {
+export function statusRowRest(input = {}) {
+  const { designOn = false, quiet = false, ...row } = input && typeof input === 'object' ? input : {};
   if (designOn !== true || quiet === true) return '';
   return row.status === 'completed' && statusRowQuiet(row) ? 'done' : '';
 }
@@ -46,7 +84,8 @@ export function statusRowRest({ designOn = false, quiet = false, ...row } = {}) 
  * With the look on, the 'range not confirmed' fact of a local-only history reads as one short faint line; the full sentence stays
  * as the tooltip. Only that case: a partial history or a history with reasons (a failure) keeps its line. null = as before.
  */
-export function localHistoryOnlyRest({ designOn = false, coverage = null } = {}) {
+export function localHistoryOnlyRest(input = {}) {
+  const { designOn = false, coverage = null } = input && typeof input === 'object' ? input : {};
   if (designOn !== true || !coverage || coverage.status !== 'unknown') return null;
   if (Array.isArray(coverage.reasons) ? coverage.reasons.length : coverage.reasons) return null;
   return { rest: 'local-only', text: LOCAL_HISTORY_ONLY_TEXT };
@@ -65,9 +104,17 @@ const liveQuestions = run => (Array.isArray(run?.pendingUserInputs) ? run.pendin
 
 /** u5: how many requests (approvals and questions the person has not answered) the runs of a room are waiting on, counted the way waitingAsk reads them. */
 export function waitingAskCount(runs) {
-  let count = 0;
-  for (const run of Array.isArray(runs) ? runs : []) if (run && run.localHistory !== true) count += liveApprovals(run).length + liveQuestions(run).length;
-  return count;
+  try {
+    let total = 0;
+    for (const run of Array.isArray(runs) ? runs : []) {
+      try {
+        if (run && run.localHistory !== true) total += liveApprovals(run).length + liveQuestions(run).length;
+      } catch { /* skip unreadable run */ }
+    }
+    return total;
+  } catch {
+    return 0;
+  }
 }
 
 /**
@@ -76,28 +123,32 @@ export function waitingAskCount(runs) {
  * what is asked and where to go. null while the run waits on nothing.
  */
 export function waitingAsk(run) {
-  if (!run || run.localHistory === true) return null;
-  const approvals = liveApprovals(run);
-  if (approvals.length) {
-    const [first] = approvals;
-    const command = oneLine(first.command, 96);
-    const reason = oneLine(first.reason, 96);
-    const detail = command ? `실행 요청 · ${command}` : reason || (first.kind === 'fileChange' ? '파일 변경을 적용해도 되는지 묻고 있습니다' : '실행해도 되는지 묻고 있습니다');
-    return { kind: 'approval', detail, actionLabel: '확인하기', more: approvals.length - 1,
-      activityId: typeof first.itemId === 'string' && first.itemId ? first.itemId : null };
+  try {
+    if (!run || run.localHistory === true) return null;
+    const approvals = liveApprovals(run);
+    if (approvals.length) {
+      const [first] = approvals;
+      const command = oneLine(first.command, 96);
+      const reason = oneLine(first.reason, 96);
+      const detail = command ? `실행 요청 · ${command}` : reason || (first.kind === 'fileChange' ? '파일 변경을 적용해도 되는지 묻고 있습니다' : '실행해도 되는지 묻고 있습니다');
+      return { kind: 'approval', detail, actionLabel: '확인하기', more: approvals.length - 1,
+        activityId: typeof first.itemId === 'string' && first.itemId ? first.itemId : null };
+    }
+    const questions = liveQuestions(run);
+    if (questions.length) {
+      const [first] = questions;
+      const question = Array.isArray(first.questions) ? first.questions[0] : null;
+      const header = oneLine(question?.header, 40);
+      const text = oneLine(question?.question, 96);
+      const detail = [header, text].filter(Boolean).join(' · ') || '답변이 필요한 질문이 있습니다';
+      const total = questions.reduce((sum, input) => sum + (Array.isArray(input.questions) ? input.questions.length : 1), 0);
+      return { kind: 'question', detail, actionLabel: '답하기', more: Math.max(0, total - 1),
+        activityId: typeof first.itemId === 'string' && first.itemId ? first.itemId : null };
+    }
+    return null;
+  } catch {
+    return null;
   }
-  const questions = liveQuestions(run);
-  if (questions.length) {
-    const [first] = questions;
-    const question = Array.isArray(first.questions) ? first.questions[0] : null;
-    const header = oneLine(question?.header, 40);
-    const text = oneLine(question?.question, 96);
-    const detail = [header, text].filter(Boolean).join(' · ') || '답변이 필요한 질문이 있습니다';
-    const total = questions.reduce((sum, input) => sum + (Array.isArray(input.questions) ? input.questions.length : 1), 0);
-    return { kind: 'question', detail, actionLabel: '답하기', more: Math.max(0, total - 1),
-      activityId: typeof first.itemId === 'string' && first.itemId ? first.itemId : null };
-  }
-  return null;
 }
 
 /** '외 2건' for the asks the one line does not name. */
@@ -147,12 +198,17 @@ export function uncertainStatusText(text, checkedAt) {
  * lost connection never stacks a second alert. null while the bridge answers.
  * `notice` is SurfaceState.bridgeConnectionNotice(); the cause is not claimed.
  */
-export function connectionLine(notice, { localHistoryError = null, checkedAt = null } = {}) {
-  if (!notice || typeof notice.state !== 'string' || notice.state === 'online') return null;
-  const history = typeof localHistoryError === 'string' ? localHistoryError.trim() : '';
-  const details = (Array.isArray(notice.details) ? notice.details : []).filter(line => typeof line === 'string' && line);
-  return { state: notice.state, text: notice.text, action: notice.action || null,
-    checked: checkedClockText(checkedAt), details: history ? [history, ...details] : details };
+export function connectionLine(notice, options = {}) {
+  try {
+    const { localHistoryError = null, checkedAt = null } = options && typeof options === 'object' ? options : {};
+    if (!notice || typeof notice.state !== 'string' || notice.state === 'online') return null;
+    const history = typeof localHistoryError === 'string' ? localHistoryError.trim() : '';
+    const details = (Array.isArray(notice.details) ? notice.details : []).filter(line => typeof line === 'string' && line);
+    return { state: notice.state, text: notice.text, action: notice.action || null,
+      checked: checkedClockText(checkedAt), details: history ? [history, ...details] : details };
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -160,7 +216,8 @@ export function connectionLine(notice, { localHistoryError = null, checkedAt = n
  * (a question or an approval) appears that was not there before. Folding it
  * keeps it folded until a new one shows up.
  */
-export function taskAttention({ keys = [], seen = [], open = false } = {}) {
+export function taskAttention(input = {}) {
+  const { keys = [], seen = [], open = false } = input && typeof input === 'object' ? input : {};
   const current = [...new Set((Array.isArray(keys) ? keys : []).filter(key => typeof key === 'string' && key))];
   const known = new Set(Array.isArray(seen) ? seen : []);
   const fresh = current.some(key => !known.has(key));

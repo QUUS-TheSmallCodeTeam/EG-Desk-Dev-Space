@@ -26,6 +26,7 @@ export function intersectSpatialRects(a, b) {
   if (!a || !b) return null;
   const result = { left: Math.max(a.left, b.left), top: Math.max(a.top, b.top),
     right: Math.min(a.right, b.right), bottom: Math.min(a.bottom, b.bottom) };
+  if (![result.left, result.top, result.right, result.bottom].every(Number.isFinite)) return null;
   return area(result) ? result : null;
 }
 const sameRect = (a, b) => !!a && !!b && a.left === b.left && a.top === b.top &&
@@ -34,16 +35,18 @@ const extent = (r, clip) => !r ? 'unknown' : !area(r) ? 'no-area' : !clip ? 'ful
 const pointInside = (r, x, y) => area(r) && x >= r.left && y >= r.top && x < r.right && y < r.bottom;
 
 export function spatialSamplePoints(rect, available) {
-  if (!area(rect)) return [];
+  const safeRect = rectOf(rect);
+  if (!area(safeRect)) return [];
+  const safeAvail = rectOf(available);
   const points = [];
   const addGrid = r => {
     for (const fy of FRACTIONS) for (const fx of FRACTIONS) {
       const x = r.left + (r.right - r.left) * fx, y = r.top + (r.bottom - r.top) * fy;
-      if (!points.some(p => p.x === x && p.y === y)) points.push({ x, y });
+      if (Number.isFinite(x) && Number.isFinite(y) && !points.some(p => p.x === x && p.y === y)) points.push({ x, y });
     }
   };
-  addGrid(rect);
-  if (area(available) && !points.some(p => pointInside(available, p.x, p.y))) addGrid(available);
+  addGrid(safeRect);
+  if (area(safeAvail) && !points.some(p => pointInside(safeAvail, p.x, p.y))) addGrid(safeAvail);
   return points;
 }
 
@@ -100,6 +103,7 @@ function parentClip(document, rect, chain, capped) {
     if (!box || ![offsetWidth, offsetHeight, clientLeft, clientTop, clientWidth, clientHeight].every(Number.isFinite) ||
         offsetWidth <= 0 || offsetHeight <= 0) return { known: false, clip: null };
     const sx = (box.right - box.left) / offsetWidth, sy = (box.bottom - box.top) / offsetHeight;
+    if (!Number.isFinite(sx) || !Number.isFinite(sy)) return { known: false, clip: null };
     clip = intersectSpatialRects(clip, {
       left: OVERFLOW.has(css.overflowX) ? box.left + clientLeft * sx : -Infinity,
       right: OVERFLOW.has(css.overflowX) ? box.left + (clientLeft + clientWidth) * sx : Infinity,
@@ -220,94 +224,114 @@ function observeTarget(document, target, viewport, knownOtherSlot) {
  * model input or DOM discovery. The roots must be disjoint, board-owned light DOM elements.
  * `isCurrent()` must synchronously return true only while that grant and snapshot are current.
  */
-export function readSpatialAudit({ document, items, isCurrent } = {}) {
-  const curr = () => { try { return isCurrent() === true; } catch { return false; } };
+export function readSpatialAudit(options = {}) {
   const unavailable = code => ({ version: 1, status: code === 'OBSERVATION_NOT_CURRENT' ? 'stale' : 'unknown',
     warnings: [code], items: [] });
-  if (!curr()) return unavailable('OBSERVATION_NOT_CURRENT');
-  if (!Array.isArray(items) || !document?.defaultView) return unavailable('OBSERVATION_INPUT_UNKNOWN');
-  const warnings = [];
-  const limit = SPATIAL_AUDIT_LIMITS;
-  const truncation = { items: items.length > limit.items, controls: false, overlaps: false, ancestry: false };
-  if (truncation.items) warnings.push('ITEM_LIMIT_REACHED');
-  const view = document.defaultView;
-  const vw = document.documentElement?.clientWidth ?? view.innerWidth;
-  const vh = document.documentElement?.clientHeight ?? view.innerHeight;
-  const viewport = rectOf({ left: 0, top: 0, right: vw, bottom: vh });
-  if (!area(viewport)) warnings.push('VIEWPORT_UNKNOWN');
-  const viewportRect = area(viewport) ? viewport : null;
-  const styles = new Map();
-  const styleFor = node => {
-    if (!styles.has(node)) styles.set(node, view.getComputedStyle(node));
-    return styles.get(node);
-  };
-  const staged = Array.from({ length: Math.min(items.length, limit.items) }, (_, i) => {
-    const input = items[i];
-    return { slot: spatialSlot(i), root: input?.root, descriptors: input?.controls };
-  });
-  // Never attribute a hit to one of two ambiguous authorized roots. No board DOM scan.
-  const candidates = staged.filter(item => inDocument(document, item.root) && item.root.isConnected);
-  const invalid = new Set();
-  for (let i = 0; i < candidates.length; i++) for (let j = i + 1; j < candidates.length; j++) {
-    const a = candidates[i].root, b = candidates[j].root;
-    if (a.contains(b) || b.contains(a)) { invalid.add(a); invalid.add(b); }
+  let document, items, isCurrent;
+  try {
+    const opts = options && typeof options === 'object' ? options : {};
+    ({ document, items, isCurrent } = opts);
+  } catch {
+    return unavailable('OBSERVATION_INPUT_UNKNOWN');
   }
-  for (const item of staged) {
-    item.target = invalid.has(item.root) ? { public: baseTarget('unknown', 'CARD_ROOT_AMBIGUOUS') }
-      : readTarget(document, item.root, viewportRect, styleFor);
-    item.controls = [];
-    item.warnings = [];
-    if (!Array.isArray(item.descriptors)) continue;
-    if (item.descriptors.length > limit.controlsPerItem) {
-      truncation.controls = true;
-      item.warnings.push('CONTROL_LIMIT_REACHED');
-    }
-    const seenRoles = new Set();
-    for (const control of item.descriptors.slice(0, limit.controlsPerItem)) {
-      if (!ROLES.has(control?.role) || seenRoles.has(control.role)) {
-        if (!item.warnings.includes('CONTROL_INPUT_IGNORED')) item.warnings.push('CONTROL_INPUT_IGNORED');
-        continue;
-      }
-      seenRoles.add(control.role);
-      const node = control.node;
-      let target;
-      if (item.target.public.mount !== 'mounted') {
-        target = { public: item.target.public.mount === 'unmounted' ? baseTarget('unmounted', 'TARGET_UNMOUNTED')
-          : baseTarget('unknown', 'CONTROL_SCOPE_UNKNOWN') };
-      } else if (node && (!inDocument(document, node) || node === item.root || (node.isConnected && !item.root.contains(node)))) {
-        target = { public: baseTarget('unknown', 'CONTROL_OUT_OF_SCOPE') };
-      } else {
-        target = readTarget(document, node, viewportRect, styleFor);
-      }
-      item.controls.push({ role: control.role, target });
-    }
-  }
+  const curr = () => { try { return typeof isCurrent === 'function' && isCurrent() === true; } catch { return false; } };
   if (!curr()) return unavailable('OBSERVATION_NOT_CURRENT');
-  const hitCandidates = staged.filter(item => item.target.node);
-  const slotByHit = new WeakMap();
-  const result = [];
-  for (const item of staged) {
-    const overlapSlots = [];
-    let overlapTruncated = false;
-    for (const other of staged) {
-      if (other !== item && intersectSpatialRects(item.target.rect, other.target.rect)) {
-        if (overlapSlots.length < limit.overlapsPerItem) overlapSlots.push(other.slot);
-        else overlapTruncated = true;
-      }
-    }
-    if (overlapTruncated) truncation.overlaps = true;
-    const knownOtherSlot = hit => {
-      if (!slotByHit.has(hit)) slotByHit.set(hit, hitCandidates.find(other => other.root.contains(hit))?.slot);
-      const slot = slotByHit.get(hit);
-      return slot === item.slot ? undefined : slot;
+  try {
+    if (!Array.isArray(items) || !document?.defaultView) return unavailable('OBSERVATION_INPUT_UNKNOWN');
+    const warnings = [];
+    const limit = SPATIAL_AUDIT_LIMITS;
+    const truncation = { items: items.length > limit.items, controls: false, overlaps: false, ancestry: false };
+    if (truncation.items) warnings.push('ITEM_LIMIT_REACHED');
+    const view = document.defaultView;
+    const vw = document.documentElement?.clientWidth ?? view.innerWidth;
+    const vh = document.documentElement?.clientHeight ?? view.innerHeight;
+    const viewport = rectOf({ left: 0, top: 0, right: vw, bottom: vh });
+    if (!area(viewport)) warnings.push('VIEWPORT_UNKNOWN');
+    const viewportRect = area(viewport) ? viewport : null;
+    const styles = new Map();
+    const styleFor = node => {
+      if (!styles.has(node)) styles.set(node, view.getComputedStyle(node));
+      return styles.get(node);
     };
-    observeTarget(document, item.target, viewportRect, knownOtherSlot);
-    for (const { target } of item.controls) observeTarget(document, target, viewportRect, knownOtherSlot);
-    if ([item.target, ...item.controls.map(control => control.target)].some(target =>
-      target.public.warnings.includes('ANCESTOR_LIMIT_REACHED'))) truncation.ancestry = true;
-    result.push({ slot: item.slot, aabbOverlap: { slots: overlapSlots, truncated: overlapTruncated },
-      card: item.target.public, controls: item.controls.map(({ role, target }) => ({ role, ...target.public })), warnings: item.warnings });
+    const staged = Array.from({ length: Math.min(items.length, limit.items) }, (_, i) => {
+      let input;
+      try { input = items[i]; } catch { input = null; }
+      let root, descriptors;
+      try { root = input?.root; descriptors = input?.controls; } catch { root = undefined; descriptors = undefined; }
+      return { slot: spatialSlot(i), root, descriptors };
+    });
+    // Never attribute a hit to one of two ambiguous authorized roots. No board DOM scan.
+    const candidates = staged.filter(item => { try { return inDocument(document, item.root) && item.root.isConnected; } catch { return false; } });
+    const invalid = new Set();
+    for (let i = 0; i < candidates.length; i++) for (let j = i + 1; j < candidates.length; j++) {
+      const a = candidates[i].root, b = candidates[j].root;
+      try {
+        if (a.contains(b) || b.contains(a)) { invalid.add(a); invalid.add(b); }
+      } catch { invalid.add(a); invalid.add(b); }
+    }
+    for (const item of staged) {
+      item.target = invalid.has(item.root) ? { public: baseTarget('unknown', 'CARD_ROOT_AMBIGUOUS') }
+        : readTarget(document, item.root, viewportRect, styleFor);
+      item.controls = [];
+      item.warnings = [];
+      if (!Array.isArray(item.descriptors)) continue;
+      if (item.descriptors.length > limit.controlsPerItem) {
+        truncation.controls = true;
+        item.warnings.push('CONTROL_LIMIT_REACHED');
+      }
+      const seenRoles = new Set();
+      for (const control of item.descriptors.slice(0, limit.controlsPerItem)) {
+        let role, node;
+        try { role = control?.role; node = control?.node; } catch { role = undefined; node = undefined; }
+        if (!ROLES.has(role) || seenRoles.has(role)) {
+          if (!item.warnings.includes('CONTROL_INPUT_IGNORED')) item.warnings.push('CONTROL_INPUT_IGNORED');
+          continue;
+        }
+        seenRoles.add(role);
+        let target;
+        if (item.target.public.mount !== 'mounted') {
+          target = { public: item.target.public.mount === 'unmounted' ? baseTarget('unmounted', 'TARGET_UNMOUNTED')
+            : baseTarget('unknown', 'CONTROL_SCOPE_UNKNOWN') };
+        } else {
+          let outOfScope = false;
+          try {
+            outOfScope = Boolean(node && (!inDocument(document, node) || node === item.root || (node.isConnected && !item.root.contains(node))));
+          } catch { outOfScope = true; }
+          target = outOfScope ? { public: baseTarget('unknown', 'CONTROL_OUT_OF_SCOPE') } : readTarget(document, node, viewportRect, styleFor);
+        }
+        item.controls.push({ role, target });
+      }
+    }
+    if (!curr()) return unavailable('OBSERVATION_NOT_CURRENT');
+    const hitCandidates = staged.filter(item => item.target.node);
+    const slotByHit = new WeakMap();
+    const result = [];
+    for (const item of staged) {
+      const overlapSlots = [];
+      let overlapTruncated = false;
+      for (const other of staged) {
+        if (other !== item && intersectSpatialRects(item.target.rect, other.target.rect)) {
+          if (overlapSlots.length < limit.overlapsPerItem) overlapSlots.push(other.slot);
+          else overlapTruncated = true;
+        }
+      }
+      if (overlapTruncated) truncation.overlaps = true;
+      const knownOtherSlot = hit => {
+        if (!hit || typeof hit !== 'object') return undefined;
+        if (!slotByHit.has(hit)) slotByHit.set(hit, hitCandidates.find(other => { try { return other.root.contains(hit); } catch { return false; } })?.slot);
+        const slot = slotByHit.get(hit);
+        return slot === item.slot ? undefined : slot;
+      };
+      observeTarget(document, item.target, viewportRect, knownOtherSlot);
+      for (const { target } of item.controls) observeTarget(document, target, viewportRect, knownOtherSlot);
+      if ([item.target, ...item.controls.map(control => control.target)].some(target =>
+        target.public.warnings.includes('ANCESTOR_LIMIT_REACHED'))) truncation.ancestry = true;
+      result.push({ slot: item.slot, aabbOverlap: { slots: overlapSlots, truncated: overlapTruncated },
+        card: item.target.public, controls: item.controls.map(({ role, target }) => ({ role, ...target.public })), warnings: item.warnings });
+    }
+    const observation = { version: 1, status: 'observed', limits: { ...limit }, truncation, warnings, items: result };
+    return curr() ? observation : unavailable('OBSERVATION_NOT_CURRENT');
+  } catch {
+    return unavailable('OBSERVATION_INPUT_UNKNOWN');
   }
-  const observation = { version: 1, status: 'observed', limits: { ...limit }, truncation, warnings, items: result };
-  return curr() ? observation : unavailable('OBSERVATION_NOT_CURRENT');
 }

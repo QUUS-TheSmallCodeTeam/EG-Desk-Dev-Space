@@ -67,10 +67,11 @@ export function escapeRank(kind) {
 // Small menus and confirmations close in capture, before anything else sees
 // the key. Search, panels, a peeked Chat and a fullscreen View wait for bubble,
 // so whatever has focus and handles its own Escape closes first.
-export function escapeRoute({
-  key, composing: imeComposing = false, defaultPrevented = false, repeat = false,
-  phase = 'capture', zone = 'chrome', fieldEnded = false, kind = null, inside = false,
-} = {}) {
+export function escapeRoute(options = {}) {
+  const {
+    key, composing: imeComposing = false, defaultPrevented = false, repeat = false,
+    phase = 'capture', zone = 'chrome', fieldEnded = false, kind = null, inside = false,
+  } = options && typeof options === 'object' ? options : {};
   const no = reason => ({ act: false, reason });
   if (key !== 'Escape') return no('not-escape');
   if (imeComposing) return no('composing');
@@ -106,7 +107,8 @@ export function escapeRoute({
 // }
 // rank(kind): optional close order, lower first (escapeRank). Without it the
 // newest layer is the top one.
-export function createLayerStack({ onChange = null, rank = null } = {}) {
+export function createLayerStack(options = {}) {
+  const { onChange = null, rank = null } = options && typeof options === 'object' ? options : {};
   let seq = 0;
   let layers = [];
   const claimed = new WeakSet();
@@ -172,25 +174,29 @@ export function createLayerStack({ onChange = null, rank = null } = {}) {
     // Adds a layer on top, or moves an already open layer (same id) to the
     // top with its new callbacks. Returns the layer id, or null when invalid.
     push(layer = {}) {
-      if (!layer || typeof layer !== 'object') return null;
-      let id = layer.id;
-      if (id == null) {
-        do { seq += 1; id = `layer-${seq}`; } while (index(id) >= 0);
+      try {
+        if (!layer || typeof layer !== 'object') return null;
+        let id = layer.id;
+        if (id == null) {
+          do { seq += 1; id = `layer-${seq}`; } while (index(id) >= 0);
+        }
+        if (typeof id !== 'string' || !LAYER_ID_PATTERN.test(id)) return null;
+        const entry = {
+          id, kind: layerKind(layer.kind),
+          dismiss: typeof layer.dismiss === 'function' ? layer.dismiss : null,
+          dismissOnEscape: layer.dismissOnEscape !== false,
+          dismissOnPointerOutside: layer.dismissOnPointerOutside === true,
+          contains: typeof layer.contains === 'function' ? layer.contains : null,
+          isOpen: typeof layer.isOpen === 'function' ? layer.isOpen : null,
+        };
+        const at = index(id);
+        if (at >= 0) layers.splice(at, 1);
+        layers.push(entry);
+        changed();
+        return id;
+      } catch {
+        return null;
       }
-      if (typeof id !== 'string' || !LAYER_ID_PATTERN.test(id)) return null;
-      const entry = {
-        id, kind: layerKind(layer.kind),
-        dismiss: typeof layer.dismiss === 'function' ? layer.dismiss : null,
-        dismissOnEscape: layer.dismissOnEscape !== false,
-        dismissOnPointerOutside: layer.dismissOnPointerOutside === true,
-        contains: typeof layer.contains === 'function' ? layer.contains : null,
-        isOpen: typeof layer.isOpen === 'function' ? layer.isOpen : null,
-      };
-      const at = index(id);
-      if (at >= 0) layers.splice(at, 1);
-      layers.push(entry);
-      changed();
-      return id;
     },
     // The UI closed by other means (its own button, its owner went away).
     remove(id) {
@@ -225,9 +231,18 @@ export function createLayerStack({ onChange = null, rank = null } = {}) {
     },
 
     handleEscape(event) {
-      if (!event || event.key !== 'Escape') return { handled: false, reason: 'not-escape' };
-      if (composing(event)) return { handled: false, reason: 'composing' };
-      if (event.defaultPrevented) return { handled: false, reason: 'already-handled' };
+      let key, isIme, prevented;
+      try {
+        if (!event || typeof event !== 'object') return { handled: false, reason: 'not-escape' };
+        key = event.key;
+        isIme = composing(event);
+        prevented = Boolean(event.defaultPrevented);
+      } catch {
+        return { handled: false, reason: 'not-escape' };
+      }
+      if (key !== 'Escape') return { handled: false, reason: 'not-escape' };
+      if (isIme) return { handled: false, reason: 'composing' };
+      if (prevented) return { handled: false, reason: 'already-handled' };
       const layer = topLayer();
       if (!layer) return { handled: false, reason: 'empty' };
       if (!claim(event)) return { handled: false, reason: 'claimed' };
@@ -242,12 +257,16 @@ export function createLayerStack({ onChange = null, rank = null } = {}) {
 
     // Pointer-down outside the top layer closes it when it asked for that.
     // `target` is the event target (or any value its contains() understands).
-    handlePointerDown(event, target = event?.target) {
+    handlePointerDown(event, target) {
+      let resolvedTarget = target;
+      if (arguments.length < 2) {
+        try { resolvedTarget = event?.target; } catch { return { handled: false, reason: 'empty' }; }
+      }
       const layer = topLayer();
       if (!layer) return { handled: false, reason: 'empty' };
       if (!layer.dismissOnPointerOutside) return { handled: false, reason: 'not-dismissable' };
       let inside = false;
-      try { inside = !!layer.contains?.(target); } catch { inside = false; }
+      try { inside = !!layer.contains?.(resolvedTarget); } catch { inside = false; }
       if (inside) return { handled: false, reason: 'inside' };
       if (!claim(event)) return { handled: false, reason: 'claimed' };
       const result = close(layer, 'pointer-down-outside', event);

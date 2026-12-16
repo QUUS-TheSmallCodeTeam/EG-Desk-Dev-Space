@@ -44,11 +44,17 @@ export function applyLoad(node, value) {
  * while the line is still in the document. Look off: the request passes through untouched; the only write ever made then is
  * taking off a mark this wrapper itself left while the look was on. The result and the error of the request are never changed.
  */
-export function watchRequest(request, { designOn, statusNode } = {}) {
+export function watchRequest(request, options = {}) {
   if (typeof request !== 'function') return request;
+  const { designOn, statusNode } = options && typeof options === 'object' ? options : {};
   const flights = new WeakMap();
   const lookOn = () => { try { return typeof designOn === 'function' && designOn() === true; } catch { return false; } };
-  const line = () => { try { return (typeof statusNode === 'function' && statusNode()) || null; } catch { return null; } };
+  const line = () => {
+    try {
+      const candidate = typeof statusNode === 'function' ? statusNode() : null;
+      return candidate && typeof candidate === 'object' ? candidate : null;
+    } catch { return null; }
+  };
   const settle = (node, failed) => {
     const left = Math.max(0, (flights.get(node) || 0) - 1);
     flights.set(node, left);

@@ -47,17 +47,70 @@ const APPROVAL_JARGON_PATTERNS = Object.freeze([
   /\bfunction_call\b/i,
   /\bJSON\.stringify\b/,
   /\bstack\s*trace\b/i,
-  /\bBearer\s+[A-Za-z0-9._-]{10,}/,
-  /\bsk-[A-Za-z0-9_-]{20,}\b/,
+  /\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/i,
+  /(?<![A-Za-z0-9])(?:sk|pk|rk)-[A-Za-z0-9_-]{12,}(?![A-Za-z0-9_-])/i,
   /^\s*\{\s*"(?:tool|args|params|call_id)"/i,
 ]);
 
-export function detectApprovalReceiptJargon(text) {
-  if (typeof text !== 'string' || !text.trim()) return null;
-  for (const re of APPROVAL_JARGON_PATTERNS) {
-    if (re.test(text)) return re.source;
+const BRIEF_KO_SECRET_LABELS = [
+  '비밀번호', '패스워드', '비번', '암호', '인증번호', '토큰', '인증키', '인증 키', 'API키', 'API 키', 'api키', 'api 키',
+];
+const BRIEF_KO_COUNT_UNIT = ['만', '천', '백', '억'].flatMap(u => [u, u.normalize('NFD')]).join('|');
+const BRIEF_EXTENDED_SECRET_PATTERNS = Object.freeze([
+  /(?<![A-Za-z0-9])AIza[0-9A-Za-z_-]{20,}(?![0-9A-Za-z_-])/gi,
+  /(?<![A-Za-z0-9])(?:sk|pk|rk)-[A-Za-z0-9_-]{12,}(?![A-Za-z0-9_-])/gi,
+  /(?<![A-Za-z0-9])ya29\.[A-Za-z0-9._-]{16,}(?![A-Za-z0-9._-])/gi,
+  /(?<![A-Za-z0-9_./-])1\/\/0[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])/g,
+  /\b(?:set-)?cookie[ \t]*:[ \t]*[^\r\n"']+/gi,
+  new RegExp(
+    `(?<![0-9](?:[kKmM]|${BRIEF_KO_COUNT_UNIT})?)(?:${[...new Set(BRIEF_KO_SECRET_LABELS.flatMap(w => [w, w.normalize('NFD')]))].join('|')})[ \\t]{0,4}[:=][ \\t]{0,4}(?!\\[(?:REDACTED|redacted|token|key)\\])\\S+`,
+    'g',
+  ),
+]);
+
+function stripBriefSmuggledControl(text) {
+  return text
+    .toWellFormed()
+    .replace(/\b(Bearer|Basic)[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]+/gi, '$1 ')
+    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '');
+}
+
+function maskBriefExtendedSecrets(text, placeholder = '[redacted]') {
+  if (typeof text !== 'string' || !text) return '';
+  let out = stripBriefSmuggledControl(text);
+  for (const re of BRIEF_EXTENDED_SECRET_PATTERNS) {
+    re.lastIndex = 0;
+    out = out.replace(re, placeholder);
   }
-  return null;
+  return out;
+}
+
+function clipWellFormed(text, max) {
+  if (typeof text !== 'string' || !text) return '';
+  const wellFormed = text.toWellFormed();
+  if (!Number.isSafeInteger(max) || max <= 0 || wellFormed.length <= max) return wellFormed;
+  const last = wellFormed.charCodeAt(max - 1);
+  const next = wellFormed.charCodeAt(max);
+  const end = (last >= 0xd800 && last <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) ? max - 1 : max;
+  return wellFormed.slice(0, end).toWellFormed();
+}
+
+export function detectApprovalReceiptJargon(text) {
+  try {
+    if (typeof text !== 'string' || !text.trim()) return null;
+    const normalized = stripBriefSmuggledControl(text);
+    for (const re of APPROVAL_JARGON_PATTERNS) {
+      re.lastIndex = 0;
+      if (re.test(normalized)) return re.source;
+    }
+    for (const re of BRIEF_EXTENDED_SECRET_PATTERNS) {
+      re.lastIndex = 0;
+      if (re.test(normalized)) return re.source;
+    }
+    return null;
+  } catch {
+    return null;
+  }
 }
 export const VISUAL_BRIEF_TIMELINE_STATUSES = Object.freeze(['done', 'active', 'upcoming', 'warn']);
 export const VISUAL_BRIEF_ACTION_TYPES = Object.freeze(['open-file', 'open-url', 'spotlight-card', 'ask-chat', 'focus-split']);
@@ -125,17 +178,19 @@ const safeFiniteNumber = v => (typeof v === 'number' ? v : (typeof v === 'string
 
 function cleanSingleLine(value, max) {
   if (typeof value !== 'string') return '';
-  // Strip ASCII control characters (except spaces) and collapse runs of whitespace.
-  return value.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
+  // Strip ASCII control characters (except spaces), normalize lone surrogates, and collapse runs of whitespace.
+  return clipWellFormed(value.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim(), max);
 }
 
 function cleanMultiLine(value, max) {
   if (typeof value !== 'string') return '';
-  return value
-    .replace(/\r\n?/g, '\n')
-    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '')
-    .trim()
-    .slice(0, max);
+  return clipWellFormed(
+    value
+      .replace(/\r\n?/g, '\n')
+      .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '')
+      .trim(),
+    max,
+  );
 }
 
 function stripHtmlBlockTag(text, tagName) {
@@ -181,84 +236,107 @@ function stripHtmlBlockTag(text, tagName) {
  * Sanitize user-authored note text by stripping raw HTML/script/style tags and control chars.
  */
 export function sanitizeBriefUserNoteText(value, max = VISUAL_BRIEF_LIMITS.maxUserNoteChars) {
-  if (typeof value !== 'string') return '';
-  const limit = Number.isSafeInteger(max) && max > 0 ? max : VISUAL_BRIEF_LIMITS.maxUserNoteChars;
-  let withoutBlocks = value;
-  for (let pass = 0; pass < 8; pass++) {
-    const stripped = stripHtmlBlockTag(stripHtmlBlockTag(withoutBlocks, 'script'), 'style')
-      .replace(/<\/?[a-zA-Z!?][^>]*>/g, '');
-    if (stripped === withoutBlocks) break;
-    withoutBlocks = stripped;
+  try {
+    if (typeof value !== 'string') return '';
+    const limit = Number.isSafeInteger(max) && max > 0 ? max : VISUAL_BRIEF_LIMITS.maxUserNoteChars;
+    let withoutBlocks = value.toWellFormed();
+    for (let pass = 0; pass < 8; pass++) {
+      const stripped = stripHtmlBlockTag(stripHtmlBlockTag(withoutBlocks, 'script'), 'style')
+        .replace(/<\/?[a-zA-Z!?][^>]*>/g, '');
+      if (stripped === withoutBlocks) break;
+      withoutBlocks = stripped;
+    }
+    return clipWellFormed(
+      withoutBlocks
+        .replace(/\r\n?/g, '\n')
+        .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '')
+        .replace(/[ \t]+\n/g, '\n')
+        .replace(/\n{3,}/g, '\n\n')
+        .trim(),
+      limit,
+    );
+  } catch {
+    return '';
   }
-  return withoutBlocks
-    .replace(/\r\n?/g, '\n')
-    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '')
-    .replace(/[ \t]+\n/g, '\n')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim()
-    .slice(0, limit);
 }
 
 /**
  * Normalize and cap optional collaborative `userNotes` on a Visual Brief payload.
  */
-export function normalizeBriefUserNotes(rawNotes, { now = Date.now() } = {}) {
-  if (!Array.isArray(rawNotes) || rawNotes.length === 0) return [];
-  const cap = VISUAL_BRIEF_LIMITS.maxUserNotes;
-  const fallbackTs = Number.isSafeInteger(now) && now > 0 ? now : Date.now();
-  const byKey = new Map();
+export function normalizeBriefUserNotes(rawNotes, options = {}) {
+  try {
+    if (!Array.isArray(rawNotes) || rawNotes.length === 0) return [];
+    const now = PLAIN_OBJ(options) ? options.now : Date.now();
+    const cap = VISUAL_BRIEF_LIMITS.maxUserNotes;
+    const fallbackTs = Number.isSafeInteger(now) && now > 0 ? now : Date.now();
+    const byKey = new Map();
+    const scanLimit = Math.min(rawNotes.length, cap * 16);
 
-  for (const raw of rawNotes) {
-    if (!PLAIN_OBJ(raw)) continue;
-    const text = sanitizeBriefUserNoteText(raw.text, VISUAL_BRIEF_LIMITS.maxUserNoteChars);
-    if (!text) continue;
-    const nodeId = cleanToken(raw.nodeId);
-    const blockId = cleanToken(raw.blockId);
-    let blockIndex = null;
-    if (Number.isSafeInteger(raw.blockIndex) && raw.blockIndex >= 0 && raw.blockIndex < VISUAL_BRIEF_LIMITS.maxBlocks) {
-      blockIndex = raw.blockIndex;
-    } else if (typeof raw.blockIndex === 'string' && /^\d+$/.test(raw.blockIndex.trim())) {
-      const parsed = Number(raw.blockIndex.trim());
-      if (Number.isSafeInteger(parsed) && parsed >= 0 && parsed < VISUAL_BRIEF_LIMITS.maxBlocks) {
-        blockIndex = parsed;
+    for (let i = 0; i < scanLimit; i++) {
+      try {
+        const raw = rawNotes[i];
+        if (!PLAIN_OBJ(raw)) continue;
+        const text = sanitizeBriefUserNoteText(raw.text, VISUAL_BRIEF_LIMITS.maxUserNoteChars);
+        if (!text) continue;
+        const nodeId = cleanToken(raw.nodeId);
+        const blockId = cleanToken(raw.blockId);
+        let blockIndex = null;
+        if (Number.isSafeInteger(raw.blockIndex) && raw.blockIndex >= 0 && raw.blockIndex < VISUAL_BRIEF_LIMITS.maxBlocks) {
+          blockIndex = raw.blockIndex;
+        } else if (typeof raw.blockIndex === 'string' && /^\d+$/.test(raw.blockIndex.trim())) {
+          const parsed = Number(raw.blockIndex.trim());
+          if (Number.isSafeInteger(parsed) && parsed >= 0 && parsed < VISUAL_BRIEF_LIMITS.maxBlocks) {
+            blockIndex = parsed;
+          }
+        }
+        if (!nodeId && blockIndex === null) continue;
+        const updatedAt = Number.isSafeInteger(raw.updatedAt) && raw.updatedAt > 0 ? raw.updatedAt : fallbackTs;
+        const key = nodeId ? `node:${nodeId}` : `idx:${blockIndex}`;
+        const entry = {
+          ...(nodeId ? { nodeId } : {}),
+          ...(blockIndex !== null ? { blockIndex } : {}),
+          ...(blockId ? { blockId } : {}),
+          text,
+          updatedAt,
+        };
+        if (!byKey.has(key) && byKey.size >= cap) continue;
+        byKey.set(key, entry);
+      } catch {
+        continue;
       }
     }
-    if (!nodeId && blockIndex === null) continue;
-    const updatedAt = Number.isSafeInteger(raw.updatedAt) && raw.updatedAt > 0 ? raw.updatedAt : fallbackTs;
-    const key = nodeId ? `node:${nodeId}` : `idx:${blockIndex}`;
-    const entry = {
-      ...(nodeId ? { nodeId } : {}),
-      ...(blockIndex !== null ? { blockIndex } : {}),
-      ...(blockId ? { blockId } : {}),
-      text,
-      updatedAt,
-    };
-    if (!byKey.has(key) && byKey.size >= cap) continue;
-    byKey.set(key, entry);
-  }
 
-  return [...byKey.values()];
+    return [...byKey.values()];
+  } catch {
+    return [];
+  }
 }
 
 /**
  * Pure helper summarizing user annotations attached to a Visual Brief.
  */
 export function summarizeBriefUserNotes(brief) {
-  const userNotes = PLAIN_OBJ(brief) && Array.isArray(brief.userNotes)
-    ? normalizeBriefUserNotes(brief.userNotes, { now: brief.updatedAt || brief.createdAt || Date.now() })
-    : [];
-  return {
-    userNotes,
-    userNotesCount: userNotes.length,
-  };
+  try {
+    const userNotes = PLAIN_OBJ(brief) && Array.isArray(brief.userNotes)
+      ? normalizeBriefUserNotes(brief.userNotes, { now: brief.updatedAt || brief.createdAt || Date.now() })
+      : [];
+    return {
+      userNotes,
+      userNotesCount: userNotes.length,
+    };
+  } catch {
+    return { userNotes: [], userNotesCount: 0 };
+  }
 }
 
 function cleanCodeText(value, maxChars, maxLines) {
   if (typeof value !== 'string') return '';
-  const normalized = value
-    .replace(/\r\n?/g, '\n')
-    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '')
-    .slice(0, maxChars);
+  const normalized = clipWellFormed(
+    value
+      .replace(/\r\n?/g, '\n')
+      .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, ''),
+    maxChars,
+  );
   const lines = normalized.split('\n');
   if (lines.length > maxLines) return lines.slice(0, maxLines).join('\n');
   return normalized;
@@ -277,9 +355,10 @@ function pickEnum(value, allowed, fallback) {
 function cleanStringList(list, maxItems, maxChars) {
   if (!Array.isArray(list)) return [];
   const out = [];
-  for (const item of list) {
+  const scanLimit = Math.min(list.length, Math.max(maxItems * 16, 128));
+  for (let i = 0; i < scanLimit; i++) {
     if (out.length >= maxItems) break;
-    const s = cleanSingleLine(item, maxChars);
+    const s = cleanSingleLine(list[i], maxChars);
     if (s) out.push(s);
   }
   return out;
@@ -291,11 +370,14 @@ function normalizeCanvasRect(raw) {
   const h = raw.height ?? raw.h;
   if (![raw.x, raw.y, w, h].every(FINITE) || w <= 0 || h <= 0) return null;
   if ([raw.x, raw.y, w, h].some(n => Math.abs(n) > 1e7)) return null;
+  const width = Math.round(w * 10) / 10;
+  const height = Math.round(h * 10) / 10;
+  if (!(width > 0 && height > 0)) return null;
   return {
     x: Math.round(raw.x * 10) / 10,
     y: Math.round(raw.y * 10) / 10,
-    width: Math.round(w * 10) / 10,
-    height: Math.round(h * 10) / 10,
+    width,
+    height,
   };
 }
 
@@ -330,42 +412,48 @@ function normalizeSpatialHint(raw) {
  * Returns `''` when no Prezi `level` is set.
  */
 export function formatBriefPreziBreadcrumb(item) {
-  if (!PLAIN_OBJ(item)) return '';
-  const level = normalizePreziLevel(item.level);
-  if (!level) return '';
-  const parentRef = cleanSingleLine(item.parentRef, 96);
-  const leaf = cleanSingleLine(item.title ?? item.label, 80);
-  const rootLabel = VISUAL_BRIEF_PREZI_LEVEL_LABELS.desk;
-  const levelLabel = VISUAL_BRIEF_PREZI_LEVEL_LABELS[level] || level;
-  const parts = [];
-  const pushUnique = seg => {
-    const clean = cleanSingleLine(seg, 96);
-    if (!clean) return;
-    if (parts.length > 0 && parts[parts.length - 1].toLowerCase() === clean.toLowerCase()) return;
-    parts.push(clean);
-  };
+  try {
+    if (!PLAIN_OBJ(item)) return '';
+    const level = normalizePreziLevel(item.level);
+    if (!level) return '';
+    const parentRef = cleanSingleLine(item.parentRef, 96);
+    const leaf = cleanSingleLine(item.title ?? item.label, 80);
+    const rootLabel = VISUAL_BRIEF_PREZI_LEVEL_LABELS.desk;
+    const levelLabel = VISUAL_BRIEF_PREZI_LEVEL_LABELS[level] || level;
+    const parts = [];
+    const pushUnique = seg => {
+      const clean = cleanSingleLine(seg, 96);
+      if (!clean) return;
+      if (parts.length > 0 && parts[parts.length - 1].toLowerCase() === clean.toLowerCase()) return;
+      parts.push(clean);
+    };
 
-  if (level === 'desk') {
-    pushUnique(rootLabel);
-    if (leaf && !leaf.startsWith('전체')) pushUnique(leaf);
+    if (level === 'desk') {
+      pushUnique(rootLabel);
+      if (leaf && !leaf.startsWith('전체')) pushUnique(leaf);
+      return parts.join(' › ');
+    }
+
+    if (parentRef) {
+      if (!parentRef.startsWith(rootLabel)) pushUnique(rootLabel);
+      for (const seg of parentRef.split(/\s*›\s*/)) {
+        pushUnique(seg);
+      }
+      pushUnique(leaf || levelLabel);
+    } else {
+      pushUnique(rootLabel);
+      pushUnique(levelLabel);
+      if (leaf && leaf.toLowerCase() !== levelLabel.toLowerCase()) {
+        pushUnique(leaf);
+      }
+    }
     return parts.join(' › ');
+  } catch {
+    return '';
   }
-
-  if (parentRef) {
-    if (!parentRef.startsWith(rootLabel)) pushUnique(rootLabel);
-    for (const seg of parentRef.split(/\s*›\s*/)) {
-      pushUnique(seg);
-    }
-    pushUnique(leaf || levelLabel);
-  } else {
-    pushUnique(rootLabel);
-    pushUnique(levelLabel);
-    if (leaf && leaf.toLowerCase() !== levelLabel.toLowerCase()) {
-      pushUnique(leaf);
-    }
-  }
-  return parts.join(' › ');
 }
+
+const UNSAFE_URL_SCHEME_RE = /^(?:(?:view-source|blob|jar):)*(?:javascript|data|vbscript):/i;
 
 function normalizeSpotlightTarget(raw, index, errors, pathPrefix) {
   if (!PLAIN_OBJ(raw)) {
@@ -376,7 +464,8 @@ function normalizeSpotlightTarget(raw, index, errors, pathPrefix) {
   const cardId = cleanToken(raw.cardId);
   const cardType = typeof raw.cardType === 'string' && VISUAL_BRIEF_CARD_TYPES.includes(raw.cardType) ? raw.cardType : null;
   const titleMatch = cleanSingleLine(raw.titleMatch, 120);
-  const urlMatch = cleanSingleLine(raw.urlMatch, 240);
+  const rawUrlMatch = cleanSingleLine(raw.urlMatch, 240);
+  const urlMatch = rawUrlMatch && !UNSAFE_URL_SCHEME_RE.test(rawUrlMatch.replace(/\s+/g, '')) ? rawUrlMatch : '';
   const annotationSetId = cleanToken(raw.annotationSetId);
   const canvasRect = raw.canvasRect ? normalizeCanvasRect(raw.canvasRect) : null;
   const spatial = normalizeSpatialHint(raw);
@@ -406,9 +495,11 @@ function normalizeSpotlightTarget(raw, index, errors, pathPrefix) {
 
 function normalizeSafeHttpUrl(raw) {
   if (typeof raw !== 'string' || !raw.trim() || raw.length > 2048) return null;
+  if (/[\u0000-\u001f\u007f]/.test(raw)) return null;
   try {
     const parsed = new URL(raw.trim());
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    if (!parsed.hostname) return null;
     if (parsed.username || parsed.password) return null;
     return parsed.href;
   } catch {
@@ -730,7 +821,7 @@ function normalizeBlock(raw, index, errors, usedBlockIds) {
       const kind = pickEnum(raw.kind, VISUAL_BRIEF_CODE_KINDS, 'snippet');
       const lineCount = content.split('\n').length;
       const highlightLines = Array.isArray(raw.highlightLines)
-        ? [...new Set(raw.highlightLines.filter(n => Number.isSafeInteger(n) && n >= 1 && n <= lineCount))].slice(0, 32)
+        ? [...new Set(raw.highlightLines.slice(0, 256).filter(n => Number.isSafeInteger(n) && n >= 1 && n <= lineCount))].slice(0, 32)
         : [];
       return {
         ...base,
@@ -867,6 +958,10 @@ function normalizeBlock(raw, index, errors, usedBlockIds) {
           continue;
         }
         const value = Math.round(num * 100) / 100;
+        if (!FINITE(value)) {
+          errors.push(`${prefix}.items[${i}]: numeric value exceeds finite range`);
+          continue;
+        }
         const valueText = cleanSingleLine(item.valueText, 32);
         const caption = cleanSingleLine(item.caption, 120);
         const cardRef = normalizeOptionalCardRef(item.cardRef, label, i, `${prefix}.items[${i}].cardRef`);
@@ -886,7 +981,8 @@ function normalizeBlock(raw, index, errors, usedBlockIds) {
       const subtitle = cleanSingleLine(raw.subtitle, 180);
       const unit = cleanSingleLine(raw.unit, 20);
       const rawMax = safeFiniteNumber(raw.max);
-      const maxVal = FINITE(rawMax) && rawMax > 0 ? Math.round(rawMax * 100) / 100 : null;
+      const roundedMax = FINITE(rawMax) && rawMax > 0 ? Math.round(rawMax * 100) / 100 : null;
+      const maxVal = roundedMax !== null && FINITE(roundedMax) ? roundedMax : null;
       return {
         ...base,
         ...(subtitle ? { subtitle } : {}),
@@ -1286,121 +1382,134 @@ function normalizeSteps(rawSteps, validBlockIds, errors) {
 }
 
 export function generateBriefId(now = Date.now()) {
+  const safeNow = Number.isSafeInteger(now) && now > 0 ? now : Date.now();
   const rand = Math.random().toString(36).slice(2, 8);
-  return `brief_${now.toString(36)}_${rand}`;
+  return `brief_${safeNow.toString(36)}_${rand}`;
 }
 
 /**
  * Validate and normalize an untrusted Visual Brief v2 payload.
  * Returns `{ ok: true, brief, warnings }` or `{ ok: false, errors }`.
  */
-export function validateVisualBrief(input, { now = Date.now(), assignId = true } = {}) {
-  const safeNow = Number.isSafeInteger(now) && now > 0 ? now : Date.now();
-  const errors = [];
-  const warnings = [];
-  if (!PLAIN_OBJ(input)) {
-    return { ok: false, errors: ['Brief payload must be a JSON object'] };
-  }
-
-  const title = cleanSingleLine(input.title, VISUAL_BRIEF_LIMITS.maxTitleChars);
-  if (!title) {
-    errors.push('title: required non-empty string (<= 140 chars)');
-  }
-
-  if (!Array.isArray(input.blocks) || input.blocks.length === 0) {
-    errors.push(`blocks: required non-empty array of 1..${VISUAL_BRIEF_LIMITS.maxBlocks} visual blocks`);
-  }
-
-  const usedBlockIds = new Set();
-  const blocks = [];
-  if (Array.isArray(input.blocks)) {
-    if (input.blocks.length > VISUAL_BRIEF_LIMITS.maxBlocks) {
-      warnings.push(`Truncated blocks to maximum ${VISUAL_BRIEF_LIMITS.maxBlocks}`);
+export function validateVisualBrief(input, options = {}) {
+  try {
+    const opts = PLAIN_OBJ(options) ? options : {};
+    const now = opts.now ?? Date.now();
+    const assignId = opts.assignId !== false;
+    const safeNow = Number.isSafeInteger(now) && now > 0 ? now : Date.now();
+    const errors = [];
+    const warnings = [];
+    if (!PLAIN_OBJ(input)) {
+      return { ok: false, errors: ['Brief payload must be a JSON object'] };
     }
-    for (const [i, rawBlock] of input.blocks.slice(0, VISUAL_BRIEF_LIMITS.maxBlocks).entries()) {
-      const normalized = normalizeBlock(rawBlock, i, errors, usedBlockIds);
-      if (normalized) blocks.push(normalized);
+
+    const title = cleanSingleLine(input.title, VISUAL_BRIEF_LIMITS.maxTitleChars);
+    if (!title) {
+      errors.push('title: required non-empty string (<= 140 chars)');
     }
-  }
 
-  if (blocks.length === 0 && errors.length === 0) {
-    errors.push('blocks: at least one valid visual block is required');
-  }
+    if (!Array.isArray(input.blocks) || input.blocks.length === 0) {
+      errors.push(`blocks: required non-empty array of 1..${VISUAL_BRIEF_LIMITS.maxBlocks} visual blocks`);
+    }
 
-  const steps = normalizeSteps(input.steps, usedBlockIds, errors);
+    const usedBlockIds = new Set();
+    const blocks = [];
+    if (Array.isArray(input.blocks)) {
+      if (input.blocks.length > VISUAL_BRIEF_LIMITS.maxBlocks) {
+        warnings.push(`Truncated blocks to maximum ${VISUAL_BRIEF_LIMITS.maxBlocks}`);
+      }
+      for (const [i, rawBlock] of input.blocks.slice(0, VISUAL_BRIEF_LIMITS.maxBlocks).entries()) {
+        const normalized = normalizeBlock(rawBlock, i, errors, usedBlockIds);
+        if (normalized) blocks.push(normalized);
+      }
+    }
 
-  if (errors.length > 0) {
-    return { ok: false, errors };
-  }
+    if (blocks.length === 0 && errors.length === 0) {
+      errors.push('blocks: at least one valid visual block is required');
+    }
 
-  const id = cleanToken(input.id) || (assignId ? generateBriefId(safeNow) : 'brief_preview');
-  const subtitle = cleanSingleLine(input.subtitle, VISUAL_BRIEF_LIMITS.maxSubtitleChars);
-  const summary = cleanMultiLine(input.summary, VISUAL_BRIEF_LIMITS.maxSummaryChars);
-  const tags = cleanStringList(input.tags, VISUAL_BRIEF_LIMITS.maxTags, VISUAL_BRIEF_LIMITS.maxTagChars);
+    const steps = normalizeSteps(input.steps, usedBlockIds, errors);
 
-  let source = { agent: 'external' };
-  if (typeof input.source === 'string') {
-    source = { agent: pickEnum(input.source, VISUAL_BRIEF_AGENTS, 'external') };
-  } else if (PLAIN_OBJ(input.source)) {
-    const agent = pickEnum(input.source.agent, VISUAL_BRIEF_AGENTS, 'external');
-    const label = cleanSingleLine(input.source.label, 80);
-    const sessionId = cleanToken(input.source.sessionId);
-    source = {
-      agent,
-      ...(label ? { label } : {}),
-      ...(sessionId ? { sessionId } : {}),
+    if (errors.length > 0) {
+      return { ok: false, errors };
+    }
+
+    const id = cleanToken(input.id) || (assignId ? generateBriefId(safeNow) : 'brief_preview');
+    const subtitle = cleanSingleLine(input.subtitle, VISUAL_BRIEF_LIMITS.maxSubtitleChars);
+    const summary = cleanMultiLine(input.summary, VISUAL_BRIEF_LIMITS.maxSummaryChars);
+    const tags = cleanStringList(input.tags, VISUAL_BRIEF_LIMITS.maxTags, VISUAL_BRIEF_LIMITS.maxTagChars);
+
+    let source = { agent: 'external' };
+    if (typeof input.source === 'string') {
+      source = { agent: pickEnum(input.source, VISUAL_BRIEF_AGENTS, 'external') };
+    } else if (PLAIN_OBJ(input.source)) {
+      const agent = pickEnum(input.source.agent, VISUAL_BRIEF_AGENTS, 'external');
+      const label = cleanSingleLine(input.source.label, 80);
+      const sessionId = cleanToken(input.source.sessionId);
+      source = {
+        agent,
+        ...(label ? { label } : {}),
+        ...(sessionId ? { sessionId } : {}),
+      };
+    }
+
+    const createdAt = Number.isSafeInteger(input.createdAt) && input.createdAt > 0 ? input.createdAt : safeNow;
+    const updatedAt = Number.isSafeInteger(input.updatedAt) && input.updatedAt >= createdAt ? input.updatedAt : safeNow;
+    const userNotes = normalizeBriefUserNotes(input.userNotes, { now: updatedAt });
+
+    const brief = {
+      id,
+      version: VISUAL_BRIEF_SCHEMA_VERSION,
+      title,
+      ...(subtitle ? { subtitle } : {}),
+      ...(summary ? { summary } : {}),
+      source,
+      layout: pickEnum(input.layout, VISUAL_BRIEF_LAYOUTS, 'story'),
+      accent: pickEnum(input.accent, VISUAL_BRIEF_TONES, 'primary'),
+      displayMode: pickEnum(input.displayMode, VISUAL_BRIEF_DISPLAY_MODES, 'auto'),
+      ...(tags.length ? { tags } : {}),
+      ...(steps.length ? { steps } : {}),
+      ...(userNotes.length ? { userNotes } : {}),
+      blocks,
+      createdAt,
+      updatedAt,
     };
+
+    return { ok: true, brief, warnings };
+  } catch {
+    return { ok: false, errors: ['brief payload could not be read safely'] };
   }
-
-  const createdAt = Number.isSafeInteger(input.createdAt) && input.createdAt > 0 ? input.createdAt : safeNow;
-  const updatedAt = Number.isSafeInteger(input.updatedAt) && input.updatedAt >= createdAt ? input.updatedAt : safeNow;
-  const userNotes = normalizeBriefUserNotes(input.userNotes, { now: updatedAt });
-
-  const brief = {
-    id,
-    version: VISUAL_BRIEF_SCHEMA_VERSION,
-    title,
-    ...(subtitle ? { subtitle } : {}),
-    ...(summary ? { summary } : {}),
-    source,
-    layout: pickEnum(input.layout, VISUAL_BRIEF_LAYOUTS, 'story'),
-    accent: pickEnum(input.accent, VISUAL_BRIEF_TONES, 'primary'),
-    displayMode: pickEnum(input.displayMode, VISUAL_BRIEF_DISPLAY_MODES, 'auto'),
-    ...(tags.length ? { tags } : {}),
-    ...(steps.length ? { steps } : {}),
-    ...(userNotes.length ? { userNotes } : {}),
-    blocks,
-    createdAt,
-    updatedAt,
-  };
-
-  return { ok: true, brief, warnings };
 }
 
 /**
  * Compact summary descriptor for list views / history dropdowns.
  */
 export function summarizeVisualBrief(brief) {
-  if (!PLAIN_OBJ(brief)) return null;
-  const decisionSummary = summarizeBriefDecisions(brief);
-  return {
-    id: brief.id,
-    version: brief.version ?? VISUAL_BRIEF_SCHEMA_VERSION,
-    title: brief.title,
-    subtitle: brief.subtitle || '',
-    source: brief.source || { agent: 'external' },
-    layout: brief.layout || 'story',
-    accent: brief.accent || 'primary',
-    displayMode: brief.displayMode || 'auto',
-    tags: Array.isArray(brief.tags) ? brief.tags : [],
-    blockCount: Array.isArray(brief.blocks) ? brief.blocks.length : 0,
-    blockTypes: Array.isArray(brief.blocks) ? [...new Set(brief.blocks.map(b => b.type))] : [],
-    stepCount: Array.isArray(brief.steps) ? brief.steps.length : 0,
-    ...(decisionSummary ? { decisionSummary } : {}),
-    ...(Array.isArray(brief.userNotes) && brief.userNotes.length ? { userNotesCount: brief.userNotes.length } : {}),
-    createdAt: brief.createdAt ?? 0,
-    updatedAt: brief.updatedAt ?? 0,
-  };
+  try {
+    if (!PLAIN_OBJ(brief)) return null;
+    const decisionSummary = summarizeBriefDecisions(brief);
+    const blocks = Array.isArray(brief.blocks) ? brief.blocks : [];
+    return {
+      id: brief.id,
+      version: brief.version ?? VISUAL_BRIEF_SCHEMA_VERSION,
+      title: brief.title,
+      subtitle: brief.subtitle || '',
+      source: brief.source || { agent: 'external' },
+      layout: brief.layout || 'story',
+      accent: brief.accent || 'primary',
+      displayMode: brief.displayMode || 'auto',
+      tags: Array.isArray(brief.tags) ? brief.tags : [],
+      blockCount: blocks.length,
+      blockTypes: [...new Set(blocks.filter(b => PLAIN_OBJ(b) && typeof b.type === 'string').map(b => b.type))],
+      stepCount: Array.isArray(brief.steps) ? brief.steps.length : 0,
+      ...(decisionSummary ? { decisionSummary } : {}),
+      ...(Array.isArray(brief.userNotes) && brief.userNotes.length ? { userNotesCount: brief.userNotes.length } : {}),
+      createdAt: brief.createdAt ?? 0,
+      updatedAt: brief.updatedAt ?? 0,
+    };
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -1410,36 +1519,40 @@ export function summarizeVisualBrief(brief) {
  * Returns `null` when the brief contains no `approval-receipt` blocks.
  */
 export function summarizeBriefApprovals(brief) {
-  if (!PLAIN_OBJ(brief) || !Array.isArray(brief.blocks)) return null;
-  let pending = 0;
-  let approved = 0;
-  let cancelled = 0;
-  const receipts = [];
-  for (const block of brief.blocks) {
-    if (!PLAIN_OBJ(block) || block.type !== 'approval-receipt') continue;
-    const status = APPROVAL_RECEIPT_STATUSES.includes(block.status) ? block.status : 'pending';
-    if (status === 'approved') approved += 1;
-    else if (status === 'cancelled') cancelled += 1;
-    else pending += 1;
-    receipts.push({
-      blockId: block.id || '',
-      requestId: block.requestId || block.id || '',
-      actionType: block.actionType || 'external-post',
-      headline: block.headline || block.title || '',
-      targetLabel: block.targetLabel || '',
-      status,
-      decidedAt: Number.isSafeInteger(block.decidedAt) && block.decidedAt > 0 ? block.decidedAt : null,
-    });
+  try {
+    if (!PLAIN_OBJ(brief) || !Array.isArray(brief.blocks)) return null;
+    let pending = 0;
+    let approved = 0;
+    let cancelled = 0;
+    const receipts = [];
+    for (const block of brief.blocks) {
+      if (!PLAIN_OBJ(block) || block.type !== 'approval-receipt') continue;
+      const status = APPROVAL_RECEIPT_STATUSES.includes(block.status) ? block.status : 'pending';
+      if (status === 'approved') approved += 1;
+      else if (status === 'cancelled') cancelled += 1;
+      else pending += 1;
+      receipts.push({
+        blockId: block.id || '',
+        requestId: block.requestId || block.id || '',
+        actionType: block.actionType || 'external-post',
+        headline: block.headline || block.title || '',
+        targetLabel: block.targetLabel || '',
+        status,
+        decidedAt: Number.isSafeInteger(block.decidedAt) && block.decidedAt > 0 ? block.decidedAt : null,
+      });
+    }
+    if (receipts.length === 0) return null;
+    return {
+      total: receipts.length,
+      pending,
+      approved,
+      cancelled,
+      allSettled: pending === 0,
+      receipts,
+    };
+  } catch {
+    return null;
   }
-  if (receipts.length === 0) return null;
-  return {
-    total: receipts.length,
-    pending,
-    approved,
-    cancelled,
-    allSettled: pending === 0,
-    receipts,
-  };
 }
 
 /**
@@ -1449,45 +1562,49 @@ export function summarizeBriefApprovals(brief) {
  * Returns `null` when the brief contains no actionable checklist items.
  */
 export function summarizeBriefDecisions(brief) {
-  if (!PLAIN_OBJ(brief) || !Array.isArray(brief.blocks)) return null;
-  let checkedCount = 0;
-  let totalCount = 0;
-  const checkedLabels = [];
-  const uncheckedLabels = [];
-  const byBlock = [];
+  try {
+    if (!PLAIN_OBJ(brief) || !Array.isArray(brief.blocks)) return null;
+    let checkedCount = 0;
+    let totalCount = 0;
+    const checkedLabels = [];
+    const uncheckedLabels = [];
+    const byBlock = [];
 
-  for (const block of brief.blocks) {
-    if (!PLAIN_OBJ(block) || block.type !== 'checklist' || block.variant === 'matrix') continue;
-    const items = Array.isArray(block.items) ? block.items : [];
-    if (items.length === 0) continue;
-    let blockChecked = 0;
-    for (const item of items) {
-      if (!PLAIN_OBJ(item) || !item.label) continue;
-      totalCount++;
-      if (item.status === 'done') {
-        checkedCount++;
-        blockChecked++;
-        checkedLabels.push(item.label);
-      } else {
-        uncheckedLabels.push(item.label);
+    for (const block of brief.blocks) {
+      if (!PLAIN_OBJ(block) || block.type !== 'checklist' || block.variant === 'matrix') continue;
+      const items = Array.isArray(block.items) ? block.items : [];
+      if (items.length === 0) continue;
+      let blockChecked = 0;
+      for (const item of items) {
+        if (!PLAIN_OBJ(item) || !item.label) continue;
+        totalCount++;
+        if (item.status === 'done') {
+          checkedCount++;
+          blockChecked++;
+          checkedLabels.push(item.label);
+        } else {
+          uncheckedLabels.push(item.label);
+        }
       }
+      byBlock.push({
+        blockId: block.id || '',
+        title: block.title || '',
+        checkedCount: blockChecked,
+        totalCount: items.length,
+      });
     }
-    byBlock.push({
-      blockId: block.id || '',
-      title: block.title || '',
-      checkedCount: blockChecked,
-      totalCount: items.length,
-    });
-  }
 
-  if (totalCount === 0) return null;
-  return {
-    checkedCount,
-    totalCount,
-    checkedLabels,
-    uncheckedLabels,
-    byBlock,
-  };
+    if (totalCount === 0) return null;
+    return {
+      checkedCount,
+      totalCount,
+      checkedLabels,
+      uncheckedLabels,
+      byBlock,
+    };
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -2663,7 +2780,15 @@ function coalesceCompareBlocks(blocks, nextId) {
  *   - Arrow pipelines (`A -> B -> C`) -> `flow` SVG node-edge diagram
  *   - Auto-generates guided `steps[]` when >= 3 blocks are produced (unless `autoSteps: false`)
  */
-export function markdownToVisualBrief(markdown, {
+export function markdownToVisualBrief(markdown, options = {}) {
+  try {
+    return markdownToVisualBriefInner(markdown, PLAIN_OBJ(options) ? options : {});
+  } catch {
+    return { ok: false, errors: ['brief markdown could not be parsed safely'] };
+  }
+}
+
+function markdownToVisualBriefInner(markdown, {
   title = '',
   subtitle = '',
   layout = 'story',
@@ -3073,8 +3198,9 @@ const ALLOWED_CONTEXT_KINDS = Object.freeze(['browser', 'file', 'terminal', 'mem
 
 function sanitizeContextTitle(raw, maxLen = 120) {
   if (typeof raw !== 'string') return '';
+  const bounded = clipWellFormed(raw, 4096);
   const redacted = redactSensitiveText(
-    raw.slice(0, 4096),
+    bounded,
     {
       placeholder: '[redacted]',
       includePrivateKeys: true,
@@ -3084,11 +3210,12 @@ function sanitizeContextTitle(raw, maxLen = 120) {
       preserveBearerPrefix: false,
     },
   );
-  return cleanSingleLine(redacted, maxLen);
+  return cleanSingleLine(maskBriefExtendedSecrets(redacted, '[redacted]'), maxLen);
 }
 
 function safePublicHost(rawUrlOrHost) {
   if (typeof rawUrlOrHost !== 'string') return '';
+  if (/[\u0000-\u001f\u007f]/.test(rawUrlOrHost)) return '';
   const trimmed = rawUrlOrHost.trim();
   if (!trimmed) return '';
   let hostname = '';
@@ -3101,8 +3228,17 @@ function safePublicHost(rawUrlOrHost) {
       return '';
     }
   } else {
-    // Host-only string: strip any path/query/userinfo defensively
-    hostname = trimmed.split(/[/?#@]/)[0].split(':')[0].toLowerCase().trim();
+    const authority = trimmed.split(/[/?#]/)[0].trim();
+    if (!authority || authority.includes('@')) return '';
+    if (authority.includes(':')) {
+      const parts = authority.split(':');
+      if (parts.length !== 2 || !/^\d{1,5}$/.test(parts[1])) return '';
+      const portNum = Number(parts[1]);
+      if (!(portNum >= 1 && portNum <= 65535)) return '';
+      hostname = parts[0].toLowerCase().trim();
+    } else {
+      hostname = authority.toLowerCase();
+    }
   }
   if (!hostname || hostname.length > 120 || !/^[a-z0-9.-]+$/.test(hostname)) return '';
   if (SENSITIVE_HOST_RE.test(hostname)) return '';
@@ -3115,54 +3251,71 @@ function safePublicHost(rawUrlOrHost) {
  * Never returns private file bodies, URL paths/queries, cookies, emails, or secrets.
  */
 export function sanitizeCanvasContext(raw) {
-  if (!PLAIN_OBJ(raw)) {
-    return { ok: true, available: false, board: null, cards: [], capturedAt: null };
-  }
-  let board = null;
-  if (PLAIN_OBJ(raw.board)) {
-    const title = sanitizeContextTitle(raw.board.title ?? raw.board.name, 120);
-    const id = cleanToken(raw.board.id);
-    if (title || id) {
-      board = { ...(id ? { id } : {}), title: title || id };
+  try {
+    if (!PLAIN_OBJ(raw)) {
+      return { ok: true, available: false, board: null, cards: [], capturedAt: null };
     }
-  } else if (typeof raw.boardTitle === 'string' && raw.boardTitle.trim()) {
-    const title = sanitizeContextTitle(raw.boardTitle, 120);
-    if (title) board = { title };
-  }
+    let board = null;
+    if (PLAIN_OBJ(raw.board)) {
+      const title = sanitizeContextTitle(raw.board.title ?? raw.board.name, 120);
+      const id = cleanToken(raw.board.id);
+      if (title || id) {
+        board = { ...(id ? { id } : {}), title: title || id };
+      }
+    } else if (typeof raw.boardTitle === 'string' && raw.boardTitle.trim()) {
+      const title = sanitizeContextTitle(raw.boardTitle, 120);
+      if (title) board = { title };
+    }
 
-  const cards = [];
-  const seen = new Set();
-  for (const item of (Array.isArray(raw.cards) ? raw.cards : []).slice(0, VISUAL_BRIEF_LIMITS.maxContextCards)) {
-    if (!PLAIN_OBJ(item)) continue;
-    const cardId = cleanToken(item.cardId ?? item.id);
-    if (!cardId || seen.has(cardId)) continue;
-    seen.add(cardId);
-    const rawKind = safePrimitiveString(item.kind ?? item.type ?? 'card').toLowerCase().trim();
-    const kind = ALLOWED_CONTEXT_KINDS.includes(rawKind) ? rawKind : 'card';
-    const title = sanitizeContextTitle(item.title ?? item.label, 120) || cardId;
-    const host = safePublicHost(item.host ?? item.url ?? '');
-    const entry = {
-      cardId,
-      kind,
-      title,
-      ...(host ? { host } : {}),
-      ...(item.pinned === true ? { pinned: true } : {}),
-    };
-    cards.push(entry);
-  }
+    const cards = [];
+    const seen = new Set();
+    for (const item of (Array.isArray(raw.cards) ? raw.cards : []).slice(0, VISUAL_BRIEF_LIMITS.maxContextCards)) {
+      if (!PLAIN_OBJ(item)) continue;
+      const cardId = cleanToken(item.cardId ?? item.id);
+      if (!cardId || seen.has(cardId)) continue;
+      seen.add(cardId);
+      const rawKind = safePrimitiveString(item.kind ?? item.type ?? 'card').toLowerCase().trim();
+      const kind = ALLOWED_CONTEXT_KINDS.includes(rawKind) ? rawKind : 'card';
+      const title = sanitizeContextTitle(item.title ?? item.label, 120) || cardId;
+      const host = safePublicHost(item.host ?? item.url ?? '');
+      const entry = {
+        cardId,
+        kind,
+        title,
+        ...(host ? { host } : {}),
+        ...(item.pinned === true ? { pinned: true } : {}),
+      };
+      cards.push(entry);
+    }
 
-  const capturedAt = Number.isSafeInteger(raw.capturedAt) && raw.capturedAt > 0 ? raw.capturedAt : null;
-  const available = raw.available !== false && (board !== null || cards.length > 0 || capturedAt !== null);
-  return { ok: true, available, board, cards, capturedAt };
+    const capturedAt = Number.isSafeInteger(raw.capturedAt) && raw.capturedAt > 0 ? raw.capturedAt : null;
+    const available = raw.available !== false && (board !== null || cards.length > 0 || capturedAt !== null);
+    return { ok: true, available, board, cards, capturedAt };
+  } catch {
+    return { ok: false, available: false, board: null, cards: [], capturedAt: null };
+  }
 }
 
 /**
  * Pure deterministic serializer converting a Visual Brief v2/v2.5 object into clean GitHub-Flavored Markdown.
  */
 export function briefToMarkdown(brief) {
+  try {
+    return briefToMarkdownInner(brief);
+  } catch {
+    return '';
+  }
+}
+
+function briefToMarkdownInner(brief) {
   if (!PLAIN_OBJ(brief)) return '';
-  const safeCell = value => String(value ?? '').replace(/\r?\n/g, ' ').replace(/\|/g, '\\|').trim();
-  const safeFence = content => (String(content || '').includes('```') ? '````' : '```');
+  const safeStr = value => {
+    if (typeof value === 'string') return value.toWellFormed();
+    if (value == null) return '';
+    try { return String(value).toWellFormed(); } catch { return ''; }
+  };
+  const safeCell = value => safeStr(value).replace(/\r?\n/g, ' ').replace(/\|/g, '\\|').trim();
+  const safeFence = content => (safeStr(content).includes('```') ? '````' : '```');
   const out = [];
   if (brief.title) out.push(`# ${brief.title}`);
   if (brief.subtitle) out.push(`*${brief.subtitle}*`);
@@ -3395,7 +3548,8 @@ export function briefToMarkdown(brief) {
  * Pure built-in starter Visual Brief shown when a user opens Visual Brief before
  * any external agent has pushed a brief yet (zero-dead-end self-demonstrating guide).
  */
-export function buildAgentConnectGuideBrief({ port = 39218, now = Date.now() } = {}) {
+export function buildAgentConnectGuideBrief(options = {}) {
+  const { port = 39218, now = Date.now() } = PLAIN_OBJ(options) ? options : {};
   const safePort = Number.isInteger(port) && port >= 1024 && port <= 65535 ? port : 39218;
   const portArg = safePort === 39218 ? '' : ` --port ${safePort}`;
   const checked = validateVisualBrief({
@@ -3502,10 +3656,15 @@ export function buildAgentConnectGuideBrief({ port = 39218, now = Date.now() } =
 /**
  * Philosophy #12: concise 1-line Chat pointer when an interactive Canvas Visual Brief opens.
  */
-export function formatVisualBriefChatPointer({ title = '', blockCount = 0 } = {}) {
-  const cleanTitle = cleanSingleLine(title, 90) || '시각 브리프';
-  const countPart = Number.isInteger(blockCount) && blockCount > 0 ? ` (${blockCount}개 시각 블록)` : '';
-  return `캔버스에 시각 브리프를 열었습니다: ${cleanTitle}${countPart}`;
+export function formatVisualBriefChatPointer(options = {}) {
+  try {
+    const { title = '', blockCount = 0 } = PLAIN_OBJ(options) ? options : {};
+    const cleanTitle = cleanSingleLine(title, 90) || '시각 브리프';
+    const countPart = Number.isInteger(blockCount) && blockCount > 0 ? ` (${blockCount}개 시각 블록)` : '';
+    return `캔버스에 시각 브리프를 열었습니다: ${cleanTitle}${countPart}`;
+  } catch {
+    return '캔버스에 시각 브리프를 열었습니다: 시각 브리프';
+  }
 }
 
 /**
@@ -3516,6 +3675,14 @@ export function formatVisualBriefChatPointer({ title = '', blockCount = 0 } = {}
  *   a concise 1-line pointer in Chat.
  */
 export function shouldAutoPresentVisualBrief(input = {}) {
+  try {
+    return shouldAutoPresentVisualBriefInner(input);
+  } catch {
+    return { route: 'chat-only', reason: 'short-simple-reply', reasons: [], lineCount: 0, chatPointerLine: null };
+  }
+}
+
+function shouldAutoPresentVisualBriefInner(input = {}) {
   const src = PLAIN_OBJ(input) ? input : { text: typeof input === 'string' ? input : '' };
   if (src.explicitBrief === true) {
     return {

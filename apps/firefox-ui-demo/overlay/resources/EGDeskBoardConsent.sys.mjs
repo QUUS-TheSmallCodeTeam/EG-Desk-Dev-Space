@@ -4,10 +4,10 @@
 // normal Board save path; the helper reads the saved Board and asks boardConsentAllows. Nothing here reads or writes memory, grants or other Boards' data.
 
 export const BOARD_CONSENT_FLAG = 'EGDESK_BOARD_CONSENT';
-export function boardConsentEnabled(bridgeState) { return bridgeState?.capabilities?.boardConsent === true; }
+export function boardConsentEnabled(bridgeState) { try { return bridgeState?.capabilities?.boardConsent === true; } catch { return false; } }
 // Round l (L126, flag EGDESK_BOARD_TOPIC, default off, needs EGDESK_BOARD_CONSENT): the two topic features can be turned on only while this is listed.
 export const BOARD_TOPIC_FLAG = 'EGDESK_BOARD_TOPIC';
-export function boardTopicEnabled(bridgeState) { return bridgeState?.capabilities?.boardConsent === true && bridgeState?.capabilities?.boardTopic === true; }
+export function boardTopicEnabled(bridgeState) { try { return bridgeState?.capabilities?.boardConsent === true && bridgeState?.capabilities?.boardTopic === true; } catch { return false; } }
 export const BOARD_TOPIC_FEATURES = Object.freeze(['topicSave', 'topicReuse']);
 
 // The six features that are off in a Board conversation, and what each one needs to mean the same thing on a Board.
@@ -52,22 +52,35 @@ const hasAgenda = body => isObject(body) && isObject(body.agenda);
 
 /** The enabled features of a saved Board body, in a fixed order; unknown or not-enableable names are dropped. Nothing saved reads as []. */
 export function consentFeaturesOf(body, topic = false) {
-  const list = body?.agenda?.consent?.features;
-  if (!Array.isArray(list)) return [];
-  return enableableFeatures(topic).filter(id => list.includes(id));
+  try {
+    const list = body?.agenda?.consent?.features;
+    if (!Array.isArray(list)) return [];
+    return enableableFeatures(topic).filter(id => list.includes(id));
+  } catch {
+    return [];
+  }
 }
 
 /** The helper's question: may this feature run in a conversation of this Board? Only a saved, exact feature name counts. */
 export function boardConsentAllows(body, feature, topic = false) {
-  return enableableFeatures(topic).includes(feature) && consentFeaturesOf(body, topic).includes(feature);
+  try {
+    return enableableFeatures(topic).includes(feature) && consentFeaturesOf(body, topic).includes(feature);
+  } catch {
+    return false;
+  }
 }
 
 /** Turn one feature on or off. { changed, body, reason }; the input body is never modified. Empty consent is removed, so the body is as before. */
 export function setConsentFeature(body, feature, on, now = Date.now(), topic = false) {
-  if (!hasAgenda(body) || !enableableFeatures(topic).includes(feature) || typeof on !== 'boolean') return { changed: false, body, reason: 'invalid' };
-  const current = consentFeaturesOf(body, topic);
-  if (current.includes(feature) === on) return { changed: false, body, reason: 'same' };
-  const next = enableableFeatures(topic).filter(id => (id === feature ? on : current.includes(id)));
-  const { consent: _old, ...agenda } = body.agenda;
-  return { changed: true, reason: null, body: { ...body, agenda: next.length ? { ...agenda, consent: { features: next, grantedAt: now } } : agenda } };
+  try {
+    if (!hasAgenda(body) || !enableableFeatures(topic).includes(feature) || typeof on !== 'boolean') return { changed: false, body, reason: 'invalid' };
+    const current = consentFeaturesOf(body, topic);
+    if (current.includes(feature) === on) return { changed: false, body, reason: 'same' };
+    const next = enableableFeatures(topic).filter(id => (id === feature ? on : current.includes(id)));
+    const { consent: _old, ...agenda } = body.agenda;
+    const grantedAt = Number.isSafeInteger(now) && now > 0 ? now : Date.now();
+    return { changed: true, reason: null, body: { ...body, agenda: next.length ? { ...agenda, consent: { features: next, grantedAt } } : agenda } };
+  } catch {
+    return { changed: false, body, reason: 'invalid' };
+  }
 }

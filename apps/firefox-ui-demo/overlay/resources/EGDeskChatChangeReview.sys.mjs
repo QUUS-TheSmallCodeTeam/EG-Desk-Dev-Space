@@ -20,16 +20,30 @@ const NOTES = Object.freeze({
   'review-unavailable': '현재 파일을 열지 못했습니다. 보존된 기록은 유지됩니다. 실행의 현재 연결을 확인해 주세요.',
 })
 
-const validId = value => typeof value === 'string' && Boolean(value.trim()) && value.length <= 300 && !value.includes('\0')
+const validId = value => typeof value === 'string' && Boolean(value.trim()) && value.length <= 300
+  && !/[\u0000-\u001f\u007f]/.test(value) && value.isWellFormed()
 function targetOf(value) {
-  if (!['conversationId', 'runId', 'itemId'].every(key => validId(value?.[key]))) return null
-  return Object.freeze({ conversationId: value.conversationId, runId: value.runId, itemId: value.itemId })
+  try {
+    if (!value || typeof value !== 'object') return null
+    if (!['conversationId', 'runId', 'itemId'].every(key => validId(value[key]))) return null
+    return Object.freeze({ conversationId: value.conversationId, runId: value.runId, itemId: value.itemId })
+  } catch {
+    return null
+  }
+}
+
+function clipWellFormedDiff(text, limit) {
+  const wf = text.toWellFormed()
+  if (wf.length <= limit) return wf
+  const last = wf.charCodeAt(limit - 1)
+  const next = wf.charCodeAt(limit)
+  const end = (last >= 0xd800 && last <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) ? limit - 1 : limit
+  return `${wf.slice(0, end).toWellFormed()}\n…`
 }
 
 function retainedFileModel(file, source) {
   if (source.omitted || typeof source.diff !== 'string' || source.diff.length === 0) return file
-  const raw = () => source.diff.length > DIFF_VIEW_LIMITS.maxRawChars
-    ? `${source.diff.slice(0, DIFF_VIEW_LIMITS.maxRawChars)}\n…` : source.diff
+  const raw = () => clipWellFormedDiff(source.diff, DIFF_VIEW_LIMITS.maxRawChars)
   // Keep textual binary metadata visible, but never dump binary file bytes.
   if (file.status === 'binary') return source.diff.includes('\0') ? file : { ...file, raw: raw() }
   if (file.status !== 'empty') return file
@@ -107,7 +121,8 @@ function selectedItem(packet, target) {
  * re-read every file and own every revert (D-X1); this module still never
  * reads or writes a file, and the retained rows are display evidence only.
  */
-export function createChatChangeReview({ document, fetchRunChanges, isCurrent, onOpenFile = null, getVerifiedOrigin = null, readOrigin = null, onReviewApplied = null } = {}) {
+export function createChatChangeReview(options = {}) {
+  const { document, fetchRunChanges, isCurrent, onOpenFile = null, getVerifiedOrigin = null, readOrigin = null, onReviewApplied = null } = options && typeof options === 'object' ? options : {}
   if (!document?.createElement || typeof fetchRunChanges !== 'function' || typeof isCurrent !== 'function') throw new TypeError('Chat change review requires a document, fetchRunChanges and isCurrent')
   if ([onOpenFile, getVerifiedOrigin, readOrigin, onReviewApplied].some(hook => hook !== null && typeof hook !== 'function')) throw new TypeError('File opening, verified-origin and applied-review hooks must be functions')
   const reviewHooks = typeof readOrigin === 'function' && typeof onReviewApplied === 'function'
@@ -132,7 +147,8 @@ export function createChatChangeReview({ document, fetchRunChanges, isCurrent, o
   function render(kind, requestedTarget, options = {}) {
     if (disposed) throw new Error('Chat change review is disposed')
     const target = targetOf(requestedTarget)
-    const applied = options?.applied === true
+    let applied = false
+    try { applied = options?.applied === true } catch { applied = false }
     const node = el('section', `egdesk-chat-change-review${kind === 'approval' ? ' egdesk-change-approval' : ''}`)
     node.setAttribute('data-kind', kind)
     const details = el('details', kind === 'approval' ? 'egdesk-change-approval-details' : 'egdesk-chat-change-details')

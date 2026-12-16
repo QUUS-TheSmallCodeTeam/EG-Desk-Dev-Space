@@ -7,26 +7,36 @@
 // So a live Browser send carries ONLY Browser Cards; anything else that needs the Reader (a file, a canvas element, a briefing input, a picked context source) is refused with the screen's existing sentence,
 // exactly as an interaction grant was refused before. Without the capability nothing changes: observe-only Cards stay immutable captures, an interaction grant is refused.
 export const CLAUDE_BROWSER_CAPABILITY = 'claude-browser'
-export const claudeBrowserCapable = capabilities => Array.isArray(capabilities) && capabilities.includes(CLAUDE_BROWSER_CAPABILITY)
+export const claudeBrowserCapable = capabilities => { try { return Array.isArray(capabilities) && capabilities.includes(CLAUDE_BROWSER_CAPABILITY) } catch { return false } }
 // Round k (L85, flag EGDESK_CLAUDE_BROWSER_MIXED, default off): the bridge lists 'claude-browser-mixed' (only together with 'claude-browser'). A live Claude Browser send may then ALSO carry what the person
 // picked as immutable captures (a file, a canvas element, a briefing input, an attached recommended source). They are read through the EG-Desk MCP tools egdesk_list_context / egdesk_read_source that a bounded
 // Claude process already has (no built-in tool, dontAsk, EG-Desk server only): the same captures, scope check and per-run selection as an ordinary Claude conversation (B2). What is still refused: a recommendation
 // that is checked but not attached (Claude has no resolver path for it, as in any Claude send). Without the capability everything below is exactly what it was.
 export const CLAUDE_BROWSER_MIXED_CAPABILITY = 'claude-browser-mixed'
-export const claudeBrowserMixedCapable = capabilities => Array.isArray(capabilities) && capabilities.includes(CLAUDE_BROWSER_MIXED_CAPABILITY) && capabilities.includes(CLAUDE_BROWSER_CAPABILITY)
+export const claudeBrowserMixedCapable = capabilities => { try { return Array.isArray(capabilities) && capabilities.includes(CLAUDE_BROWSER_MIXED_CAPABILITY) && capabilities.includes(CLAUDE_BROWSER_CAPABILITY) } catch { return false } }
 // S10 (flag EGDESK_ENGINE_ANTIGRAVITY_MCP_LIVE, default off): /v1/state engines[] exposes
 // runtime.mcp.live.enabled === true on the antigravity row only when ANTIGRAVITY=on, MCP=on, and MCP_LIVE=on.
 export const ANTIGRAVITY_LIVE_OWNER_KEY = 'antigravity:local:antigravity-default'
-export const antigravityLiveBrowserCapable = engines => Array.isArray(engines)
-  && engines.some(row => row?.id === 'antigravity' && row?.runtime?.mcp?.live?.enabled === true)
+export const antigravityLiveBrowserCapable = engines => {
+  try {
+    return Array.isArray(engines)
+      && engines.some(row => row?.id === 'antigravity' && row?.runtime?.mcp?.live?.enabled === true)
+  } catch {
+    return false
+  }
+}
 export function antigravityLiveRoomAccountKey(thread, codex) {
-  if (thread?.engineId !== 'antigravity') return null
-  if (!antigravityLiveBrowserCapable(codex?.engines)) return null
-  const row = codex.engines.find(item => item?.id === 'antigravity')
-  return row?.status === 'ready' ? ANTIGRAVITY_LIVE_OWNER_KEY : null
+  try {
+    if (thread?.engineId !== 'antigravity') return null
+    if (!antigravityLiveBrowserCapable(codex?.engines)) return null
+    const row = codex.engines.find(item => item?.id === 'antigravity')
+    return row?.status === 'ready' ? ANTIGRAVITY_LIVE_OWNER_KEY : null
+  } catch {
+    return null
+  }
 }
 export function isKnownAntigravityLiveAccountKey(key, codex) {
-  return antigravityLiveBrowserCapable(codex?.engines) && key === ANTIGRAVITY_LIVE_OWNER_KEY
+  try { return antigravityLiveBrowserCapable(codex?.engines) && key === ANTIGRAVITY_LIVE_OWNER_KEY } catch { return false }
 }
 // a Browser Card the person selected for this conversation: it goes LIVE (its own binding and grant), never as a capture
 const liveCard = input => isBrowser(input) && input.selectedByUser === true && ['observe', 'interact'].includes(input.browserToolPermission)
@@ -40,7 +50,8 @@ const operates = input => isBrowser(input) && input.browserToolPermission === 'i
  * refuse: the send is refused with the existing CLAUDE_CONTEXT_UNSUPPORTED sentence. live: Browser Cards go as live selected sources (and not as captures).
  * captureInputs: what is captured as immutable context (the Reader's input). Codex also sends explicit operate selections only through its live binding.
  */
-export function claudeBrowserSendPlan({ engineId, capable = false, mixed = false, antigravityLive = false, selectedInputs = [], threadInputs = [], contextPicked = 0, briefingInputs = 0 } = {}) {
+export function claudeBrowserSendPlan(options = {}) {
+  const { engineId, capable = false, mixed = false, antigravityLive = false, selectedInputs = [], threadInputs = [], contextPicked = 0, briefingInputs = 0 } = options && typeof options === 'object' ? options : {}
   const inputs = Array.isArray(selectedInputs) ? selectedInputs : []
   // An operate chip targets a live Card, not the page at the URL where the person granted it.
   // The send validates and refreshes selectedSources separately; never turn an expired grant into a capture.
@@ -55,13 +66,13 @@ export function claudeBrowserSendPlan({ engineId, capable = false, mixed = false
   if (engineId !== 'claude') return Object.freeze({ refuse: false, live: false, captureInputs: inputs })
   const operating = (Array.isArray(threadInputs) ? threadInputs : []).some(input => input?.browserToolPermission === 'interact') || inputs.some(operates)
   // today's refusal, unchanged: a picked context source, or a Browser Card granted to operate (as the screen read thread.inputSources)
-  if (contextPicked > 0) return Object.freeze({ refuse: true, live: false, captureInputs: inputs })
+  if (!Number.isFinite(contextPicked) || contextPicked > 0) return Object.freeze({ refuse: true, live: false, captureInputs: inputs })
   if (!operating) return Object.freeze({ refuse: false, live: false, captureInputs: inputs })
   if (capable !== true) return Object.freeze({ refuse: true, live: false, captureInputs: inputs })
   // L85: with the mixed capability the other selected inputs ride along as captures (read by the MCP context tools); only the live Cards are left out of the capture
   if (mixed === true && inputs.some(operates)) return Object.freeze({ refuse: false, live: true, captureInputs: Object.freeze(inputs.filter(input => !liveCard(input))) })
   // live: only Browser Cards, no briefing input (those need the Reader a bounded Claude process does not have)
-  if (briefingInputs > 0 || inputs.some(input => !isBrowser(input)) || !inputs.some(operates)) return Object.freeze({ refuse: true, live: false, captureInputs: inputs })
+  if (!Number.isFinite(briefingInputs) || briefingInputs !== 0 || inputs.some(input => !isBrowser(input)) || !inputs.some(operates)) return Object.freeze({ refuse: true, live: false, captureInputs: inputs })
   return Object.freeze({ refuse: false, live: true, captureInputs: Object.freeze([]) })
 }
 
