@@ -67,19 +67,20 @@ function zeroVelocity(yieldedToSnap = false) {
  * Dragging near the right edge pans the camera left (dxPan < 0) to reveal +worldX,
  * so the dragged card moves +dxWorld = -dxPan / zoom to stay under the pointer.
  */
-export function computeEdgePanVelocity({
-  clientX,
-  clientY,
-  viewportWidth,
-  viewportHeight,
-  zoom = 1,
-  snapZoneActive = null,
-  edgeMarginPx = EDGE_PAN_DEFAULT_MARGIN_PX,
-  minSpeedPx = EDGE_PAN_DEFAULT_MIN_SPEED_PX,
-  maxSpeedPx = EDGE_PAN_DEFAULT_MAX_SPEED_PX,
-  frameDeltaMs = EDGE_PAN_REFERENCE_FRAME_MS,
-  maxFrameDeltaMs = EDGE_PAN_MAX_FRAME_DELTA_MS,
-} = {}) {
+export function computeEdgePanVelocity(opts = {}) {
+  const {
+    clientX,
+    clientY,
+    viewportWidth,
+    viewportHeight,
+    zoom = 1,
+    snapZoneActive = null,
+    edgeMarginPx = EDGE_PAN_DEFAULT_MARGIN_PX,
+    minSpeedPx = EDGE_PAN_DEFAULT_MIN_SPEED_PX,
+    maxSpeedPx = EDGE_PAN_DEFAULT_MAX_SPEED_PX,
+    frameDeltaMs = EDGE_PAN_REFERENCE_FRAME_MS,
+    maxFrameDeltaMs = EDGE_PAN_MAX_FRAME_DELTA_MS,
+  } = opts && typeof opts === 'object' ? opts : {};
   const snapKind = resolveSnapZoneKind(snapZoneActive);
   if (snapKind !== null) {
     return zeroVelocity(true);
@@ -145,15 +146,26 @@ export function computeEdgePanVelocity({
     edges.bottom = true;
   }
 
-  const dxPan = cleanZero(clamp(rawDx * frameScale, -maxStepPx, maxStepPx));
-  const dyPan = cleanZero(clamp(rawDy * frameScale, -maxStepPx, maxStepPx));
-  const active = dxPan !== 0 || dyPan !== 0;
+  const rawScaledDx = rawDx * frameScale;
+  const rawScaledDy = rawDy * frameScale;
+  const safeMaxStep = Number.isFinite(maxStepPx) ? maxStepPx : EDGE_PAN_DEFAULT_MAX_SPEED_PX * (EDGE_PAN_MAX_FRAME_DELTA_MS / EDGE_PAN_REFERENCE_FRAME_MS);
+  const clampedDx = Number.isFinite(rawScaledDx) ? clamp(rawScaledDx, -safeMaxStep, safeMaxStep) : 0;
+  const clampedDy = Number.isFinite(rawScaledDy) ? clamp(rawScaledDy, -safeMaxStep, safeMaxStep) : 0;
+  const dxPan = cleanZero(clampedDx);
+  const dyPan = cleanZero(clampedDy);
+  const rawDxWorld = dxPan === 0 ? 0 : -dxPan / safeZoom;
+  const rawDyWorld = dyPan === 0 ? 0 : -dyPan / safeZoom;
+  const dxWorld = Number.isFinite(rawDxWorld) ? cleanZero(rawDxWorld) : 0;
+  const dyWorld = Number.isFinite(rawDyWorld) ? cleanZero(rawDyWorld) : 0;
+  const safeDxPan = Number.isFinite(rawDxWorld) ? dxPan : 0;
+  const safeDyPan = Number.isFinite(rawDyWorld) ? dyPan : 0;
+  const active = safeDxPan !== 0 || safeDyPan !== 0;
 
   return {
-    dxPan,
-    dyPan,
-    dxWorld: cleanZero(dxPan === 0 ? 0 : -dxPan / safeZoom),
-    dyWorld: cleanZero(dyPan === 0 ? 0 : -dyPan / safeZoom),
+    dxPan: safeDxPan,
+    dyPan: safeDyPan,
+    dxWorld,
+    dyWorld,
     active,
     yieldedToSnap: false,
     edges,
@@ -164,17 +176,18 @@ export function computeEdgePanVelocity({
  * Lightweight requestAnimationFrame controller for driving edge panning during a
  * single card move gesture. Accepts injectable timers for deterministic unit tests.
  */
-export function createEdgePanLoop({
-  getState,
-  onStep,
-  requestFrame = fn => (typeof globalThis.requestAnimationFrame === 'function'
-    ? globalThis.requestAnimationFrame(fn)
-    : setSystemTimeout(() => fn(Date.now()), 16)),
-  cancelFrame = id => (typeof globalThis.cancelAnimationFrame === 'function'
-    ? globalThis.cancelAnimationFrame(id)
-    : clearSystemTimeout(id)),
-  now = () => (typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : Date.now()),
-} = {}) {
+export function createEdgePanLoop(opts = {}) {
+  const {
+    getState,
+    onStep,
+    requestFrame = fn => (typeof globalThis.requestAnimationFrame === 'function'
+      ? globalThis.requestAnimationFrame(fn)
+      : setSystemTimeout(() => fn(Date.now()), 16)),
+    cancelFrame = id => (typeof globalThis.cancelAnimationFrame === 'function'
+      ? globalThis.cancelAnimationFrame(id)
+      : clearSystemTimeout(id)),
+    now = () => (typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : Date.now()),
+  } = opts && typeof opts === 'object' ? opts : {};
   let rafId = null;
   let running = false;
   let lastTs = null;
@@ -185,8 +198,27 @@ export function createEdgePanLoop({
     running = false;
     lastTs = null;
     if (rafId !== null) {
-      cancelFrame(rafId);
+      const id = rafId;
       rafId = null;
+      try { cancelFrame(id); } catch {}
+    }
+  };
+
+  const scheduleNext = (expectedGen) => {
+    let firedSync = false;
+    const wrapped = (ts) => {
+      firedSync = true;
+      return tick(ts);
+    };
+    let nextId;
+    try {
+      nextId = requestFrame(wrapped);
+    } catch (err) {
+      if (generation === expectedGen) stop();
+      throw err;
+    }
+    if (!firedSync && running && generation === expectedGen && rafId === null && nextId !== undefined && nextId !== null) {
+      rafId = nextId;
     }
   };
 
@@ -194,17 +226,18 @@ export function createEdgePanLoop({
     if (!running) return null;
     const tickGen = generation;
     rafId = null;
-    const rawNow = Number.isFinite(ts) ? ts : now();
-    const currentTs = Number.isFinite(rawNow) ? rawNow : null;
-    const frameDeltaMs = (lastTs === null || currentTs === null)
-      ? EDGE_PAN_REFERENCE_FRAME_MS
-      : Math.max(0, currentTs - lastTs);
-    if (currentTs !== null) lastTs = currentTs;
 
     let velocity;
     try {
+      const rawNow = Number.isFinite(ts) ? ts : now();
+      const currentTs = Number.isFinite(rawNow) ? rawNow : null;
+      const frameDeltaMs = (lastTs === null || currentTs === null)
+        ? EDGE_PAN_REFERENCE_FRAME_MS
+        : Math.max(0, currentTs - lastTs);
+      if (currentTs !== null) lastTs = currentTs;
+
       const input = typeof getState === 'function' ? getState() : null;
-      if (!input) {
+      if (!input || typeof input !== 'object') {
         stop();
         return null;
       }
@@ -219,7 +252,7 @@ export function createEdgePanLoop({
     }
 
     if (running && generation === tickGen && rafId === null) {
-      rafId = requestFrame(tick);
+      scheduleNext(tickGen);
     }
     return velocity;
   };
@@ -227,9 +260,10 @@ export function createEdgePanLoop({
   const start = () => {
     if (running) return;
     generation += 1;
+    const startGen = generation;
     running = true;
     lastTs = null;
-    rafId = requestFrame(tick);
+    scheduleNext(startGen);
   };
 
   return {

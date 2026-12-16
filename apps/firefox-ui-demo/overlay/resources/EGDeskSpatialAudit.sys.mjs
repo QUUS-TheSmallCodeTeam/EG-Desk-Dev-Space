@@ -16,16 +16,26 @@ export function spatialSlot(index) {
 }
 
 function rectOf(r) {
-  if (!r) return null;
-  const { left, top, right, bottom } = r;
+  if (!r || typeof r !== 'object') return null;
+  let left, top, right, bottom;
+  try { ({ left, top, right, bottom } = r); } catch { return null; }
   return [left, top, right, bottom].every(Number.isFinite) && right >= left && bottom >= top
     ? { left, top, right, bottom } : null;
 }
+function isNumericBound(v) {
+  return typeof v === 'number' && !Number.isNaN(v);
+}
 const area = r => !!r && r.right > r.left && r.bottom > r.top;
 export function intersectSpatialRects(a, b) {
-  if (!a || !b) return null;
-  const result = { left: Math.max(a.left, b.left), top: Math.max(a.top, b.top),
-    right: Math.min(a.right, b.right), bottom: Math.min(a.bottom, b.bottom) };
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return null;
+  let al, at, ar, ab, bl, bt, br, bb;
+  try {
+    ({ left: al, top: at, right: ar, bottom: ab } = a);
+    ({ left: bl, top: bt, right: br, bottom: bb } = b);
+  } catch { return null; }
+  if (![al, at, ar, ab, bl, bt, br, bb].every(isNumericBound)) return null;
+  const result = { left: Math.max(al, bl), top: Math.max(at, bt),
+    right: Math.min(ar, br), bottom: Math.min(ab, bb) };
   if (![result.left, result.top, result.right, result.bottom].every(Number.isFinite)) return null;
   return area(result) ? result : null;
 }
@@ -119,18 +129,32 @@ function baseTarget(mount, code) {
   return { mount, visibility: 'unknown', action: 'unknown', pointerEvents: 'unknown', viewport: 'unknown',
     overflowClip: 'unknown', samples: blankSamples(), reachability: 'unknown', warnings: code ? [code] : [] };
 }
+function isZeroOpacity(opacity) {
+  if (typeof opacity === 'number') return opacity === 0;
+  if (typeof opacity !== 'string') return false;
+  const trimmed = opacity.trim();
+  return trimmed !== '' && Number(trimmed) === 0;
+}
+
 function readTarget(document, node, viewport, styleFor) {
   if (!node) return { public: baseTarget('unmounted', 'TARGET_UNMOUNTED') };
-  if (!inDocument(document, node)) return { public: baseTarget('unknown', 'TARGET_OUT_OF_SCOPE') };
-  if (!node.isConnected) return { public: baseTarget('unmounted', 'TARGET_UNMOUNTED') };
+  try {
+    if (!inDocument(document, node)) return { public: baseTarget('unknown', 'TARGET_OUT_OF_SCOPE') };
+    if (!node.isConnected) return { public: baseTarget('unmounted', 'TARGET_UNMOUNTED') };
+  } catch {
+    return { public: baseTarget('unknown', 'TARGET_READ_UNKNOWN') };
+  }
   const out = baseTarget('mounted');
   let rect;
   try {
     // The adapter intentionally doesn't traverse shadow trees or cross a document boundary.
     if (node.getRootNode() !== document) return { public: baseTarget('mounted', 'TARGET_TREE_UNSUPPORTED') };
     const chain = [];
+    const seen = new Set();
     let current = node;
     while (current && chain.length < SPATIAL_AUDIT_LIMITS.ancestors) {
+      if (seen.has(current)) throw new Error('Cyclic ancestor chain');
+      seen.add(current);
       chain.push({ node: current, css: styleFor(current) });
       current = current.parentElement;
     }
@@ -138,7 +162,7 @@ function readTarget(document, node, viewport, styleFor) {
     if (capped) out.warnings.push('ANCESTOR_LIMIT_REACHED');
     const css = chain[0].css;
     const hidden = css.visibility === 'hidden' || css.visibility === 'collapse' || chain.some(entry =>
-      entry.css.display === 'none' || (entry.css.opacity !== '' && Number(entry.css.opacity) === 0)) ||
+      entry.css.display === 'none' || isZeroOpacity(entry.css.opacity)) ||
       chain.slice(1).some(entry => entry.css.contentVisibility === 'hidden');
     out.visibility = hidden ? 'hidden' : capped ? 'unknown' : 'visible';
     if (hidden) out.warnings.push('TARGET_HIDDEN');

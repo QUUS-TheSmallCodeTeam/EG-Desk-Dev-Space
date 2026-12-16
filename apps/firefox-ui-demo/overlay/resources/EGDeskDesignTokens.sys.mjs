@@ -222,7 +222,16 @@ export function parseColor(text) {
   return Object.values(color).every(Number.isFinite) ? color : null;
 }
 
+function isValidColor(color) {
+  return !!color && typeof color === 'object'
+    && typeof color.r === 'number' && Number.isFinite(color.r)
+    && typeof color.g === 'number' && Number.isFinite(color.g)
+    && typeof color.b === 'number' && Number.isFinite(color.b)
+    && typeof color.a === 'number' && Number.isFinite(color.a);
+}
+
 export function formatHex(color) {
+  if (!isValidColor(color)) return null;
   const hex = n => Math.min(255, Math.max(0, Math.round(n))).toString(16).padStart(2, '0');
   const base = `#${hex(color.r)}${hex(color.g)}${hex(color.b)}`;
   return color.a >= 1 ? base.toUpperCase() : `${base}${hex(color.a * 255)}`.toUpperCase();
@@ -230,10 +239,13 @@ export function formatHex(color) {
 
 /** Source-over compositing of `fg` on `bg` (Primer getOpaqueColor). */
 export function compositeOver(fg, bg) {
-  if (fg.a >= 1) return { ...fg, a: 1 };
-  const a = fg.a + bg.a * (1 - fg.a);
+  if (!isValidColor(fg) || !isValidColor(bg)) return null;
+  const fa = clamp01(fg.a);
+  const ba = clamp01(bg.a);
+  if (fa >= 1) return { r: fg.r, g: fg.g, b: fg.b, a: 1 };
+  const a = fa + ba * (1 - fa);
   if (a === 0) return { r: 0, g: 0, b: 0, a: 0 };
-  const mix = key => (fg[key] * fg.a + bg[key] * bg.a * (1 - fg.a)) / a;
+  const mix = key => (fg[key] * fa + bg[key] * ba * (1 - fa)) / a;
   return { r: mix('r'), g: mix('g'), b: mix('b'), a };
 }
 
@@ -242,7 +254,7 @@ export function compositeOver(fg, bg) {
  * under 100 scales alpha, channels mix premultiplied.
  */
 export function mixSrgb(first, firstPercent, second, secondPercent) {
-  if (!first || !second) return null;
+  if (!isValidColor(first) || !isValidColor(second)) return null;
   let p1 = firstPercent;
   let p2 = secondPercent;
   if (p1 != null && (typeof p1 !== 'number' || !Number.isFinite(p1) || p1 < 0 || p1 > 100)) return null;
@@ -254,15 +266,18 @@ export function mixSrgb(first, firstPercent, second, secondPercent) {
   const alphaScale = sum < 100 ? sum / 100 : 1;
   const w1 = p1 / sum;
   const w2 = p2 / sum;
-  const a = first.a * w1 + second.a * w2;
+  const a1 = clamp01(first.a);
+  const a2 = clamp01(second.a);
+  const a = a1 * w1 + a2 * w2;
   if (a === 0) return { r: 0, g: 0, b: 0, a: 0 };
-  const mix = key => (first[key] * first.a * w1 + second[key] * second.a * w2) / a;
+  const mix = key => (first[key] * a1 * w1 + second[key] * a2 * w2) / a;
   return { r: mix('r'), g: mix('g'), b: mix('b'), a: a * alphaScale };
 }
 
 export function relativeLuminance(color) {
+  if (!isValidColor(color)) return NaN;
   const linear = channel => {
-    const c = channel / 255;
+    const c = clamp01(channel / 255);
     return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
   };
   return 0.2126 * linear(color.r) + 0.7152 * linear(color.g) + 0.0722 * linear(color.b);
@@ -273,9 +288,13 @@ export function relativeLuminance(color) {
  * first laid on `canvas`; a translucent foreground on the result.
  */
 export function contrastRatio(foreground, background, canvas = { r: 255, g: 255, b: 255, a: 1 }) {
-  const bg = compositeOver(background, canvas);
+  const safeCanvas = isValidColor(canvas) ? canvas : { r: 255, g: 255, b: 255, a: 1 };
+  const bg = compositeOver(background, safeCanvas);
+  if (!bg) return null;
   const fg = compositeOver(foreground, bg);
+  if (!fg) return null;
   const [hi, lo] = [relativeLuminance(fg), relativeLuminance(bg)].sort((x, y) => y - x);
+  if (!Number.isFinite(hi) || !Number.isFinite(lo)) return null;
   return Math.floor(((hi + 0.05) / (lo + 0.05)) * 100) / 100;
 }
 
@@ -310,11 +329,15 @@ function parseDeclarations(body) {
   return declarations;
 }
 
+const MAX_CSS_NESTING_DEPTH = 64;
+const MAX_COLOR_RESOLVE_DEPTH = 32;
+
 /** Flat list of style rules with the @media preludes that wrap them. */
 export function readCssRules(cssText) {
   if (typeof cssText !== 'string') return [];
   const rules = [];
-  const walk = (text, media) => {
+  const walk = (text, media, depth) => {
+    if (depth > MAX_CSS_NESTING_DEPTH) return;
     let cursor = 0;
     while (cursor < text.length) {
       const open = text.indexOf('{', cursor);
@@ -324,15 +347,15 @@ export function readCssRules(cssText) {
       const close = matchingBrace(text, open);
       if (close < 0) break;
       const body = text.slice(open + 1, close);
-      if (/^@media\b/i.test(prelude)) walk(body, [...media, prelude.slice(6).trim()]);
-      else if (/^@(supports|layer|-moz-document)\b/i.test(prelude)) walk(body, media);
+      if (/^@media\b/i.test(prelude)) walk(body, [...media, prelude.slice(6).trim()], depth + 1);
+      else if (/^@(supports|layer|-moz-document)\b/i.test(prelude)) walk(body, media, depth + 1);
       else if (!prelude.startsWith('@')) {
         rules.push({ selectors: splitTopLevel(prelude), media, declarations: parseDeclarations(body) });
       }
       cursor = close + 1;
     }
   };
-  walk(stripComments(cssText), []);
+  walk(stripComments(cssText), [], 0);
   return rules;
 }
 
@@ -347,6 +370,7 @@ export function mediaApplies(media, env = {}) {
   const contrast = e.contrast || 'no-preference';
   const forced = e.forcedColors === true;
   return media.every(prelude => {
+    if (typeof prelude !== 'string') return false;
     const features = [...prelude.matchAll(/\(([^)]*)\)/g)].map(m => m[1].replace(/\s+/g, ' ').trim().toLowerCase());
     if (!features.length || /\b(not|or)\b|,/.test(prelude.replace(/\([^)]*\)/g, ''))) return false;
     return features.every(feature => {
@@ -374,6 +398,7 @@ export function readRootProperties(cssText, env = {}) {
 
 /** True when the CSS has a :root block that only applies under `env`. */
 export function hasRootOverrides(cssText, env) {
+  if (!env || typeof env !== 'object') return false;
   return readCssRules(cssText).some(rule => rule.selectors.includes(':root') && rule.media.length > 0
     && mediaApplies(rule.media, env) && !mediaApplies(rule.media, { scheme: env.scheme }));
 }
@@ -398,17 +423,19 @@ export function readAvatarTones(cssText, env = {}) {
 }
 
 /** Resolves a colour expression against raw properties; null if it is not a fixed colour. */
-export function resolveColor(expression, props, seen = new Set()) {
-  if (typeof expression !== 'string') return null;
+export function resolveColor(expression, props, seen = new Set(), depth = 0) {
+  if (typeof expression !== 'string' || depth > MAX_COLOR_RESOLVE_DEPTH) return null;
   const value = expression.trim();
   const varBody = functionArgs(value, 'var');
   if (varBody != null) {
     const [name, ...fallback] = splitTopLevel(varBody);
     if (!name || seen.has(name)) return null;
     if (props && typeof props === 'object' && Object.hasOwn(props, name)) {
-      return resolveColor(props[name], props, new Set([...seen, name]));
+      let raw;
+      try { raw = props[name]; } catch { return null; }
+      return resolveColor(raw, props, new Set([...seen, name]), depth + 1);
     }
-    return fallback.length ? resolveColor(fallback.join(','), props, seen) : null;
+    return fallback.length ? resolveColor(fallback.join(','), props, seen, depth + 1) : null;
   }
   const mixBody = functionArgs(value, 'color-mix');
   if (mixBody != null) {
@@ -422,9 +449,9 @@ export function resolveColor(expression, props, seen = new Set()) {
         const colorPart = trimmed.slice(0, i).trim();
         const pct = parseFiniteCssNumber(trimmed.slice(i, -1));
         if (!colorPart || !Number.isFinite(pct)) return { color: null, percent: NaN };
-        return { color: resolveColor(colorPart, props, seen), percent: pct };
+        return { color: resolveColor(colorPart, props, seen, depth + 1), percent: pct };
       }
-      return { color: resolveColor(trimmed, props, seen), percent: null };
+      return { color: resolveColor(trimmed, props, seen, depth + 1), percent: null };
     });
     if (parsed.some(stop => !stop.color)) return null;
     return mixSrgb(parsed[0].color, parsed[0].percent, parsed[1].color, parsed[1].percent);
@@ -438,7 +465,13 @@ export function resolveColor(expression, props, seen = new Set()) {
  * `extra` overlays raw values (for checking STATE_TOKEN_TABLE before S5 lands).
  */
 export function readSchemeColors(cssText, env = {}, extra = null) {
-  const props = Object.assign(readRootProperties(cssText, env), extra || {});
+  const props = readRootProperties(cssText, env);
+  if (extra && typeof extra === 'object') {
+    for (const key of Object.keys(extra)) {
+      if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
+      try { props[key] = extra[key]; } catch { /* isolate throwing extra getter */ }
+    }
+  }
   const colors = Object.create(null);
   for (const name of Object.keys(props)) {
     const color = resolveColor(props[name], props);
@@ -457,13 +490,28 @@ export function readSchemeColors(cssText, env = {}, extra = null) {
  * Runs requirement rows against resolved colours. Translucent backgrounds are
  * checked on each canvas in options.bg (default surface and elevated surface).
  */
-export function runContrastChecks(colors, requirements, { level = 'default', label = '' } = {}) {
-  const ratios = Object.hasOwn(CONTRAST_RATIOS, level) ? CONTRAST_RATIOS[level] : null;
+export function runContrastChecks(colors, requirements, opts = {}) {
+  const safeOpts = opts && typeof opts === 'object' ? opts : {};
+  const level = safeOpts.level ?? 'default';
+  const label = safeOpts.label ?? '';
+  if (!Array.isArray(requirements)) return [];
+  const ratios = typeof level === 'string' && Object.hasOwn(CONTRAST_RATIOS, level) ? CONTRAST_RATIOS[level] : null;
   const colorMap = colors && typeof colors === 'object' ? colors : Object.create(null);
-  const readColor = key => (typeof key === 'string' && Object.hasOwn(colorMap, key) ? colorMap[key] : null);
+  const readColor = key => {
+    if (typeof key !== 'string' || !Object.hasOwn(colorMap, key)) return null;
+    try {
+      const value = colorMap[key];
+      return isValidColor(value) ? value : null;
+    } catch { return null; }
+  };
   const rows = [];
-  for (const [type, fgName, bgName, options = {}] of requirements) {
-    const minimum = typeof type === 'number' ? type : (ratios && Object.hasOwn(ratios, type) ? ratios[type] : undefined);
+  for (const row of requirements) {
+    if (!Array.isArray(row)) continue;
+    const [type, fgName, bgName, rawOptions] = row;
+    const options = rawOptions && typeof rawOptions === 'object' ? rawOptions : {};
+    const minimum = typeof type === 'number' && Number.isFinite(type)
+      ? type
+      : (typeof type === 'string' && ratios && Object.hasOwn(ratios, type) ? ratios[type] : undefined);
     const pair = `${fgName} vs ${bgName}`;
     const fg = readColor(fgName);
     const bg = readColor(bgName);
@@ -472,13 +520,13 @@ export function runContrastChecks(colors, requirements, { level = 'default', lab
       rows.push({ pair, scheme: label, minimum, ratio: null, pass: false, todo: options.todo || null, reason: `unresolved ${!fg ? fgName : bgName}` });
       continue;
     }
-    const canvases = bg.a >= 1 ? [null] : (options.bg || ['--egd-surface', '--egd-surface-elevated']);
+    const canvases = bg.a >= 1 ? [null] : (Array.isArray(options.bg) ? options.bg : ['--egd-surface', '--egd-surface-elevated']);
     for (const canvasName of canvases) {
       const canvas = canvasName ? (readColor(canvasName) ?? undefined) : undefined;
       const ratio = contrastRatio(fg, bg, canvas);
       rows.push({
         pair: canvasName ? `${pair} on ${canvasName}` : pair,
-        scheme: label, minimum, ratio, pass: ratio >= minimum, todo: options.todo || null,
+        scheme: label, minimum, ratio, pass: ratio !== null && ratio >= minimum, todo: options.todo || null,
         foreground: formatHex(fg), background: formatHex(bg),
       });
     }
@@ -487,7 +535,11 @@ export function runContrastChecks(colors, requirements, { level = 'default', lab
 }
 
 /** Light and dark default checks for the surface stylesheet. */
-export function checkSurfaceContrast(cssText, requirements = CONTRAST_REQUIREMENTS, { contrast = 'no-preference', level = 'default', extra = null } = {}) {
+export function checkSurfaceContrast(cssText, requirements = CONTRAST_REQUIREMENTS, opts = {}) {
+  const safeOpts = opts && typeof opts === 'object' ? opts : {};
+  const contrast = safeOpts.contrast ?? 'no-preference';
+  const level = safeOpts.level ?? 'default';
+  const extra = safeOpts.extra ?? null;
   return ['light', 'dark'].flatMap(scheme => runContrastChecks(
     readSchemeColors(cssText, { scheme, contrast }, extra), requirements, { level, label: contrast === 'more' ? `${scheme}+more` : scheme }));
 }

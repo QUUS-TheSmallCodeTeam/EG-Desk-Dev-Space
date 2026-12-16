@@ -25,7 +25,75 @@ const MODE_TEXT = Object.freeze({
   firstMessage: Object.freeze({ label: '첫 메시지에서만', note: '새 대화의 첫 메시지를 쓸 때만 추천합니다. 고른 것만 붙습니다.' }),
   off: Object.freeze({ label: '추천 끄기', note: '자료를 추천하지 않습니다. 직접 붙인 자료만 씁니다.' }),
 })
-const trimText = value => (typeof value === 'string' ? value.trim() : '')
+const UNSAFE_TEXT_CHARS = /[\u0000-\u001f\u007f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/
+const UNSAFE_TEXT_CHARS_G = /[\u0000-\u001f\u007f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]+/g
+const SECRET_KEY_NAME_RE = /(?:PASS(?:WORD|WD)?|SECRET|TOKEN|API[-_]?KEY|ACCESS[-_]?KEY|PRIVATE[-_]?KEY|AUTH)/i
+const SECRET_KEY_ASSIGN_RE = /\b([A-Za-z0-9_-]+)(["']?[ \t]*[=:][ \t]*)/g
+const SECRET_VALUE_STICKY_RE = /"[^"\r\n]*"|'[^'\r\n]*'|[^\s\r\n,;]+/y
+const BEARER_TOKEN_RE = /\b((?:Bearer|Basic)\s+)[A-Za-z0-9._~+/=-]{8,}/gi
+const PEM_PRIVATE_KEY_RE = /-----BEGIN[ \t]+(?:[A-Z0-9]+[ \t]+)*PRIVATE KEY(?:[ \t]+BLOCK)?-----/i
+const HIGH_ENTROPY_PREFIX_RE = /\b(?:sk-[A-Za-z0-9_-]{16,}|sk_(?:live|test)_[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AIza[0-9A-Za-z_-]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|glpat-[A-Za-z0-9_-]{16,})\b/g
+
+function stripLoneSurrogates(str) {
+  let out = ''
+  for (let i = 0; i < str.length; i += 1) {
+    const code = str.charCodeAt(i)
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = str.charCodeAt(i + 1)
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        out += str[i] + str[i + 1]
+        i += 1
+      }
+      continue
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) continue
+    out += str[i]
+  }
+  return out
+}
+
+function hasLoneSurrogate(str) {
+  for (let i = 0; i < str.length; i += 1) {
+    const code = str.charCodeAt(i)
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = str.charCodeAt(i + 1)
+      if (!(next >= 0xdc00 && next <= 0xdfff)) return true
+      i += 1
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true
+    }
+  }
+  return false
+}
+
+function redactErrorText(raw) {
+  const clean = stripLoneSurrogates(raw).replace(UNSAFE_TEXT_CHARS_G, ' ').replace(/\s+/g, ' ').trim()
+  if (!clean) return ''
+  if (PEM_PRIVATE_KEY_RE.test(clean)) return ''
+  let out = clean
+  if (/[=:]/.test(out)) {
+    SECRET_KEY_ASSIGN_RE.lastIndex = 0
+    let rebuilt = ''
+    let cursor = 0
+    for (let m = SECRET_KEY_ASSIGN_RE.exec(out); m; m = SECRET_KEY_ASSIGN_RE.exec(out)) {
+      if (m.index < cursor) continue
+      if (!SECRET_KEY_NAME_RE.test(m[1])) continue
+      const valStart = m.index + m[0].length
+      SECRET_VALUE_STICKY_RE.lastIndex = valStart
+      const vm = SECRET_VALUE_STICKY_RE.exec(out)
+      if (!vm) continue
+      rebuilt += `${out.slice(cursor, valStart)}***`
+      cursor = SECRET_VALUE_STICKY_RE.lastIndex
+      SECRET_KEY_ASSIGN_RE.lastIndex = cursor
+    }
+    if (cursor > 0) out = rebuilt + out.slice(cursor)
+  }
+  return out.replace(BEARER_TOKEN_RE, '$1***').replace(HIGH_ENTROPY_PREFIX_RE, '***')
+}
+
+const trimText = value => (typeof value === 'string'
+  ? stripLoneSurrogates(value).replace(UNSAFE_TEXT_CHARS_G, ' ').replace(/\s+/g, ' ').trim()
+  : '')
 export const CONTEXT_SUGGEST_FEEDBACK_TEXT = Object.freeze({
   modeSaved: label => (trimText(label) ? `자료 추천 방식을 '${trimText(label)}' 상태로 저장했습니다.` : '자료 추천 방식을 저장했습니다.'),
   added: label => (trimText(label) ? `'${trimText(label)}' 항목을 추천 제외 목록에 추가했습니다.` : '추천 제외 목록에 항목을 추가했습니다.'),
@@ -53,8 +121,10 @@ export const CONTEXT_SUGGEST_SETTINGS_TEXT = Object.freeze({
 })
 
 const HOST = /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/
-const CONTROL = /[\u0000-\u001f\u007f]/
-const isAbsolutePath = value => typeof value === 'string' && (/^\//.test(value) || /^[A-Za-z]:[\\/]/.test(value))
+const CONTROL = /[\u0000-\u001f\u007f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/
+const hasTraversalSegment = value => value.split(/[\\/]/).some(part => part === '..')
+const isAbsolutePath = value => typeof value === 'string' && value.length <= 1024 && !CONTROL.test(value)
+  && !hasLoneSurrogate(value) && (/^\//.test(value) || /^[A-Za-z]:[\\/]/.test(value)) && !hasTraversalSegment(value)
 
 export function modeChoices(mode) {
   const selected = CONTEXT_SUGGEST_MODES.includes(mode) ? mode : CONTEXT_SUGGEST_DEFAULT_MODE
@@ -115,39 +185,54 @@ export function neverSuggestEntryFromInput(text) {
  * A suggestion row's card → the entry its '추천 안 함' adds.
  * {kind:'browser', url} → site; {kind:'file', folderPath} → folder; else null.
  */
-export function neverSuggestEntryForSource({ kind, url, folderPath } = {}) {
+export function neverSuggestEntryForSource(source = {}) {
+  const { kind, url, folderPath } = source && typeof source === 'object' ? source : {}
   if (kind === 'browser') {
     const host = siteHostFromUrl(url)
     return host ? Object.freeze({ kind: 'site', host }) : null
   }
-  if (kind === 'file' && isAbsolutePath(folderPath) && !CONTROL.test(folderPath)) return Object.freeze({ kind: 'folder', path: trimFolder(folderPath) })
+  if (kind === 'file' && isAbsolutePath(folderPath)) return Object.freeze({ kind: 'folder', path: trimFolder(folderPath) })
   return null
 }
 
 export function neverSuggestLabel(entry) {
-  if (entry?.kind === 'site') return `사이트 · ${entry.host}`
-  if (entry?.kind === 'folder') return `폴더 · ${entry.path}`
+  if (entry?.kind === 'site' && typeof entry.host === 'string' && entry.host) return `사이트 · ${trimText(entry.host)}`
+  if (entry?.kind === 'folder' && typeof entry.path === 'string' && entry.path) return `폴더 · ${trimText(entry.path)}`
   return ''
 }
 
 // '추천 안 함' button text for a row.
 export function neverSuggestActionLabel(entry) {
-  return entry?.kind === 'site' ? `${entry.host} 추천 안 함` : entry?.kind === 'folder' ? '이 폴더 추천 안 함' : ''
+  if (entry?.kind === 'site' && typeof entry.host === 'string' && entry.host) return `${trimText(entry.host)} 추천 안 함`
+  if (entry?.kind === 'folder' && typeof entry.path === 'string' && entry.path) return '이 폴더 추천 안 함'
+  return ''
 }
 
 const sameEntry = (left, right) => Boolean(left && right) && left.kind === right.kind && (left.kind === 'site' ? left.host === right.host : left.path === right.path)
 
+function cleanEntry(entry) {
+  if (!entry || typeof entry !== 'object') return null
+  if (entry.kind === 'site' && typeof entry.host === 'string' && HOST.test(entry.host)) {
+    return { kind: 'site', host: entry.host }
+  }
+  if (entry.kind === 'folder' && isAbsolutePath(entry.path)) {
+    return { kind: 'folder', path: trimFolder(entry.path) }
+  }
+  return null
+}
+
 /** list + entry → {neverSuggest} for POST, or {error: 'duplicate'|'full'|'invalid'}. */
 export function withNeverSuggest(list, entry) {
-  const current = Array.isArray(list) ? list : []
-  if (!entry || !['site', 'folder'].includes(entry.kind)) return { error: 'invalid' }
-  if (current.some(item => sameEntry(item, entry))) return { error: 'duplicate' }
+  const current = Array.isArray(list) ? list.filter(item => item && typeof item === 'object') : []
+  const cleaned = cleanEntry(entry)
+  if (!cleaned) return { error: 'invalid' }
+  if (current.some(item => sameEntry(item, cleaned))) return { error: 'duplicate' }
   if (current.length >= NEVER_SUGGEST_LIMIT) return { error: 'full' }
-  return { neverSuggest: [...current.map(item => ({ ...item })), { ...entry }] }
+  return { neverSuggest: [...current.map(item => ({ ...item })), cleaned] }
 }
 
 export function withoutNeverSuggest(list, entry) {
-  return { neverSuggest: (Array.isArray(list) ? list : []).filter(item => !sameEntry(item, entry)).map(item => ({ ...item })) }
+  return { neverSuggest: (Array.isArray(list) ? list : []).filter(item => item && typeof item === 'object' && !sameEntry(item, entry)).map(item => ({ ...item })) }
 }
 
 /** GET/POST response → {mode, neverSuggest, persisted} or null when malformed. */
@@ -155,7 +240,7 @@ export function normalizeSuggestSettings(packet) {
   if (!packet || typeof packet !== 'object' || !CONTEXT_SUGGEST_MODES.includes(packet.mode) || !Array.isArray(packet.neverSuggest)) return null
   const neverSuggest = packet.neverSuggest.slice(0, NEVER_SUGGEST_LIMIT).filter(entry =>
     (entry?.kind === 'site' && typeof entry.host === 'string' && HOST.test(entry.host))
-    || (entry?.kind === 'folder' && isAbsolutePath(entry.path) && !CONTROL.test(entry.path)))
+    || (entry?.kind === 'folder' && isAbsolutePath(entry.path)))
     .map(entry => Object.freeze(entry.kind === 'site' ? { kind: 'site', host: entry.host } : { kind: 'folder', path: entry.path }))
   return Object.freeze({ mode: packet.mode, neverSuggest: Object.freeze(neverSuggest), persisted: packet.persisted === true })
 }
@@ -166,8 +251,9 @@ export function normalizeSuggestSettings(packet) {
  * File card's folder is listed. Returns a new object; never adds the site,
  * URL or path.
  */
-export function markSuggestSignal(item, { url = null, folderPath = null, neverSuggest = [] } = {}) {
-  const next = { ...item }
+export function markSuggestSignal(item, opts = {}) {
+  const { url = null, folderPath = null, neverSuggest = [] } = opts && typeof opts === 'object' ? opts : {}
+  const next = item && typeof item === 'object' ? { ...item } : {}
   if (item?.kind === 'browser' && siteExcluded(siteHostFromUrl(url), neverSuggest)) next.userExcluded = true
   else if (item?.kind === 'file' && folderPath && folderExcluded(folderPath, neverSuggest)) next.userExcluded = true
   return next
@@ -209,7 +295,11 @@ export function renderContextSuggestSettings({ document, view, onMode, onRemove,
     return section
   }
   const guard = async (work) => {
-    try { await work() } catch (error) { setStatusError(error?.message || T.unavailable) }
+    try { await work() } catch (error) {
+      let msg = ''
+      try { msg = typeof error?.message === 'string' ? redactErrorText(error.message) : '' } catch { msg = '' }
+      setStatusError(msg || T.unavailable)
+    }
   }
   const choices = modeChoices(value.mode)
   const group = el('div', 'egd-settings-segmented')
@@ -231,8 +321,9 @@ export function renderContextSuggestSettings({ document, view, onMode, onRemove,
   const list = el('ul', 'egd-settings-context-suggest-list')
   list.setAttribute('aria-label', T.listTitle)
   list.setAttribute('data-testid', 'settings-context-suggest-never')
-  if (!value.neverSuggest.length) list.append(el('li', 'egd-settings-context-suggest-empty', T.listEmpty))
-  for (const entry of value.neverSuggest) {
+  const neverEntries = Array.isArray(value.neverSuggest) ? value.neverSuggest.filter(entry => entry && typeof entry === 'object' && neverSuggestLabel(entry)) : []
+  if (!neverEntries.length) list.append(el('li', 'egd-settings-context-suggest-empty', T.listEmpty))
+  for (const entry of neverEntries) {
     const row = el('li', 'egd-settings-context-suggest-entry')
     row.setAttribute('data-kind', entry.kind)
     const remove = el('button', 'egd-settings-btn egd-settings-context-suggest-remove', T.remove)
@@ -254,13 +345,13 @@ export function renderContextSuggestSettings({ document, view, onMode, onRemove,
   const submit = () => {
     const parsed = neverSuggestEntryFromInput(input.value)
     if (parsed.error) { setStatusError(T.invalid); return undefined }
-    const checked = withNeverSuggest(value.neverSuggest, parsed.entry)
-    if (checked.error) { setStatusError(T[checked.error] || T.invalid); return undefined }
+    const checked = withNeverSuggest(neverEntries, parsed.entry)
+    if (checked.error) { setStatusError(Object.hasOwn(T, checked.error) ? T[checked.error] : T.invalid); return undefined }
     return typeof onAdd === 'function' ? guard(() => onAdd(parsed.entry)) : undefined
   }
   add.addEventListener('click', submit)
   input.addEventListener('keydown', event => {
-    if (event?.key !== 'Enter' || event.isComposing || event.keyCode === 229) return undefined
+    if (event?.key !== 'Enter' || event.isComposing || event.keyCode === 229 || event.which === 229 || event.key === 'Process') return undefined
     event.preventDefault?.()
     return submit()
   })

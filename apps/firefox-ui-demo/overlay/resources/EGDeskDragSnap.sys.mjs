@@ -79,24 +79,48 @@ function buildSideDockResult({ viewportWidth, viewportHeight, side, dockWidth, s
  * physically (1 gesture = 1 action) as soon as the pointer pulls back past
  * the hysteresis margin before dropping.
  */
-export function resolveDragSnapZone({
-  clientX,
-  clientY,
-  viewportWidth,
-  viewportHeight,
-  sideDockSide = 'right',
-  sideDockWidth = DRAG_SNAP_DEFAULT_SIDE_DOCK_WIDTH,
-  sideDockOpen = false,
-  altKey = false,
-  cardEligibleForFocus = true,
-  cardEligibleForSideDock = true,
-  activeZone = null,
-  topThresholdPx = DRAG_SNAP_TOP_THRESHOLD_PX,
-  sideThresholdPx = DRAG_SNAP_SIDE_THRESHOLD_PX,
-  hysteresisPx = DRAG_SNAP_HYSTERESIS_PX,
-  insetPx = DRAG_SNAP_PREVIEW_INSET_PX,
-  topInsetPx = null,
-} = {}) {
+const BIDI_AND_CONTROL_RE = /[\u0000-\u001f\u007f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]+/g;
+
+function sanitizeLabelText(value) {
+  if (value === null || value === undefined || typeof value === 'symbol') return '';
+  let raw;
+  try { raw = String(value); } catch { return ''; }
+  let out = '';
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = raw.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        out += raw[i] + raw[i + 1];
+        i += 1;
+      }
+      continue;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) continue;
+    out += raw[i];
+  }
+  return out.replace(BIDI_AND_CONTROL_RE, ' ').replace(/\s+/g, ' ').trim();
+}
+
+export function resolveDragSnapZone(opts = {}) {
+  const {
+    clientX,
+    clientY,
+    viewportWidth,
+    viewportHeight,
+    sideDockSide = 'right',
+    sideDockWidth = DRAG_SNAP_DEFAULT_SIDE_DOCK_WIDTH,
+    sideDockOpen = false,
+    altKey = false,
+    cardEligibleForFocus = true,
+    cardEligibleForSideDock = true,
+    activeZone = null,
+    topThresholdPx = DRAG_SNAP_TOP_THRESHOLD_PX,
+    sideThresholdPx = DRAG_SNAP_SIDE_THRESHOLD_PX,
+    hysteresisPx = DRAG_SNAP_HYSTERESIS_PX,
+    insetPx = DRAG_SNAP_PREVIEW_INSET_PX,
+    topInsetPx = null,
+  } = opts && typeof opts === 'object' ? opts : {};
   if (altKey === true) return null;
 
   const x = finiteNumber(clientX, NaN);
@@ -200,121 +224,155 @@ function prefersReducedMotion(doc, override) {
  * Korean pill and honors prefers-reduced-motion.
  */
 export function createDragSnapPreview(doc, options = {}) {
+  const safeOptions = options && typeof options === 'object' ? options : {};
   let root = null;
   let rectEl = null;
   let pillEl = null;
   let pillLabelEl = null;
   let visible = false;
   let current = null;
+  let destroyed = false;
 
   const ensureNodes = () => {
-    if (root && root.isConnected !== false) return root;
-    if (!doc || typeof doc.createElement !== 'function') return null;
+    if (destroyed) return null;
+    try {
+      if (root && root.isConnected !== false) return root;
+      if (!doc || typeof doc.createElement !== 'function') return null;
 
-    const existing = typeof doc.getElementById === 'function'
-      ? doc.getElementById(DRAG_SNAP_PREVIEW_ID)
-      : null;
+      const existing = typeof doc.getElementById === 'function'
+        ? doc.getElementById(DRAG_SNAP_PREVIEW_ID)
+        : null;
 
-    if (existing) {
-      root = existing;
-      rectEl = existing.querySelector?.('.egd-drag-snap-preview-rect') || null;
-      pillEl = existing.querySelector?.('.egd-drag-snap-preview-pill') || null;
-      pillLabelEl = pillEl?.querySelector?.('.egd-drag-snap-preview-label') || null;
-      const staleHint = pillEl?.querySelector?.('.egd-drag-snap-preview-hint') || null;
-      if (staleHint) {
-        if (typeof staleHint.remove === 'function') staleHint.remove();
-        else staleHint.parentNode?.removeChild?.(staleHint);
+      if (existing) {
+        root = existing;
+        rectEl = existing.querySelector?.('.egd-drag-snap-preview-rect') || null;
+        pillEl = existing.querySelector?.('.egd-drag-snap-preview-pill') || null;
+        pillLabelEl = pillEl?.querySelector?.('.egd-drag-snap-preview-label') || null;
+        const staleHint = pillEl?.querySelector?.('.egd-drag-snap-preview-hint') || null;
+        if (staleHint) {
+          if (typeof staleHint.remove === 'function') staleHint.remove();
+          else staleHint.parentNode?.removeChild?.(staleHint);
+        }
+      } else {
+        root = doc.createElement('div');
+        root.id = DRAG_SNAP_PREVIEW_ID;
+        root.className = 'egd-drag-snap-preview';
+        root.setAttribute('role', 'status');
+        root.setAttribute('aria-live', 'polite');
+        root.setAttribute('aria-hidden', 'true');
+        root.hidden = true;
       }
-    } else {
-      root = doc.createElement('div');
-      root.id = DRAG_SNAP_PREVIEW_ID;
-      root.className = 'egd-drag-snap-preview';
-      root.setAttribute('role', 'status');
-      root.setAttribute('aria-live', 'polite');
-      root.setAttribute('aria-hidden', 'true');
-      root.hidden = true;
-    }
 
-    if (!rectEl) {
-      rectEl = doc.createElement('div');
-      rectEl.className = 'egd-drag-snap-preview-rect';
-      root.appendChild(rectEl);
-    }
-    if (!pillEl) {
-      pillEl = doc.createElement('span');
-      pillEl.className = 'egd-drag-snap-preview-pill';
-      rectEl.appendChild(pillEl);
-    }
-    if (!pillLabelEl) {
-      pillLabelEl = doc.createElement('span');
-      pillLabelEl.className = 'egd-drag-snap-preview-label';
-      pillEl.appendChild(pillLabelEl);
-    }
+      if (!rectEl) {
+        rectEl = doc.createElement('div');
+        rectEl.className = 'egd-drag-snap-preview-rect';
+        root.appendChild(rectEl);
+      }
+      if (!pillEl) {
+        pillEl = doc.createElement('span');
+        pillEl.className = 'egd-drag-snap-preview-pill';
+        rectEl.appendChild(pillEl);
+      }
+      if (!pillLabelEl) {
+        pillLabelEl = doc.createElement('span');
+        pillLabelEl.className = 'egd-drag-snap-preview-label';
+        pillEl.appendChild(pillLabelEl);
+      }
 
-    const mountRoot = options.mountRoot || doc.body || doc.documentElement;
-    if (mountRoot && root.parentNode !== mountRoot && typeof mountRoot.appendChild === 'function') {
-      mountRoot.appendChild(root);
+      const mountRoot = safeOptions.mountRoot || doc.body || doc.documentElement;
+      if (mountRoot && root.parentNode !== mountRoot && typeof mountRoot.appendChild === 'function') {
+        mountRoot.appendChild(root);
+      }
+      return root;
+    } catch {
+      return null;
     }
-    return root;
   };
 
   const hide = () => {
     visible = false;
     current = null;
     if (!root) return false;
-    root.classList?.remove?.('egd-drag-snap-preview-visible');
-    root.hidden = true;
-    root.setAttribute?.('aria-hidden', 'true');
-    root.removeAttribute?.('data-zone');
-    root.removeAttribute?.('data-side');
+    try {
+      root.classList?.remove?.('egd-drag-snap-preview-visible');
+      root.hidden = true;
+      root.setAttribute?.('aria-hidden', 'true');
+      root.removeAttribute?.('data-zone');
+      root.removeAttribute?.('data-side');
+    } catch {}
     return false;
   };
 
   const show = snapResult => {
-    if (!snapResult || typeof snapResult !== 'object' || !snapResult.previewRect) {
+    if (destroyed) return false;
+    let previewRect;
+    let zone;
+    let side;
+    let label;
+    try {
+      if (!snapResult || typeof snapResult !== 'object' || !snapResult.previewRect) {
+        return hide();
+      }
+      previewRect = snapResult.previewRect;
+      zone = snapResult.zone;
+      side = snapResult.side;
+      label = snapResult.label;
+    } catch {
       return hide();
     }
-    const { left, top, width, height } = snapResult.previewRect;
+    let left, top, width, height;
+    try {
+      ({ left, top, width, height } = previewRect);
+    } catch {
+      return hide();
+    }
     if (!Number.isFinite(left) || !Number.isFinite(top) || !Number.isFinite(width) || !Number.isFinite(height)) {
       return hide();
     }
     const host = ensureNodes();
     if (!host || !rectEl || !pillEl) return false;
 
-    const reduced = prefersReducedMotion(doc, options.reducedMotion);
-    host.setAttribute?.('data-reduced-motion', reduced ? 'true' : 'false');
-    host.setAttribute?.('data-zone', String(snapResult.zone || ''));
-    if (snapResult.side) {
-      host.setAttribute?.('data-side', String(snapResult.side));
-    } else {
-      host.removeAttribute?.('data-side');
-    }
+    try {
+      const reduced = prefersReducedMotion(doc, safeOptions.reducedMotion);
+      host.setAttribute?.('data-reduced-motion', reduced ? 'true' : 'false');
+      host.setAttribute?.('data-zone', sanitizeLabelText(zone));
+      if (side) {
+        host.setAttribute?.('data-side', sanitizeLabelText(side));
+      } else {
+        host.removeAttribute?.('data-side');
+      }
 
-    if (rectEl.style) {
-      rectEl.style.left = `${Math.round(left)}px`;
-      rectEl.style.top = `${Math.round(top)}px`;
-      rectEl.style.width = `${Math.max(0, Math.round(width))}px`;
-      rectEl.style.height = `${Math.max(0, Math.round(height))}px`;
-      rectEl.style.transition = reduced ? 'none' : '';
-    }
+      if (rectEl.style) {
+        rectEl.style.left = `${Math.round(left)}px`;
+        rectEl.style.top = `${Math.round(top)}px`;
+        rectEl.style.width = `${Math.max(0, Math.round(width))}px`;
+        rectEl.style.height = `${Math.max(0, Math.round(height))}px`;
+        rectEl.style.transition = reduced ? 'none' : '';
+      }
 
-    const labelText = String(snapResult.label || '');
-    if (pillLabelEl) pillLabelEl.textContent = labelText;
-    host.hidden = false;
-    host.setAttribute?.('aria-hidden', 'false');
-    host.classList?.add?.('egd-drag-snap-preview-visible');
-    visible = true;
-    current = snapResult;
-    return true;
+      const labelText = sanitizeLabelText(label);
+      if (pillLabelEl) pillLabelEl.textContent = labelText;
+      host.hidden = false;
+      host.setAttribute?.('aria-hidden', 'false');
+      host.classList?.add?.('egd-drag-snap-preview-visible');
+      visible = true;
+      current = snapResult;
+      return true;
+    } catch {
+      return hide();
+    }
   };
 
   const destroy = () => {
+    destroyed = true;
     hide();
-    if (root && typeof root.remove === 'function') {
-      root.remove();
-    } else if (root?.parentNode && typeof root.parentNode.removeChild === 'function') {
-      root.parentNode.removeChild(root);
-    }
+    try {
+      if (root && typeof root.remove === 'function') {
+        root.remove();
+      } else if (root?.parentNode && typeof root.parentNode.removeChild === 'function') {
+        root.parentNode.removeChild(root);
+      }
+    } catch {}
     root = null;
     rectEl = null;
     pillEl = null;
