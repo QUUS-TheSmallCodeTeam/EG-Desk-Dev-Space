@@ -7,7 +7,7 @@
 import { randomBytes } from 'node:crypto'
 import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readSync, realpathSync, renameSync, unlinkSync, writeSync } from 'node:fs'
 import path from 'node:path'
-import { isOwnedAndPrivate } from './egdesk-private-files.mjs'
+import { hasSymlinkAncestorSync, isOwnedAndPrivate } from './egdesk-private-files.mjs'
 import { BRIEFING_CATALOG, MATERIAL_TRAITS } from './egdesk-briefing-catalog.mjs'
 
 export const BINDINGS_FILE = 'briefing-bindings.json'
@@ -98,6 +98,7 @@ export function openBriefingBindings(options = {}) {
   try {
     if (typeof dataDir !== 'string' || !dataDir || dataDir.includes('\0') || !path.isAbsolute(dataDir)) throw Object.assign(new Error('dataDir must be absolute'), { code: 'INVALID_DATA_DIR' })
     const targetDir = path.resolve(dataDir)
+    if (hasSymlinkAncestorSync(targetDir)) throw Object.assign(new Error('not private'), { code: 'NOT_PRIVATE' })
     let existing = null
     try { existing = lstatSync(targetDir) } catch (error) { if (error?.code !== 'ENOENT') throw error }
     if (existing && (!existing.isDirectory() || existing.isSymbolicLink())) throw Object.assign(new Error('not private'), { code: 'NOT_PRIVATE' })

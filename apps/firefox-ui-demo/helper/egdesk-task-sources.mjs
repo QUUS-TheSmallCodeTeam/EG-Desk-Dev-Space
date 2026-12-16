@@ -5,10 +5,12 @@ import { MAX_TEXT, publicText, validateChatCwd } from './codex-chat-values.mjs'
 import { extractErrorText } from './egdesk-error-text.mjs'
 import { MAX_GATE_ANSWER_CHARS } from './egdesk-task-graph.mjs'
 import { nativeTaskError } from './egdesk-task-native-store.mjs'
+import { hasSymlinkAncestorSync } from './egdesk-private-files.mjs'
 import { openWorkflowStore, readLegacyFile } from './egdesk-workflow-store.mjs'
 
 const BOARD_ID = /^[A-Za-z0-9][A-Za-z0-9._:/-]*$/
 const REF = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}$/
+const PUBLIC_ERROR_CODE = /^[A-Z][A-Z0-9_]{1,63}$/
 const LEGACY_FILE = 'task-sources.json'
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 const plainObject = value => value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -104,6 +106,9 @@ export async function openTaskSourceRegistry({ directory = null, store = null, l
     try {
       const legacyAt = own ? legacyDirectory ?? directory : legacyDirectory
       if (legacyAt) {
+        if (typeof legacyAt !== 'string' || !path.isAbsolute(legacyAt) || legacyAt.includes('\0') || hasSymlinkAncestorSync(legacyAt)) {
+          throw new TypeError('Legacy task-source directory must be a non-symlink directory')
+        }
         backing.legacy.importOnce('task-sources', () => {
           const bytes = readLegacyFile(legacyAt, LEGACY_FILE)
           if (bytes === null) return { source: 'none' }
@@ -145,7 +150,7 @@ export async function openTaskSourceRegistry({ directory = null, store = null, l
 
   async function register({ boardId, message, cwd } = {}, expectedOwner) {
     if (typeof boardId !== 'string' || boardId.length > 256 || !BOARD_ID.test(boardId)) throw nativeTaskError('TASK_SOURCE_INPUT', 'boardId must be an opaque ID', 400)
-    if (typeof message !== 'string' || !message.trim() || message.length > MAX_TEXT) throw nativeTaskError('TASK_SOURCE_INPUT', `message must be 1-${MAX_TEXT} characters`, 400)
+    if (typeof message !== 'string' || !message.trim() || message.length > MAX_TEXT || !message.isWellFormed()) throw nativeTaskError('TASK_SOURCE_INPUT', `message must be 1-${MAX_TEXT} characters`, 400)
     try { validateChatCwd({ cwd }) } catch { throw nativeTaskError('TASK_SOURCE_INPUT', 'cwd must be an absolute local path', 400) }
     const owner = currentOwner(boardId)
     if (expectedOwner !== undefined && owner !== expectedOwner) {
@@ -194,7 +199,7 @@ export async function openTaskSourceRegistry({ directory = null, store = null, l
     for (const [name, value] of Object.entries({ boardId, graphId, taskId, gateId })) {
       if (typeof value !== 'string' || !REF.test(value)) throw nativeTaskError('TASK_GATE_ANSWER', `${name} must be an opaque ID`, 400)
     }
-    if (typeof text !== 'string' || !text.trim() || Array.from(text).length > MAX_GATE_ANSWER_CHARS) {
+    if (typeof text !== 'string' || !text.trim() || Array.from(text).length > MAX_GATE_ANSWER_CHARS || !text.isWellFormed()) {
       throw nativeTaskError('TASK_GATE_ANSWER', `The answer must be 1-${MAX_GATE_ANSWER_CHARS} characters`, 400)
     }
     if (looksSecret(text)) throw nativeTaskError('TASK_GATE_ANSWER_PRIVATE', 'The answer looks like a password, key or personal number and was not kept', 400)
@@ -246,7 +251,11 @@ export function createTaskSourceHttpHandler({ sources, ensureAuth, checkOpen, so
     }
     setBridgeCors(req, res)
     try {
-      if (req.method !== 'POST') throw nativeTaskError('TASK_ROUTE_NOT_FOUND', 'Use POST', 405)
+      if (req.method !== 'POST') {
+        if (!res.destroyed && !res.writableEnded && !res.headersSent) res.setHeader?.('Allow', 'POST')
+        throw nativeTaskError('TASK_ROUTE_NOT_FOUND', 'Use POST', 405)
+      }
+      if (url.search) throw nativeTaskError('TASK_SOURCE_INPUT', 'Unexpected query fields', 400)
       // Only the default account is identifiable until the Board arrives.
       const initial = sourceScope?.()
       const body = await readJsonBody(req, { maxBytes: 128 * 1024 })
@@ -266,7 +275,9 @@ export function createTaskSourceHttpHandler({ sources, ensureAuth, checkOpen, so
       sendJson(res, 201, await sources.register(body, expectedOwner))
     } catch (error) {
       const status = Number.isInteger(error?.httpStatus) && error.httpStatus >= 400 && error.httpStatus <= 599 ? error.httpStatus : 500
-      sendJson(res, status, { code: typeof error?.code === 'string' ? error.code : 'TASK_SOURCE_ERROR', error: status === 500 ? 'Task source could not be prepared' : (extractErrorText(error) || 'Task source could not be prepared') })
+      const code = typeof error?.code === 'string' && PUBLIC_ERROR_CODE.test(error.code) ? error.code : 'TASK_SOURCE_ERROR'
+      const safeError = status === 500 ? 'Task source could not be prepared' : (publicText(extractErrorText(error), 400) || 'Task source could not be prepared')
+      sendJson(res, status, { code, error: safeError })
     }
     return true
   }

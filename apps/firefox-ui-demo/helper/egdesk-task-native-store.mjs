@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import path from 'node:path';
+import { hasSymlinkAncestorSync } from './egdesk-private-files.mjs';
 import { LEDGER_COLLECTIONS, openWorkflowStore, readLegacyFile } from './egdesk-workflow-store.mjs';
 
 const LEGACY_FILE = 'native-task-ledger.json';
@@ -33,7 +34,7 @@ function refs(value, keys) {
   shape(value, keys);
   if (keys.some((key) => !Object.hasOwn(value, key) ||
       (value[key] !== null && (typeof value[key] !== 'string' || value[key].length > 2048 ||
-        /[\u0000-\u001f]/.test(value[key]))))) {
+        /[\u0000-\u001f\u007f]/.test(value[key]) || !value[key].isWellFormed())))) {
     throw nativeTaskError('NATIVE_LEDGER_CORRUPT', 'Invalid native ledger reference');
   }
 }
@@ -55,7 +56,7 @@ function proof(value) {
   shape(value, ['kind', 'native', 'requestId', 'status', 'stopConfirmed', 'streamId', 'seq']);
   refs(value.native, ['conversationId', 'runId', 'answerId']);
   if (!['run.started', 'run.completed', 'resume-snapshot'].includes(value.kind) ||
-      (value.requestId !== null && (typeof value.requestId !== 'string' || value.requestId.length > 2048 || /[\u0000-\u001f]/.test(value.requestId))) ||
+      (value.requestId !== null && (typeof value.requestId !== 'string' || value.requestId.length > 2048 || /[\u0000-\u001f\u007f]/.test(value.requestId) || !value.requestId.isWellFormed())) ||
       ![null, 'inProgress', 'completed', 'failed', 'interrupted'].includes(value.status) ||
       typeof value.stopConfirmed !== 'boolean' || typeof value.streamId !== 'string' ||
       !Number.isSafeInteger(value.seq) || value.seq < 0) {
@@ -108,7 +109,7 @@ function validate(state) {
     if (attempt.native !== null) refs(attempt.native, ['conversationId', 'runId', 'answerId']);
     if (attempt.candidateConversationId !== null &&
         (typeof attempt.candidateConversationId !== 'string' || !attempt.candidateConversationId ||
-          attempt.candidateConversationId.length > 2048 || /[\u0000-\u001f]/.test(attempt.candidateConversationId))) {
+          attempt.candidateConversationId.length > 2048 || /[\u0000-\u001f\u007f]/.test(attempt.candidateConversationId) || !attempt.candidateConversationId.isWellFormed())) {
       throw nativeTaskError('NATIVE_LEDGER_CORRUPT', 'Invalid candidate native conversation');
     }
     if (!['intent', 'accepted', 'unknown', 'terminal'].includes(attempt.phase) ||
@@ -166,6 +167,9 @@ export async function openNativeTaskLedger(target) {
   let loaded;
   try {
     if (legacyDirectory) {
+      if (typeof legacyDirectory !== 'string' || !path.isAbsolute(legacyDirectory) || legacyDirectory.includes('\0') || hasSymlinkAncestorSync(legacyDirectory)) {
+        throw new TypeError('Legacy native-ledger directory must be a non-symlink directory');
+      }
       store.legacy.importOnce('native-ledger', () => {
         const bytes = readLegacyFile(legacyDirectory, LEGACY_FILE);
         if (bytes === null) return { source: 'none' };

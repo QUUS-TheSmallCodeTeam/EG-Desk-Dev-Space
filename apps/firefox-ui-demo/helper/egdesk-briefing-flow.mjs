@@ -1,3 +1,4 @@
+import { publicText, safeSlice } from './codex-chat-values.mjs'
 import { predicateQuestion, choiceQuestion, readPredicate, readChoice } from './egdesk-decision-questions.mjs'
 import { BRIEFING_EMPHASIS, BRIEFING_MAX_TARGETS, validBriefing } from '../overlay/resources/EGDeskBriefingState.sys.mjs'
 
@@ -20,7 +21,7 @@ export const BRIEFING_ITEMS = Object.freeze({
 })
 export const BRIEFING_ITEM_NAMES = Object.freeze(Object.keys(BRIEFING_ITEMS))
 const KINDS = new Set(['source', 'artifact', 'output'])
-const clean = (text, max) => typeof text === 'string' ? text.normalize('NFC').replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, max) : ''
+const clean = (text, max) => typeof text === 'string' ? safeSlice(publicText(text, Math.max(text.length + 64, max * 2)).normalize('NFC').replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/gu, ' ').replace(/\s+/g, ' ').trim(), max).trim() : ''
 const plain = (t, max) => typeof t === 'string' && t.length > 0 && t.length <= max && !/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(t) && t === t.normalize('NFC') && t.trim() === t
 const exactKeys = (v, keys) => v !== null && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).length === keys.length && keys.every(k => Object.hasOwn(v, k))
 const right = r => r.x + r.width, bottom = r => r.y + r.height
@@ -47,15 +48,17 @@ function componentFacts(c, currentAnswerId) {
  * candidates: [{ id, ref:{ sourceId | artifactId }, kind:'source'|'artifact'|'output', label, gist?, onBoard, maySend, rect? }] from the host (bound context
  * plus the open canvas views). Only candidates the user may send count at all. A target is "referenced" when the report text names its label.
  */
-export function enumerateBriefingFacts({ report = '', candidates = [], currentAnswerId = null } = {}) {
+export function enumerateBriefingFacts({ report = '', candidates = [], currentAnswerId = null, boardId = null } = {}) {
   const text = String(report ?? ''), lines = text.split('\n')
-  const usable = (Array.isArray(candidates) ? candidates : []).filter(c => c && typeof c.id === 'string' && KINDS.has(c.kind) && c.maySend === true && typeof c.label === 'string' && clean(c.label, BRIEFING_LIMITS.labelMax).length >= 3 && c.ref && typeof c.ref === 'object').slice(0, BRIEFING_LIMITS.maxCandidates)
-  const lower = text.normalize('NFC').toLowerCase()
+  const scopeBoard = typeof boardId === 'string' && boardId ? boardId : null
+  const usable = (Array.isArray(candidates) ? candidates : []).filter(c => c && typeof c.id === 'string' && KINDS.has(c.kind) && c.maySend === true && (!scopeBoard || typeof c.boardId !== 'string' || !c.boardId || c.boardId === scopeBoard) && typeof c.label === 'string' && clean(c.label, BRIEFING_LIMITS.labelMax).length >= 3 && c.ref && typeof c.ref === 'object').slice(0, BRIEFING_LIMITS.maxCandidates)
+  const lower = publicText(text, text.length + 64).normalize('NFC').toLowerCase()
   const targets = usable.map((c, i) => {
     const label = clean(c.label, BRIEFING_LIMITS.labelMax)
     const gist = c.gist ? clean(c.gist, BRIEFING_LIMITS.gistMax) : ''
+    const matchLabel = publicText(c.label, c.label.length + 64).normalize('NFC').trim().toLowerCase()
     return { alias: 'T' + (i + 1), id: c.id, ref: c.ref, kind: c.kind, label, ...(gist ? { gist } : {}),
-      onBoard: c.onBoard === true, targetable: targetableRef(c.ref), referenced: lower.includes(c.label.normalize('NFC').trim().toLowerCase()), ...(finiteRect(c.rect) ? { rect: { x: c.rect.x, y: c.rect.y, width: c.rect.width, height: c.rect.height } } : {}),
+      onBoard: c.onBoard === true, targetable: targetableRef(c.ref), referenced: lower.includes(matchLabel), ...(finiteRect(c.rect) ? { rect: { x: c.rect.x, y: c.rect.y, width: c.rect.width, height: c.rect.height } } : {}),
       ...componentFacts(c, currentAnswerId) }
   })
   const n = v => Math.min(99999, v)
@@ -121,8 +124,9 @@ export function resolveDesign(design, enumeration, { constraint = null } = {}) {
   if (list.length > BRIEFING_LIMITS.maxSteps) return fail('too-many-steps')
   const byAlias = new Map(enumeration.targets.map(t => [t.alias, t])), steps = [], newTokens = new Map()
   for (const [i, s] of list.entries()) {
-    const text = typeof s?.text === 'string' ? s.text.trim() : ''
-    if (!text || !clean(text, BRIEFING_LIMITS.textMax)) return fail('empty-text')
+    const rawText = typeof s?.text === 'string' ? s.text.trim() : ''
+    if (!rawText || !rawText.isWellFormed() || !clean(rawText, BRIEFING_LIMITS.textMax)) return fail('empty-text')
+    const text = publicText(rawText, rawText.length + 64)
     if (text.length > BRIEFING_LIMITS.textMax) return fail('text-too-long')
     const fallback = typeof s.fallback === 'string' ? clean(s.fallback, 400) : ''
     if (!fallback) return fail('no-fallback')
@@ -447,25 +451,30 @@ export function completeBriefingArgs(outcome, created = {}) {
  * allow(kind, preview) -> true when sending that exact packet is permitted (standing mode-on consent or the user's review). Bound: maxRevisions redesigns.
  * Without decide.reuse the flow behaves as before (every board target is a candidate); with it, the design is reuse-first.
  */
-export async function runBriefingFlow({ report, candidates, currentAnswerId = null, links = [], viewport = null, decide, engine, allow = async () => true, limits = {}, observeOnly = false, egress = null }) {
+export async function runBriefingFlow({ report, candidates, currentAnswerId = null, boardId = null, links = [], viewport = null, decide, engine, allow = async () => true, limits = {}, observeOnly = false, egress = null, signal = null } = {}) {
   const maxRevisions = Number.isInteger(limits.maxRevisions) ? Math.max(0, Math.min(limits.maxRevisions, 3)) : BRIEFING_LIMITS.maxRevisions
   const stats = { judgeRequests: 0, designRounds: 0 }
-  const enumeration = enumerateBriefingFacts({ report, candidates, currentAnswerId })
+  if (signal?.aborted) return { status: 'bubble', reason: 'aborted', requested: false, stats }
+  const enumeration = enumerateBriefingFacts({ report, candidates, currentAnswerId, boardId })
   if (!enumeration.boardFeasible) return { status: 'bubble', reason: 'no-board-targets', requested: false, stats }
   const ask = async (route, kind, dto) => {
+    if (signal?.aborted) return { unavailable: 'aborted' }
+    if (!route || typeof route.prepare !== 'function' || typeof route.run !== 'function') return { unavailable: 'unavailable' }
     // Step texts and card labels leave only when the run's models may receive them (shared gate; no separate consent).
     if (egress && !egress.allows('canvas_text')) return { unavailable: 'declined' }
     const prepared = await route.prepare(dto)
     if (prepared?.status !== 'prepared') return { unavailable: prepared?.reason ?? 'unavailable' }
+    if (signal?.aborted) { try { await route.cancel(prepared.ticket) } catch {} return { unavailable: 'aborted' } }
     let permitted = false
     try { permitted = Boolean(await allow(kind, prepared.preview)) }
     catch (error) { try { await route.cancel(prepared.ticket) } catch { /* ignore cancel failure */ } throw error }
+    if (signal?.aborted) { try { await route.cancel(prepared.ticket) } catch {} return { unavailable: 'aborted' } }
     if (!permitted) { await route.cancel(prepared.ticket); return { unavailable: 'declined' } }
     stats.judgeRequests++
     return { reply: await route.run(prepared.ticket) }
   }
-  const placed = await ask(decide.placement, 'placement', { facts: enumeration.facts })
-  if (placed.unavailable) return { status: 'bubble', reason: placed.unavailable === 'declined' ? 'declined' : 'judge-unavailable', detail: placed.unavailable, requested: false, stats }
+  const placed = await ask(decide?.placement, 'placement', { facts: enumeration.facts })
+  if (placed.unavailable) return { status: 'bubble', reason: placed.unavailable === 'aborted' ? 'aborted' : placed.unavailable === 'declined' ? 'declined' : 'judge-unavailable', detail: placed.unavailable, requested: false, stats }
   const stages = ['placement']
   // Advisory records what the judge would have said, and if it would have gone to the board, also what it would have said about reuse: record only, no design.
   if (placed.reply?.status === 'advisory-only') {
@@ -493,6 +502,7 @@ export async function runBriefingFlow({ report, candidates, currentAnswerId = nu
   const extra = constraint ? constraintView(constraint, parts) : {}
   let request = buildDesignRequest({ enumeration, constraint, parts }), previous = null, revision = 0, last = null
   for (;;) {
+    if (signal?.aborted) return { status: 'fallback-chat', reason: 'aborted', revisions: revision, stats }
     stats.designRounds++
     const resolved = resolveDesign(await engine(request), enumeration, { constraint })
     if (!resolved.ok) {

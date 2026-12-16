@@ -4,6 +4,7 @@ import { nativeTaskError } from './egdesk-task-native-store.mjs';
 import { looksSecret } from './egdesk-task-sources.mjs';
 
 const SCOPE = ['graphId', 'requestId', 'runId', 'parentTaskId', 'requestedBy'];
+const PUBLIC_ERROR_CODE = /^[A-Z][A-Z0-9_]{1,63}$/;
 function fields(value, allowed, required = allowed) {
   if (!value || typeof value !== 'object' || Array.isArray(value) ||
       Object.keys(value).some((key) => !allowed.includes(key)) ||
@@ -65,7 +66,12 @@ export function createTaskHttpHandler({ graph, adapter, ensureAuth, checkOpen, p
     }
     setBridgeCors(req, res);
     try {
-      if (req.method === 'GET' && url.pathname === '/tasks/state') {
+      if (url.pathname === '/tasks/state') {
+        if (req.method !== 'GET') {
+          if (!res.destroyed && !res.writableEnded && !res.headersSent) res.setHeader?.('Allow', 'GET');
+          sendJson(res, 405, { code: 'TASK_METHOD_NOT_ALLOWED', error: 'Use GET' });
+          return true;
+        }
         const graphIds = url.searchParams.getAll('graphId');
         if ([...url.searchParams.keys()].some((key) => key !== 'graphId') || graphIds.length !== 1 || !graphIds[0]) {
           throw nativeTaskError('TASK_HTTP_INPUT', 'graphId is required', 400);
@@ -76,15 +82,24 @@ export function createTaskHttpHandler({ graph, adapter, ensureAuth, checkOpen, p
         return true;
       }
       const action = url.pathname.slice('/tasks/'.length);
-      if (req.method !== 'POST' || !['submit', 'activate', 'cancel', 'retry', 'resume', 'approval',
-        ...(typeof continueGate === 'function' ? ['continue'] : [])].includes(action)) {
+      const postActions = ['submit', 'activate', 'cancel', 'retry', 'resume', 'approval',
+        ...(typeof continueGate === 'function' ? ['continue'] : [])];
+      if (!postActions.includes(action)) {
         sendJson(res, 404, { code: 'TASK_ROUTE_NOT_FOUND', error: 'Unknown task endpoint' });
         return true;
+      }
+      if (req.method !== 'POST') {
+        if (!res.destroyed && !res.writableEnded && !res.headersSent) res.setHeader?.('Allow', 'POST');
+        sendJson(res, 405, { code: 'TASK_METHOD_NOT_ALLOWED', error: 'Use POST' });
+        return true;
+      }
+      if (url.search) {
+        throw nativeTaskError('TASK_HTTP_INPUT', 'Unexpected query fields', 400);
       }
       const body = await readJsonBody(req);
       if (action === 'submit') {
         fields(body, ['boardId', 'graph']);
-        if (typeof body.boardId !== 'string' || !body.boardId.length || body.boardId.length > 2048 || /[\u0000-\u001f]/.test(body.boardId)) {
+        if (typeof body.boardId !== 'string' || !body.boardId.length || body.boardId.length > 2048 || /[\u0000-\u001f\u007f]/.test(body.boardId) || !body.boardId.isWellFormed()) {
           throw nativeTaskError('TASK_HTTP_INPUT', 'Invalid boardId', 400);
         }
         await ensureAuth();
@@ -154,7 +169,7 @@ export function createTaskHttpHandler({ graph, adapter, ensureAuth, checkOpen, p
       }
       sendJson(res, action === 'cancel' ? 202 : 200, state(body.scope.graphId));
     } catch (error) {
-      const code = typeof error?.code === 'string' ? error.code : null;
+      const code = typeof error?.code === 'string' && PUBLIC_ERROR_CODE.test(error.code) ? error.code : null;
       const graphStatus = code === 'E_TASK_INPUT' ? 400 :
         ['E_TASK_SCOPE', 'E_TASK_STATE', 'E_TASK_IDEMPOTENCY', 'E_TASK_RECONCILE', 'E_TASK_RECEIPT'].includes(code) ? 409 : 500;
       sendJson(res, Number.isInteger(error?.httpStatus) && error.httpStatus >= 400 && error.httpStatus <= 599 ?

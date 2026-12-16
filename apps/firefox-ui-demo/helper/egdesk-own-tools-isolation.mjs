@@ -15,6 +15,7 @@
 // Whether each key holds at thread/start on the real binary is NOT confirmed here: the real-engine check reads it back per thread
 // (mcpServerStatus/list, experimentalFeature/list and hooks/list with the thread id; instructionSources on the thread/start result).
 import path from 'node:path'
+import { publicText, safeSlice } from './codex-chat-values.mjs'
 import { loadPureEngineOverrides } from './egdesk-pure-engine-config.mjs' // c30
 import { NATIVE_COMPUTER_FEATURES, disabledNativeMcpConfig, listNativeMcpServers, readNativeDirectMcpServerIds } from './codex-chat-execution-policy.mjs'
 
@@ -130,7 +131,7 @@ export async function readOwnToolsIsolation(request, options = {}) {
     }
     out.instructionSources = { total: sources.length, outside: sources.filter(s => !inside(s)).length }
   } else out.instructionSources = 'unreported'
-  out.model = typeof startResult?.model === 'string' ? startResult.model.slice(0, 80) : null
-  out.effort = typeof startResult?.reasoningEffort === 'string' ? startResult.reasoningEffort.slice(0, 20) : null
+  out.model = typeof startResult?.model === 'string' ? publicText(safeSlice(startResult.model, 80), 80) : null
+  out.effort = typeof startResult?.reasoningEffort === 'string' ? publicText(safeSlice(startResult.reasoningEffort, 20), 20) : null
   return out
 }

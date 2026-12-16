@@ -107,7 +107,7 @@ function frozen(value) {
 }
 
 function plainText(value, name, max) {
-  assert(typeof value === 'string' && value.trim().length > 0 && value.length <= max && !CONTROL.test(value),
+  assert(typeof value === 'string' && value.trim().length > 0 && value.length <= max && !CONTROL.test(value) && value.isWellFormed(),
     'E_TASK_INPUT', `${name} must be short plain text`);
   return value;
 }

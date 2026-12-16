@@ -221,7 +221,7 @@ export function normalizeActionResult(raw, { dispatched = true } = {}) {
 export function refusedResult(code, { hint = null, nextCall = null } = {}) {
   const call = nextCallOf(nextCall)
   const knownHint = typeof code === 'string' && Object.hasOwn(HINTS, code) ? HINTS[code] : null
-  return { effect: 'refused', route: null, summary: '', dispatched: false, error: { code, hint: hint || knownHint || null }, ...(call ? { nextCall: call } : {}) }
+  return { effect: 'refused', route: null, summary: '', dispatched: false, error: { code, hint: hintText(hint) || knownHint || null }, ...(call ? { nextCall: call } : {}) }
 }
 
 const captureAgain = target => ({ tool: 'capture', arguments: { target } })
@@ -251,7 +251,8 @@ function normalizeFrame(raw, target) {
     scale: typeof frame.scale === 'number' && Number.isFinite(frame.scale) && frame.scale > 0 ? frame.scale : null,
     geometryRevision: count(frame.geometryRevision, 0, Number.MAX_SAFE_INTEGER) ? frame.geometryRevision : null,
   }
-  const image = plainObject(raw?.image) && /^image\/(?:png|jpeg|webp)$/.test(raw.image.mime) && typeof raw.image.data === 'string' ? { mime: raw.image.mime, data: raw.image.data } : null
+  const validBase64 = value => typeof value === 'string' && value.length >= 4 && value.length <= 20 * 1024 * 1024 && value.length % 4 === 0 && /^[A-Za-z0-9+/]+={0,2}$/.test(value)
+  const image = plainObject(raw?.image) && /^image\/(?:png|jpeg|webp)$/.test(raw.image.mime) && validBase64(raw.image.data) ? { mime: raw.image.mime, data: raw.image.data } : null
   return { frame: out, image }
 }
 const optionalText = (value, max) => typeof value === 'string' && value && !value.includes('\0') ? publicText(value, max) : null
@@ -281,7 +282,7 @@ function normalizeElements(raw) {
   const elements = (Array.isArray(source.elements) ? source.elements : []).filter(plainObject).slice(0, ELEMENTS_MAX).map(element => {
     const out = { index: optionalText(element.index, 24), role: optionalText(element.role, 64) }
     const subrole = optionalText(element.subrole, 64), label = optionalText(element.label, 160)
-    const sensitive = element.sensitive === true
+    const sensitive = element.sensitive === true || out.role === 'AXSecureTextField' || subrole === 'AXSecureTextField'
     const value = sensitive ? null : optionalText(element.value, 240)
     if (subrole) out.subrole = subrole
     if (label) out.label = label
@@ -306,11 +307,29 @@ function normalizeElements(raw) {
   }
 }
 
-function withDeadline(promise, ms, timers, onTimeout) {
-  if (!Number.isFinite(ms) || ms <= 0) return promise
+function withDeadline(promise, ms, timers, onTimeout, signal = null) {
+  const hasDeadline = Number.isFinite(ms) && ms > 0
+  if (!hasDeadline && !signal) return promise
   let handle
-  const timeout = new Promise(resolve => { handle = timers.setTimeout(() => resolve(onTimeout()), ms) })
-  return Promise.race([promise, timeout]).finally(() => timers.clearTimeout(handle))
+  let onAbort
+  const race = [promise]
+  if (hasDeadline) {
+    race.push(new Promise(resolve => {
+      handle = timers.setTimeout(() => resolve(onTimeout('timeout')), ms)
+      handle?.unref?.()
+    }))
+  }
+  if (signal) {
+    race.push(new Promise(resolve => {
+      if (signal.aborted) { resolve(onTimeout('abort')); return }
+      onAbort = () => resolve(onTimeout('abort'))
+      signal.addEventListener?.('abort', onAbort, { once: true })
+    }))
+  }
+  return Promise.race(race).finally(() => {
+    if (handle !== undefined) timers.clearTimeout(handle)
+    if (onAbort) signal?.removeEventListener?.('abort', onAbort)
+  })
 }
 
 const frameKey = target => `${hostLaneKey(target)}\u0000${target.windowId ?? ''}`
@@ -356,7 +375,8 @@ export function createComputerAdapter({ provider, lease = null, deliveryCeiling 
     }
   }
 
-  async function act(method, args, { commandId, deadlineMs }) {
+  async function act(method, args, { commandId, deadlineMs, signal = null }) {
+    if (signal?.aborted) return refusedResult(HOST_LEASE_CODES.STOPPED)
     if (!lease) return refusedResult(CODES.NO_HOST_LEASE)
     if (deadlineMs !== null && deadlineMs !== undefined && (!Number.isFinite(deadlineMs) || deadlineMs <= 0)) {
       return refusedLease(HOST_LEASE_CODES.EXPIRED, args.target)
@@ -375,8 +395,9 @@ export function createComputerAdapter({ provider, lease = null, deliveryCeiling 
       if (frames.get(frameKey(args.target)) !== args.frame) return refusedResult(CODES.STALE_FRAME, { nextCall: captureAgain(args.target) })
     }
     const delivery = guarantee === 'background' ? 'background' : 'foreground'
-    const flags = { dispatched: false, timedOut: false }
+    const flags = { dispatched: false, timedOut: false, aborted: false }
     const task = async ctx => {
+      if (flags.aborted || signal?.aborted) return { refused: HOST_LEASE_CODES.STOPPED }
       if (point) {
         let current = null
         try { current = await provider.currentRevision(args.target) } catch {}
@@ -387,6 +408,7 @@ export function createComputerAdapter({ provider, lease = null, deliveryCeiling 
         deadlineAt: ctx.deadlineAt,
         onCleanup: ctx.onCleanup,
         checkpoint(options) {
+          if (flags.aborted || signal?.aborted) throw new HostLeaseBlocked(HOST_LEASE_CODES.STOPPED, null)
           if (flags.timedOut) throw new HostLeaseBlocked(HOST_LEASE_CODES.EXPIRED, null)
           const mark = ctx.checkpoint(options)
           flags.dispatched = true
@@ -396,10 +418,12 @@ export function createComputerAdapter({ provider, lease = null, deliveryCeiling 
       return { raw: await provider[method](args, providerCtx) }
     }
     const ran = lease.run(method, { target: args.target, args, deadlineMs, commandId }, task)
-    const outcome = await withDeadline(ran, deadlineMs, timers, () => {
+    const outcome = await withDeadline(ran, deadlineMs, timers, kind => {
+      if (kind === 'abort') { flags.aborted = true; return { aborted: true } }
       flags.timedOut = true
       return { timedOut: true }
-    })
+    }, signal)
+    if (outcome.aborted) return flags.dispatched ? unknownOutcome(args.target, { code: HOST_LEASE_CODES.STOPPED, dispatched: true }) : refusedLease(HOST_LEASE_CODES.STOPPED, args.target)
     if (outcome.timedOut) return flags.dispatched ? unknownOutcome(args.target) : refusedLease(HOST_LEASE_CODES.EXPIRED, args.target)
     if (outcome.dispatched === 'unknown') return unknownOutcome(args.target)
     if (outcome.dispatched === true && outcome.code) {
@@ -416,18 +440,19 @@ export function createComputerAdapter({ provider, lease = null, deliveryCeiling 
     return result
   }
 
-  async function call(method, args = {}, { commandId = null, deadlineMs = DEFAULT_DEADLINE_MS } = {}) {
+  async function call(method, args = {}, { commandId = null, deadlineMs = DEFAULT_DEADLINE_MS, signal = null } = {}) {
     const started = now()
     const id = typeof commandId === 'string' && /^[\w.:-]{1,128}$/.test(commandId) ? commandId : `computer-${++seq}`
     let clean = null, result
-    if (!COMPUTER_METHODS.includes(method)) result = refusedResult(CODES.UNKNOWN_METHOD)
+    if (signal?.aborted) result = refusedResult(HOST_LEASE_CODES.STOPPED)
+    else if (!COMPUTER_METHODS.includes(method)) result = refusedResult(CODES.UNKNOWN_METHOD)
     else if (typeof provider?.[method] !== 'function') result = refusedResult(CODES.UNSUPPORTED_METHOD)
     else {
       try { clean = validateComputerArgs(method, args) } catch (error) {
         result = refusedResult(CODES.INVALID_ARGUMENTS, { hint: error.field ? `Check the ${error.field} argument.` : 'Remove arguments this tool does not take.' })
       }
     }
-    if (!result) result = COMPUTER_READ_METHODS.includes(method) ? await read(method, clean) : await act(method, clean, { commandId: id, deadlineMs })
+    if (!result) result = COMPUTER_READ_METHODS.includes(method) ? await read(method, clean) : await act(method, clean, { commandId: id, deadlineMs, signal })
     let inputBytes = 0
     try { inputBytes = Buffer.byteLength(JSON.stringify(args ?? {}), 'utf8') } catch {}
     record({

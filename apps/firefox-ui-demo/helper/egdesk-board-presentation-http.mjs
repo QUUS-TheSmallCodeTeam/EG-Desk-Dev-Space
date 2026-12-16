@@ -2,6 +2,7 @@ import { createHmac, randomBytes } from 'node:crypto'
 import { createEgressGate, modelDataPermissions } from './egdesk-decision-egress.mjs'
 import { performance } from 'node:perf_hooks'
 import { guardBridgeRequest, readJsonBody, sendJson } from './codex-bridge-http.mjs'
+import { publicText } from './codex-chat-values.mjs'
 import { createDecisionClient, DECISION_PROVIDERS, FOREGROUND_DECISION_TIMEOUT_MS } from './egdesk-decision-client.mjs'
 import { DEFAULT_DECISION_THRESHOLDS } from './egdesk-decision-questions.mjs'
 import { normalizeBoardPresentationScene, prepareBoardPresentation, readBoardPresentation } from './egdesk-board-presentation-plan.mjs'
@@ -64,7 +65,9 @@ function normalizePrepare(body) {
       typeof body.wide !== 'boolean' || typeof body.tall !== 'boolean' ||
       !Array.isArray(body.items) || body.items.length < 1 || body.items.length > 12) return null
   // The returned canonical cue, not the raw request, is the required review surface.
-  const cue = body.cue.normalize('NFC').trim()
+  const rawCue = body.cue.normalize('NFC').trim()
+  if (!rawCue || rawCue.length > 280 || /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(rawCue)) return null
+  const cue = publicText(rawCue, 280).trim()
   if (!cue || cue.length > 280 || /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(cue)) return null
   const items = []
   const hasScene = body.items.some(item => item != null && Object.hasOwn(item, 'scene'))
@@ -103,6 +106,7 @@ export function createBoardPresentationHttpHandler({ credentials, getMode, budge
   // Process-local, Board-scoped identity. The same callback signs the actual
   // credential the Decisions client chose, at the last synchronous dispatch gate.
   let bindingKey = randomBytes(32)
+  let epoch = 0
   const recipientForKey = (key, endpoint, model) => {
     const revision = credentials.savedAt()
     if (typeof key !== 'string' || !key.trim() || !Number.isSafeInteger(revision) || revision < 0) return null
@@ -247,13 +251,17 @@ export function createBoardPresentationHttpHandler({ credentials, getMode, budge
   // The only refs the chrome may name: a published output id (and its own card id as a hint). The bridge binds it itself from its output store.
   const observeRef = ref => ref && typeof ref === 'object' && typeof ref.outputId === 'string' && /^[\da-f-]{36}$/i.test(ref.outputId)
     ? { outputId: ref.outputId, ...(typeof ref.viewId === 'string' && ref.viewId && ref.viewId.length <= 256 ? { viewId: ref.viewId } : {}) } : {}
-  function observeCandidates(list) {
+  function observeCandidates(list, boardId = null) {
     if (!Array.isArray(list)) return []
     const text = (v, max) => typeof v === 'string' && v.length <= max ? v : undefined
+    const safeRect = r => r && typeof r === 'object' && [r.x, r.y, r.width, r.height].every(Number.isFinite) && r.width > 0 && r.height > 0
+      ? { x: r.x, y: r.y, width: r.width, height: r.height } : undefined
     return list.slice(0, 12).flatMap(c => {
       if (!c || typeof c !== 'object' || typeof c.id !== 'string' || c.id.length > 256 || !KIND_WORDS.has(c.kind) || typeof c.label !== 'string' || c.label.length > 200 || !c.ref || typeof c.ref !== 'object') return []
-      return [{ id: c.id, ref: observeRef(c.ref), kind: c.kind, label: c.label, ...(text(c.gist, 400) ? { gist: c.gist } : {}), onBoard: c.onBoard === true, maySend: c.maySend === true,
-        rect: c.rect, owner: OWNER_WORDS.has(c.owner) ? c.owner : undefined, createdForAnswer: text(c.createdForAnswer, 256) ?? null, superseded: c.superseded === true, stale: c.stale === true,
+      if (typeof boardId === 'string' && boardId && typeof c.boardId === 'string' && c.boardId && c.boardId !== boardId) return []
+      const rect = safeRect(c.rect)
+      return [{ id: c.id, ...(typeof c.boardId === 'string' && c.boardId.length <= 256 ? { boardId: c.boardId } : {}), ref: observeRef(c.ref), kind: c.kind, label: c.label, ...(text(c.gist, 400) ? { gist: c.gist } : {}), onBoard: c.onBoard === true, maySend: c.maySend === true,
+        ...(rect ? { rect } : {}), owner: OWNER_WORDS.has(c.owner) ? c.owner : undefined, createdForAnswer: text(c.createdForAnswer, 256) ?? null, superseded: c.superseded === true, stale: c.stale === true,
         visibility: VIS_WORDS.has(c.visibility) ? c.visibility : 'visible' }]
     })
   }
@@ -285,21 +293,28 @@ export function createBoardPresentationHttpHandler({ credentials, getMode, budge
     const ids = { conversationId: body.conversationId, runId: body.runId, answerId: body.currentAnswerId }
     const answerRun = live || skeleton ? briefing.runFor(ids) : null
     if ((live || skeleton) && !answerRun) return { status: 'skipped', reason: 'run-gone' }
+    if (answerRun && (
+      (typeof body.conversationId === 'string' && body.conversationId && typeof answerRun.conversationId === 'string' && answerRun.conversationId && body.conversationId !== answerRun.conversationId) ||
+      (typeof body.currentAnswerId === 'string' && body.currentAnswerId && typeof answerRun.answerId === 'string' && answerRun.answerId && body.currentAnswerId !== answerRun.answerId)
+    )) return { status: 'skipped', reason: 'run-mismatch' }
     // Completed messages only (D1): the briefing is proposed for an answer that is already posted in full. A run that is still working, failed or was stopped gets none.
     if ((live || skeleton) && answerRun.status !== 'completed') return { status: 'skipped', reason: 'run-not-completed' }
+    const canonicalConvId = answerRun?.conversationId ?? ids.conversationId
+    const canonicalAnswerId = answerRun?.answerId ?? ids.answerId
+    const boardId = typeof answerRun?.boardId === 'string' && answerRun.boardId ? answerRun.boardId : (typeof body.boardId === 'string' && body.boardId ? body.boardId : null)
     // One flow per answer, whatever asks again.
-    const flowKey = live ? `${ids.conversationId}/${ids.answerId}` : null
+    const flowKey = live ? `${canonicalConvId}/${canonicalAnswerId}` : null
     if (live && briefingFlows.has(flowKey)) return { status: 'skipped', reason: 'already' }
     // The same model that wrote the answer, on a private fork (egdesk-briefing-engine.mjs); null when it is switched off or that engine cannot fork.
     const engine = !live ? null : typeof briefing.engineFor === 'function' ? briefing.engineFor(answerRun, { report: body.report }) : briefing.engine
     if (live && typeof engine !== 'function') return { status: 'skipped', reason: 'no-engine' }
     if (live) { briefingFlows.add(flowKey); if (briefingFlows.size > 200) briefingFlows.delete(briefingFlows.values().next().value) }
-    const claimed = live && briefing.prefill === 'on' ? prefills.claim(`${ids.conversationId}/${ids.answerId}`) : null // c45: what a prefill already asked of the engine for this answer
+    const claimed = live && briefing.prefill === 'on' ? prefills.claim(`${canonicalConvId}/${canonicalAnswerId}`) : null // c45: what a prefill already asked of the engine for this answer
     if (claimed) await claimed.idle() // its Decision requests (a few seconds at the start of the turn) are over before this flow asks its own
     const sink = { destroyed: false, writableEnded: false, once() {}, off() {} }
     const route = judge => ({ prepare: async dto => prepareJudge(judge, dto).body, run: ticket => run(ticket, sink), cancel: async ticket => { discard(ticket) } })
-    const list = observeCandidates(body.candidates)
-    if (typeof ids.conversationId === 'string' && briefing?.prefill === 'on') { lastViews.delete(ids.conversationId); lastViews.set(ids.conversationId, { list, viewport: body.viewport ?? null }); while (lastViews.size > 50) lastViews.delete(lastViews.keys().next().value) }
+    const list = observeCandidates(body.candidates, boardId)
+    if (typeof canonicalConvId === 'string' && briefing?.prefill === 'on') { lastViews.delete(canonicalConvId); lastViews.set(canonicalConvId, { list, viewport: body.viewport ?? null }); while (lastViews.size > 50) lastViews.delete(lastViews.keys().next().value) }
     // ONE egress mechanism (D2): the Decision model follows the same data-sharing permissions as the other models, through the shared gate. There is no separate consent here:
     // every judgment request of the flow (placement, reuse/retrieve, flow check) is asked of the gate by runBriefingFlow before it is sent.
     // Skeleton-first (default of the `on` path since cycle 13; briefing.order, set by the bridge's dependency factory): the Decision model decides the design guide from the
@@ -308,9 +323,9 @@ export function createBoardPresentationHttpHandler({ credentials, getMode, budge
     const materials = skeleton && typeof briefing.materialsFor === 'function' ? briefing.materialsFor(answerRun) : []
     const view = body.viewport, viewport = view && [view.x, view.y, view.width, view.height].every(Number.isFinite) && view.width > 0 && view.height > 0 ? { x: view.x, y: view.y, width: view.width, height: view.height } : null
     const gate = createEgressGate(modelDataPermissions({ canvasMaySend: list.some(c => c.maySend === true), ...(skeleton ? { runActive: true, memoryScope: Array.isArray(materials) && materials.length ? { attachedThisTurn: materials.length } : null } : {}) }))
-    const out = skeleton ? await runSkeletonFlow({ request: typeof body.request === 'string' ? safeSlice(body.request, 2000) : '', answer: body.report, materials, candidates: list, egress: gate, viewport,
-      currentAnswerId: typeof body.currentAnswerId === 'string' ? body.currentAnswerId.slice(0, 256) : null, judge: route(JUDGES['/decision/briefing-skeleton']), fill: claimed ? cachingFill(engine, claimed) : engine, observeOnly: !live, bindings: briefingBindings, fillCheck: briefing.fillCheck, coverageCheck: briefing.coverage, layers: briefing.layers === 'on', allow: async () => true })
-      : await runBriefingFlow({ report: body.report, candidates: list, egress: gate, currentAnswerId: typeof body.currentAnswerId === 'string' ? body.currentAnswerId.slice(0, 256) : null,
+    const out = skeleton ? await runSkeletonFlow({ request: typeof body.request === 'string' ? safeSlice(body.request, 2000) : '', answer: body.report, materials, candidates: list, boardId, egress: gate, viewport,
+      currentAnswerId: typeof canonicalAnswerId === 'string' ? canonicalAnswerId.slice(0, 256) : null, judge: route(JUDGES['/decision/briefing-skeleton']), fill: claimed ? cachingFill(engine, claimed) : engine, observeOnly: !live, bindings: briefingBindings, fillCheck: briefing.fillCheck, coverageCheck: briefing.coverage, layers: briefing.layers === 'on', allow: async () => true })
+      : await runBriefingFlow({ report: body.report, candidates: list, boardId, egress: gate, currentAnswerId: typeof canonicalAnswerId === 'string' ? canonicalAnswerId.slice(0, 256) : null,
       decide: { placement: route(JUDGES['/decision/briefing-placement']), reuse: route(JUDGES['/decision/briefing-reuse']), ...(live ? { check: route(JUDGES['/decision/briefing-check']) } : {}) },
       engine, observeOnly: !live, allow: async () => true })
     const summary = { status: 'observed', stages: out.stages ?? [], outcome: out.status, judgeRequests: out.stats?.judgeRequests ?? 0, ...(out.reason ? { reason: out.reason } : {}), ...(skeleton ? { order: 'skeleton', fillTurns: out.stats?.fillTurns ?? 0 } : {}), ...(claimed ? { prefill: { ...claimed.counts } } : {}) }
@@ -373,35 +388,42 @@ export function createBoardPresentationHttpHandler({ credentials, getMode, budge
       try {
         // the board the chrome showed: given with the call when the caller has it, else the last one this conversation's briefing saw (none yet = an empty board; the request after the answer
         // is then different when the board has cards, which is a miss, never a different board)
+        const startEpoch = epoch
+        const boardId = typeof answerRun.boardId === 'string' && answerRun.boardId ? answerRun.boardId : null
         const last = lastViews.get(answerRun.conversationId) ?? { list: [], viewport: null }
-        const view = Array.isArray(candidates) ? { list: observeCandidates(candidates), viewport: given ?? last.viewport } : given ? { list: last.list, viewport: given } : last, vp = view.viewport
+        const view = Array.isArray(candidates) ? { list: observeCandidates(candidates, boardId), viewport: given ?? last.viewport } : given ? { list: last.list, viewport: given } : last, vp = view.viewport
         const viewport = vp && [vp.x, vp.y, vp.width, vp.height].every(Number.isFinite) && vp.width > 0 && vp.height > 0 ? { x: vp.x, y: vp.y, width: vp.width, height: vp.height } : null
         const gate = createEgressGate(modelDataPermissions({ canvasMaySend: view.list.some(c => c.maySend === true), runActive: true, memoryScope: { attachedThisTurn: materials.length } }))
         const sink = { destroyed: false, writableEnded: false, once() {}, off() {} }
         // one Decision request at a time in this handler: wait (bounded) for a request in flight rather than be answered 'manual'
         const route = judge => ({ prepare: async dto => prepareJudge(judge, dto).body, cancel: async ticket => { discard(ticket) },
-          run: async ticket => { for (let i = 0; i < 60 && active; i++) await new Promise(resolve => setTimeout(resolve, 50)); entry.judging(1); try { return await run(ticket, sink) } finally { entry.judging(-1) } } })
+          run: async ticket => { for (let i = 0; i < 60 && active && epoch === startEpoch; i++) await new Promise(resolve => { const t = setTimeout(resolve, 50); t.unref?.() }); if (epoch !== startEpoch) return MANUAL; entry.judging(1); try { return await run(ticket, sink) } finally { entry.judging(-1) } } })
         const fill = want => entry.speculate(engine, want)
         fill.lastFailure = () => (typeof engine.lastFailure === 'function' ? engine.lastFailure() : null)
-        out = await runSkeletonFlow({ request: text, answer: '', materials, candidates: view.list, egress: gate, viewport, currentAnswerId: answerRun.answerId, judge: route(JUDGES['/decision/briefing-skeleton']), fill,
+        out = await runSkeletonFlow({ request: text, answer: '', materials, candidates: view.list, boardId, egress: gate, viewport, currentAnswerId: answerRun.answerId, judge: route(JUDGES['/decision/briefing-skeleton']), fill,
           observeOnly: false, bindings: briefingBindings, fillCheck: briefing.fillCheck, coverageCheck: briefing.coverage, layers: briefing.layers === 'on', prefill: true, allow: async () => true })
       } finally { entry.judgesFinished() }
       return { status: 'prefilled', outcome: out.status, ...(out.reason ? { reason: out.reason } : {}), ...entry.counts }
     } catch { return { status: 'skipped', reason: 'unavailable' } }
   }
-  async function observeRoute(req, res) {
+  async function observeRoute(req, res, url) {
     const canWrite = () => !res.destroyed && !res.writableEnded && !res.headersSent
     const reply = (code, body) => { if (canWrite()) sendJson(res, code, body); return true }
     if (!guardBridgeRequest(req, port)) return reply(403, { status: 'manual', reason: 'loopback-required' })
     if (req.method !== 'POST') { if (canWrite()) res.setHeader('Allow', 'POST'); return reply(405, { status: 'manual', reason: 'post-required' }) }
     if (!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] || '')) return reply(415, { status: 'manual', reason: 'json-required' })
+    if (url.search) return reply(400, { status: 'manual', reason: 'invalid-request' })
     let body
     try { body = await readJsonBody(req, { maxBytes: OBSERVE_MAX_BODY_BYTES }) } catch (error) { return reply(error?.httpStatus === 413 ? 413 : 400, { status: 'manual', reason: 'invalid-request' }) }
     try { return reply(200, await observe(body)) } catch { return reply(200, { status: 'skipped', reason: 'unavailable' }) }
   }
 
-  const handle = async (req, res, url) => {
-    if (url.pathname === OBSERVE_PATH) return observeRoute(req, res)
+  const handle = async (req, res, parsedUrl) => {
+    let url = parsedUrl
+    if (!url) {
+      try { url = new URL(req.url, `http://127.0.0.1:${port}`) } catch { return false }
+    }
+    if (url.pathname === OBSERVE_PATH) return observeRoute(req, res, url)
     const route = JUDGE_ROUTES.get(url.pathname)
     const action = ACTIONS.get(url.pathname) ?? route?.action
     if (!action) return false
@@ -500,6 +522,7 @@ export function createBoardPresentationHttpHandler({ credentials, getMode, budge
   }
   handle.settingsRevision = () => createHmac('sha256', bindingKey).update('egdesk:board-settings:v1').digest('hex')
   handle.invalidate = () => {
+    epoch += 1
     bindingKey = randomBytes(32)
     for (const ticket of pending.keys()) discard(ticket)
     active?.abort()

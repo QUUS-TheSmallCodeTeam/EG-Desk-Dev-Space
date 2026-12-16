@@ -43,8 +43,16 @@ export function localDayOf(ts, utcOffsetMinutes = 0) {
 export function planDeskRetention(rows, { rule = DESK_RETENTION, now, utcOffsetMinutes = 0, sharedBytes = 0, hashesOf = () => [], blobBytesOf = () => 0 } = {}) {
   if (!Array.isArray(rows)) throw new TypeError('rows must be an array of generation rows, newest first')
   if (!safeCount(now)) throw new TypeError('now is required')
-  for (let index = 1; index < rows.length; index++) {
-    if (!(rows[index].generation < rows[index - 1].generation)) throw new TypeError('rows must be newest first')
+  if (!rule || typeof rule !== 'object' || !safeCount(rule.recent) || !safeCount(rule.dailyDays) || !safeCount(rule.maxBytes)) {
+    throw new TypeError('rule must have non-negative integer recent, dailyDays and maxBytes')
+  }
+  if (typeof utcOffsetMinutes !== 'number' || !Number.isFinite(utcOffsetMinutes) || Math.abs(utcOffsetMinutes) > 14 * 60) {
+    throw new TypeError('utcOffsetMinutes must be a finite UTC offset in minutes')
+  }
+  for (let index = 0; index < rows.length; index++) {
+    const row = rows[index]
+    if (!row || typeof row !== 'object' || !safeCount(row.generation)) throw new TypeError('each row must have a non-negative integer generation')
+    if (index > 0 && !(row.generation < rows[index - 1].generation)) throw new TypeError('rows must be newest first')
   }
   const own = row => (safeCount(row.bytes) ? row.bytes : 0)
   const keep = new Set(rows.slice(0, rule.recent).map(row => row.generation))
@@ -63,7 +71,8 @@ export function planDeskRetention(rows, { rule = DESK_RETENTION, now, utcOffsetM
     for (const row of rows) {
       if (!keep.has(row.generation)) continue
       bytes += own(row)
-      const refs = row.shared ? [...new Set(hashesOf(row.generation))] : []
+      const rawRefs = row.shared ? hashesOf(row.generation) : []
+      const refs = rawRefs && typeof rawRefs[Symbol.iterator] === 'function' ? [...new Set(rawRefs)] : []
       hashes.set(row.generation, refs)
       for (const hash of refs) {
         if (!holders.has(hash)) { const size = blobBytesOf(hash); sizes.set(hash, safeCount(size) ? size : 0); bytes += sizes.get(hash) }
@@ -95,9 +104,10 @@ export function planDeskRetention(rows, { rule = DESK_RETENTION, now, utcOffsetM
  * another writer collided with (contested), or across a clock that went back.
  */
 export function autosaveWindowMerges({ head, ts, mergeMs = DESK_AUTOSAVE_MERGE_MS, contested = new Set() } = {}) {
-  if (!(Number.isSafeInteger(mergeMs) && mergeMs > 0) || !head || head.reason !== 'autosave' || !safeCount(ts)) return false
-  if (contested.has(head.generation)) return false
+  if (!(Number.isSafeInteger(mergeMs) && mergeMs > 0) || !head || typeof head !== 'object' || head.reason !== 'autosave' || !safeCount(ts)) return false
+  if (typeof contested?.has === 'function' && contested.has(head.generation)) return false
   if (!safeCount(head.createdAt) || ts < head.createdAt) return false
+  if (head.windowStart !== undefined && head.windowStart !== null && (!safeCount(head.windowStart) || head.windowStart > head.createdAt)) return false
   const start = safeCount(head.windowStart) ? head.windowStart : head.createdAt
-  return ts - start < mergeMs
+  return ts >= start && ts - start < mergeMs
 }

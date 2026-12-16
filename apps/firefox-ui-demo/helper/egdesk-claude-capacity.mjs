@@ -112,7 +112,16 @@ export function createClaudeReaderEvidence({ adapter, snapshot, env = process.en
   if (!adapter || typeof adapter.contextObservation !== 'function' || typeof snapshot !== 'function') {
     throw new TypeError('createClaudeReaderEvidence requires the Claude adapter and status snapshot')
   }
-  const L = { ...CLAUDE_CAPACITY_DEFAULTS, ...limits }
+  if (!plainObject(limits)) throw new TypeError('Invalid Claude capacity limits')
+  const L = { ...CLAUDE_CAPACITY_DEFAULTS }
+  for (const [key, value] of Object.entries(limits)) {
+    if (!Object.hasOwn(CLAUDE_CAPACITY_DEFAULTS, key)) throw new TypeError(`Unknown Claude capacity limit: ${key}`)
+    const min = key === 'parentInputOverheadTokens' || key === 'readerInputOverheadTokens' ? 0 : 1
+    if (!Number.isSafeInteger(value) || value < min) throw new TypeError(`Invalid Claude capacity limit: ${key}`)
+    L[key] = value
+  }
+  const readNow = () => { try { const t = now(); return Number.isFinite(t) && t > 0 ? t : NaN } catch { return NaN } }
+  const validOwner = value => typeof value === 'string' && value.length > 0 && value.length <= 512
   let policy = null // { at, value }
 
   function observationFor(authority, run) {
@@ -126,11 +135,14 @@ export function createClaudeReaderEvidence({ adapter, snapshot, env = process.en
 
   function readCapacity({ authority, run = null, configuration = null } = {}) {
     if (authority?.engineId !== 'claude') return null
+    const curNow = readNow()
+    const currentOwner = typeof adapter.ownerKey === 'function' ? adapter.ownerKey() : null
+    if (!Number.isFinite(curNow) || !validOwner(authority.ownerKey) || !validOwner(currentOwner) || authority.ownerKey !== currentOwner) return null
     const status = snapshot() || {}
     const observation = observationFor(authority, run)
-    if (!observation || observation.ownerKey !== authority.ownerKey || observation.ownerKey !== adapter.ownerKey()) return null
-    if (observation.engineBuild !== status.version || !(observation.observedAt > 0) || observation.observedAt > now() ||
-        now() - observation.observedAt > L.observationTtlMs) return null
+    if (!observation || observation.ownerKey !== authority.ownerKey || observation.ownerKey !== currentOwner) return null
+    if (observation.engineBuild !== status.version || !Number.isFinite(observation.observedAt) || !(observation.observedAt > 0) || observation.observedAt > curNow ||
+        curNow - observation.observedAt > L.observationTtlMs) return null
     const model = configuration?.model || observation.usage?.model
     let native
     try { native = claudeReaderCapacityObservation(observation.usage, { model, engineBuild: observation.engineBuild, now: observation.observedAt }) }
@@ -154,21 +166,28 @@ export function createClaudeReaderEvidence({ adapter, snapshot, env = process.en
   }
 
   function policyInventory() {
-    if (!policy || now() - policy.at > L.policyTtlMs || policy.at > now()) {
+    const curNow = readNow()
+    if (!Number.isFinite(curNow)) {
+      policy = null
+      return { status: 'blocked', reasons: ['managed-settings-unreadable'], sources: [], hash: sha('clock-invalid') }
+    }
+    if (!policy || curNow - policy.at > L.policyTtlMs || policy.at > curNow) {
       let value
       try { value = probe() } catch { value = { status: 'blocked', reasons: ['managed-settings-unreadable'], sources: [], hash: sha('probe-failed') } }
-      policy = { at: now(), value }
+      policy = { at: curNow, value }
     }
     return policy.value
   }
 
   function isolationProof({ authority } = {}) {
-    if (authority?.engineId !== 'claude' || authority.ownerKey !== adapter.ownerKey()) return null
+    const curNow = readNow()
+    const currentOwner = typeof adapter.ownerKey === 'function' ? adapter.ownerKey() : null
+    if (!Number.isFinite(curNow) || authority?.engineId !== 'claude' || !validOwner(authority.ownerKey) || !validOwner(currentOwner) || authority.ownerKey !== currentOwner) return null
     const status = snapshot() || {}
     if (typeof status.version !== 'string') return null
     const inventory = policyInventory()
     const hookEvents = typeof adapter.isolationEvents === 'function' ? adapter.isolationEvents() : null
-    if (inventory?.status !== 'clear' || !hookEvents || hookEvents.hookEvents > 0) return null
+    if (inventory?.status !== 'clear' || !policy || !Number.isFinite(policy.at) || !hookEvents || !Number.isSafeInteger(hookEvents.hookEvents) || hookEvents.hookEvents !== 0) return null
     let apiKeys = []
     try { apiKeys = detectApiKeyEnv(env, { platform }) } catch { return null }
     if (apiKeys.length) return null

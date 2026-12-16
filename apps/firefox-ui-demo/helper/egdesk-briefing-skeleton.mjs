@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { publicText } from './codex-chat-values.mjs'
 import { predicateQuestion, readPredicate } from './egdesk-decision-questions.mjs'
 import { BRIEFING_LIMITS, enumerateBriefingFacts } from './egdesk-briefing-flow.mjs'
 import { BRIEFING_CATALOG, STEP_SLOTS, resultCardCapacity, textLines } from './egdesk-briefing-catalog.mjs'
@@ -29,7 +30,7 @@ const safeSlice = (s, max) => {
   if (end > 0 && end < s.length && s.charCodeAt(end - 1) >= 0xd800 && s.charCodeAt(end - 1) <= 0xdbff && s.charCodeAt(end) >= 0xdc00 && s.charCodeAt(end) <= 0xdfff) end--
   return s.slice(0, end)
 }
-const clean = (v, max) => (typeof v === 'string' ? safeSlice(v.normalize('NFC').replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/gu, ' ').replace(/\s+/g, ' ').trim(), max).trim() : '')
+const clean = (v, max) => (typeof v === 'string' ? safeSlice(publicText(v, Math.max(v.length + 64, max * 2)).normalize('NFC').replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/gu, ' ').replace(/\s+/g, ' ').trim(), max).trim() : '')
 const plain = (t, max) => typeof t === 'string' && t.length > 0 && t.length <= max && t === clean(t, max)
 const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v)
 const exactKeys = (v, keys, optional = []) => isObj(v) && keys.every(k => Object.hasOwn(v, k)) && Object.keys(v).every(k => keys.includes(k) || optional.includes(k))
@@ -161,11 +162,13 @@ export function materialGroups(mats) {
  * A card shows at most one material and a material is shown by at most one card. Folded, outdated or unbindable cards never count.
  * parts: per group of linked materials (materialGroups), [{ alias:'P#', trait, materials:[M#], options:[{ value, component? , reuse? }] }]. There is no "none" option: each option is asked about as its own yes/no.
  */
-export function enumerateSkeleton({ materials = [], candidates = [], currentAnswerId = null, catalog = BRIEFING_CATALOG, bindings = null, keep = null, versionPairs = [] } = {}) {
+export function enumerateSkeleton({ materials = [], candidates = [], currentAnswerId = null, boardId = null, catalog = BRIEFING_CATALOG, bindings = null, keep = null, versionPairs = [] } = {}) {
   // keep: the aliases the relevance answers kept (others are dropped with their links; aliases stay as they were). versionPairs: pairs the judge said are versions.
-  let mats = withJudgedVersions(withTitleVersions(normalizeMaterials(materials)), versionPairs)
+  const scopeBoard = typeof boardId === 'string' && boardId ? boardId : null
+  const scopedMaterials = scopeBoard ? (Array.isArray(materials) ? materials : []).filter(m => !isObj(m) || typeof m.boardId !== 'string' || !m.boardId || m.boardId === scopeBoard) : materials
+  let mats = withJudgedVersions(withTitleVersions(normalizeMaterials(scopedMaterials)), versionPairs)
   if (keep) { mats = mats.filter(m => keep.has(m.alias)); for (const m of mats) m.links = m.links.filter(l => keep.has(l.to)) }
-  const targets = enumerateBriefingFacts({ report: '', candidates, currentAnswerId }).targets.filter(t => t.onBoard)
+  const targets = enumerateBriefingFacts({ report: '', candidates, currentAnswerId, boardId: scopeBoard }).targets.filter(t => t.onBoard)
   const usable = targets.filter(t => t.targetable && t.visibility !== 'collapsed' && !t.retrievable && !t.superseded && !t.stale)
   const bindingOf = t => { const b = typeof t.ref?.outputId === 'string' ? bindings?.get?.(t.ref.outputId) : null; return b && Array.isArray(b.keys) && b.keys.length ? b : null }
   const shows = new Map(), taken = new Set(), how = new Map()
@@ -852,14 +855,15 @@ export function answerCited(answer, materials) {
  * Judgment requests: place (1), fit (1), order (0 or 1, only for pairs the record leaves open), fill check (1, plus 1 per rewrite round): 3 or 4 on the usual path, at most 6.
  * Bounds: SKELETON_LIMITS. stats counts requests and fill turns and keeps what the subjective model received.
  */
-export async function runSkeletonFlow({ request = '', answer = '', materials = [], candidates = [], currentAnswerId = null, viewport = null, judge, fill = null, egress = null, allow = async () => true, observeOnly = false, catalog = BRIEFING_CATALOG, now = Date.now, bindings = null, fillCheck = 'all', coverageCheck = 'facts', layers = false, prefill = false } = {}) {
+export async function runSkeletonFlow({ request = '', answer = '', materials = [], candidates = [], currentAnswerId = null, boardId = null, viewport = null, judge, fill = null, egress = null, allow = async () => true, observeOnly = false, catalog = BRIEFING_CATALOG, now = Date.now, bindings = null, fillCheck = 'all', coverageCheck = 'facts', layers = false, prefill = false, signal = null } = {}) {
   const checkMode = FILL_CHECK_MODES.includes(fillCheck) ? fillCheck : 'all', coverageMode = COVERAGE_MODES.includes(coverageCheck) ? coverageCheck : 'facts'
   const stats = { judgeRequests: 0, judgeMs: 0, questions: 0, fillTurns: 0, checkSkipped: 0, stages: [], received: [] }
   let relevanceOut = null, gaps = null
   const done = (status, extra = {}) => ({ status, ...(gaps ? { recordGaps: gaps } : {}), ...(relevanceOut ? { relevance: relevanceOut } : {}), ...extra, stages: [...new Set(stats.stages)], stats })
+  if (signal?.aborted) return done('bubble', { reason: 'aborted', requested: false })
   // The same permissions as the run's own models: memory pages only if the run's model had them, card labels only if the cards may be sent, the request as the run's own data.
   if (egress && !egress.allows('draft_text')) return done('bubble', { reason: 'declined', requested: false })
-  let scene = enumerateSkeleton({ materials: egress && !egress.allows('memory_page') ? [] : materials, candidates: egress && !egress.allows('canvas_text') ? [] : candidates, currentAnswerId, catalog, bindings })
+  let scene = enumerateSkeleton({ materials: egress && !egress.allows('memory_page') ? [] : materials, candidates: egress && !egress.allows('canvas_text') ? [] : candidates, currentAnswerId, boardId, catalog, bindings })
   const asked = clean(request, SKELETON_LIMITS.requestMax)
   if (!scene.materials.length) return done('bubble', { reason: 'no-materials', requested: false })
   if (!asked || !scene.parts.length) return done('bubble', { reason: asked ? 'no-component-fits' : 'no-request', requested: false })
@@ -879,11 +883,14 @@ export async function runSkeletonFlow({ request = '', answer = '', materials = [
     return reply
   }
   const askNew = async (stage, questions, extra = {}) => {
+    if (signal?.aborted) return { unavailable: 'aborted' }
     if (stats.judgeRequests >= SKELETON_LIMITS.maxRequests || stats.judgeMs >= SKELETON_LIMITS.judgeMs) return { unavailable: 'request-bound' }
     const quoteAnswer = said && (stage === 'place' || (stage === 'coverage' && !extra.board))
     const prepared = await judge.prepare({ stage, ...base, ...(quoteAnswer ? { answer: said } : {}), ...extra, questions: questions.slice(0, SKELETON_LIMITS.maxQuestions) })
     if (prepared?.status !== 'prepared') return { unavailable: prepared?.reason ?? 'unavailable' }
+    if (signal?.aborted) { try { await judge.cancel(prepared.ticket) } catch {} return { unavailable: 'aborted' } }
     if (!(await allow(`briefing-skeleton-${stage}`, prepared.preview))) { await judge.cancel(prepared.ticket); return { unavailable: 'declined' } }
+    if (signal?.aborted) { try { await judge.cancel(prepared.ticket) } catch {} return { unavailable: 'aborted' } }
     stats.judgeRequests++; stats.questions += Math.min(questions.length, SKELETON_LIMITS.maxQuestions); stats.stages.push(stage)
     const started = now()
     const reply = await judge.run(prepared.ticket)
@@ -891,7 +898,7 @@ export async function runSkeletonFlow({ request = '', answer = '', materials = [
     if (reply?.status === 'advisory-only') return { advisory: reply.verdict }
     return reply?.status === 'ok' && isObj(reply.answers) ? { answers: reply.answers } : { unavailable: reply?.reason ?? reply?.status ?? 'manual' }
   }
-  const unavailable = (r, fallback) => (fallback ? done('fallback-chat', { reason: r.unavailable === 'request-bound' ? 'request-bound' : 'judge-unavailable', detail: r.unavailable }) : done('bubble', { reason: r.unavailable === 'declined' ? 'declined' : 'judge-unavailable', detail: r.unavailable, requested: false }))
+  const unavailable = (r, fallback) => (fallback ? done('fallback-chat', { reason: r.unavailable === 'aborted' ? 'aborted' : r.unavailable === 'request-bound' ? 'request-bound' : 'judge-unavailable', detail: r.unavailable }) : done('bubble', { reason: r.unavailable === 'aborted' ? 'aborted' : r.unavailable === 'declined' ? 'declined' : 'judge-unavailable', detail: r.unavailable, requested: false }))
   // (a) bubble or board (two predicates), and in the same request what code cannot resolve about the materials: is each linked group what the request asks about,
   // and are the unresolved title-sharing pairs versions of one thing. One request instead of three; every question quotes its own material.
   const relevance = relevanceQuestions(scene.materials, asked), pairs = versionCandidates(scene.materials)
@@ -932,7 +939,7 @@ export async function runSkeletonFlow({ request = '', answer = '', materials = [
   const place = decidePlace(placed.answers, { relevant: kept.size })
   if (place.value !== 'board') return done('bubble', { reason: place.reason, requested: true, place: placed.answers })
   if (!kept.size) return done('bubble', { reason: 'not-asked-about', requested: true })
-  scene = enumerateSkeleton({ materials: egress && !egress.allows('memory_page') ? [] : materials, candidates: egress && !egress.allows('canvas_text') ? [] : candidates, currentAnswerId, catalog, bindings, keep: kept, versionPairs: versions })
+  scene = enumerateSkeleton({ materials: egress && !egress.allows('memory_page') ? [] : materials, candidates: egress && !egress.allows('canvas_text') ? [] : candidates, currentAnswerId, boardId, catalog, bindings, keep: kept, versionPairs: versions })
   base.materials = base.materials.filter(m => kept.has(m.alias))
   if (!scene.parts.length) return done('bubble', { reason: 'no-component-fits', requested: true })
   const fits0 = fitQuestions(scene)
@@ -980,6 +987,7 @@ export async function runSkeletonFlow({ request = '', answer = '', materials = [
   // Why the last request produced nothing: the engine says 'timeout' | 'no-reply' | 'refused' | 'unusable' (a fill function without lastFailure is read as unusable).
   const failureOf = () => (typeof fill.lastFailure === 'function' ? fill.lastFailure() : null)
   const fillOnce = async (only, rejected = [], cover = [], long = []) => {
+    if (signal?.aborted) return { ok: false, reason: 'aborted', failure: 'aborted' }
     if (stats.fillTurns >= SKELETON_LIMITS.fillTurns) return { bound: true }
     stats.fillTurns++
     const want = fillRequest(guide, scene.materials, only, rejected, cover, long)
