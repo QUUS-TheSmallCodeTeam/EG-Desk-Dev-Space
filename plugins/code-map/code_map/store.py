@@ -41,7 +41,7 @@ CREATE TABLE IF NOT EXISTS roots (
 CREATE TABLE IF NOT EXISTS nodes (
   root TEXT NOT NULL, path TEXT NOT NULL,
   kind TEXT NOT NULL CHECK (kind IN ('folder', 'file', 'symbol')),
-  name TEXT NOT NULL, parent TEXT NOT NULL, blob TEXT, lang TEXT, size INTEGER, line INTEGER,
+  name TEXT NOT NULL, parent TEXT NOT NULL, blob TEXT, lang TEXT, size INTEGER, line INTEGER, end_line INTEGER,
   tracked INTEGER NOT NULL DEFAULT 1 CHECK (tracked IN (0, 1)),
   PRIMARY KEY (root, path));
 CREATE INDEX IF NOT EXISTS nodes_parent ON nodes (root, parent);
@@ -60,7 +60,7 @@ CREATE TABLE IF NOT EXISTS notes (
 CREATE INDEX IF NOT EXISTS notes_path ON notes (path);
 CREATE TABLE IF NOT EXISTS events (
   id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, root TEXT,
-  kind TEXT NOT NULL, path TEXT, detail TEXT);
+  kind TEXT NOT NULL, path TEXT, detail TEXT, session TEXT);
 CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5(ref UNINDEXED, root UNINDEXED, path, body, tokenize='trigram');
 """
 
@@ -153,13 +153,20 @@ def _reject_symlink_sqlite_files(path):
         raise StoreError('invalid database path')
     abs_path = os.path.abspath(path)
     folder = os.path.dirname(abs_path)
-    if folder and os.path.lexists(folder):
-        try:
-            fst = os.lstat(folder)
-        except OSError as error:
-            raise StoreError('cannot stat database folder: %s' % error)
-        if stat.S_ISLNK(fst.st_mode) or not stat.S_ISDIR(fst.st_mode):
-            raise StoreError('refusing to use symlink or non-directory database folder: %s' % folder)
+    probe = folder
+    while probe:
+        if os.path.lexists(probe):
+            try:
+                fst = os.lstat(probe)
+            except OSError as error:
+                raise StoreError('cannot stat database folder: %s' % error)
+            if stat.S_ISLNK(fst.st_mode) or not stat.S_ISDIR(fst.st_mode):
+                raise StoreError('refusing to use symlink or non-directory database folder: %s' % probe)
+            break
+        parent = os.path.dirname(probe)
+        if parent == probe:
+            break
+        probe = parent
     for suffix in ('', '-wal', '-shm', '-journal'):
         candidate = abs_path + suffix
         if os.path.lexists(candidate):
@@ -187,14 +194,20 @@ def open_store(path):
         con.execute('PRAGMA busy_timeout = 5000')
         con.execute('PRAGMA journal_mode = WAL')
         con.executescript(SCHEMA)
-        if 'session' not in [r['name'] for r in con.execute('PRAGMA table_info(events)')]:
-            con.execute('ALTER TABLE events ADD COLUMN session TEXT')
-        if 'end_line' not in [r['name'] for r in con.execute('PRAGMA table_info(nodes)')]:
-            con.execute('ALTER TABLE nodes ADD COLUMN end_line INTEGER')
+        for table, column, ddl in (
+            ('events', 'session', 'ALTER TABLE events ADD COLUMN session TEXT'),
+            ('nodes', 'end_line', 'ALTER TABLE nodes ADD COLUMN end_line INTEGER'),
+        ):
+            if column not in [r['name'] for r in con.execute('PRAGMA table_info(%s)' % table)]:
+                try:
+                    con.execute(ddl)
+                except sqlite3.OperationalError as error:
+                    if 'duplicate column name' not in str(error).lower():
+                        raise
         con.execute('CREATE INDEX IF NOT EXISTS events_session ON events (session, kind)')
         row = con.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
         if row is None:
-            con.execute("INSERT INTO meta (key, value) VALUES ('schema_version', ?)", (str(SCHEMA_VERSION),))
+            con.execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('schema_version', ?)", (str(SCHEMA_VERSION),))
         else:
             try:
                 version = int(row['value'])

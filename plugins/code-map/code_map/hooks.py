@@ -63,10 +63,19 @@ def target_paths(payload, root):
     return out[:MAX_PATHS]
 
 
+def _safe_json(obj):
+    text = json.dumps(obj, ensure_ascii=False)
+    try:
+        text.encode('utf-8')
+    except UnicodeEncodeError:
+        text = json.dumps(obj, ensure_ascii=True)
+    return text
+
+
 def output(event, text):
     if not text:
         return None
-    return json.dumps({'hookSpecificOutput': {'hookEventName': event, 'additionalContext': views.clip(text, CONTEXT_CHARS)}}, ensure_ascii=False)
+    return _safe_json({'hookSpecificOutput': {'hookEventName': event, 'additionalContext': views.clip(text, CONTEXT_CHARS)}})
 
 
 def stop_check_on(store):
@@ -154,7 +163,7 @@ def handle(event, payload):
             if not notes:
                 return None
             store.record_event(root, 'hook:Stop', None, ' '.join(n['id'] for n in notes), session=session)
-            return json.dumps({'decision': 'block', 'reason': views.clip(stop_reason(notes), CONTEXT_CHARS)}, ensure_ascii=False)
+            return _safe_json({'decision': 'block', 'reason': views.clip(stop_reason(notes), CONTEXT_CHARS)})
         return None
     finally:
         store.close()

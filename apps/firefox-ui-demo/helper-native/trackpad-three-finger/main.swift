@@ -14,13 +14,33 @@
 import Foundation
 import AppKit
 
+// Ignore SIGPIPE so a closed parent stdout pipe never terminates the helper with a signal.
+signal(SIGPIPE, SIG_IGN)
+
 let outLock = NSLock()
+func writeAllStdout(_ data: Data) {
+    data.withUnsafeBytes { rawBuf in
+        guard let base = rawBuf.baseAddress else { return }
+        var offset = 0
+        let total = rawBuf.count
+        while offset < total {
+            let written = Darwin.write(STDOUT_FILENO, base.advanced(by: offset), total - offset)
+            if written > 0 {
+                offset += written
+            } else if written < 0 && errno == EINTR {
+                continue
+            } else {
+                break
+            }
+        }
+    }
+}
 func emit(_ obj: [String: Any]) {
     guard JSONSerialization.isValidJSONObject(obj),
           let d = try? JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys]),
           let s = String(data: d, encoding: .utf8),
           let payload = (s + "\n").data(using: .utf8) else { return }
-    outLock.lock(); FileHandle.standardOutput.write(payload); outLock.unlock()
+    outLock.lock(); writeAllStdout(payload); outLock.unlock()
 }
 func fail(_ reason: String, _ detail: String = "", code: Int32 = 1) -> Never {
     emit(["event": "error", "reason": reason, "detail": detail]); exit(code)
@@ -132,66 +152,161 @@ do {
 }
 
 // ---- simulation mode: no device, no NSWorkspace ----
+var simSignalReceived: sig_atomic_t = 0
+enum BoundedStdinResult {
+    case line(String)
+    case tooLong
+    case invalidUtf8
+    case eof
+    case interrupted
+}
+final class BoundedStdinReader {
+    private var pending = Data()
+    private var chunk = [UInt8](repeating: 0, count: 4096)
+    private let maxBytes: Int
+    init(maxBytes: Int) { self.maxBytes = maxBytes }
+
+    func nextLine() -> BoundedStdinResult {
+        var line = Data()
+        var tooLong = false
+        while true {
+            if simSignalReceived != 0 { return .interrupted }
+            if !pending.isEmpty {
+                if let nlIdx = pending.firstIndex(of: 0x0A) {
+                    let takeCount = nlIdx - pending.startIndex
+                    if !tooLong {
+                        if line.count + takeCount > maxBytes {
+                            tooLong = true
+                            line.removeAll(keepingCapacity: false)
+                        } else {
+                            line.append(pending[pending.startIndex..<nlIdx])
+                        }
+                    }
+                    let afterNl = pending.index(after: nlIdx)
+                    if afterNl < pending.endIndex {
+                        pending = Data(pending[afterNl...])
+                    } else {
+                        pending.removeAll(keepingCapacity: true)
+                    }
+                    if tooLong { return .tooLong }
+                    if line.last == 0x0D { line.removeLast() }
+                    guard let s = String(data: line, encoding: .utf8) else { return .invalidUtf8 }
+                    return .line(s)
+                }
+                if !tooLong {
+                    if line.count + pending.count > maxBytes {
+                        tooLong = true
+                        line.removeAll(keepingCapacity: false)
+                    } else {
+                        line.append(pending)
+                    }
+                }
+                pending.removeAll(keepingCapacity: true)
+            }
+            let n = chunk.withUnsafeMutableBytes { buf -> Int in
+                guard let base = buf.baseAddress else { return -1 }
+                return Darwin.read(STDIN_FILENO, base, buf.count)
+            }
+            if n > 0 {
+                pending.append(contentsOf: chunk[0..<n])
+            } else if n == 0 {
+                if tooLong { return .tooLong }
+                if line.isEmpty { return .eof }
+                if line.last == 0x0D { line.removeLast() }
+                guard let s = String(data: line, encoding: .utf8) else { return .invalidUtf8 }
+                return .line(s)
+            } else {
+                if errno == EINTR {
+                    if simSignalReceived != 0 { return .interrupted }
+                    continue
+                }
+                return .eof
+            }
+        }
+    }
+}
+
 if simulate {
+    var sa = sigaction()
+    sa.__sigaction_u.__sa_handler = { _ in simSignalReceived = 1 }
+    sigemptyset(&sa.sa_mask)
+    sa.sa_flags = 0 // Do NOT set SA_RESTART so read() wakes immediately on SIGTERM/SIGINT.
+    sigaction(SIGTERM, &sa, nil)
+    sigaction(SIGINT, &sa, nil)
+
     let rec = ThreeFingerRecognizer(emit: emit)
     var front = simFront
     var lastT = 0.0
+    let reader = BoundedStdinReader(maxBytes: maxSimLineBytes)
     emit(["event": "ready", "mode": "simulate", "devices": 0])
-    while let line = readLine(strippingNewline: true) {
-        let text = line.trimmingCharacters(in: .whitespaces)
-        if text.isEmpty { continue }
-        if text.utf8.count > maxSimLineBytes {
-            emit(["event": "error", "reason": "bad-frame", "detail": "line exceeds byte limit"]); continue
-        }
-        guard let data = text.data(using: .utf8), let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            emit(["event": "error", "reason": "bad-frame", "detail": String(text.prefix(80))]); continue
-        }
-        if let rawWait = obj["wait_ms"] {
-            guard let w = realNumber(rawWait), w >= 0, w <= 5000 else {
-                emit(["event": "error", "reason": "bad-frame", "detail": "invalid wait_ms"]); continue
-            }
-            usleep(useconds_t((w * 1000).rounded()))
+    var stopReason = "eof"
+    simLoop: while true {
+        switch reader.nextLine() {
+        case .eof:
+            stopReason = "eof"
+            break simLoop
+        case .interrupted:
+            stopReason = "signal"
+            break simLoop
+        case .tooLong:
+            emit(["event": "error", "reason": "bad-frame", "detail": "line exceeds byte limit"])
             continue
-        }
-        if let f = realBool(obj["front"]) { front = f }
-        let t: Double
-        if let rawT = obj["t"] {
-            guard let parsedT = realNumber(rawT) else {
-                emit(["event": "error", "reason": "bad-frame", "detail": "invalid t"]); continue
-            }
-            t = parsedT
-        } else {
-            t = lastT
-        }
-        lastT = t
-        guard let touches = obj["touches"] as? [[String: Any]] else {
-            if !front { rec.end(t: t, reason: "not-front") }
+        case .invalidUtf8:
+            emit(["event": "error", "reason": "bad-frame", "detail": "invalid utf-8"])
             continue
-        }
-        if touches.count > maxContactsPerFrame {
-            emit(["event": "error", "reason": "bad-frame", "detail": "too many touches"]); continue
-        }
-        var cs: [Contact] = []
-        cs.reserveCapacity(touches.count)
-        for tc in touches {
-            guard let id = realInt(tc["id"]),
-                  let x = realNumber(tc["x"]),
-                  let y = realNumber(tc["y"]),
-                  abs(x) <= maxCoordAbs, abs(y) <= maxCoordAbs else { continue }
-            let stateVal: Int32
-            if let rawState = tc["state"] {
-                guard let parsedState = realInt(rawState),
-                      parsedState >= Int(Int32.min), parsedState <= Int(Int32.max) else { continue }
-                stateVal = Int32(parsedState)
+        case .line(let line):
+            let text = line.trimmingCharacters(in: .whitespaces)
+            if text.isEmpty { continue }
+            guard let data = text.data(using: .utf8), let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                emit(["event": "error", "reason": "bad-frame", "detail": String(text.prefix(80))]); continue
+            }
+            if let rawWait = obj["wait_ms"] {
+                guard let w = realNumber(rawWait), w >= 0, w <= 5000 else {
+                    emit(["event": "error", "reason": "bad-frame", "detail": "invalid wait_ms"]); continue
+                }
+                usleep(useconds_t((w * 1000).rounded()))
+                continue
+            }
+            if let f = realBool(obj["front"]) { front = f }
+            let t: Double
+            if let rawT = obj["t"] {
+                guard let parsedT = realNumber(rawT) else {
+                    emit(["event": "error", "reason": "bad-frame", "detail": "invalid t"]); continue
+                }
+                t = parsedT
             } else {
-                stateVal = 4
+                t = lastT
             }
-            cs.append(Contact(id: Int32(truncatingIfNeeded: id), x: x, y: y, state: stateVal))
+            lastT = t
+            guard let touches = obj["touches"] as? [[String: Any]] else {
+                if !front { rec.end(t: t, reason: "not-front") }
+                continue
+            }
+            if touches.count > maxContactsPerFrame {
+                emit(["event": "error", "reason": "bad-frame", "detail": "too many touches"]); continue
+            }
+            var cs: [Contact] = []
+            cs.reserveCapacity(touches.count)
+            for tc in touches {
+                guard let id = realInt(tc["id"]),
+                      let x = realNumber(tc["x"]),
+                      let y = realNumber(tc["y"]),
+                      abs(x) <= maxCoordAbs, abs(y) <= maxCoordAbs else { continue }
+                let stateVal: Int32
+                if let rawState = tc["state"] {
+                    guard let parsedState = realInt(rawState),
+                          parsedState >= Int(Int32.min), parsedState <= Int(Int32.max) else { continue }
+                    stateVal = Int32(parsedState)
+                } else {
+                    stateVal = 4
+                }
+                cs.append(Contact(id: Int32(truncatingIfNeeded: id), x: x, y: y, state: stateVal))
+            }
+            rec.feed(cs, t: t, front: front)
         }
-        rec.feed(cs, t: t, front: front)
     }
-    rec.end(t: lastT, reason: "eof")
-    emit(["event": "stopped", "reason": "eof"])
+    rec.end(t: lastT, reason: stopReason)
+    emit(["event": "stopped", "reason": stopReason])
     exit(0)
 }
 

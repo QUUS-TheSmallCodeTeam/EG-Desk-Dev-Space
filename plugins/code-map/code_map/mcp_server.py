@@ -206,7 +206,7 @@ class Server:
             return result_response(msg_id, {'tools': self.tools()})
         if method == 'tools/call':
             name = params.get('name')
-            if name not in {t['name'] for t in TOOLS}:
+            if not isinstance(name, str) or name not in {t['name'] for t in TOOLS}:
                 return error_response(msg_id, -32602, 'unknown tool ' + str(name))
             raw_args = params.get('arguments')
             call_args = {} if raw_args is None else raw_args
@@ -261,6 +261,19 @@ def read_line_bounded(stream, max_bytes=MAX_MCP_LINE_BYTES):
     return ('line', chunk)
 
 
+def _encode_json_line(obj):
+    """Serialize a JSON-RPC message to a valid UTF-8 line, escaping lone surrogates instead of crashing stdout."""
+    try:
+        text = json.dumps(obj, ensure_ascii=False)
+    except RecursionError:
+        text = json.dumps(error_response(None, -32600, 'invalid request'), ensure_ascii=True)
+    try:
+        text.encode('utf-8')
+    except UnicodeEncodeError:
+        text = json.dumps(obj, ensure_ascii=True)
+    return text + '\n'
+
+
 def serve(stdin=None, stdout=None, cwd=None, max_line_bytes=MAX_MCP_LINE_BYTES):
     stdin = stdin or sys.stdin
     stdout = stdout or sys.stdout
@@ -280,7 +293,7 @@ def serve(stdin=None, stdout=None, cwd=None, max_line_bytes=MAX_MCP_LINE_BYTES):
                     continue
                 try:
                     message = json.loads(line)
-                except ValueError:
+                except (ValueError, RecursionError):
                     responses = [error_response(None, -32700, 'parse error')]
                 else:
                     if isinstance(message, list):
@@ -295,7 +308,7 @@ def serve(stdin=None, stdout=None, cwd=None, max_line_bytes=MAX_MCP_LINE_BYTES):
                         responses = [reply] if reply is not None else []
             try:
                 for response in responses:
-                    stdout.write(json.dumps(response, ensure_ascii=False) + '\n')
+                    stdout.write(_encode_json_line(response))
                 stdout.flush()
             except BrokenPipeError:
                 if stdout is sys.stdout:

@@ -23,7 +23,7 @@ def import_notes(store, text):
             continue
         try:
             row = json.loads(line)
-        except ValueError:
+        except (ValueError, RecursionError):
             counts['errors'].append('line %d: not JSON' % number)
             continue
         if not isinstance(row, dict):

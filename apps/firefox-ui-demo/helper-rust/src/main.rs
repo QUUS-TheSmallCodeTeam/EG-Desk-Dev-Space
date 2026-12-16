@@ -9,7 +9,7 @@ use futures_util::{SinkExt, StreamExt};
 use portable_pty::{native_pty_system, CommandBuilder, PtySize};
 use serde::{Deserialize, Serialize};
 use tokio::net::TcpListener;
-use tokio::sync::{mpsc, Mutex, RwLock, Semaphore};
+use tokio::sync::{mpsc, watch, Mutex, RwLock, Semaphore};
 use tokio_tungstenite::accept_hdr_async_with_config;
 use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
 use tokio_tungstenite::tungstenite::http::{header, HeaderValue, Method, StatusCode};
@@ -98,6 +98,7 @@ struct PtySession {
     writer: Option<Arc<std::sync::Mutex<Box<dyn Write + Send>>>>,
     master: Option<Box<dyn portable_pty::MasterPty + Send>>,
     child: Box<dyn portable_pty::Child + Send + Sync>,
+    cancel_tx: watch::Sender<bool>,
 }
 
 type Sessions = Arc<RwLock<HashMap<String, Arc<Mutex<PtySession>>>>>;
@@ -447,6 +448,9 @@ fn kill_child_and_group(child: &mut Box<dyn portable_pty::Child + Send + Sync>) 
 
 async fn terminate_and_reap(session: Arc<Mutex<PtySession>>) {
     let mut guard = session.lock().await;
+    // Signal the PTY reader thread FIRST so if it is blocked on a full client `tx`
+    // channel it immediately exits and drops its cloned master PTY FD before wait().
+    let _ = guard.cancel_tx.send(true);
     kill_child_and_group(&mut guard.child);
     // Close the PTY master & writer BEFORE wait(): on macOS XNU, a killed child closing the PTY
     // slave can block in tty_drain() if unread output sits in the kernel buffer while master stays open.
@@ -458,6 +462,36 @@ async fn terminate_and_reap(session: Arc<Mutex<PtySession>>) {
         let _ = guard.child.wait();
     })
     .await;
+}
+
+async fn wait_shutdown_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        let mut sigterm = signal(SignalKind::terminate()).ok();
+        let mut sigint = signal(SignalKind::interrupt()).ok();
+        match (sigterm.as_mut(), sigint.as_mut()) {
+            (Some(term), Some(int)) => {
+                tokio::select! {
+                    _ = term.recv() => {}
+                    _ = int.recv() => {}
+                }
+            }
+            (Some(term), None) => {
+                let _ = term.recv().await;
+            }
+            (None, Some(int)) => {
+                let _ = int.recv().await;
+            }
+            (None, None) => {
+                let _ = tokio::signal::ctrl_c().await;
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
 }
 
 // ─── Main ───────────────────────────────────────────────────────────────────
@@ -506,11 +540,16 @@ async fn run_ws_terminal(port: u16, token: auth::TerminalToken) {
     let sessions: Sessions = Arc::new(RwLock::new(HashMap::new()));
     let expected: Arc<str> = Arc::from(token.value.as_str());
     let conn_limit = Arc::new(Semaphore::new(MAX_WS_CONNECTIONS));
+    let shutdown = wait_shutdown_signal();
+    tokio::pin!(shutdown);
 
     loop {
-        let (stream, _) = match listener.accept().await {
-            Ok(conn) => conn,
-            Err(_) => continue,
+        let (stream, _) = tokio::select! {
+            _ = &mut shutdown => break,
+            accepted = listener.accept() => match accepted {
+                Ok(conn) => conn,
+                Err(_) => continue,
+            },
         };
         let Ok(permit) = conn_limit.clone().try_acquire_owned() else {
             drop(stream);
@@ -582,14 +621,28 @@ async fn run_ws_terminal(port: u16, token: auth::TerminalToken) {
                 handle_request(request, &sessions, &mut owned_sessions, &tx).await;
             }
 
+            // Stop the outbound forwarder and drop `tx` BEFORE reaping PTYs so any output reader
+            // blocked on channel backpressure immediately releases its cloned master PTY FD.
+            send_task.abort();
+            drop(tx);
+            let _ = send_task.await;
+
             // Clean up all PTY sessions owned by this disconnected client so no child leaks or zombies.
             for pty_id in owned_sessions.drain() {
                 if let Some(session) = sessions.write().await.remove(&pty_id) {
                     terminate_and_reap(session).await;
                 }
             }
-            send_task.abort();
         });
+    }
+
+    // Reap all remaining active PTY sessions (including SIGHUP-ignoring descendants) on SIGTERM/SIGINT.
+    let remaining: Vec<Arc<Mutex<PtySession>>> = {
+        let mut map = sessions.write().await;
+        map.drain().map(|(_, session)| session).collect()
+    };
+    for session in remaining {
+        terminate_and_reap(session).await;
     }
 }
 
@@ -729,15 +782,18 @@ async fn handle_pty_spawn(
     };
 
     let pty_id = format!("pty-{}", uuid::Uuid::new_v4().simple());
+    let (cancel_tx, mut cancel_rx) = watch::channel(false);
 
     let session = Arc::new(Mutex::new(PtySession {
         writer: Some(writer),
         master: Some(pair.master),
         child,
+        cancel_tx,
     }));
 
     {
         let mut map = sessions.write().await;
+        owned_sessions.retain(|existing| map.contains_key(existing));
         if map.len() >= MAX_PTY_SESSIONS {
             drop(map);
             terminate_and_reap(session).await;
@@ -757,10 +813,16 @@ async fn handle_pty_spawn(
         let mut buf = [0u8; 4096];
         let mut incomplete = Vec::<u8>::new();
         let mut disconnected = false;
+        let mut canceled = false;
+        let rt = tokio::runtime::Handle::current();
         loop {
+            if *cancel_rx.borrow() {
+                canceled = true;
+                break;
+            }
             match reader.read(&mut buf) {
                 Ok(0) => {
-                    if !incomplete.is_empty() {
+                    if !incomplete.is_empty() && !*cancel_rx.borrow() {
                         let notification = JsonRpcNotification {
                             jsonrpc: "2.0".to_string(),
                             method: "pty.output".to_string(),
@@ -770,12 +832,22 @@ async fn handle_pty_spawn(
                             }),
                         };
                         if let Ok(line) = serde_json::to_string(&notification) {
-                            let _ = tx_clone.blocking_send(line);
+                            let _ = rt.block_on(async {
+                                tokio::select! {
+                                    biased;
+                                    _ = cancel_rx.wait_for(|&closed| closed) => {}
+                                    _ = tx_clone.send(line) => {}
+                                }
+                            });
                         }
                     }
                     break;
                 }
                 Ok(n) => {
+                    if *cancel_rx.borrow() {
+                        canceled = true;
+                        break;
+                    }
                     let data = decode_utf8_stream(&mut incomplete, &buf[..n]);
                     if !data.is_empty() {
                         let notification = JsonRpcNotification {
@@ -787,8 +859,19 @@ async fn handle_pty_spawn(
                             }),
                         };
                         if let Ok(line) = serde_json::to_string(&notification) {
-                            if tx_clone.blocking_send(line).is_err() {
-                                disconnected = true;
+                            let send_state = rt.block_on(async {
+                                tokio::select! {
+                                    biased;
+                                    _ = cancel_rx.wait_for(|&closed| closed) => Err(true),
+                                    res = tx_clone.send(line) => res.map_err(|_| false),
+                                }
+                            });
+                            if let Err(was_canceled) = send_state {
+                                if was_canceled {
+                                    canceled = true;
+                                } else {
+                                    disconnected = true;
+                                }
                                 break;
                             }
                         }
@@ -798,14 +881,17 @@ async fn handle_pty_spawn(
                 Err(_) => break,
             }
         }
+        // Release the cloned master PTY FD immediately so XNU never stalls child exit in tty_drain().
+        drop(reader);
 
         // Remove and reap the child process so it never lingers as a zombie.
-        let removed = tokio::runtime::Handle::current().block_on(async {
+        let removed = rt.block_on(async {
             sessions_clone.write().await.remove(&pty_id_clone)
         });
         let exit_code = if let Some(session) = removed {
             let mut guard = session.blocking_lock();
-            if disconnected {
+            let _ = guard.cancel_tx.send(true);
+            if disconnected || canceled {
                 kill_child_and_group(&mut guard.child);
             }
             drop(guard.writer.take());
@@ -814,7 +900,7 @@ async fn handle_pty_spawn(
         } else {
             0
         };
-        if !disconnected {
+        if !disconnected && !canceled {
             let notification = JsonRpcNotification {
                 jsonrpc: "2.0".to_string(),
                 method: "pty.exit".to_string(),
@@ -1246,5 +1332,45 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         assert!(!shell_alive, "shell pid {shell_pid} survived kill_child_and_group");
         assert!(!bg_alive, "background child pid {bg_pid} survived kill_child_and_group");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn terminate_and_reap_unblocks_backpressured_flooding_pty_without_hanging() {
+        let sessions: Sessions = Arc::new(RwLock::new(HashMap::new()));
+        let mut owned: HashSet<String> = HashSet::new();
+        // Tiny channel capacity = 1 so flooding output immediately saturates backpressure.
+        let (tx, _rx) = mpsc::channel::<String>(1);
+
+        // Spawn a flooding PTY session without draining `_rx` after reading the spawn response.
+        let (spawn_tx, mut spawn_rx) = mpsc::channel::<String>(4);
+        handle_pty_spawn(
+            serde_json::json!(1),
+            serde_json::json!({"shell": "/bin/sh", "cols": 80, "rows": 24}),
+            &sessions,
+            &mut owned,
+            &spawn_tx,
+        )
+        .await;
+        let spawn_reply: serde_json::Value = serde_json::from_str(&spawn_rx.recv().await.unwrap()).unwrap();
+        let pty_id = spawn_reply["result"]["ptyId"].as_str().unwrap().to_string();
+
+        // Start flooding output (`yes`) and intentionally STOP draining `spawn_rx` so channel fills!
+        let _ = tx.try_send("occupy".into());
+        let session = sessions.read().await.get(&pty_id).unwrap().clone();
+        {
+            let guard = session.lock().await;
+            let writer = guard.writer.as_ref().unwrap().clone();
+            let mut w = writer.lock().unwrap();
+            w.write_all(b"exec yes AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n").unwrap();
+            w.flush().unwrap();
+        }
+        tokio::time::sleep(Duration::from_millis(150)).await;
+
+        // Even while `_rx` and `spawn_rx` are completely undrained (backpressured), terminate_and_reap must finish rapidly!
+        let removed = sessions.write().await.remove(&pty_id).unwrap();
+        tokio::time::timeout(Duration::from_secs(3), terminate_and_reap(removed))
+            .await
+            .expect("terminate_and_reap must not deadlock on backpressured flooding PTY");
     }
 }

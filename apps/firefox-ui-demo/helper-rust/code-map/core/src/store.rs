@@ -17,7 +17,7 @@ CREATE TABLE IF NOT EXISTS roots (
 CREATE TABLE IF NOT EXISTS nodes (
   root TEXT NOT NULL, path TEXT NOT NULL,
   kind TEXT NOT NULL CHECK (kind IN ('folder', 'file', 'symbol')),
-  name TEXT NOT NULL, parent TEXT NOT NULL, blob TEXT, lang TEXT, size INTEGER, line INTEGER,
+  name TEXT NOT NULL, parent TEXT NOT NULL, blob TEXT, lang TEXT, size INTEGER, line INTEGER, end_line INTEGER,
   tracked INTEGER NOT NULL DEFAULT 1 CHECK (tracked IN (0, 1)),
   PRIMARY KEY (root, path));
 CREATE INDEX IF NOT EXISTS nodes_parent ON nodes (root, parent);
@@ -36,7 +36,7 @@ CREATE TABLE IF NOT EXISTS notes (
 CREATE INDEX IF NOT EXISTS notes_path ON notes (path);
 CREATE TABLE IF NOT EXISTS events (
   id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, root TEXT,
-  kind TEXT NOT NULL, path TEXT, detail TEXT);
+  kind TEXT NOT NULL, path TEXT, detail TEXT, session TEXT);
 CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5(ref UNINDEXED, root UNINDEXED, path, body, tokenize='trigram');
 ";
 
@@ -136,9 +136,21 @@ impl Store {
             let db_path = std::path::Path::new(path);
             reject_symlink_sqlite_files(db_path)?;
             if let Some(folder) = db_path.parent().filter(|f| !f.as_os_str().is_empty()) {
-                if let Ok(meta) = std::fs::symlink_metadata(folder) {
-                    if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
-                        return Err(format!("refusing to use symlink or non-directory database folder: {}", folder.display()));
+                // Walk up to the nearest existing ancestor before create_dir_all so a symlinked
+                // parent (e.g. `symdir/nonexistent_sub/map.sqlite`) cannot redirect DB creation.
+                let mut probe = Some(folder);
+                while let Some(dir) = probe.filter(|p| !p.as_os_str().is_empty()) {
+                    match std::fs::symlink_metadata(dir) {
+                        Ok(meta) => {
+                            if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                                return Err(format!("refusing to use symlink or non-directory database folder: {}", dir.display()));
+                            }
+                            break;
+                        }
+                        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                            probe = dir.parent();
+                        }
+                        Err(err) => return Err(format!("cannot inspect database folder {}: {err}", dir.display())),
                     }
                 }
                 std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
@@ -153,11 +165,18 @@ impl Store {
                 .and_then(|mut s| s.query_map([], |r| r.get::<_, String>(1)).map(|rows| rows.flatten().any(|c| c == column)))
                 .unwrap_or(false)
         };
+        let add_column_idempotent = |sql: &str| -> Result<(), String> {
+            match con.execute(sql, []) {
+                Ok(_) => Ok(()),
+                Err(err) if err.to_string().contains("duplicate column name") => Ok(()),
+                Err(err) => Err(err.to_string()),
+            }
+        };
         if !has("events", "session") {
-            con.execute("ALTER TABLE events ADD COLUMN session TEXT", []).map_err(|e| e.to_string())?;
+            add_column_idempotent("ALTER TABLE events ADD COLUMN session TEXT")?;
         }
         if !has("nodes", "end_line") {
-            con.execute("ALTER TABLE nodes ADD COLUMN end_line INTEGER", []).map_err(|e| e.to_string())?;
+            add_column_idempotent("ALTER TABLE nodes ADD COLUMN end_line INTEGER")?;
         }
         con.execute("CREATE INDEX IF NOT EXISTS events_session ON events (session, kind)", []).map_err(|e| e.to_string())?;
         let version: Option<String> = con
@@ -166,7 +185,7 @@ impl Store {
             .map_err(|e| e.to_string())?;
         match version {
             None => {
-                con.execute("INSERT INTO meta (key, value) VALUES ('schema_version', ?1)", [SCHEMA_VERSION.to_string()]).map_err(|e| e.to_string())?;
+                con.execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('schema_version', ?1)", [SCHEMA_VERSION.to_string()]).map_err(|e| e.to_string())?;
             }
             Some(v) => match v.parse::<i64>() {
                 Ok(num) if num > SCHEMA_VERSION => {
