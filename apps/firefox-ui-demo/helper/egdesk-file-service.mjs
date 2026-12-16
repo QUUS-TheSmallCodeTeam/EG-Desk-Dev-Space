@@ -772,8 +772,13 @@ export function createEGDeskFileService(options = {}) {
     }
     let nativeRelative
     if (path.isAbsolute(candidate)) {
-      const relative = path.relative(root.path, path.normalize(candidate))
-      if (!relative || relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) fail('NOT_IN_ROOT', 'This file is outside the connected folder')
+      const normalizedCandidate = path.normalize(candidate)
+      let relative = path.relative(root.path, normalizedCandidate)
+      if (!relative || relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
+        const nfcRel = path.relative(root.path.normalize('NFC'), normalizedCandidate.normalize('NFC'))
+        if (!nfcRel || nfcRel === '..' || nfcRel.startsWith(`..${path.sep}`) || path.isAbsolute(nfcRel)) fail('NOT_IN_ROOT', 'This file is outside the connected folder')
+        relative = nfcRel
+      }
       nativeRelative = relative
     } else {
       const parts = candidate.split(path.sep === '\\' ? /[\\/]/ : /\//).filter(part => part && part !== '.')

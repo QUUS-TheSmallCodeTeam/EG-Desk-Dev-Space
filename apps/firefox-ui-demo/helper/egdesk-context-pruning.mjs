@@ -30,7 +30,10 @@ export async function pruneContextCandidates(candidates, { sent = null, memoryRe
     if (!id || LOCAL.has(id) || c.mandatory === true || typeof c.mayRead === 'function') { kept.push(c); continue }
     let held = false
     try {
-      if (sent instanceof Map && sent.has(id)) held = sent.get(id) === await contextDeliveryKey(c)
+      if (sent instanceof Map && sent.has(id)) {
+        const key = await contextDeliveryKey(c)
+        held = typeof key === 'string' && key.length > 0 && sent.get(id) === key
+      }
       if (!held && memoryReceipts && Object.hasOwn(memoryReceipts, id)) {
         const [page] = await pagesFromCandidates([c]), receipt = memoryReceipts[id]
         held = Boolean(page && page.id === id && receipt && receipt.revision === page.revision && receipt.hash === (page.contentKey ?? sha256Hex(page.body)))

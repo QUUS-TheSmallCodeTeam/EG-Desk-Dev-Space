@@ -66,7 +66,7 @@ const SHAPES = {
 }
 
 const invalid = message => { throw chatError('INVALID_RESOLVER_SIGNAL', message, 400) }
-const plain = value => value && typeof value === 'object' && !Array.isArray(value)
+const plain = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value) && [Object.prototype, null].includes(Object.getPrototypeOf(value))
 const token = (value, name) => {
   if (typeof value !== 'string' || !TOKEN.test(value)) invalid(`${name} must be an opaque screen identifier`)
   return value
@@ -180,7 +180,7 @@ export function validateResolverRequest(input) {
   const { query, ...rest } = input
   const signals = validateResolverSignals(rest)
   if (query === undefined || query === null) return { signals, query: null }
-  if (typeof query !== 'string' || query.length > RESOLVER_LIMITS.query * 4) invalid(`query must be text of at most ${RESOLVER_LIMITS.query} characters`)
+  if (typeof query !== 'string' || query.length > RESOLVER_LIMITS.query * 4 || !query.isWellFormed()) invalid(`query must be text of at most ${RESOLVER_LIMITS.query} characters`)
   return { signals, query: boardQueryWords(query).join(' ') || null }
 }
 
@@ -218,7 +218,7 @@ function suggestEntry(value, index) {
   }
   if (value.kind === 'folder') {
     if (Object.keys(value).some(key => !['kind', 'path'].includes(key))) suggestError(`${name} accepts kind and path only`)
-    if (typeof value.path !== 'string' || !value.path || value.path.length > CONTEXT_SUGGEST_LIMITS.path || CONTROL.test(value.path) || !path.isAbsolute(value.path)) {
+    if (typeof value.path !== 'string' || !value.path || value.path.length > CONTEXT_SUGGEST_LIMITS.path || CONTROL.test(value.path) || !value.path.isWellFormed() || !path.isAbsolute(value.path)) {
       suggestError(`${name}.path must be an absolute folder path of at most ${CONTEXT_SUGGEST_LIMITS.path} characters`)
     }
     return { kind: 'folder', path: path.resolve(value.path) }

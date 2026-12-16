@@ -1,3 +1,4 @@
+import { publicText, safeSlice } from './codex-chat-values.mjs'
 import { FOREGROUND_DECISION_TIMEOUT_MS } from './egdesk-decision-client.mjs'
 import { choiceQuestion, decisionThresholds, readChoice } from './egdesk-decision-questions.mjs'
 
@@ -12,7 +13,7 @@ import { choiceQuestion, decisionThresholds, readChoice } from './egdesk-decisio
 const CODA_DIGIT = new Set(['0', '1', '3', '6', '7', '8'])
 /** The object particle after a name: 을 after a final consonant, 를 after none; a name that ends in neither Hangul nor a digit gets both. */
 export function objectParticle(name) {
-  const last = String(name ?? '').trim().replace(/[\s"'”’)\]]+$/u, '').slice(-1)
+  const last = String(name ?? '').normalize('NFC').trim().replace(/[\s"'”’)\]]+$/u, '').slice(-1)
   if (!last) return '을(를)'
   const code = last.charCodeAt(0)
   if (code >= 0xac00 && code <= 0xd7a3) return (code - 0xac00) % 28 ? '을' : '를'
@@ -23,7 +24,7 @@ export function objectParticle(name) {
 /** '보드 <name>', or the name alone when it already ends in Board/보드 (round n review / D2-1: no duplicate '보드 물류 보드' / '보드 물류 Board'). */
 export function boardWord(name) {
   const text = String(name ?? '')
-  return /(?:board|보드)$/iu.test(text.trim()) ? text : `보드 ${text}`
+  return /(?:board|보드)$/iu.test(text.normalize('NFC').trim()) ? text : `보드 ${text}`
 }
 
 // Every new person-facing sentence of this flow (one place; not approved yet).
@@ -44,7 +45,7 @@ export const MEMBERSHIP_CARD_QUESTION = 'Which listed card does the Message mean
 export const MEMBERSHIP_BOARD_QUESTION = 'Which listed Board does the Message explicitly name by its own title for that change (board_N with that Board\'s number)? Choose board_N only when the Message explicitly names that listed Board by its title. For add or move, choose the destination Board to put or move the card into (not the source Board it is leaving and not a negated Board). For remove, choose the Board it is being taken out of only if explicitly named by title. Answer unnamed when the Message does not name any listed Board by title (including generic or deictic references such as "this Board", "the Board", "current Board", or "이 보드"), asks for no such change, or names a Board that is not listed.'
 
 const idOk = value => typeof value === 'string' && !!value.trim() && value.length <= 512 && !value.includes('\0')
-const titleOf = value => String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, MEMBERSHIP_TITLE_CHARS)
+const titleOf = value => safeSlice(String(value ?? '').replace(/\s+/g, ' ').trim(), MEMBERSHIP_TITLE_CHARS)
 
 /** The Boards that can be asked about: [{ id, title }] with a valid id and a name, first MEMBERSHIP_MAX_BOARDS, ids once. */
 export function membershipBoards(boards) {
@@ -78,8 +79,8 @@ export function membershipCards(cards) {
 export function membershipInput({ message, cards, boards } = {}) {
   const boardNo = id => { const at = boards.findIndex(board => board.id === id); return id === null ? 'in no Board' : at >= 0 ? `in Board ${at + 1}` : 'in a Board that is not listed' }
   const cardLines = cards.length ? cards.map((card, i) => `${i + 1}. kind: ${card.kind}; ${card.self ? "this conversation's own chat card" : 'another card'}; ${card.focused ? 'focused now' : 'not focused'}; ${boardNo(card.boardId)}`).join('\n') : '(none)'
-  const boardLines = boards.length ? boards.map((board, i) => `${i + 1}. ${board.title}`).join('\n') : '(none)'
-  return `Cards:\n${cardLines}\n\nBoards:\n${boardLines}\n\nMessage:\n${String(message).trim()}`
+  const boardLines = boards.length ? boards.map((board, i) => `${i + 1}. ${publicText(String(board.title ?? ''), Infinity)}`).join('\n') : '(none)'
+  return `Cards:\n${cardLines}\n\nBoards:\n${boardLines}\n\nMessage:\n${publicText(String(message).trim(), Infinity)}`
 }
 
 const questionsFor = (cards, boards) => [
@@ -214,8 +215,12 @@ export function createBoardMembershipTalk({ enabled = () => false, client, thres
         keep(key, existing)
         return { ...existing, apply: false }
       }
+      let resolvedThresholds = thresholds
+      if (typeof thresholds === 'function') {
+        try { resolvedThresholds = thresholds() } catch { return { status: 'none' } }
+      }
       keep(key, { status: 'none' })
-      const result = await askBoardMembership({ message: body.message, cards: body.cards, boards: body.boards, membership: membershipOf(body.membership), last: rows.at(-1) ?? null, client, thresholds: typeof thresholds === 'function' ? thresholds() : thresholds, timeoutMs })
+      const result = await askBoardMembership({ message: body.message, cards: body.cards, boards: body.boards, membership: membershipOf(body.membership), last: rows.at(-1) ?? null, client, thresholds: resolvedThresholds, timeoutMs })
       const { receipt, ...pub } = result
       if (receipt && typeof log === 'function') { try { log(receipt) } catch { /* log only */ } }
       if (!CHANGES.has(pub.status)) {

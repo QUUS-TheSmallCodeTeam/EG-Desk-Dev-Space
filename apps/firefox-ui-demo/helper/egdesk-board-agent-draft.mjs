@@ -107,7 +107,7 @@ function responseAnswer(result, model) {
   const [part] = message.content
   if (!keysOnly(part, ['type', 'text', 'annotations', 'logprobs']) || part.type !== 'output_text' ||
       (part.annotations !== undefined && !emptyArray(part.annotations)) ||
-      (part.logprobs != null && !emptyArray(part.logprobs)) || !safeText(part.text, MAX_ANSWER_BYTES)) throw failed()
+      (part.logprobs != null && !emptyArray(part.logprobs)) || !safeText(part.text, MAX_ANSWER_BYTES) || containsAskCode(part.text)) throw failed()
   return part.text
 }
 

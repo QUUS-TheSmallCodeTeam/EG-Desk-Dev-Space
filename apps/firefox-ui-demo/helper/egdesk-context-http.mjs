@@ -8,7 +8,8 @@ const RESOLVE_MAX_BYTES = 64 * 1024
 const COMMENT_MAX_BYTES = 16 * 1024
 const SUGGEST_SETTINGS_MAX_BYTES = 128 * 1024
 const ROUTING_KEYS = ['engineId', 'engineProfileId', 'clientThreadId', 'conversationId']
-const FORBIDDEN_ROUTE_KEYS = ['ownerKey', 'epoch', 'authority']
+const FORBIDDEN_ROUTE_KEYS = ['ownerKey', 'epoch', 'authority', '__proto__', 'constructor', 'prototype']
+const PUBLIC_ERROR_CODE = /^[A-Z][A-Z0-9_]{1,63}$/
 const UUID_RE = '[\\da-f]{8}-[\\da-f]{4}-[\\da-f]{4}-[\\da-f]{4}-[\\da-f]{12}'
 const OUTPUT_PATH_RE = new RegExp(`^/context/outputs/(${UUID_RE})$`, 'i')
 const BRIEFING_COMMENTS_PATH_RE = new RegExp(`^/context/briefings/(${UUID_RE})/comments$`, 'i')
@@ -79,7 +80,12 @@ export function createContextHttpHandler(context, ensureAuth, options = {}) {
       }
       // Capture parses bounded client routing before authenticating, so Claude
       // can never fall through to the legacy Codex account or Reader.
-      if (req.method === 'POST' && url.pathname === '/context/captures') {
+      if (url.pathname === '/context/captures') {
+        if (req.method !== 'POST') {
+          if (!res.destroyed && !res.writableEnded && !res.headersSent) res.setHeader?.('Allow', 'POST')
+          sendJson(res, 405, { error: 'Use POST for context captures', code: 'METHOD_NOT_ALLOWED' })
+          return true
+        }
         const body = await readJsonBody(req, { maxBytes: 2 * 1024 * 1024 })
         const hints = routing(body)
         await ensureAuth(hints)
@@ -186,7 +192,7 @@ export function createContextHttpHandler(context, ensureAuth, options = {}) {
       }
     } catch (error) {
       const statusCode = Number.isInteger(error?.httpStatus) && error.httpStatus >= 400 && error.httpStatus <= 599 ? error.httpStatus : 500
-      const code = typeof error?.code === 'string' && error.code ? error.code : 'CONTEXT_ERROR'
+      const code = typeof error?.code === 'string' && PUBLIC_ERROR_CODE.test(error.code) ? error.code : 'CONTEXT_ERROR'
       sendJson(res, statusCode, { error: publicText(extractErrorText(error), 2000) || 'CONTEXT_ERROR', code })
     }
     return true
