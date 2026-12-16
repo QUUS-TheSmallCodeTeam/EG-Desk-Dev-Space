@@ -414,7 +414,7 @@ export function createDecisionClient({ getApiKey, fetchImpl = globalThis.fetch, 
         throw new DecisionError('invalid_request', 'The decision model refused the input (prompt blocked)', { status: response.status, apiCode: `blocked_${blocked}` })
       }
       if (!record(parsed) || !record(parsed.answers)) throw new DecisionError('bad_response', 'Decision response has no answers')
-      parsed = geminiToCommon(parsed, questions, geminiOut.plan)
+      parsed = geminiToCommon(parsed, questions, geminiOut.plan, model)
     }
     if (strictChoiceResponse === true && !validSingleChoiceResponse(parsed, questions[0])) {
       // The paid HTTP exchange already happened, even when its selection is unusable.

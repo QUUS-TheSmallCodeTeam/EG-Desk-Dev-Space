@@ -1,5 +1,5 @@
 // Gemini Decisions provider for the EG-Desk decision client (Gemini Developer API v1beta, POST /v1beta/decisions,
-// model gemini-decision-1). The client keeps ONE caller-facing shape (the OpenAI-shaped questions and the normalized
+// model gemini-decision-2). The client keeps ONE caller-facing shape (the OpenAI-shaped questions and the normalized
 // answers); this module only translates the request out and the response back, so no caller changes.
 // Sources: aistudio.google.com/docs/decisions-api, /api-reference/decisions/create-decision, /docs/rate-limits (2026-11).
 //   request : { model, input: string | content[], questions: { <id>: { type: 'noul'|'choice'|'score', instructions, criteria } } }
@@ -10,7 +10,7 @@
 // Security: the key is only placed in the x-goog-api-key header by the client; nothing here sees it.
 
 export const GEMINI_DECISIONS_ENDPOINT = 'https://generativelanguage.googleapis.com/v1beta/decisions'
-export const GEMINI_DECISION_MODEL = 'gemini-decision-1'
+export const GEMINI_DECISION_MODEL = 'gemini-decision-2'
 
 const record = v => v !== null && typeof v === 'object' && !Array.isArray(v)
 const isText = v => typeof v === 'string' && v.trim().length > 0
@@ -106,7 +106,7 @@ function rows(map, convert) {
  * so the client's existing normalization (validation, typed choice keys, refusal/missing handling) stays the only reader.
  * A blocked prompt (prompt_feedback.block_reason) has no answers: the caller turns it into a closed failure.
  */
-export function geminiToCommon(parsed, questions, plan) {
+export function geminiToCommon(parsed, questions, plan, model = GEMINI_DECISION_MODEL) {
   const raw = record(parsed?.answers) ? parsed.answers : Object.create(null)
   const list = Array.isArray(questions) ? questions : []
   const answers = list.flatMap(q => {
@@ -128,7 +128,8 @@ export function geminiToCommon(parsed, questions, plan) {
       }) }
   })
   const u = record(parsed?.usage) ? parsed.usage : {}
-  return { model: GEMINI_DECISION_MODEL, answers,
+  const resolvedModel = isText(parsed?.model) ? parsed.model.trim() : (isText(model) ? model.trim() : GEMINI_DECISION_MODEL)
+  return { model: resolvedModel, answers,
     usage: { input_tokens: u.total_input_tokens, output_tokens: u.total_output_tokens, total_tokens: u.total_tokens } }
 }
 
