@@ -128,7 +128,7 @@ export async function readEGDeskFileBody(req, operation) {
   }
   if (!size) return {}
   if (!isJsonContentType) throw error('CONTENT_TYPE', 'Expected application/json', 415)
-  try { return JSON.parse(Buffer.concat(chunks, size).toString('utf8')) }
+  try { return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks, size))) }
   catch { throw error('INVALID_JSON', 'Expected a JSON object') }
 }
 

@@ -53,25 +53,28 @@ export async function readJsonBody(req, { maxBytes = 65536 } = {}) {
   const declaredLength = req?.headers?.['content-length']
   if (typeof declaredLength === 'string' && /^\d+$/.test(declaredLength.trim())) {
     const parsedLength = Number(declaredLength.trim())
-    if (Number.isSafeInteger(parsedLength) && parsedLength > maxBytes) {
+    if (!Number.isSafeInteger(parsedLength) || parsedLength > maxBytes) {
       throw chatError('BODY_TOO_LARGE', `Request body exceeds ${maxBytes} bytes`, 413)
     }
   }
+  const contentType = typeof req?.headers?.['content-type'] === 'string' ? req.headers['content-type'] : ''
+  const isJsonContentType = /^application\/json(?:\s*;|$)/i.test(contentType)
   let size = 0
   const chunks = []
   for await (const chunk of req) {
     const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
     size += buf.length
     if (size > maxBytes) throw chatError('BODY_TOO_LARGE', `Request body exceeds ${maxBytes} bytes`, 413)
+    if (size > 0 && !isJsonContentType) throw chatError('CONTENT_TYPE', 'Expected application/json', 415)
     chunks.push(buf)
   }
   if (!size) return {}
-  const contentType = typeof req?.headers?.['content-type'] === 'string' ? req.headers['content-type'] : ''
-  if (!/^application\/json(?:\s*;|$)/i.test(contentType)) {
+  if (!isJsonContentType) {
     throw chatError('CONTENT_TYPE', 'Expected application/json', 415)
   }
   try {
-    const body = JSON.parse(Buffer.concat(chunks, size).toString('utf8'))
+    const raw = new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks, size))
+    const body = JSON.parse(raw)
     if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Error()
     return body
   } catch { throw chatError('INVALID_JSON', 'Expected a JSON object') }

@@ -117,7 +117,7 @@ export function createVisualBriefHttpHandler({
   const dismissBriefById = (res, id) => {
     const deleted = store.dismiss(id)
     if (!deleted) {
-      reply(res, 404, { ok: false, code: 'BRIEF_NOT_FOUND', error: `Brief '${id}' not found` })
+      reply(res, 404, { ok: false, code: 'BRIEF_NOT_FOUND', error: `Brief '${publicText(id, 120)}' not found` })
       return true
     }
     safeBroadcast({ type: 'brief.dismissed', id })
@@ -359,7 +359,7 @@ export function createVisualBriefHttpHandler({
         reply(res, statusCode, {
           ok: false,
           code: updated.code || 'INVALID_BRIEF',
-          error: updated.error || 'Visual Brief update failed',
+          error: publicText(String(updated.error || ''), 2000) || 'Visual Brief update failed',
           ...(updated.errors ? { errors: updated.errors } : {}),
         })
         return true
@@ -400,7 +400,7 @@ export function createVisualBriefHttpHandler({
       })
       if (!updated.ok) {
         const statusCode = updated.code === 'BRIEF_NOT_FOUND' || updated.code === 'CHECKLIST_ITEM_NOT_FOUND' ? 404 : 400
-        reply(res, statusCode, { ok: false, code: updated.code, error: updated.error })
+        reply(res, statusCode, { ok: false, code: updated.code, error: publicText(String(updated.error || ''), 2000) || 'Checklist update failed' })
         return true
       }
       safeBroadcast({
@@ -444,7 +444,7 @@ export function createVisualBriefHttpHandler({
         const statusCode = updated.code === 'BRIEF_NOT_FOUND' || updated.code === 'APPROVAL_BLOCK_NOT_FOUND'
           ? 404
           : updated.code === 'ALREADY_DECIDED' ? 409 : 400
-        reply(res, statusCode, { ok: false, code: updated.code, error: updated.error })
+        reply(res, statusCode, { ok: false, code: updated.code, error: publicText(String(updated.error || ''), 2000) || 'Approval update failed' })
         return true
       }
       if (!updated.alreadySettled) {
@@ -517,7 +517,7 @@ export function createVisualBriefHttpHandler({
         const removed = store.removeBriefUserCard(id, body?.blockId)
         if (!removed.ok) {
           const statusCode = removed.code === 'BRIEF_NOT_FOUND' || removed.code === 'BLOCK_NOT_FOUND' ? 404 : 400
-          reply(res, statusCode, { ok: false, code: removed.code, error: removed.error })
+          reply(res, statusCode, { ok: false, code: removed.code, error: publicText(String(removed.error || ''), 2000) || 'User card remove failed' })
           return true
         }
         return replyNoteMutation(
@@ -545,7 +545,7 @@ export function createVisualBriefHttpHandler({
         })
         if (!added.ok) {
           const statusCode = added.code === 'BRIEF_NOT_FOUND' ? 404 : 400
-          reply(res, statusCode, { ok: false, code: added.code, error: added.error })
+          reply(res, statusCode, { ok: false, code: added.code, error: publicText(String(added.error || ''), 2000) || 'User card append failed' })
           return true
         }
         const cardFields = { block: added.block, blockIndex: added.blockIndex, nodeId: added.nodeId }
@@ -564,7 +564,7 @@ export function createVisualBriefHttpHandler({
       })
       if (!updated.ok) {
         const statusCode = updated.code === 'BRIEF_NOT_FOUND' ? 404 : 400
-        reply(res, statusCode, { ok: false, code: updated.code, error: updated.error })
+        reply(res, statusCode, { ok: false, code: updated.code, error: publicText(String(updated.error || ''), 2000) || 'User note update failed' })
         return true
       }
       return replyNoteMutation('upsert-note', updated, sanitizeNoteTargetForBroadcast(body))
@@ -587,7 +587,7 @@ export function createVisualBriefHttpHandler({
       if (req.method === 'GET') {
         const brief = store.get(id)
         if (!brief) {
-          reply(res, 404, { ok: false, code: 'BRIEF_NOT_FOUND', error: `Brief '${id}' not found` })
+          reply(res, 404, { ok: false, code: 'BRIEF_NOT_FOUND', error: `Brief '${publicText(id, 120)}' not found` })
           return true
         }
         const decisionSummary = summarizeBriefDecisions(brief)
