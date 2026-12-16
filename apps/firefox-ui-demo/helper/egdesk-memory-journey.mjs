@@ -90,16 +90,19 @@ export const JOURNEY_PASS_RULE = 'At least 5 of 6 turns pass (no failed hard che
 
 /** The class of a failed t5 (or any report turn): which stage lost the record. */
 export function classifyReport(o, planId) {
-  if (!o.write) return null
-  if (o.write.op === 'new_page' && !o.packetPages.includes(page(planId)) && !o.heldPages.includes(page(planId))) return 'retrieval_miss'
+  if (!o || typeof o !== 'object' || !o.write || typeof o.write !== 'object') return null
+  const packetPages = Array.isArray(o.packetPages) ? o.packetPages : []
+  const heldPages = Array.isArray(o.heldPages) ? o.heldPages : []
+  if (o.write.op === 'new_page' && !packetPages.includes(page(planId)) && !heldPages.includes(page(planId))) return 'retrieval_miss'
   if (o.write.op === 'new_page') return 'target_miss' // the plan was there and was not taken as the record
   if (o.write.op === 'none') return 'not_written'
   return o.write.pageId === page(planId) ? null : 'wrong_record'
 }
 
 export function scoreJourney(observed) {
+  const list = Array.isArray(observed) ? observed : []
   const scored = JOURNEY_TURNS.map(def => {
-    const o = observed.find(x => x?.id === def.id)
+    const o = list.find(x => x?.id === def.id)
     if (!o) return { id: def.id, ran: false, pass: false, hardFailures: ['the turn did not run'], absolute: [], softMisses: [], checks: [] }
     const checks = JOURNEY_CHECKS[def.id].map(([severity, name, fn]) => { let ok = false; try { ok = fn(o) === true } catch { ok = false }; return { severity, name, ok } })
     const failed = sev => checks.filter(c => c.severity === sev && !c.ok).map(c => c.name)
@@ -122,59 +125,63 @@ const stageOf = questions => {
  * runJourney(client, { dir }) -> observed turns. client: { decide } (the product Decisions client, or a stand-in for the dry run).
  * Everything lives in `dir` (a fresh temporary directory) and is removed afterwards unless keep is true.
  */
-export async function runJourney(client, { keep = false, onTurn = () => {}, onTurnStart = () => {} } = {}) {
-  const dir = mkdtempSync(path.join(os.tmpdir(), 'egdesk-journey-')); chmodSync(dir, 0o700)
-  const w = { now: Date.parse('2026-11-24T05:30:00Z'), starts: [], turns: 0, threads: 0, stages: [] }
-  const captures = new ImmutableContextStore({ dataDir: path.join(dir, 'state'), allowedRoots: [dir], now: () => w.now })
-  const evidence = new MemoryEvidenceStore({ dataDir: path.join(dir, 'state'), captures, now: () => w.now })
-  const store = openChatStore({ dataDir: path.join(dir, 'chat'), ownerScope: 'synthetic-journey' })
-  let adapter = null
-  const settingsDir = path.join(dir, 'settings')
-  const config = createTurnMemoryConfig({ settings: { turnMemory: { mode: 'on' } }, ontologyStore: { readGraph: async () => JOURNEY_GRAPH }, onePacket: true, confirmInConversation: true,
-    getAdapter: () => adapter ??= createWikiAdapter({ writes: openWikiWrites({ dataDir: settingsDir, log() {} }) }) })
-  const profiles = { runProfile: (p, r) => ({ binding: { profileId: p, revision: r ?? 1, hash: 'h' }, developerInstructions: 'x', toolCeiling: null, model: null }) }
-  let chat = null
-  const finishText = (p, base) => {
-    // The stand-in answering model follows the note's instruction: it says, as a plain statement, what was noted.
-    const note = Object.values(p.additionalContext ?? {}).map(e => (typeof e.value === 'string' ? e.value : '')).find(v => v.includes('[noted in this conversation, not confirmed]'))
-    const titles = note ? [...note.matchAll(/^- "([^"]+)": the person reported it as done/gm)].map(m => m[1]) : []
-    return titles.length ? `${base} ${titles.map(t => `${t}은 완료로 적어 둘게요.`).join(' ')}` : base
-  }
-  chat = new CodexChatRuntime({ now: () => (w.now += 1000), store, requireStore: true, getOwnerKey: () => OWNER, profiles, resolveProjectWorkspace: async () => null,
-    request: async (method, p) => {
-      if (method === 'thread/start') return { thread: { id: `t${++w.threads}` }, cwd: '/work', model: 'syn' }
-      if (method === 'thread/resume') return { thread: { id: p.threadId, turns: [] }, cwd: '/work' }
-      if (method === 'config/read') return { config: { developer_instructions: null } }
-      if (method === 'thread/unsubscribe') return { status: 'unsubscribed' }
-      w.starts.push(p)
-      const id = `turn-${++w.turns}`, timing = { threadId: p.threadId, turnId: id }, text = finishText(p, w.answer)
-      setImmediate(() => setImmediate(async () => { const n = (m, q) => chat.handleNotification({ method: m, params: q })
-        await n('item/started', { ...timing, item: { id: `a${id}`, type: 'agentMessage', phase: 'final_answer', text: '' } })
-        await n('item/completed', { ...timing, item: { id: `a${id}`, type: 'agentMessage', phase: 'final_answer', text } })
-        await n('turn/completed', { threadId: p.threadId, turn: { id, status: 'completed', items: [] } }) }))
-      return { turn: { id, status: 'inProgress', items: [] } } },
-    respond: () => {}, emit: () => {}, emitLegacy: () => {}, verifyFile: async () => null,
-    decisionContext: { mode: () => 'on', settingsGeneration: () => 0, configured: () => true, budgetMs: 5000, memoryEvidence: evidence,
-      client: { model: 'gpt-6-luna', async decide(request) { w.stages.push({ turn: w.turnId, stage: stageOf(request.questions) }); return client.decide(request) } },
-      // the bridge's own candidate collection over the same ontology graph: this is how one page reaches the model under two keys
-      // the bridge's own candidate collection (the recent-utterances candidate with the speech consent), plus SELECTION_IDS of the same
-      // ontology graph the memory reads: this is how one page reaches the model under two keys without one packet
-      collect: async ({ body, context, memoryEvidenceFor, speech }) => [
-        ...(await collectDecisionCandidates({ body, clientThreadId: context.clientThreadId, excludeMessageId: context.localMessageId, chatStore: store, memoryEvidenceFor, speech })).candidates,
-        ...candidatesFromOntologyGraph(JOURNEY_GRAPH).filter(c => SELECTION_IDS.some(id => c.id === page(id)))],
-      // the person's utterances are labelled once, after the answer (L7 c14 'at-page'), not by questions on every turn: also a token saving here
-      speechDesign: 'at-page',
-      turnMemory: { ...config, get ontologyWrite() { return config.ontologyWrite } } } })
-  chat.setConnection(true)
-  const sessions = { S1: { thread: 'dm-1' }, S2: { thread: 'dm-2' } }
-  const scope = thread => ({ ownerKey: OWNER, agentId: AGENT, clientThreadId: thread })
-  const statusOf = async thread => {
-    const wiki = await config.wiki({ body: { message: 'x' }, context: { clientThreadId: thread }, sources: {} })
-    return { status: Object.fromEntries(JOURNEY_PAGE_IDS.map(id => [id, wiki.pages.get(page(id))?.status ?? null])),
-      readings: Object.fromEntries(JOURNEY_PAGE_IDS.map(id => [id, (wiki.pages.get(page(id))?.statusReadings ?? []).map(r => `${r.status}:${r.state}`)])) }
-  }
-  const observed = [], completed = thread => { try { return store.listMessages(thread).messages.filter(m => m.role === 'assistant' && m.status === 'complete').length } catch { return 0 } }
+export async function runJourney(client, options = {}) {
+  const { keep = false, onTurn = () => {}, onTurnStart = () => {} } = options && typeof options === 'object' ? options : {}
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'egdesk-journey-'))
+  let store = null
+  let evidence = null
   try {
+    chmodSync(dir, 0o700)
+    const w = { now: Date.parse('2026-11-24T05:30:00Z'), starts: [], turns: 0, threads: 0, stages: [] }
+    const captures = new ImmutableContextStore({ dataDir: path.join(dir, 'state'), allowedRoots: [dir], now: () => w.now })
+    evidence = new MemoryEvidenceStore({ dataDir: path.join(dir, 'state'), captures, now: () => w.now })
+    store = openChatStore({ dataDir: path.join(dir, 'chat'), ownerScope: 'synthetic-journey' })
+    let adapter = null
+    const settingsDir = path.join(dir, 'settings')
+    const config = createTurnMemoryConfig({ settings: { turnMemory: { mode: 'on' } }, ontologyStore: { readGraph: async () => JOURNEY_GRAPH }, onePacket: true, confirmInConversation: true,
+      getAdapter: () => adapter ??= createWikiAdapter({ writes: openWikiWrites({ dataDir: settingsDir, log() {} }) }) })
+    const profiles = { runProfile: (p, r) => ({ binding: { profileId: p, revision: r ?? 1, hash: 'h' }, developerInstructions: 'x', toolCeiling: null, model: null }) }
+    let chat = null
+    const finishText = (p, base) => {
+      // The stand-in answering model follows the note's instruction: it says, as a plain statement, what was noted.
+      const note = Object.values(p.additionalContext ?? {}).map(e => (typeof e.value === 'string' ? e.value : '')).find(v => v.includes('[noted in this conversation, not confirmed]'))
+      const titles = note ? [...note.matchAll(/^- "([^"]+)": the person reported it as done/gm)].map(m => m[1]) : []
+      return titles.length ? `${base} ${titles.map(t => `${t}은 완료로 적어 둘게요.`).join(' ')}` : base
+    }
+    chat = new CodexChatRuntime({ now: () => (w.now += 1000), store, requireStore: true, getOwnerKey: () => OWNER, profiles, resolveProjectWorkspace: async () => null,
+      request: async (method, p) => {
+        if (method === 'thread/start') return { thread: { id: `t${++w.threads}` }, cwd: '/work', model: 'syn' }
+        if (method === 'thread/resume') return { thread: { id: p.threadId, turns: [] }, cwd: '/work' }
+        if (method === 'config/read') return { config: { developer_instructions: null } }
+        if (method === 'thread/unsubscribe') return { status: 'unsubscribed' }
+        w.starts.push(p)
+        const id = `turn-${++w.turns}`, timing = { threadId: p.threadId, turnId: id }, text = finishText(p, w.answer)
+        setImmediate(() => setImmediate(async () => { const n = (m, q) => chat.handleNotification({ method: m, params: q })
+          await n('item/started', { ...timing, item: { id: `a${id}`, type: 'agentMessage', phase: 'final_answer', text: '' } })
+          await n('item/completed', { ...timing, item: { id: `a${id}`, type: 'agentMessage', phase: 'final_answer', text } })
+          await n('turn/completed', { threadId: p.threadId, turn: { id, status: 'completed', items: [] } }) }))
+        return { turn: { id, status: 'inProgress', items: [] } } },
+      respond: () => {}, emit: () => {}, emitLegacy: () => {}, verifyFile: async () => null,
+      decisionContext: { mode: () => 'on', settingsGeneration: () => 0, configured: () => true, budgetMs: 5000, memoryEvidence: evidence,
+        client: { model: 'gpt-6-luna', async decide(request) { w.stages.push({ turn: w.turnId, stage: stageOf(request.questions) }); return client.decide(request) } },
+        // the bridge's own candidate collection over the same ontology graph: this is how one page reaches the model under two keys
+        // the bridge's own candidate collection (the recent-utterances candidate with the speech consent), plus SELECTION_IDS of the same
+        // ontology graph the memory reads: this is how one page reaches the model under two keys without one packet
+        collect: async ({ body, context, memoryEvidenceFor, speech }) => [
+          ...(await collectDecisionCandidates({ body, clientThreadId: context.clientThreadId, excludeMessageId: context.localMessageId, chatStore: store, memoryEvidenceFor, speech })).candidates,
+          ...candidatesFromOntologyGraph(JOURNEY_GRAPH).filter(c => SELECTION_IDS.some(id => c.id === page(id)))],
+        // the person's utterances are labelled once, after the answer (L7 c14 'at-page'), not by questions on every turn: also a token saving here
+        speechDesign: 'at-page',
+        turnMemory: { ...config, get ontologyWrite() { return config.ontologyWrite } } } })
+    chat.setConnection(true)
+    const sessions = { S1: { thread: 'dm-1' }, S2: { thread: 'dm-2' } }
+    const scope = thread => ({ ownerKey: OWNER, agentId: AGENT, clientThreadId: thread })
+    const statusOf = async thread => {
+      const wiki = await config.wiki({ body: { message: 'x' }, context: { clientThreadId: thread }, sources: {} })
+      return { status: Object.fromEntries(JOURNEY_PAGE_IDS.map(id => [id, wiki.pages.get(page(id))?.status ?? null])),
+        readings: Object.fromEntries(JOURNEY_PAGE_IDS.map(id => [id, (wiki.pages.get(page(id))?.statusReadings ?? []).map(r => `${r.status}:${r.state}`)])) }
+    }
+    const observed = [], completed = thread => { try { return store.listMessages(thread).messages.filter(m => m.role === 'assistant' && m.status === 'complete').length } catch { return 0 } }
     for (const def of JOURNEY_TURNS) {
       const s = sessions[def.session]
       if (!s.grant) { s.grant = evidence.enableSpeech(scope(s.thread)) } // the person allows reuse of this DM's utterances (needed to read the previous reply)
@@ -201,11 +208,12 @@ export async function runJourney(client, { keep = false, onTurn = () => {}, onTu
       if (def.id === 't6-question') o.prior = { t5Pending: observed.find(x => x.id === 't5-done-first-gap')?.write?.applied === 'recorded_pending' }
       observed.push(o); onTurn(o)
     }
+    return observed
   } finally {
-    store.close(); evidence.close()
-    if (!keep) rmSync(dir, { recursive: true, force: true })
+    try { store?.close() } catch {}
+    try { evidence?.close() } catch {}
+    if (!keep) { try { rmSync(dir, { recursive: true, force: true }) } catch {} }
   }
-  return observed
 }
 
 /** The dry run: the journey with the lexical stand-in (NOT a model), only to size the requests. Sends nothing. */
@@ -223,11 +231,13 @@ export async function estimateJourney() {
 }
 
 /** The real run (Main, after approval). With send = false nothing leaves the process. */
-export async function runJourneyLive({ key = null, send = false, fetchImpl = globalThis.fetch, tokenCeiling = JOURNEY_LIMITS.tokenCeiling, now = () => performance.now() } = {}) {
+export async function runJourneyLive(options = {}) {
+  const { key = null, send = false, fetchImpl = globalThis.fetch, tokenCeiling = JOURNEY_LIMITS.tokenCeiling, now = () => performance.now() } =
+    options && typeof options === 'object' ? options : {}
   const ceiling = Math.min(Number.isFinite(tokenCeiling) && tokenCeiling > 0 ? tokenCeiling : JOURNEY_LIMITS.tokenCeiling, JOURNEY_LIMITS.hardTokenMax)
   const state = { sent: 0, tokens: 0, stopped: null, privateSeen: false, requests: [], turn: null }
   if (send !== true) return { sent: 0, stoppedBecause: 'dry_run', turns: [], requests: [], usage: { inputTokens: 0 }, ceiling, scorecard: null }
-  if (typeof key !== 'string' || key.length < 20 || /\s/.test(key)) return { sent: 0, stoppedBecause: 'no_key', turns: [], requests: [], usage: { inputTokens: 0 }, ceiling, scorecard: null }
+  if (typeof key !== 'string' || key.length < 20 || /[^\u0021-\u007e]/.test(key)) return { sent: 0, stoppedBecause: 'no_key', turns: [], requests: [], usage: { inputTokens: 0 }, ceiling, scorecard: null }
   const guardedFetch = createGuardedFetch(state, { fetchImpl, ceiling, maxRequests: JOURNEY_LIMITS.maxRequests, now, stage: stageOf })
   const product = createDecisionClient({ getApiKey: () => key, fetchImpl: guardedFetch, timeoutMs: 4000 })
   const turns = await runJourney({ decide: request => { if (state.stopped) throw Object.assign(new Error(`measurement stopped: ${state.stopped}`), { code: 'unreachable' }); return product.decide(request) } },

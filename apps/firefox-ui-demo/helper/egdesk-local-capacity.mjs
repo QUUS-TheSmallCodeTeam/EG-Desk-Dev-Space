@@ -17,18 +17,22 @@ const MAX_UNOBSERVED_MS = 250
 // request, card, provider, or persisted data can set the source or clock.
 // Unknown/unavailable/expired: retain the existing bounded scheduling policy,
 // never treat it as zero CPU or a reason to hold a task indefinitely.
-export function createLocalCapacity({ monitor, now = () => performance.now(),
-  setPoll = setInterval, clearPoll = clearInterval } = {}) {
+export function createLocalCapacity(options = {}) {
+  const { monitor, now = () => performance.now(), setPoll = setInterval, clearPoll = clearInterval } =
+    options && typeof options === 'object' ? options : {}
   let last = null, high = 0, low = 0, constrained = false, closed = false
   function reset() { last = null; high = 0; low = 0; constrained = false }
   function fresh(at, current) {
-    return Number.isFinite(at) && Number.isFinite(current) && current >= at && current - at < LOCAL_CAPACITY_TTL_MS
+    return Number.isFinite(at) && Number.isFinite(current) && at >= 0 && current >= 0 && current >= at && current - at < LOCAL_CAPACITY_TTL_MS
+  }
+  function safeNow() {
+    try { return typeof now === 'function' ? now() : performance.now() } catch { return NaN }
   }
   function poll() {
     if (closed) return
     try {
       const sample = monitor.sampleCpu()
-      const current = now()
+      const current = safeNow()
       const { at, cpu } = sample ?? {}
       if (sample?.host !== 'local-computer' || sample.scope !== 'host' || !fresh(at, current) ||
           cpu?.status !== 'ok' || cpu.basis !== 'all-logical-cores' ||
@@ -37,6 +41,10 @@ export function createLocalCapacity({ monitor, now = () => performance.now(),
         reset(); return
       }
       if (at === last) return // Cached diagnostics never count twice.
+      if (last !== null && at < last) {
+        // Non-monotonic / backward sample timestamp: reset without counting the out-of-order sample.
+        reset(); return
+      }
       if (last !== null && (!fresh(last, at) || at - last - cpu.intervalMs > MAX_UNOBSERVED_MS)) {
         // A diagnostics-only measurement may have advanced the window while
         // the scheduler poll was late. Do not call disjoint windows sustained.
@@ -53,17 +61,19 @@ export function createLocalCapacity({ monitor, now = () => performance.now(),
     } catch { reset() }
   }
   poll()
-  const timer = setPoll(poll, LOCAL_CAPACITY_POLL_MS)
-  timer?.unref?.()
+  const timer = typeof setPoll === 'function' ? setPoll(poll, LOCAL_CAPACITY_POLL_MS) : null
+  try { timer?.unref?.() } catch {}
   return {
     additionalLaunchReason() {
-      return !closed && constrained && fresh(last, now()) ? LOCAL_HOST_PRESSURE : null
+      return !closed && constrained && fresh(last, safeNow()) ? LOCAL_HOST_PRESSURE : null
     },
     close() {
       if (closed) return
       closed = true
-      clearPoll(timer)
       reset()
+      if (timer !== null && timer !== undefined && typeof clearPoll === 'function') {
+        try { clearPoll(timer) } catch {}
+      }
     },
   }
 }

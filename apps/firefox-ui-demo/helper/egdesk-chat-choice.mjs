@@ -62,7 +62,7 @@ const probability = n => Number.isFinite(n) && n >= 0 && n <= 1
 // `measure` (optional, process-local) receives numbers only: option count, the top two probabilities over all rows
 // (abstain included), the model's confidence and what the bar would do. No ids, text or labels.
 function readRecommendation(answers, optionIds, measure = null) {
-  const answer = answers?.[NAME]
+  const answer = answers && typeof answers === 'object' && !types.isProxy(answers) ? ownValue(answers, NAME) : null
   const rows = answer?.probabilities
   const allowed = new Set([...optionIds, ABSTAIN])
   if (answer?.type !== 'choice' || !probability(answer.confidence) || !Array.isArray(rows) ||
@@ -157,8 +157,12 @@ export async function runChatChoice(request) {
     return readRecommendation(response?.answers, optionIds, measure)
   } catch (error) {
     // Only a DecisionError code is forwarded, never its message.
-    if (expired && (error?.name !== 'DecisionError' || error.code === 'aborted' || error.code === 'timeout')) return manualWith(sent ? 'timeout' : 'timeout_unsent')
-    return error?.name === 'DecisionError' ? manualWith(error.code === 'timeout' && !sent ? 'timeout_unsent' : error.code) : MANUAL
+    let errName = null
+    let errCode = null
+    try { errName = error?.name } catch { errName = null }
+    try { errCode = error?.code } catch { errCode = null }
+    if (expired && (errName !== 'DecisionError' || errCode === 'aborted' || errCode === 'timeout')) return manualWith(sent ? 'timeout' : 'timeout_unsent')
+    return errName === 'DecisionError' ? manualWith(errCode === 'timeout' && !sent ? 'timeout_unsent' : errCode) : MANUAL
   } finally {
     open = false
     clearTimeout(timer)
