@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { buildReflexCandidates } from '../helper/egdesk-browser-reflex.mjs'
 
 // L8 c16 census (offline, code only): which page SHAPES stop by the c15 rule "nothing may be chosen and person-only controls were
@@ -29,8 +31,16 @@ export function census() {
     return { id: shape.id, offered: options.length, gated: excluded.gated, sensitive: excluded.sensitive, stops: rule ? 'human_step (no request)' : 'asked', labelLost: rule && shape.label ? shape.label : null }
   })
 }
-if (import.meta.url === `file://${process.argv[1]}`) {
+export function main(argv = process.argv.slice(2), { print = line => console.log(line), printTable = rows => console.table(rows), printError = line => console.error(line) } = {}) {
+  if (argv.length > 0) {
+    printError(`usage: egdesk-browser-human-step-census.mjs (takes no arguments; unexpected: ${argv[0]})`)
+    return 2
+  }
   const rows = census()
-  console.table(rows)
-  console.log(JSON.stringify({ shapes: rows.length, stopByRule: rows.filter(r => r.stops !== 'asked').length, labelLost: rows.filter(r => r.labelLost).map(r => `${r.id}:${r.labelLost}`) }))
+  printTable(rows)
+  print(JSON.stringify({ shapes: rows.length, stopByRule: rows.filter(r => r.stops !== 'asked').length, labelLost: rows.filter(r => r.labelLost).map(r => `${r.id}:${r.labelLost}`) }))
+  return 0
+}
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  process.exitCode = main(process.argv.slice(2))
 }
