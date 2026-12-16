@@ -42588,6 +42588,13 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   margin-top: var(--egd-hud-chrome-inset, 0px);
 }
 /* -- Wave 10 Responsive & Cold-Restart Fixes END -- */
+/* -- Perf Wave 2 Regressions & Unified Debug Drawer Sidebar Fixes BEGIN -- */
+/* 임시 이름(승인 대기): P2-4 Unified Debug Drawer .egd-ontology-mapv2-sidebar multi-row subject chip clearance (no 20px vertical clip on 6+ wrapped subjects). */
+:root.egd-design-virtual #egd-unified-debug-drawer .egd-ud-ontology-host .egd-ontology-mapv2-sidebar {
+  max-height: min(176px, 28vh);
+  scrollbar-width: thin;
+}
+/* -- Perf Wave 2 Regressions & Unified Debug Drawer Sidebar Fixes END -- */
 /* EGD-DESIGN-V9-VISQAFIX-END */
 
 /* ==== EGD-DESIGN-VIRTUAL-END ==== */

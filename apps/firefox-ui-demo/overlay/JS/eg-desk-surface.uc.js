@@ -11969,7 +11969,8 @@
     panel.remove();
     if (!restoreFocus) return;
     const projection = Object.values(state.boards.projections).find(item => item.boardId === boardHistory.boardId);
-    document.getElementById(projection?.id || '')?.querySelector('.egd-board-region-menu-button')?.focus();
+    const id = projection?.id;
+    if (id) document.getElementById(id)?.querySelector('.egd-board-region-menu-button')?.focus();
   }
 
   async function openBoardHistoryPanel(boardId) {
@@ -15678,7 +15679,9 @@
     if (typeof deskPhysicsOnSelectionChange === 'function') deskPhysicsOnSelectionChange(); // EGDESK_DESK_OBJECT_PHYSICS (default off)
     if (typeof ambientChromeOnSelectionChange === 'function') ambientChromeOnSelectionChange(); // EGDESK_AMBIENT_DESK_CHROME (default off)
     if (typeof placeOntologyScheduleRefLines === 'function') placeOntologyScheduleRefLines(); // EGDESK_PLACE_OBJECT_ONTOLOGY (default off)
-    try { state.canvasDesignBar?.syncClearance?.(); } catch {}
+    if (previous !== entity) {
+      try { state.canvasDesignBar?.scheduleClearance?.(); } catch {}
+    }
   }
 
   function setSelectedEntities(entities, activeEntity = null) {
@@ -15717,7 +15720,7 @@
     if (typeof deskPhysicsOnSelectionChange === 'function') deskPhysicsOnSelectionChange(); // EGDESK_DESK_OBJECT_PHYSICS (default off)
     if (typeof ambientChromeOnSelectionChange === 'function') ambientChromeOnSelectionChange(); // EGDESK_AMBIENT_DESK_CHROME (default off)
     if (typeof placeOntologyScheduleRefLines === 'function') placeOntologyScheduleRefLines(); // EGDESK_PLACE_OBJECT_ONTOLOGY (default off)
-    try { state.canvasDesignBar?.syncClearance?.(); } catch {}
+    try { state.canvasDesignBar?.scheduleClearance?.(); } catch {}
   }
 
   function viewportToCanvasPoint(clientX, clientY) {
@@ -19881,19 +19884,118 @@
       }
     };
     let designBarClearanceRaf = 0;
-    const scheduleDesignBarClearance = () => {
+    let designBarClearanceDeferred = false;
+    let designBarClearanceForce = false;
+    let designBarPointerHandleActive = false;
+    let lastDesignBarLayoutSig = null;
+    const DESIGN_BAR_GESTURE_HANDLE_SELECTOR = '.egd-card-chrome-item, .egd-card-chrome-bar, .egd-card-chrome-resize, .egd-card-header, .egd-chat-card-header, .egd-desk-window-titlebar, .egd-card-resize-hit, .egd-board-region-head';
+    const isDesignBarGestureActive = () => Boolean(
+      state.cardChromeLayer?.isPointerOpActive?.()
+      || state._minimapGlideMoving
+      || state._canvasCameraGliding?.()
+      || state._focusStageTransitionInFlight
+      || state._ontologyGraphDragActive
+    );
+    const computeDesignBarLayoutSignature = () => {
+      const vw = window.innerWidth || 0;
+      const vh = window.innerHeight || 0;
+      const px = Math.round((Number(state.pan?.x) || 0) * 10);
+      const py = Math.round((Number(state.pan?.y) || 0) * 10);
+      const zm = Math.round((Number(state.zoom) || 1) * 1000);
+      const rootCls = document.documentElement?.className || '';
+      const hudFlag = (id) => {
+        const n = document.getElementById(id);
+        return n && n.isConnected && !n.hidden ? '1' : '0';
+      };
+      const parts = [
+        `${vw}x${vh}@${px},${py},${zm}`,
+        rootCls,
+        `${hudFlag('egd-dock')}${hudFlag('egd-desk-minimap')}${hudFlag('egd-preset-bag')}${hudFlag('egd-zoom-indicator')}${hudFlag('egd-desk-rail')}`,
+      ];
+      const layerEl = document.getElementById('egd-canvas-layer');
+      const cards = layerEl ? layerEl.children : [];
+      for (let i = 0; i < cards.length; i += 1) {
+        const c = cards[i];
+        if (!c || !c.classList?.contains?.('egd-canvas-card')) continue;
+        if (c.hidden || c.classList.contains('egd-card-collapsed') || c.classList.contains('egd-side-dock-card')) continue;
+        parts.push(`${c.id}:${c.style?.left || ''},${c.style?.top || ''},${c.style?.width || ''},${c.style?.height || ''},${c.dataset?.memoExpanded || ''}`);
+      }
+      return parts.join('|');
+    };
+    const runDesignBarClearanceNow = ({ force = true } = {}) => {
+      if (designBarClearanceRaf) {
+        try { window.cancelAnimationFrame?.(designBarClearanceRaf); } catch {}
+        designBarClearanceRaf = 0;
+      }
+      designBarClearanceDeferred = false;
+      designBarClearanceForce = false;
+      const sig = computeDesignBarLayoutSignature();
+      if (!force && sig === lastDesignBarLayoutSig) return;
+      lastDesignBarLayoutSig = sig;
+      syncDesignBarClearance();
+    };
+    const scheduleDesignBarClearance = ({ immediate = false, force = false } = {}) => {
+      if (immediate) {
+        runDesignBarClearanceNow({ force: true });
+        return;
+      }
+      if (force) designBarClearanceForce = true;
+      if (isDesignBarGestureActive()) {
+        designBarClearanceDeferred = true;
+        return;
+      }
+      if (!designBarClearanceForce && lastDesignBarLayoutSig !== null && computeDesignBarLayoutSignature() === lastDesignBarLayoutSig) {
+        return;
+      }
       if (designBarClearanceRaf) return;
       if (typeof window.requestAnimationFrame === 'function') {
         designBarClearanceRaf = window.requestAnimationFrame(() => {
           designBarClearanceRaf = 0;
+          if (isDesignBarGestureActive()) {
+            designBarClearanceDeferred = true;
+            return;
+          }
+          const runForce = designBarClearanceForce;
+          designBarClearanceDeferred = false;
+          designBarClearanceForce = false;
+          const sig = computeDesignBarLayoutSignature();
+          if (!runForce && sig === lastDesignBarLayoutSig) return;
+          lastDesignBarLayoutSig = sig;
           syncDesignBarClearance();
         });
       } else {
+        const runForce = designBarClearanceForce;
+        designBarClearanceDeferred = false;
+        designBarClearanceForce = false;
+        const sig = computeDesignBarLayoutSignature();
+        if (!runForce && sig === lastDesignBarLayoutSig) return;
+        lastDesignBarLayoutSig = sig;
         syncDesignBarClearance();
       }
     };
+    const flushDeferredDesignBarClearance = () => {
+      if (!designBarClearanceDeferred) return;
+      scheduleDesignBarClearance({ force: designBarClearanceForce });
+    };
+    const onDesignBarPointerDown = (ev) => {
+      const target = ev?.target;
+      if (target && typeof target.closest === 'function' && target.closest(DESIGN_BAR_GESTURE_HANDLE_SELECTOR)) {
+        designBarPointerHandleActive = true;
+      }
+    };
     const onDesignBarLayoutEvent = () => {
-      scheduleDesignBarClearance();
+      scheduleDesignBarClearance({ force: true });
+      const att = document.getElementById('egd-attention-notice');
+      if (att && typeof positionAttentionNoticeClearOfChrome === 'function') {
+        try { positionAttentionNoticeClearOfChrome(att); } catch {}
+      }
+    };
+    const onDesignBarPointerUp = () => {
+      const hadHandle = designBarPointerHandleActive;
+      designBarPointerHandleActive = false;
+      if (designBarClearanceDeferred || hadHandle) {
+        scheduleDesignBarClearance();
+      }
       const att = document.getElementById('egd-attention-notice');
       if (att && typeof positionAttentionNoticeClearOfChrome === 'function') {
         try { positionAttentionNoticeClearOfChrome(att); } catch {}
@@ -19907,12 +20009,15 @@
       } catch { designBarResizeObs = null; }
     }
     window.addEventListener('keydown', onDesignBarKeyDown, true);
-    window.addEventListener('pointerup', onDesignBarLayoutEvent, true);
+    window.addEventListener('pointerdown', onDesignBarPointerDown, true);
+    window.addEventListener('pointerup', onDesignBarPointerUp, true);
 
     state.canvasDesignBar = {
       element: bar,
       sync: syncBarState,
-      syncClearance: syncDesignBarClearance,
+      syncClearance: ({ immediate = true } = {}) => (immediate ? runDesignBarClearanceNow({ force: true }) : scheduleDesignBarClearance()),
+      scheduleClearance: scheduleDesignBarClearance,
+      flushDeferredClearance: flushDeferredDesignBarClearance,
       closeWidgetMenu,
       dispose: () => {
         closeWidgetMenu();
@@ -19920,10 +20025,15 @@
           try { window.cancelAnimationFrame?.(designBarClearanceRaf); } catch {}
           designBarClearanceRaf = 0;
         }
+        designBarClearanceDeferred = false;
+        designBarClearanceForce = false;
+        designBarPointerHandleActive = false;
+        lastDesignBarLayoutSig = null;
         try { designBarResizeObs?.disconnect?.(); } catch {}
         designBarResizeObs = null;
         try { window.removeEventListener('keydown', onDesignBarKeyDown, true); } catch {}
-        try { window.removeEventListener('pointerup', onDesignBarLayoutEvent, true); } catch {}
+        try { window.removeEventListener('pointerdown', onDesignBarPointerDown, true); } catch {}
+        try { window.removeEventListener('pointerup', onDesignBarPointerUp, true); } catch {}
       },
     };
     scheduleDesignBarClearance();
@@ -37175,9 +37285,18 @@
             const distance = (Number(msgEl.scrollHeight) || 0) - (Number(msgEl.scrollTop) || 0) - (Number(msgEl.clientHeight) || 0);
             jumpDock.hidden = !!newMessageNotice || distance <= 160;
             if (pendingMessageScroll?.element !== msgEl && msgEl.dataset.threadId) {
-              const topRect = msgEl.getBoundingClientRect();
-              const row = Array.from(msgEl.querySelectorAll('[data-testid="chat-message"]'))
-                .find(item => item.getBoundingClientRect().bottom > topRect.top);
+              const atBottom = ChatHistoryView.atLogBottom(msgEl);
+              let anchor = null;
+              if (!atBottom) {
+                const topRect = msgEl.getBoundingClientRect();
+                for (const item of msgEl.querySelectorAll('[data-testid="chat-message"]')) {
+                  const rect = item.getBoundingClientRect();
+                  if (rect.bottom > topRect.top) {
+                    anchor = { id: item.dataset.messageId, offset: rect.top - topRect.top };
+                    break;
+                  }
+                }
+              }
               const mem = (body._egdThreadScrollMemory ||= new Map());
               mem.delete(msgEl.dataset.threadId);
               mem.set(msgEl.dataset.threadId, {
@@ -37185,8 +37304,8 @@
                 lastUserMessageId: msgEl.dataset.lastUserMessageId,
                 lastAnswerId: msgEl.dataset.lastAnswerId,
                 top: msgEl.scrollTop,
-                atBottom: ChatHistoryView.atLogBottom(msgEl),
-                anchor: row ? { id: row.dataset.messageId, offset: row.getBoundingClientRect().top - topRect.top } : null,
+                atBottom,
+                anchor,
               });
               if (mem.size > 64) {
                 const oldest = mem.keys().next().value;
@@ -60331,6 +60450,7 @@
       apply();
       } finally { state._minimapGlideMoving = false; if (typeof cameraBatchInsideTick !== 'undefined' && cameraBatchInsideTick) cameraBatchInsideTick = false; } // EGDESK_PERF_CAMERA_BATCH
       if (!settled) frame = window.requestAnimationFrame(animateToTargets);
+      else { try { state.canvasDesignBar?.flushDeferredClearance?.(); } catch {} }
     };
     const scheduleAnimate = () => {
       if ((typeof panZoomDisposed !== 'undefined' && panZoomDisposed) || frame) return;
@@ -60665,7 +60785,10 @@
       for (const eventName of edgeDotsWindowEvents) window.removeEventListener?.(eventName, scheduleEdgeDots);
       for (const [key, node] of edgeDotNodes) { node.remove?.(); edgeDotNodes.delete(key); }
       if (state.refreshCanvasEdgeDots === scheduleEdgeDots) delete state.refreshCanvasEdgeDots;
+      if (state._canvasCameraGliding === isCanvasCameraGliding) delete state._canvasCameraGliding;
     };
+    const isCanvasCameraGliding = () => Boolean(frame) || (typeof cameraBatchMoving !== 'undefined' && cameraBatchMoving === true);
+    state._canvasCameraGliding = isCanvasCameraGliding;
     window.addEventListener?.('unload', cleanupPanZoom, { once: true });
 
     const panCanvasByWheel = (ev) => {
@@ -60799,7 +60922,7 @@
           onRailHostChange: () => { try { state.cardScrollRail?.syncGeometry?.(); state.cardScrollRail?.sync?.(); } catch {} },
           onSyncGeometry: (precomputedGeom) => {
             try { state.cardScrollRail?.syncGeometry?.(precomputedGeom); } catch {}
-            try { state.canvasDesignBar?.syncClearance?.(); } catch {}
+            try { state.canvasDesignBar?.scheduleClearance?.(); } catch {}
             try {
               const att = document.getElementById('egd-attention-notice');
               if (att && typeof positionAttentionNoticeClearOfChrome === 'function') positionAttentionNoticeClearOfChrome(att);
