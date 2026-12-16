@@ -430,7 +430,7 @@ const snapDown = (value, grid) => {
 };
 
 export function arrangeWithoutOverlap({
-  items = [], gap = CANVAS_GAP_PX, grid = CANVAS_GRID_PX, wrapWidth = null, aspect = 16 / 9, obstacles = [], start = null, bounds: searchBounds = null,
+  items = [], gap = CANVAS_GAP_PX, rowGap = null, grid = CANVAS_GRID_PX, wrapWidth = null, aspect = 16 / 9, obstacles = [], start = null, bounds: searchBounds = null,
 } = {}) {
   const seen = new Set();
   const list = [];
@@ -444,10 +444,11 @@ export function arrangeWithoutOverlap({
   if (!list.length) return { placements: [], bounds: null, changed: false };
   list.sort((a, b) => a.rect.y - b.rect.y || a.rect.x - b.rect.x || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   const safeGap = Number.isFinite(gap) && gap >= 0 ? gap : CANVAS_GAP_PX;
+  const safeRowGap = Number.isFinite(rowGap) && rowGap >= safeGap ? rowGap : safeGap;
   const bounds = unionRect(list.map(item => item.rect));
   const origin = finite(start?.x, start?.y) ? { x: start.x, y: start.y } : { x: snapDown(bounds.x, grid), y: snapDown(bounds.y, grid) };
   const widest = Math.max(...list.map(item => item.rect.width));
-  const area = list.reduce((sum, item) => sum + (item.rect.width + safeGap) * (item.rect.height + safeGap), 0);
+  const area = list.reduce((sum, item) => sum + (item.rect.width + safeGap) * (item.rect.height + safeRowGap), 0);
   const ratio = Number.isFinite(aspect) && aspect > 0 ? aspect : 16 / 9;
   const wrap = Math.max(widest, Number.isFinite(wrapWidth) && wrapWidth > 0 ? wrapWidth : snapDown(Math.sqrt(area * ratio), grid));
   const placed = [];
@@ -457,7 +458,7 @@ export function arrangeWithoutOverlap({
   for (const item of list) {
     if (cursorX !== origin.x && cursorX + item.rect.width > origin.x + wrap) {
       cursorX = origin.x;
-      cursorY += rowHeight + safeGap;
+      cursorY += rowHeight + safeRowGap;
       rowHeight = 0;
     }
     placed.push({ id: item.id, x: cursorX, y: cursorY, width: item.rect.width, height: item.rect.height });
@@ -467,11 +468,15 @@ export function arrangeWithoutOverlap({
   let block = unionRect(placed);
   const blockers = (Array.isArray(obstacles) ? obstacles : []).filter(item => !(item?.id != null && seen.has(item.id)))
     .map(toWorldRect).filter(rect => rect && rect.width > 0 && rect.height > 0);
-  const grownBlock = { left: block.x - safeGap, top: block.y - safeGap, right: right(block) + safeGap, bottom: bottom(block) + safeGap };
+  const extraY = safeRowGap - safeGap;
+  const grownBlock = { left: block.x - safeGap, top: block.y - safeRowGap, right: right(block) + safeGap, bottom: bottom(block) + safeRowGap };
   let unplaced = false;
   if (blockers.some(rect => intersectsBox(rect, grownBlock))) {
+    const paddedBlockers = extraY > 0
+      ? blockers.map(rect => ({ x: rect.x, y: rect.y - extraY, width: rect.width, height: rect.height + extraY * 2 }))
+      : blockers;
     // With `bounds` the search stays inside them; a null result then means no free spot there.
-    const spot = nearestFreeCanvasSpot({ width: block.width, height: block.height, target: { x: block.x, y: block.y }, occupied: blockers, gap: safeGap,
+    const spot = nearestFreeCanvasSpot({ width: block.width, height: block.height, target: { x: block.x, y: block.y }, occupied: paddedBlockers, gap: safeGap,
       ...(searchBounds ? { bounds: searchBounds } : {}) });
     if (!spot) unplaced = true;
     if (spot) {
@@ -491,7 +496,7 @@ export function arrangeWithoutOverlap({
 // area's right edge. A group whose member is chosen moves as one block that
 // keeps its inner layout; Views not chosen and Board regions are obstacles.
 export function arrangeInVisibleArea({
-  items = [], groups = [], visible = null, obstacles = [], gap = CANVAS_GAP_PX, grid = CANVAS_GRID_PX, margin = CANVAS_GAP_PX,
+  items = [], groups = [], visible = null, obstacles = [], gap = CANVAS_GAP_PX, rowGap = null, chromeTopInset = 0, grid = CANVAS_GRID_PX, margin = CANVAS_GAP_PX,
 } = {}) {
   const empty = { placements: [], bounds: null, changed: false, start: null, wrapWidth: null };
   const views = [];
@@ -522,13 +527,23 @@ export function arrangeInVisibleArea({
   const bounds = unionRect(blocks.map(block => block.rect));
   const step = Number.isFinite(grid) && grid > 0 ? grid : 1;
   const pad = Number.isFinite(margin) && margin >= 0 ? margin : CANVAS_GAP_PX;
+  const baseGap = Number.isFinite(gap) && gap >= 0 ? gap : CANVAS_GAP_PX;
+  const topInset = Number.isFinite(chromeTopInset) && chromeTopInset > 0
+    ? chromeTopInset
+    : (Number.isFinite(visible?.chromeTopInset) && visible.chromeTopInset > 0 ? visible.chromeTopInset : 0);
+  const effectiveRowGap = Math.max(
+    baseGap,
+    Number.isFinite(rowGap) && rowGap >= 0 ? rowGap : 0,
+    topInset > 0 ? baseGap + topInset : 0,
+  );
   const box = visible ? toBox(visible) : null;
+  const minTop = box ? box.top + topInset : null;
   let x = snapDown(bounds.x, step);
   let y = snapDown(bounds.y, step);
   let wrapWidth = null;
   if (box) {
     const left = Math.ceil((box.left + pad) / step) * step;
-    const top = Math.ceil((box.top + pad) / step) * step;
+    const top = Math.ceil((minTop + pad) / step) * step;
     if (x < left || x >= box.right - pad) x = left;
     if (y < top || y >= box.bottom - pad) y = top;
     wrapWidth = Math.max(step, box.right - pad - x);
@@ -537,8 +552,8 @@ export function arrangeInVisibleArea({
   // because View ids cannot contain ':'.
   const packed = arrangeWithoutOverlap({
     items: blocks.map((block, index) => ({ id: `b${index}`, rect: block.rect })),
-    gap, grid, obstacles, start: { x, y }, wrapWidth,
-    bounds: box ? { left: box.left + pad, top: box.top + pad, right: box.right - pad, bottom: box.bottom - pad } : null,
+    gap, ...(effectiveRowGap > baseGap ? { rowGap: effectiveRowGap } : {}), grid, obstacles, start: { x, y }, wrapWidth,
+    bounds: box ? { left: box.left + pad, top: minTop + pad, right: box.right - pad, bottom: box.bottom - pad } : null,
   });
   // A chosen View never leaves the visible area: when no free spot inside it
   // exists the blocks may overlap Views that are not chosen. A single block
@@ -549,11 +564,11 @@ export function arrangeInVisibleArea({
   if (box) {
     const clampInto = item => {
       const maxX = Math.max(box.left, box.right - item.width);
-      const maxY = Math.max(box.top, box.bottom - item.height);
+      const maxY = Math.max(minTop, box.bottom - item.height);
       item.x = Math.min(maxX, Math.max(box.left, item.x));
-      item.y = Math.min(maxY, Math.max(box.top, item.y));
+      item.y = Math.min(maxY, Math.max(minTop, item.y));
     };
-    const inside = rect => rect.x >= box.left && rect.y >= box.top && right(rect) <= box.right && bottom(rect) <= box.bottom;
+    const inside = rect => rect.x >= box.left && rect.y >= minTop && right(rect) <= box.right && bottom(rect) <= box.bottom;
     if (blocks.length === 1 && packed.unplaced && inside(blocks[0].rect)) {
       Object.assign(placedById.get('b0'), plainRect(blocks[0].rect));
     } else {
@@ -568,7 +583,7 @@ export function arrangeInVisibleArea({
           return px < 0 ? Math.max(px, floor) : Math.min(px, ceil);
         };
         const dx = all.width > box.right - box.left ? 0 : whole(shift.x - all.x, box.left - all.x, box.right - right(all) > 0 ? box.right - right(all) : Infinity);
-        const dy = all.height > box.bottom - box.top ? 0 : whole(shift.y - all.y, box.top - all.y, box.bottom - bottom(all) > 0 ? box.bottom - bottom(all) : Infinity);
+        const dy = all.height > box.bottom - minTop ? 0 : whole(shift.y - all.y, minTop - all.y, box.bottom - bottom(all) > 0 ? box.bottom - bottom(all) : Infinity);
         for (const item of placedById.values()) { item.x += dx; item.y += dy; }
       }
     }
@@ -785,7 +800,7 @@ export function canvasGroupFrames(groups, rectById, { padding = 8 } = {}) {
 // snapping). Width and height never go below the View's minimum. A field
 // left empty keeps its current value; a field that is not a number names
 // itself in `field`.
-export function parsePlacementInput(values = {}, { minWidth = 1, minHeight = 1, maxAbs = 1e6 } = {}) {
+export function parsePlacementInput(values = {}, { minWidth, minHeight, width, height, maxAbs = 1e6 } = {}) {
   const number = raw => {
     if (typeof raw === 'number') return Number.isFinite(raw) ? raw : null;
     if (typeof raw !== 'string') return null;
@@ -794,17 +809,20 @@ export function parsePlacementInput(values = {}, { minWidth = 1, minHeight = 1, 
     const value = Number(text);
     return Number.isFinite(value) && Math.abs(value) <= maxAbs ? value : null;
   };
+  const floorW = Math.max(1, Number.isFinite(minWidth) ? minWidth : (Number.isFinite(width) ? width : 1));
+  const floorH = Math.max(1, Number.isFinite(minHeight) ? minHeight : (Number.isFinite(height) ? height : 1));
   const rect = {};
   for (const field of ['x', 'y', 'width', 'height']) {
     const raw = values?.[field];
     if (raw == null || raw === '') continue;
     const value = number(raw);
     if (value === null) return { ok: false, field, rect: null };
+    if ((field === 'width' || field === 'height') && value <= 0) return { ok: false, field, rect: null };
     rect[field] = Math.round(value);
   }
   if (!Object.keys(rect).length) return { ok: false, field: null, rect: null };
-  if (rect.width != null) rect.width = Math.max(Math.max(1, Number.isFinite(minWidth) ? minWidth : 1), rect.width);
-  if (rect.height != null) rect.height = Math.max(Math.max(1, Number.isFinite(minHeight) ? minHeight : 1), rect.height);
+  if (rect.width != null) rect.width = Math.max(floorW, rect.width);
+  if (rect.height != null) rect.height = Math.max(floorH, rect.height);
   return { ok: true, field: null, rect };
 }
 

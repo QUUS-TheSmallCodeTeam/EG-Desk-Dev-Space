@@ -343,6 +343,10 @@ export function canvasShapeRuntime(type, fields = {}) {
   }
   if (type === 'path') runtime.points = normalizeCanvasPathPoints(fields.points);
   if (type === 'label') runtime.text = normalizeCanvasLabelText(fields.text);
+  else if (type === 'highlight') {
+    const labelText = normalizeCanvasLabelText(fields.text);
+    if (labelText) runtime.text = labelText;
+  }
   return runtime;
 }
 
@@ -360,7 +364,7 @@ export function restoreCanvasShape(record) {
     transform: typeof runtime.transform === 'string' && ROTATE_TRANSFORM.test(runtime.transform) ? runtime.transform : '',
     line,
     points: type === 'path' ? normalizeCanvasPathPoints(runtime.points) : null,
-    text: type === 'label' ? normalizeCanvasLabelText(runtime.text) : null,
+    text: (type === 'label' || type === 'highlight') ? normalizeCanvasLabelText(runtime.text) : null,
   };
 }
 

@@ -3580,6 +3580,11 @@ export function createOntologyZone(deps) {
           v2.humanSelectedKey = nextKey || null;
           v2.jumpMissingKey = null;
           v2.forbidConfirmKey = null;
+          if (nextKey && v2.humanLogsOpen) {
+            v2.humanLogsOpen = false;
+            for (const drawerEl of stage.querySelectorAll?.('.egd-ontology-human-log-drawer') || []) drawerEl.remove?.();
+            for (const toggleEl of stage.querySelectorAll?.('[data-testid="ontology-human-log-toggle"]') || []) toggleEl.setAttribute?.('aria-expanded', 'false');
+          }
           if (nextKey) v2.bannerNote = null;
           if (v2.actionNote && v2.actionNote.key !== nextKey) v2.actionNote = null;
           if (worldLoopOn) worldLoopClearHighlight(stage, v2); // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
@@ -3917,6 +3922,7 @@ export function createOntologyZone(deps) {
               ev?.stopPropagation?.();
               v2.humanMoreOpen = false;
               v2.humanLogsOpen = !v2.humanLogsOpen;
+              if (v2.humanLogsOpen) v2.humanSelectedKey = null;
               humanRerender();
             },
           }, H.recentChanges(recentChanges.length))
