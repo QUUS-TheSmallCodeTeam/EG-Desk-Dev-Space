@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { publicText } from './codex-chat-values.mjs'
 import { enumerateLogBlocks, judgeTerminalState, pickRelevantBlocks, stateResponse, terminalFactRow } from './egdesk-terminal-judge.mjs'
 
 // Terminal state judge on the engine's OWN command executions (advisory; flag default off).
@@ -37,6 +38,16 @@ const wouldOf = response => {
   }
 }
 const hashOf = text => createHash('sha256').update(text).digest('hex').slice(0, 16)
+function safeTailSlice(text, limit) {
+  if (typeof text !== 'string' || !text || limit <= 0) return ''
+  if (text.length <= limit) return text
+  let start = text.length - limit
+  if (start > 0 && start < text.length) {
+    const hi = text.charCodeAt(start - 1), lo = text.charCodeAt(start)
+    if (hi >= 0xd800 && hi <= 0xdbff && lo >= 0xdc00 && lo <= 0xdfff) start += 1
+  }
+  return text.slice(start)
+}
 
 /**
  * createEngineCommandWatch({ flag, decision, readOutput, egressFor, setTimer, clearTimer, monotonicNow, limits })
@@ -58,6 +69,14 @@ export function createEngineCommandWatch(options = {}) {
   const runs = new Map() // runKey -> { engine, commands: Map(itemId -> command), done, failed, requests }
   const trail = []
   const jobs = new Set()
+  let lastValidNow = 0
+  const safeNow = () => {
+    try {
+      const t = monotonicNow()
+      if (typeof t === 'number' && Number.isFinite(t)) { lastValidNow = t; return t }
+    } catch { /* faulted clock */ }
+    return lastValidNow
+  }
 
   const on = () => { try { return flag() === 'advisory' } catch { return false } }
   const idOf = value => (typeof value === 'string' && value && value.length <= 300 ? value : null)
@@ -80,7 +99,7 @@ export function createEngineCommandWatch(options = {}) {
   const commandOf = (run, itemId) => {
     let command = run.commands.get(itemId)
     if (!command) {
-      command = { itemId, startedAt: monotonicNow(), lastOutputAt: null, done: null, judged: null, judgedKey: null, judgments: 0, timer: null, busy: false, pendingExit: false, rev: 0 }
+      command = { itemId, startedAt: safeNow(), lastOutputAt: null, done: null, judged: null, judgedKey: null, judgments: 0, timer: null, busy: false, pendingExit: false, rev: 0 }
       run.commands.set(itemId, command)
       while (run.commands.size > max.commandsPerRun) { const [oldest, old] = run.commands.entries().next().value; disarm(old); run.commands.delete(oldest) }
     }
@@ -98,7 +117,9 @@ export function createEngineCommandWatch(options = {}) {
     try { kept = readOutput(runKey, itemId) } catch { kept = null }
     if (!kept) return ''
     const head = typeof kept.head === 'string' ? kept.head : '', tail = typeof kept.tail === 'string' ? kept.tail : ''
-    return (kept.omittedBytes > 0 ? `${head}\n[…]\n${tail}` : head + tail).slice(-max.outputChars)
+    const raw = kept.omittedBytes > 0 ? `${head}\n[…]\n${tail}` : head + tail
+    const clean = publicText(raw.toWellFormed(), Infinity)
+    return safeTailSlice(clean, max.outputChars)
   }
   const arm = (runKey, command) => {
     disarm(command)
@@ -112,10 +133,10 @@ export function createEngineCommandWatch(options = {}) {
     const run = runs.get(runKey), command = run?.commands.get(itemId)
     if (!command || command.busy) return null
     const alive = command.done === null
-    const at = monotonicNow()
+    const at = safeNow()
     const quietMs = Math.max(0, at - (command.lastOutputAt ?? command.startedAt))
     const output = outputOf(runKey, itemId)
-    const tail = output.slice(-max.tailChars)
+    const tail = safeTailSlice(output, max.tailChars)
     // A tail is judged once when it goes quiet and, if the command is still silent after longSilenceMs, once more: a long silence is
     // a different fact (a hang or a prompt the tail did not show). The second look only happens at a check point that comes that late (a beat).
     const tier = alive && quietMs >= max.longSilenceMs ? 'long' : 'quiet'
@@ -188,29 +209,34 @@ export function createEngineCommandWatch(options = {}) {
 
   return Object.freeze({
     /** item/started for a commandExecution item. Nothing of the command text is kept. */
-    started({ runKey, itemId, engine = null } = {}) {
-      try { if (on() && idOf(runKey) && idOf(itemId)) commandOf(runOf(runKey, engine), itemId) } catch { /* never affects the run */ }
+    started(arg = {}) {
+      try {
+        const { runKey, itemId, engine = null } = arg && typeof arg === 'object' ? arg : {}
+        if (on() && idOf(runKey) && idOf(itemId)) commandOf(runOf(runKey, engine), itemId)
+      } catch { /* never affects the run */ }
     },
     /** An output delta arrived for the command (the text itself stays in the run's output store). */
-    output({ runKey, itemId } = {}) {
+    output(arg = {}) {
       try {
+        const { runKey, itemId } = arg && typeof arg === 'object' ? arg : {}
         if (!on() || !idOf(runKey) || !idOf(itemId)) return
         const command = commandOf(runOf(runKey), itemId)
         if (command.done) return
-        command.lastOutputAt = monotonicNow(); command.rev++
+        command.lastOutputAt = safeNow(); command.rev++
         arm(runKey, command)
       } catch { /* ignore */ }
     },
     /** item/completed: exit code when the engine reports one, else only whether it failed. A declined command never ran. */
-    completed({ runKey, itemId, exitCode = null, status = null, engine = null } = {}) {
+    completed(arg = {}) {
       try {
+        const { runKey, itemId, exitCode = null, status = null, engine = null } = arg && typeof arg === 'object' ? arg : {}
         if (!on() || !idOf(runKey) || !idOf(itemId)) return
         const run = runOf(runKey, engine), command = commandOf(run, itemId)
         if (command.done) return
         disarm(command)
         if (status === 'declined') { run.commands.delete(itemId); return }
         const code = Number.isInteger(exitCode) ? exitCode : null
-        command.done = { exitCode: code, failed: status === 'failed' || (code !== null && code !== 0), at: monotonicNow() }
+        command.done = { exitCode: code, failed: status === 'failed' || (code !== null && code !== 0), at: safeNow() }
         command.rev++
         run.done++
         if (command.done.failed) run.failed++
@@ -234,7 +260,7 @@ export function createEngineCommandWatch(options = {}) {
       if (!on()) return null
       const run = runs.get(runKey)
       if (!run || (!run.commands.size && !run.done)) return null
-      const now = monotonicNow()
+      const now = safeNow()
       const running = [...run.commands.values()].filter(command => !command.done)
       const current = running.at(-1) ?? null
       const judged = current ? current.judged && current.judgedKey ? current.judged : null : run.last

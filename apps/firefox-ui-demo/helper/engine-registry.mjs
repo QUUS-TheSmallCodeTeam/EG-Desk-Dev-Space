@@ -6,7 +6,12 @@ import { ENGINE_VERSION_STATUSES } from './egdesk-native-capabilities.mjs'
 const AUTH_STATUSES = new Set(['signedIn', 'signedOut', 'signingIn', 'unknown'])
 const ANTIGRAVITY_RESUME_MODES = new Set(['session_load', 'summary_fallback'])
 const ANTIGRAVITY_FALLBACK_REASONS = new Set(['load_session_unsupported', 'load_session_failed'])
-const token = (value, limit = 120) => typeof value === 'string' && value.trim() && value.length <= limit ? publicText(value, limit) : null
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+const token = (value, limit = 120) => {
+  if (typeof value !== 'string' || !value.trim() || value.length > limit) return null
+  const clean = publicText(value.toWellFormed(), limit)
+  return clean && clean.trim() ? clean : null
+}
 const count = value => Number.isSafeInteger(value) && value >= 0 ? value : 0
 const publicVersion = value => typeof value === 'string' && /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]{1,40})?$/.test(value) ? value : null
 
@@ -56,7 +61,7 @@ function publicAntigravityRuntimeTelemetry(source) {
 
 function safeCloneUsage(usage) {
   if (!usage || typeof usage !== 'object' || Array.isArray(usage)) return null
-  try { return JSON.parse(JSON.stringify(usage)) } catch { return null }
+  try { return JSON.parse(JSON.stringify(usage), (key, value) => (FORBIDDEN_KEYS.has(key) ? undefined : value)) } catch { return null }
 }
 
 function publicProfile(profile) {
@@ -80,8 +85,10 @@ function publicProfile(profile) {
  * One /v1/state engines[] row (design §7) rebuilt from an allow-list, so an
  * adapter cannot leak a token, credential location or executable path.
  */
-export function publicEngineRow(descriptor, { isDefault = false } = {}) {
-  const id = descriptor?.id ?? null
+export function publicEngineRow(descriptor, options = {}) {
+  const { isDefault = false } = options && typeof options === 'object' ? options : {}
+  const rawId = typeof descriptor?.id === 'string' && !FORBIDDEN_KEYS.has(descriptor.id) ? descriptor.id : null
+  const id = rawId ? token(rawId, 60) : null
   const runtime = descriptor?.runtime
   return {
     id, label: token(descriptor?.label, 80) || id,
@@ -115,7 +122,11 @@ export function publicEngineRow(descriptor, { isDefault = false } = {}) {
  * ones (connection, sign-in or account change, model list), and nothing when
  * they are unchanged.
  */
-export function createEngineStatusEmitter({ engines, emit, v = 1, now = Date.now }) {
+export function createEngineStatusEmitter(options = {}) {
+  const { engines, emit, v = 1, now = Date.now } = options && typeof options === 'object' ? options : {}
+  const safeNow = () => {
+    try { const t = now(); return Number.isFinite(t) ? t : Date.now() } catch { return Date.now() }
+  }
   let last = null
   return {
     check() {
@@ -128,7 +139,7 @@ export function createEngineStatusEmitter({ engines, emit, v = 1, now = Date.now
       const previous = last
       last = text
       try {
-        emit({ type: 'engine.status', v, engines: rows, ts: now() })
+        emit({ type: 'engine.status', v, engines: rows, ts: safeNow() })
       } catch (error) {
         last = previous
         throw error
@@ -299,23 +310,43 @@ export class EngineRegistry {
     this.listed = new Map()
   }
 
-  register(adapter, { env = this.env } = {}) {
+  register(adapter, options = {}) {
+    const { env = this.env } = options && typeof options === 'object' ? options : {}
     validateEngineAdapter(adapter, env ? { env } : undefined)
     if (this.runnable.has(adapter.id) || this.listed.has(adapter.id)) throw chatError('INVALID_ENGINE_ADAPTER', `Engine ${adapter.id} is registered twice`, 500)
     this.runnable.set(adapter.id, adapter)
     return adapter
   }
 
-  describe(descriptor, { env = this.env } = {}) {
-    if (!isKnownEngineId(descriptor?.id, env ?? process.env) || this.runnable.has(descriptor.id) || this.listed.has(descriptor.id)) throw chatError('INVALID_ENGINE_ADAPTER', 'Listed engine has an unknown or duplicate id', 500)
-    this.listed.set(descriptor.id, { ...descriptor })
+  describe(descriptor, options = {}) {
+    const { env = this.env } = options && typeof options === 'object' ? options : {}
+    let id = null, copy = null
+    try {
+      id = descriptor?.id
+      if (!isKnownEngineId(id, env ?? process.env) || this.runnable.has(id) || this.listed.has(id)) {
+        throw chatError('INVALID_ENGINE_ADAPTER', 'Listed engine has an unknown or duplicate id', 500)
+      }
+      copy = { ...descriptor }
+    } catch (error) {
+      if (error?.code === 'INVALID_ENGINE_ADAPTER') throw error
+      throw chatError('INVALID_ENGINE_ADAPTER', 'Listed engine descriptor is invalid', 500)
+    }
+    this.listed.set(id, copy)
   }
 
   // Replaces the row of an engine already listed (a new static check); it
   // never lists a new engine or turns a runnable one into a listed one.
   updateListed(descriptor) {
-    if (!this.listed.has(descriptor?.id)) throw chatError('INVALID_ENGINE_ADAPTER', 'Only a listed engine can be updated', 500)
-    this.listed.set(descriptor.id, { ...descriptor })
+    let id = null, copy = null
+    try {
+      id = descriptor?.id
+      if (!this.listed.has(id)) throw chatError('INVALID_ENGINE_ADAPTER', 'Only a listed engine can be updated', 500)
+      copy = { ...descriptor }
+    } catch (error) {
+      if (error?.code === 'INVALID_ENGINE_ADAPTER') throw error
+      throw chatError('INVALID_ENGINE_ADAPTER', 'Only a listed engine can be updated', 500)
+    }
+    this.listed.set(id, copy)
   }
 
   get(engineId) { return this.runnable.get(engineId) || null }
@@ -326,8 +357,9 @@ export class EngineRegistry {
     const adapter = typeof engineId === 'string' ? this.runnable.get(engineId) : null
     if (adapter) return adapter
     const listed = typeof engineId === 'string' ? this.listed.get(engineId) : null
+    const safeLabel = listed ? (token(listed.label, 80) || engineId) : engineId
     throw engineError('ENGINE_UNAVAILABLE', listed?.status === 'decisionPending'
-      ? `${listed.label || engineId} is listed but not connected yet; its connection method is still being decided`
+      ? `${safeLabel} is listed but not connected yet; its connection method is still being decided`
       : 'The requested AI engine is not available')
   }
 
@@ -343,18 +375,32 @@ export class EngineRegistry {
 
   assertReady(engineId) {
     const adapter = this.require(engineId)
-    if (!adapter.isReady()) throw engineError('ENGINE_UNAVAILABLE', `${engineId} is offline`)
+    let ready = false
+    try { ready = adapter.isReady() === true } catch { ready = false }
+    if (!ready) throw engineError('ENGINE_UNAVAILABLE', `${engineId} is offline`)
     return adapter
   }
 
   publicEngines() {
     const rows = []
     for (const adapter of this.runnable.values()) {
-      let descriptor = null
-      try { descriptor = adapter.describe() } catch {}
-      rows.push(publicEngineRow({ ...(descriptor || { status: 'offline' }), id: adapter.id }, { isDefault: adapter.id === this.defaultEngineId }))
+      let row = null
+      try {
+        const descriptor = adapter.describe()
+        const safeDesc = descriptor && typeof descriptor === 'object' && !Array.isArray(descriptor) ? descriptor : { status: 'offline' }
+        row = publicEngineRow({ ...safeDesc, id: adapter.id }, { isDefault: adapter.id === this.defaultEngineId })
+      } catch {
+        row = publicEngineRow({ id: adapter.id, status: 'offline' }, { isDefault: adapter.id === this.defaultEngineId })
+      }
+      rows.push(row)
     }
-    for (const descriptor of this.listed.values()) rows.push(publicEngineRow(descriptor, { isDefault: false }))
+    for (const [id, descriptor] of this.listed.entries()) {
+      try {
+        rows.push(publicEngineRow(descriptor, { isDefault: false }))
+      } catch {
+        rows.push(publicEngineRow({ id, status: 'offline' }, { isDefault: false }))
+      }
+    }
     return rows
   }
 }

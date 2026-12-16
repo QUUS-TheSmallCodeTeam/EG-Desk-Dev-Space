@@ -62,15 +62,26 @@ const COMPUTER_USE_SIGNAL = /SKY_CUA_SERVICE_PATH|CUA_REPL_|cua_node|SkyComputer
  * env_vars names. The raw text is only tested here; it is never returned.
  */
 export function hasComputerUseSignal(declarations) {
-  const texts = []
+  const matches = value => typeof value === 'string' && COMPUTER_USE_SIGNAL.test(value)
   for (const entry of Array.isArray(declarations) ? declarations : [declarations]) {
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue
-    texts.push(entry.command)
-    if (Array.isArray(entry.args)) texts.push(...entry.args)
-    if (entry.env && typeof entry.env === 'object' && !Array.isArray(entry.env)) texts.push(...Object.entries(entry.env).flat())
-    if (Array.isArray(entry.env_vars)) texts.push(...entry.env_vars.map(variable => variable && typeof variable === 'object' ? variable.name : variable))
+    try {
+      if (matches(entry.command)) return true
+      if (Array.isArray(entry.args)) {
+        for (let i = 0; i < entry.args.length; i++) if (matches(entry.args[i])) return true
+      }
+      if (entry.env && typeof entry.env === 'object' && !Array.isArray(entry.env)) {
+        for (const [k, v] of Object.entries(entry.env)) if (matches(k) || matches(v)) return true
+      }
+      if (Array.isArray(entry.env_vars)) {
+        for (let i = 0; i < entry.env_vars.length; i++) {
+          const variable = entry.env_vars[i]
+          if (matches(variable && typeof variable === 'object' ? variable.name : variable)) return true
+        }
+      }
+    } catch { continue }
   }
-  return texts.some(text => typeof text === 'string' && COMPUTER_USE_SIGNAL.test(text))
+  return false
 }
 
 /** Direct server names whose declarations carry a Computer Use marker. */
@@ -80,7 +91,8 @@ export function computerUseServerNames(declarations) {
 
 // computerUse: the server's direct declaration carries a Computer Use marker
 // (hasComputerUseSignal); that makes it 'desktop' before any name rule.
-export function classifyMcpServer({ name, toolNames = [], computerUse = false } = {}) {
+export function classifyMcpServer(options = {}) {
+  const { name, toolNames = [], computerUse = false } = options && typeof options === 'object' ? options : {}
   const tokens = nameTokens(name || '')
   let kind = computerUse === true ? 'desktop' : NAME_RULES.find(([, words]) => tokens.some(token => words.has(token)))?.[0]
   if (!kind) {
@@ -91,8 +103,14 @@ export function classifyMcpServer({ name, toolNames = [], computerUse = false } 
 }
 
 const serverToolNames = server => {
-  const tools = server?.tools && typeof server.tools === 'object' && !Array.isArray(server.tools) ? server.tools : {}
-  return Object.entries(tools).flatMap(([key, tool]) => [key, tool?.name])
+  try {
+    const tools = server?.tools && typeof server.tools === 'object' && !Array.isArray(server.tools) ? server.tools : {}
+    return Object.entries(tools).flatMap(([key, tool]) => {
+      let toolName
+      try { toolName = tool?.name } catch { toolName = undefined }
+      return [key, toolName]
+    })
+  } catch { return [] }
 }
 
 /**
@@ -108,7 +126,7 @@ export function nativeMcpServerKind(server, { computerUse = false } = {}) {
 
 const publicName = name => {
   if (typeof name !== 'string' || !name.trim() || name.includes('\0')) return null
-  return publicText(name, MAX_NAME) || null
+  return publicText(name.toWellFormed(), MAX_NAME) || null
 }
 
 function listedStatus(server) {
@@ -150,13 +168,15 @@ export function publicInheritedMcpServer(server, { computerUse = false } = {}) {
  * - onChange(rows) runs after the public value changed.
  * - kindOf(name): the known row's kind, or null (for Chat activity rows).
  */
-export function createInheritedMcpSync({ request, ready = () => true, ignoreThread = () => false, onChange = () => {}, list = listNativeMcpServers, declarations = readNativeDirectMcpDeclarations } = {}) {
+export function createInheritedMcpSync(options = {}) {
+  const { request, ready = () => true, ignoreThread = () => false, onChange = () => {}, list = listNativeMcpServers, declarations = readNativeDirectMcpDeclarations } =
+    options && typeof options === 'object' ? options : {}
   let rows = null, generation = 0, inFlight = null, computerUse = new Set()
   const snapshot = () => rows ? rows.map(row => ({ ...row })) : null
   const set = next => {
     const changed = JSON.stringify(next) !== JSON.stringify(rows)
     rows = next
-    if (changed) onChange(snapshot())
+    if (changed) { try { onChange(snapshot()) } catch {} }
   }
   function refresh() {
     if (!ready()) { set(null); return Promise.resolve(null) }
@@ -185,7 +205,10 @@ export function createInheritedMcpSync({ request, ready = () => true, ignoreThre
     const name = publicName(params?.name)
     const status = startupStatus(params?.status, params?.failureReason ?? null)
     // An unknown inventory stays unknown; one notice is not the whole list.
-    if (!name || !status || !Array.isArray(rows) || ignoreThread(typeof params.threadId === 'string' ? params.threadId : null)) return true
+    if (!name || !status || !Array.isArray(rows)) return true
+    let ignored = false
+    try { ignored = Boolean(ignoreThread(typeof params.threadId === 'string' ? params.threadId : null)) } catch { ignored = true }
+    if (ignored) return true
     const index = rows.findIndex(row => row.name === name)
     if (index >= 0) set(rows.map((row, at) => at === index ? { ...row, enabled: true, status } : row))
     else if (rows.length < MAX_SERVERS) set([...rows, { name, enabled: true, status, ...classifyMcpServer({ name: params.name, computerUse: computerUse.has(params.name) }) }])

@@ -23,9 +23,11 @@ export const ENGINE_CONTEXT_MIN_CHARS = 400
 const BOUNDARY = /\n\n(?=\[(?:item|page) id=)/
 const CONTINUED = 'EG-Desk context, continued: more items of the same set, same rules as the first part.'
 const bytesOf = text => Buffer.byteLength(text, 'utf8')
+const wellFormed = text => (text.isWellFormed() ? text : text.toWellFormed())
 
 /** → { mode, bytes, chars|null } or null (off). */
-export function engineContextConfig({ engineContext, engineChars, engineBytes } = {}) {
+export function engineContextConfig(options = {}) {
+  const { engineContext, engineChars, engineBytes } = options && typeof options === 'object' ? options : {}
   if (!ENGINE_CONTEXT_MODES.includes(engineContext)) return null
   return { mode: engineContext, bytes: Number.isSafeInteger(engineBytes) && engineBytes >= ENGINE_CONTEXT_MIN_BYTES ? engineBytes : ENGINE_CONTEXT_DEFAULT_BYTES,
     chars: Number.isSafeInteger(engineChars) && engineChars >= ENGINE_CONTEXT_MIN_CHARS ? engineChars : null }
@@ -104,13 +106,31 @@ function chunkUnit(unit, limit) {
  *           sentence boundaries first); untrusted entries and entries within the limit are untouched
  *  parts    { key: [part keys] } for the split ones;  oversize  part keys still over the limit (should stay empty)
  */
-export function splitEngineContext(additionalContext, { limit: given } = {}) {
+function safeEntries(additionalContext) {
+  const out = []
+  for (const key of Object.keys(additionalContext)) {
+    let entry
+    try { entry = additionalContext[key] } catch { continue }
+    out.push([key, entry])
+  }
+  return out
+}
+
+export function splitEngineContext(additionalContext, options = {}) {
+  const { limit: given } = isPlainContext(options) ? options : {}
   const limit = limitOf(given)
   if (!isPlainContext(additionalContext)) return { context: additionalContext, parts: {}, oversize: [] }
   const context = {}, parts = {}, oversize = []
-  const usedKeys = new Set(Object.keys(additionalContext))
-  for (const [key, entry] of Object.entries(additionalContext)) {
-    if (!isApplication(entry) || fits(entry.value, limit)) { setOwn(context, key, entry); continue }
+  const entries = safeEntries(additionalContext)
+  const usedKeys = new Set(entries.map(([k]) => k))
+  for (const [key, rawEntry] of entries) {
+    let entry = rawEntry
+    let app = false
+    try { app = isApplication(entry) } catch { app = false }
+    if (!app) { setOwn(context, key, entry); continue }
+    const val = wellFormed(entry.value)
+    if (val !== entry.value) entry = { ...entry, value: val }
+    if (fits(entry.value, limit)) { setOwn(context, key, entry); continue }
     const room = n => ({ bytes: limit.bytes - (n ? bytesOf(`${CONTINUED}\n\n`) : 0), chars: limit.chars === null ? null : limit.chars - (n ? CONTINUED.length + 2 : 0) })
     const units = entryUnits(entry.value).flatMap(unit => (fits(unit, room(1)) ? [unit] : chunkUnit(unit, room(1))))
     const groups = []
@@ -140,10 +160,13 @@ export function splitEngineContext(additionalContext, { limit: given } = {}) {
 }
 
 /** Entries (application) over the limit: what the engine would cut. */
-export function spilledKeys(additionalContext, { limit: given } = {}) {
+export function spilledKeys(additionalContext, options = {}) {
+  const { limit: given } = isPlainContext(options) ? options : {}
   const limit = limitOf(given)
   if (!isPlainContext(additionalContext)) return []
-  return Object.entries(additionalContext).filter(([, entry]) => isApplication(entry) && !fits(entry.value, limit)).map(([key]) => key)
+  return safeEntries(additionalContext).filter(([, entry]) => {
+    try { return isApplication(entry) && !fits(wellFormed(entry.value), limit) } catch { return false }
+  }).map(([key]) => key)
 }
 
 /**
@@ -151,11 +174,16 @@ export function spilledKeys(additionalContext, { limit: given } = {}) {
  * what check-15 showed) or over the sum of all application entries (scope 'total', what it did not): what is over the limit keeps its first `head` share and the rest of the limit
  * from its end, the middle is replaced by a marker; everything else is whole. The real shape of the preview is not known beyond "head and tail survive".
  */
-export function emulateSpill(additionalContext, { limit: given, scope = 'entry', head = 0.3 } = {}) {
+export function emulateSpill(additionalContext, options = {}) {
+  const { limit: given, scope = 'entry', head = 0.3 } = isPlainContext(options) ? options : {}
   const limit = limitOf(given), cap = limit.bytes
   if (!isPlainContext(additionalContext)) return { visible: {}, spilled: [] }
   const safeHead = typeof head === 'number' && Number.isFinite(head) && head >= 0 && head <= 1 ? head : 0.3
-  const entries = Object.entries(additionalContext).map(([key, entry]) => [key, textOf(entry), isApplication(entry)])
+  const entries = safeEntries(additionalContext).map(([key, entry]) => {
+    let text = '', app = false
+    try { text = wellFormed(textOf(entry)); app = isApplication(entry) } catch { text = ''; app = false }
+    return [key, text, app]
+  })
   const total = entries.filter(e => e[2]).reduce((n, e) => n + bytesOf(e[1]), 0)
   const visible = {}, spilled = []
   for (const [key, text, application] of entries) {

@@ -18,12 +18,37 @@
 // NOT removed (the docs key these by project or time, not by this session alone, or this source cannot prove them): history.jsonl prompt
 // lines, projects/<project>/memory/ (auto memory), debug/, plans/, tasks/, session-env/, paste-cache/, the temp-directory scratchpad and
 // images (claude-<uid>/<project>/<id>/..., CLAUDE_CODE_TMPDIR), and anything a cloud or desktop session kept elsewhere.
-import { lstatSync, readdirSync, rmSync } from 'node:fs'
+import { lstatSync, readdirSync, realpathSync, rmSync } from 'node:fs'
 import path from 'node:path'
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const SESSION_DIRS = Object.freeze(['file-history', 'image-cache', 'uploads', 'dev-mods'])
 const MAX_PROJECTS = 5000
+const DARWIN_SYSTEM_SYMLINKS = new Set(['/tmp', '/var', '/etc'])
+
+function checkConfigAncestors(cleanDir, pathImpl, platform) {
+  const root = pathImpl.parse(cleanDir).root
+  const rel = cleanDir.slice(root.length)
+  if (!rel) return null
+  const parts = rel.split(/[\\/]+/).filter(Boolean)
+  let cur = root
+  for (const part of parts) {
+    cur = pathImpl.join(cur, part)
+    let st
+    try { st = lstatSync(cur) } catch (error) {
+      if (error?.code === 'ENOENT') return null
+      return 'failed'
+    }
+    if (st.isSymbolicLink()) {
+      if (platform === 'darwin' && process.platform === 'darwin' && DARWIN_SYSTEM_SYMLINKS.has(cur) && st.uid === 0) {
+        try { if (realpathSync.native(cur) === `/private${cur}`) continue } catch {}
+      }
+      return 'linked'
+    }
+    if (!st.isDirectory()) return 'linked'
+  }
+  return null
+}
 
 /** The exact names that belong to one session inside one project folder. */
 export function belongsToSession(name, sessionId) {
@@ -57,12 +82,14 @@ export function deleteClaudeSessionFiles(options = {}) {
     if (!mine(info)) return note('not_owner')
     try { rmSync(target, { recursive: info.isDirectory(), force: false }); files++ } catch { note('failed') }
   }
+  const ancestorIssue = checkConfigAncestors(cleanDir, pathImpl, platform)
+  if (ancestorIssue) return { state: 'remains', files: 0, reason: ancestorIssue }
   const config = stat(cleanDir)
   if (config === undefined) return { state: 'remains', files, reason }
   if (config === null) return { state: 'deleted', files: 0 } // no Claude data at all
   if (!config.isDirectory() || config.isSymbolicLink()) return { state: 'remains', files: 0, reason: 'linked' }
   if (!mine(config)) return { state: 'remains', files: 0, reason: 'not_owner' }
-  const projects = path.join(cleanDir, 'projects'), top = stat(projects)
+  const projects = pathImpl.join(cleanDir, 'projects'), top = stat(projects)
   if (top && (!top.isDirectory() || top.isSymbolicLink())) note('linked')
   else if (top && !mine(top)) note('not_owner')
   else if (top) {
@@ -70,24 +97,24 @@ export function deleteClaudeSessionFiles(options = {}) {
     try { names = readdirSync(projects) } catch { note('failed') }
     if (names.length > MAX_PROJECTS) note('too_many_projects')
     else for (const project of names) {
-      const folder = path.join(projects, project), info = stat(folder)
+      const folder = pathImpl.join(projects, project), info = stat(folder)
       if (!info || !info.isDirectory() || info.isSymbolicLink()) continue // a file or a link in projects/ is not a project folder
       if (!mine(info)) { note('not_owner'); continue }
       let entries = []
       try { entries = readdirSync(folder) } catch { note('failed'); continue }
       for (const name of entries) {
         if (!belongsToSession(name, sessionId)) continue
-        const target = path.join(folder, name), entry = stat(target)
+        const target = pathImpl.join(folder, name), entry = stat(target)
         if (entry) remove(target, entry)
       }
     }
   }
   for (const dir of SESSION_DIRS) {
-    const parent = stat(path.join(cleanDir, dir))
+    const parent = stat(pathImpl.join(cleanDir, dir))
     if (parent === undefined || parent === null) continue
     if (!parent.isDirectory() || parent.isSymbolicLink()) { note('linked'); continue }
     if (!mine(parent)) { note('not_owner'); continue }
-    const target = path.join(cleanDir, dir, sessionId), entry = stat(target)
+    const target = pathImpl.join(cleanDir, dir, sessionId), entry = stat(target)
     if (entry) remove(target, entry)
   }
   return reason ? { state: 'remains', files, reason } : { state: 'deleted', files }

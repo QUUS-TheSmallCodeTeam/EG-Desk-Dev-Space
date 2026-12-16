@@ -123,7 +123,7 @@ function apiKeyDetectedError(detected) {
   return definite(Object.assign(
     chatError('CLAUDE_API_KEY_DETECTED', 'An Anthropic API key is set in EG-Desk\'s environment. Confirm to run Claude on your subscription without it.', 409),
     // Variable names only; a value is never read.
-    { detected: detected.filter(name => typeof name === 'string').slice(0, 4) },
+    { detected: detected.filter(name => typeof name === 'string' && /^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(name)).slice(0, 4) },
   ))
 }
 
@@ -179,7 +179,8 @@ export function claudeTurnContent({ input, additionalContext = null } = {}) {
  * Besides the EngineAdapter methods: owns(rpcId), syncStatus(), apiKeyEnv(),
  * confirmApiKeyEnv(confirmed), usage(), stats().
  */
-export function createClaudeEngineAdapter(options = {}) {
+export function createClaudeEngineAdapter(rawOptions = {}) {
+  const options = plainObject(rawOptions) || {}
   const {
     snapshot = () => ({ installed: null, version: null, versionStatus: null, auth: null }),
     refreshStatus = async () => snapshot(),
@@ -203,6 +204,8 @@ export function createClaudeEngineAdapter(options = {}) {
     // L137: developer flag EGDESK_CLAUDE_STABLE_RESUME (default off): flagsDiffer compares tools and the like by content, not by reference.
     stableResume = () => false,
   } = options
+  const rawNow = () => { try { const t = now(); return Number.isFinite(t) && t > 0 ? t : NaN } catch { return NaN } }
+  const safeNow = () => { const t = rawNow(); return Number.isFinite(t) ? t : Date.now() }
   const stableOn = () => { try { return stableResume() === true } catch { return false } }
   const forkOn = () => { try { return forkEphemeral() === true } catch { return false } }
   const capabilityList = () => forkOn() ? [...CLAUDE_CAPABILITIES, ...CLAUDE_FORK_EPHEMERAL_CAPABILITIES] : [...CLAUDE_CAPABILITIES]
@@ -265,7 +268,7 @@ export function createClaudeEngineAdapter(options = {}) {
     }
     const limitsView = rate ? { primary: row('fiveHour'), secondary: row('weekly'), reachedType: rate.rejected ? 'rate_limit_reached' : null, usageAllowed: !rate.rejected, observedAt: rate.observedAt } : null
     return {
-      ...usageDisplay(limitsView, now()),
+      ...usageDisplay(limitsView, safeNow()),
       windows: rate ? rate.windows.map(entry => ({ ...entry })) : [],
       rejected: rate?.rejected ? { ...rate.rejected } : null,
       creditsRequired: rate?.creditsRequired === true,
@@ -377,7 +380,7 @@ export function createClaudeEngineAdapter(options = {}) {
     const session = {
       threadId, spec, hasHistory, loaded: true, proc: null, starting: null, activeTurn: null, turnStarting: false,
       ephemeral: false, forkOf: null, turnsStarted: 0, lastTurnId: null,
-      lastUsedAt: now(), idleTimer: null, settleTimer: null, dispatchEpoch: 0,
+      lastUsedAt: safeNow(), idleTimer: null, settleTimer: null, dispatchEpoch: 0,
       translator: createClaudeTranslator({ threadId, egdeskMcpServer: EGDESK_MCP_SERVER_NAME }),
     }
     sessions.set(threadId, session)
@@ -428,8 +431,10 @@ export function createClaudeEngineAdapter(options = {}) {
     if (!plainObject(usage) || owner === null || owner !== ownerKey() || epoch !== ownerEpoch || session.proc !== proc || proc.exited) return null
     let copy
     try { copy = structuredClone(usage) } catch { return null }
+    const observedAt = rawNow()
+    if (!Number.isFinite(observedAt)) return null
     const observation = Object.freeze({ threadId: session.threadId, ownerKey: owner, engineBuild: proc.engineBuild,
-      usage: copy, observedAt: now(), mcpOutputLimitTokens: proc.mcp.outputLimitTokens(), basis })
+      usage: copy, observedAt, mcpOutputLimitTokens: proc.mcp.outputLimitTokens(), basis })
     session.observation = observation
     if (basis === 'baseline') baseline = observation
     return observation
@@ -537,13 +542,13 @@ export function createClaudeEngineAdapter(options = {}) {
     for (const event of session.translator.translate(message)) {
       if (event.method === 'egdesk/engine/rateLimit') {
         if (!mayRecordUsage()) continue
-        rate = applyClaudeRateLimit(rate, event.params, now())
+        rate = applyClaudeRateLimit(rate, event.params, safeNow())
         statusChanged()
       }
       deliver('notification', event)
       if (event.method === 'turn/completed' && session.activeTurn && event.params?.turn?.id === session.activeTurn.turnId) {
         session.activeTurn = null
-        session.lastUsedAt = now()
+        session.lastUsedAt = safeNow()
         clearSettle(session)
         scheduleIdle(session)
         void collectUsage(session, proc, 'turn')
@@ -690,10 +695,19 @@ export function createClaudeEngineAdapter(options = {}) {
   }
 
   // L137: a stable serialization (object keys sorted, array order kept: the order of tools is meaningful) so equal content reads equal.
-  const stableKey = value => JSON.stringify(value, (_, v) => v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.keys(v).sort().map(k => [k, v[k]])) : v) ?? 'undefined'
+  const stableKey = value => {
+    try {
+      return JSON.stringify(value, (_, v) => v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.keys(v).sort().map(k => [k, v[k]])) : v) ?? 'undefined'
+    } catch { return null }
+  }
+  const toolsDiffer = (a, b) => {
+    if (!stableOn()) return a !== b
+    const ka = stableKey(a), kb = stableKey(b)
+    return ka === null || kb === null ? a !== b : ka !== kb
+  }
   // Process flags fixed at spawn; a turn that changes one restarts with --resume.
   const flagsDiffer = (flags, spec) => flags.cwd !== spec.cwd || flags.model !== spec.model || flags.effort !== spec.effort
-    || flags.appendPrompt !== spec.appendPrompt || (stableOn() ? stableKey(flags.tools) !== stableKey(spec.tools) : flags.tools !== spec.tools) || flags.bounded !== (spec.bounded || null) || flags.boundedRelaxed !== (spec.boundedRelaxed === true) || JSON.stringify(flags.disallowed ?? null) !== JSON.stringify(spec.disallowed ?? null) || JSON.stringify(flags.builtin ?? null) !== JSON.stringify(spec.builtin ?? null) || flags.alwaysLoad !== (spec.alwaysLoad === true)
+    || flags.appendPrompt !== spec.appendPrompt || toolsDiffer(flags.tools, spec.tools) || flags.bounded !== (spec.bounded || null) || flags.boundedRelaxed !== (spec.boundedRelaxed === true) || JSON.stringify(flags.disallowed ?? null) !== JSON.stringify(spec.disallowed ?? null) || JSON.stringify(flags.builtin ?? null) !== JSON.stringify(spec.builtin ?? null) || flags.alwaysLoad !== (spec.alwaysLoad === true)
 
   function syncStatus() {
     const ready = isReady()
@@ -797,7 +811,7 @@ export function createClaudeEngineAdapter(options = {}) {
         // Not started in this EG-Desk run: --resume finds it by id in the same folder.
         session = newSession(threadId, specFrom(params), true)
       }
-      session.lastUsedAt = now()
+      session.lastUsedAt = safeNow()
       return { thread: { id: threadId, turns: [], cwd: session.spec.cwd }, cwd: session.spec.cwd, model: session.spec.model, ...boundedDescriptor(session.spec) }
     },
 
@@ -918,7 +932,7 @@ export function createClaudeEngineAdapter(options = {}) {
         }
         session.turnsStarted++
         session.lastTurnId = turnId
-        session.lastUsedAt = now()
+        session.lastUsedAt = safeNow()
         for (const event of started) deliver('notification', event)
         return { turn: { id: turnId, status: 'inProgress', items: [] } }
       } finally {
@@ -986,6 +1000,11 @@ export function createClaudeEngineAdapter(options = {}) {
       if (disposed) return
       disposed = true
       await Promise.all([...sessions.values()].map(session => closeProcess(session, { graceMs: 0 }, 'dispose')))
+      const pendingStarts = [...sessions.values()].map(session => session.starting).filter(Boolean)
+      if (pendingStarts.length) {
+        await Promise.allSettled(pendingStarts)
+        await Promise.all([...sessions.values()].map(session => closeProcess(session, { graceMs: 0 }, 'dispose')))
+      }
       if (lastReady) deliver('connection', { ready: false })
       lastReady = false
       sinks.clear()

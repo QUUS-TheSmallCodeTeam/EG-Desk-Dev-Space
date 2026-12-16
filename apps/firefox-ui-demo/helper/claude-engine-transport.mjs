@@ -66,6 +66,7 @@ import path from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import { publicText } from './codex-chat-values.mjs'
 import { extractErrorText } from './egdesk-error-text.mjs'
+import { hasSymlinkAncestorSync } from './egdesk-private-files.mjs'
 
 /** init.capabilities first appears in CLI 2.1.205 (SDK types.py:1509-1512). */
 export const CLAUDE_TRANSPORT_MIN_VERSION = '2.1.205'
@@ -186,12 +187,38 @@ const TOOL_RULE = /^[A-Za-z_][^,\0-\x1f\x7f]{0,299}$/
 // A built-in tool name for --tools (`Read`, `Bash`, ...); no rule syntax.
 const BUILTIN_TOOL = /^[A-Za-z][A-Za-z0-9_]{0,63}$/
 const DENIED_ENV = new Set(['CLAUDECODE']) // SDK filters it so the child does not think it runs inside Claude Code (#573)
+const MAX_JSON_DEPTH = 32
+const MAX_TIMER_MS = 2_147_483_647
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+
+function sanitizeIncomingJson(value, depth = 0) {
+  if (depth > MAX_JSON_DEPTH) return { ok: false, value: null }
+  if (typeof value === 'string') return { ok: true, value: value.isWellFormed() ? value : value.toWellFormed() }
+  if (value === null || typeof value !== 'object') return { ok: true, value }
+  if (Array.isArray(value)) {
+    const out = new Array(value.length)
+    for (let i = 0; i < value.length; i++) {
+      const child = sanitizeIncomingJson(value[i], depth + 1)
+      if (!child.ok) return child
+      out[i] = child.value
+    }
+    return { ok: true, value: out }
+  }
+  const out = {}
+  for (const key of Object.keys(value)) {
+    if (FORBIDDEN_KEYS.has(key)) continue
+    const child = sanitizeIncomingJson(value[key], depth + 1)
+    if (!child.ok) return child
+    out[key] = child.value
+  }
+  return { ok: true, value: out }
+}
 
 const plainObject = value => value && typeof value === 'object' && !Array.isArray(value) ? value : null
 const idText = value => typeof value === 'string' && value.length > 0 && value.length <= 300 ? value : null
 const subtypeToken = value => typeof value === 'string' && SUBTYPE.test(value) ? value : null
 const errorText = (value, limit = CLAUDE_TRANSPORT_LIMITS.maxControlErrorChars) =>
-  publicText(extractErrorText(value), limit) || 'error'
+  publicText(extractErrorText(value).toWellFormed(), limit) || 'error'
 
 function transportError(code, message, fields = {}) {
   return Object.assign(new Error(message), { code, ...fields })
@@ -475,8 +502,10 @@ export function managedMcpConfigPath(platform = process.platform) {
  * A line longer than maxLineChars is dropped: onOversized(prefix) is called
  * once with its first 512 chars and the rest is skipped up to the next newline.
  */
-export function createLineFramer({ maxLineChars = CLAUDE_TRANSPORT_LIMITS.maxLineChars, onLine, onOversized = () => {} } = {}) {
+export function createLineFramer(options = {}) {
+  const { maxLineChars = CLAUDE_TRANSPORT_LIMITS.maxLineChars, onLine, onOversized = () => {} } = plainObject(options) || {}
   if (typeof onLine !== 'function') throw new TypeError('createLineFramer requires onLine')
+  const maxLine = Number.isSafeInteger(maxLineChars) && maxLineChars > 0 ? maxLineChars : CLAUDE_TRANSPORT_LIMITS.maxLineChars
   let parts = []
   let length = 0
   let head = ''
@@ -489,7 +518,7 @@ export function createLineFramer({ maxLineChars = CLAUDE_TRANSPORT_LIMITS.maxLin
       const newline = text.indexOf('\n', start)
       const piece = text.slice(start, newline === -1 ? text.length : newline)
       if (!discarding) {
-        if (length + piece.length > maxLineChars) {
+        if (length + piece.length > maxLine) {
           const prefix = (head + piece.slice(0, OVERSIZE_PREFIX_CHARS)).slice(0, OVERSIZE_PREFIX_CHARS)
           reset()
           discarding = true
@@ -594,7 +623,8 @@ export function activeClaudeChildCount() {
  * returns { start, sendUserMessage, interrupt, setPermissionMode, setModel, request,
  *           respondControl, endInput, close, state, info, stats }
  */
-export function createClaudeTransport(options = {}) {
+export function createClaudeTransport(rawOptions = {}) {
+  const options = plainObject(rawOptions) || {}
   const {
     executablePath, cwd = null, version = null,
     minVersion = CLAUDE_TRANSPORT_MIN_VERSION, requiredCapabilities = [],
@@ -605,8 +635,20 @@ export function createClaudeTransport(options = {}) {
     limits = {}, timeouts = {},
     spawnImpl = nodeSpawn, execFileImpl = nodeExecFile, existsImpl = existsSync,
   } = options
-  const L = { ...CLAUDE_TRANSPORT_LIMITS, ...limits }
-  const T = { ...CLAUDE_TRANSPORT_TIMEOUTS, ...timeouts }
+  const rawLimits = plainObject(limits) || {}
+  const L = {}
+  for (const [k, def] of Object.entries(CLAUDE_TRANSPORT_LIMITS)) {
+    const v = Object.hasOwn(rawLimits, k) ? rawLimits[k] : def
+    L[k] = Number.isSafeInteger(v) && v > 0 ? v : def
+  }
+  const rawTimeouts = plainObject(timeouts) || {}
+  const ALLOW_ZERO_TIMEOUTS = new Set(['closeGraceMs', 'closeTermMs', 'closeKillMs', 'exitCloseFallbackMs'])
+  const T = {}
+  for (const [k, def] of Object.entries(CLAUDE_TRANSPORT_TIMEOUTS)) {
+    const v = Object.hasOwn(rawTimeouts, k) ? rawTimeouts[k] : def
+    const min = ALLOW_ZERO_TIMEOUTS.has(k) ? 0 : 1
+    T[k] = typeof v === 'number' && Number.isFinite(v) && v >= min && v <= MAX_TIMER_MS ? Math.trunc(v) : def
+  }
   if (!['stop', 'strip'].includes(apiKeyEnvPolicy)) throw optionError("apiKeyEnvPolicy must be 'stop' or 'strip'")
   if (!Array.isArray(requiredCapabilities) || requiredCapabilities.some(c => typeof c !== 'string' || !SUBTYPE.test(c))) {
     throw optionError('requiredCapabilities must be an array of capability names')
@@ -751,7 +793,9 @@ export function createClaudeTransport(options = {}) {
     else entry.reject(transportError('CLAUDE_CONTROL_ERROR', errorText(response.error), { subtype: entry.subtype }))
   }
 
-  function request(subtype, fields = {}, { timeoutMs = T.controlMs } = {}) {
+  function request(subtype, fields = {}, reqOptions = {}) {
+    const { timeoutMs = T.controlMs } = plainObject(reqOptions) || {}
+    const safeTimeout = typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0 && timeoutMs <= MAX_TIMER_MS ? Math.trunc(timeoutMs) : T.controlMs
     if (!CLAUDE_OUTGOING_CONTROL_SUBTYPES.includes(subtype)) return Promise.reject(optionError(`Unsupported outgoing control request: ${subtype}`))
     if (state !== 'running') return Promise.reject(transportError('CLAUDE_TRANSPORT_STATE', 'Claude is not running'))
     if (outgoing.size >= L.maxPendingOutgoing) return Promise.reject(transportError('CLAUDE_TRANSPORT_BUSY', 'Too many Claude control requests in flight'))
@@ -760,7 +804,7 @@ export function createClaudeTransport(options = {}) {
       const timer = setTimeout(() => {
         outgoing.delete(requestId)
         reject(transportError('CLAUDE_CONTROL_TIMEOUT', `${subtype} timed out`, { subtype }))
-      }, timeoutMs)
+      }, safeTimeout)
       timer.unref?.()
       outgoing.set(requestId, { resolve, reject, timer, subtype })
       let written = false
@@ -818,6 +862,13 @@ export function createClaudeTransport(options = {}) {
       notice('CLAUDE_STREAM_INVALID_JSON', false)
       return
     }
+    const cleaned = sanitizeIncomingJson(msg)
+    if (!cleaned.ok) {
+      stats.invalidJson++
+      notice('CLAUDE_STREAM_INVALID_JSON', false)
+      return
+    }
+    msg = cleaned.value
     if (!plainObject(msg) || typeof msg.type !== 'string') { stats.notMessage++; return }
     if (msg.type === 'control_request') return handleControlRequest(msg)
     if (msg.type === 'control_response') return handleControlResponse(msg)
@@ -857,9 +908,9 @@ export function createClaudeTransport(options = {}) {
     onLine: line => {
       if (!line.trim()) return
       stats.stderrLines++
-      safeCall(onStderr, publicText(line, L.maxStderrLineChars))
+      safeCall(onStderr, publicText(line.toWellFormed(), L.maxStderrLineChars))
     },
-    onOversized: prefix => { stats.stderrLines++; safeCall(onStderr, publicText(prefix, L.maxStderrLineChars)) },
+    onOversized: prefix => { stats.stderrLines++; safeCall(onStderr, publicText(prefix.toWellFormed(), L.maxStderrLineChars)) },
   })
 
   function finalize(code, signal) {
@@ -886,9 +937,10 @@ export function createClaudeTransport(options = {}) {
 
   function waitExit(ms) {
     if (exitInfo || finalized) return Promise.resolve(true)
+    const delay = typeof ms === 'number' && Number.isFinite(ms) && ms >= 0 ? Math.min(Math.trunc(ms), MAX_TIMER_MS) : 0
     return new Promise(resolve => {
       const done = () => { clearTimeout(timer); resolve(true) }
-      const timer = setTimeout(() => { exitWaiters.delete(done); resolve(false) }, Math.max(0, ms))
+      const timer = setTimeout(() => { exitWaiters.delete(done); resolve(false) }, delay)
       timer.unref?.()
       exitWaiters.add(done)
     })
@@ -917,6 +969,12 @@ export function createClaudeTransport(options = {}) {
         throw transportError('CLAUDE_EXECUTABLE_BATCH_REFUSED', 'A .bat/.cmd Claude launcher cannot be run safely; use the native claude.exe')
       }
       if (cwd != null) absolutePath(cwd, 'cwd', platform)
+      if (claudeConfigDir != null) {
+        const cleanCfg = absolutePath(claudeConfigDir, 'claudeConfigDir', platform)
+        if (platform === process.platform && hasSymlinkAncestorSync(cleanCfg)) {
+          throw optionError('claudeConfigDir must not traverse a symlink')
+        }
+      }
       // D-S4: stop before anything runs, the probe included.
       const detected = detectApiKeyEnv(env, { platform })
       if (detected.length && apiKeyEnvPolicy === 'stop') {
@@ -955,6 +1013,11 @@ export function createClaudeTransport(options = {}) {
         child.once('spawn', onSpawn)
         child.once('error', onError)
       })
+      if (state !== 'starting' || closeRequested || finalized) {
+        killChild('SIGKILL')
+        for (const stream of [child?.stdin, child?.stdout, child?.stderr]) { try { stream?.destroy() } catch {} }
+        throw transportError('CLAUDE_TRANSPORT_CLOSED', 'Closed while starting')
+      }
       spawnedOk = true
       child.on('error', () => {}) // late errors (kill on a dead pid) must not crash the helper
       ACTIVE.set(child, killChild)
@@ -996,8 +1059,14 @@ export function createClaudeTransport(options = {}) {
       initialized = true
       return { pid: child.pid ?? null, version: probedVersion, managedMcpConfig: managed, initialize: initializeResponse }
     } catch (error) {
-      if (child && spawnedOk && !finalized) await close({ graceMs: 0 }).catch(() => {})
-      else if (!spawnedOk) {
+      if (child && spawnedOk) {
+        if (!finalized) await close({ graceMs: 0, termMs: 0, killMs: 0 }).catch(() => {})
+        else {
+          killChild('SIGKILL')
+          if (ACTIVE.has(child)) ACTIVE.delete(child)
+          for (const stream of [child?.stdin, child?.stdout, child?.stderr]) { try { stream?.destroy() } catch {} }
+        }
+      } else if (!spawnedOk) {
         // Never ran (refused before spawn, or the spawn itself failed): nothing to stop.
         state = 'exited'
         stdinWritable = false
@@ -1033,7 +1102,11 @@ export function createClaudeTransport(options = {}) {
    * graceMs and SIGKILL after termMs (process group on POSIX). Resolves
    * { code, signal, forced: null | 'term' | 'kill' }.
    */
-  function close({ graceMs = T.closeGraceMs, termMs = T.closeTermMs, killMs = T.closeKillMs } = {}) {
+  function close(closeOptions = {}) {
+    const { graceMs = T.closeGraceMs, termMs = T.closeTermMs, killMs = T.closeKillMs } = plainObject(closeOptions) || {}
+    const safeGrace = typeof graceMs === 'number' && Number.isFinite(graceMs) && graceMs >= 0 ? Math.min(Math.trunc(graceMs), MAX_TIMER_MS) : T.closeGraceMs
+    const safeTerm = typeof termMs === 'number' && Number.isFinite(termMs) && termMs >= 0 ? Math.min(Math.trunc(termMs), MAX_TIMER_MS) : T.closeTermMs
+    const safeKill = typeof killMs === 'number' && Number.isFinite(killMs) && killMs >= 0 ? Math.min(Math.trunc(killMs), MAX_TIMER_MS) : T.closeKillMs
     if (closePromise) return closePromise
     closeRequested = true
     if (!child) {
@@ -1046,13 +1119,13 @@ export function createClaudeTransport(options = {}) {
       rejectOutgoing(transportError('CLAUDE_TRANSPORT_CLOSED', 'Claude transport closed'))
       endInput()
       let forced = null
-      if (!(await waitExit(graceMs))) {
+      if (!(await waitExit(safeGrace))) {
         forced = 'term'
         killChild('SIGTERM')
-        if (!(await waitExit(termMs))) {
+        if (!(await waitExit(safeTerm))) {
           forced = 'kill'
           killChild('SIGKILL')
-          await waitExit(killMs)
+          await waitExit(safeKill)
         }
       }
       if (!finalized) {

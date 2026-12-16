@@ -31,15 +31,40 @@ export async function shadowCommand(options) {
     where = path.resolve(normRoot, cwd)
   }
   if (!inside(normRoot, where)) return { subject: 'command', would: 'would_refuse', reasons: ['outside_folder'] }
-  try {
-    const realRoot = fs.realpathSync.native(normRoot)
-    const realWhere = fs.realpathSync.native(where)
-    if (!inside(realRoot, realWhere)) return { subject: 'command', would: 'would_refuse', reasons: ['symlink_escape'] }
-    where = realWhere
-  } catch { /* synthetic or non-existent path: lexical containment already verified */ }
+  let realRoot = null
+  try { realRoot = fs.realpathSync.native(normRoot) } catch { realRoot = null }
+  if (realRoot !== null) {
+    let cur = normRoot
+    const rel = path.relative(normRoot, where)
+    const parts = rel ? rel.split(path.sep).filter(Boolean) : []
+    for (const part of parts) {
+      cur = path.join(cur, part)
+      let st
+      try { st = fs.lstatSync(cur) } catch (err) {
+        if (err?.code === 'ENOENT') break
+        return { subject: 'command', would: 'would_refuse', reasons: ['symlink_escape'] }
+      }
+      if (st.isSymbolicLink()) {
+        let resolved = null
+        try { resolved = fs.realpathSync.native(cur) } catch {
+          try { resolved = path.resolve(path.dirname(cur), fs.readlinkSync(cur)) } catch { resolved = null }
+        }
+        if (!resolved || !inside(realRoot, resolved)) {
+          return { subject: 'command', would: 'would_refuse', reasons: ['symlink_escape'] }
+        }
+      }
+    }
+    try {
+      const realWhere = fs.realpathSync.native(where)
+      if (!inside(realRoot, realWhere)) return { subject: 'command', would: 'would_refuse', reasons: ['symlink_escape'] }
+      where = realWhere
+    } catch { /* non-existent subpath inside verified root */ }
+  }
   const floor = classifyCommand(command, { cwd: where, home }).floor
   if (floor.length) return { subject: 'command', would: 'would_ask', reasons: floor }
-  const assessed = await executorAssess(assess, { home })({ command, cwd: where, conversationId, turnId })
+  let assessed = null
+  try { assessed = await executorAssess(assess, { home })({ command, cwd: where, conversationId, turnId }) }
+  catch { assessed = { approval: true, reasons: ['risk_unsure'] } }
   return assessed?.approval === true ? { subject: 'command', would: 'would_ask', reasons: assessed.reasons ?? ['risk_unsure'] } : { subject: 'command', would: 'would_run', reasons: [] }
 }
 

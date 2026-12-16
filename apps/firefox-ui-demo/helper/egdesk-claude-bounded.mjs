@@ -32,7 +32,8 @@ const plainObject = value => value && typeof value === 'object' && !Array.isArra
  * startThread/resumeThread overrides the runtime gives a bounded Claude thread. relaxed (u6, U19): the Claude browser capability is live (EGDESK_CLAUDE_HARNESS=on and
  * EGDESK_PAGE_TOOLS=on); the init check then judges a real CLI's init by what can RUN (below). Without it the check is exactly the strict one it always was.
  */
-export function claudeBoundedThreadOverrides(policy, { relaxed = false } = {}) {
+export function claudeBoundedThreadOverrides(policy, options = {}) {
+  const { relaxed = false } = plainObject(options) || {}
   if (!CLAUDE_BOUNDED_POLICIES.includes(policy)) throw chatError('QA_POLICY_UNAVAILABLE', 'Claude supports only the bounded Browser policy', 503)
   return { egdeskBoundedPolicy: policy, ...(relaxed === true ? { egdeskBoundedRelaxed: true } : {}) }
 }
@@ -58,29 +59,34 @@ export const CLAUDE_BOUNDED_RELAXED_TOOLS = Object.freeze(['EndConversation', 'T
  * count the number of entries that broke it (tools or servers not allowed; skills + plugins + agents listed; 1 for the mode).
  */
 const SERVER_TOKEN_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/
+const FORBIDDEN_SERVERS = new Set(['__proto__', 'constructor', 'prototype'])
 
 export function claudeBoundedInitDiagnosis(message, options = {}) {
   const { serverName = 'egdesk', relaxed = false } = plainObject(options) || {}
-  if (typeof serverName !== 'string' || !SERVER_TOKEN_RE.test(serverName)) return { kind: 'external-mcp', count: 1 }
+  if (typeof serverName !== 'string' || !SERVER_TOKEN_RE.test(serverName) || FORBIDDEN_SERVERS.has(serverName)) return { kind: 'external-mcp', count: 1 }
   const prefix = `mcp__${serverName}__`
   const empty = value => value === undefined || (Array.isArray(value) && value.length === 0)
   const allowedTool = tool => typeof tool === 'string' && (tool.startsWith(prefix) || (relaxed === true && CLAUDE_BOUNDED_RELAXED_TOOLS.includes(tool)))
-  if (!Array.isArray(message?.tools)) return { kind: 'builtin-tools', count: 0 }
-  let badTools = 0
-  for (let i = 0; i < message.tools.length; i++) {
-    if (!Object.hasOwn(message.tools, i) || !allowedTool(message.tools[i])) badTools++
+  try {
+    if (!Array.isArray(message?.tools)) return { kind: 'builtin-tools', count: 0 }
+    let badTools = 0
+    for (let i = 0; i < message.tools.length; i++) {
+      if (!Object.hasOwn(message.tools, i) || !allowedTool(message.tools[i])) badTools++
+    }
+    if (badTools) return { kind: 'builtin-tools', count: badTools }
+    if (!Array.isArray(message.mcp_servers)) return { kind: 'external-mcp', count: 0 }
+    let badServers = 0
+    for (let i = 0; i < message.mcp_servers.length; i++) {
+      if (!Object.hasOwn(message.mcp_servers, i) || message.mcp_servers[i]?.name !== serverName) badServers++
+    }
+    if (badServers) return { kind: 'external-mcp', count: badServers }
+    if (message.permissionMode !== 'dontAsk') return { kind: 'permission-mode', count: 1 }
+    const listed = [message.skills, message.plugins, message.agents].reduce((sum, value) => sum + (Array.isArray(value) ? value.length : 0), 0)
+    if (relaxed !== true && (!empty(message.skills) || !empty(message.plugins) || !empty(message.agents))) return { kind: 'extensions', count: listed }
+    return null
+  } catch {
+    return { kind: 'builtin-tools', count: 1 }
   }
-  if (badTools) return { kind: 'builtin-tools', count: badTools }
-  if (!Array.isArray(message.mcp_servers)) return { kind: 'external-mcp', count: 0 }
-  let badServers = 0
-  for (let i = 0; i < message.mcp_servers.length; i++) {
-    if (!Object.hasOwn(message.mcp_servers, i) || message.mcp_servers[i]?.name !== serverName) badServers++
-  }
-  if (badServers) return { kind: 'external-mcp', count: badServers }
-  if (message.permissionMode !== 'dontAsk') return { kind: 'permission-mode', count: 1 }
-  const listed = [message.skills, message.plugins, message.agents].reduce((sum, value) => sum + (Array.isArray(value) ? value.length : 0), 0)
-  if (relaxed !== true && (!empty(message.skills) || !empty(message.plugins) || !empty(message.agents))) return { kind: 'extensions', count: listed }
-  return null
 }
 
 /** system/init of a bounded process → null when it matches, else a reason code. */

@@ -50,16 +50,21 @@ const FORBIDDEN_ARG_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
 function hasForbiddenArgKey(value, depth = 0) {
   if (depth > 32) return true
   if (!value || typeof value !== 'object') return false
-  if (Array.isArray(value)) return value.some(item => hasForbiddenArgKey(item, depth + 1))
-  for (const key of Object.keys(value)) {
-    if (FORBIDDEN_ARG_KEYS.has(key)) return true
-    if (hasForbiddenArgKey(value[key], depth + 1)) return true
-  }
+  try {
+    if (Array.isArray(value)) {
+      for (let i = 0; i < value.length; i++) if (hasForbiddenArgKey(value[i], depth + 1)) return true
+      return false
+    }
+    for (const key of Object.keys(value)) {
+      if (FORBIDDEN_ARG_KEYS.has(key)) return true
+      if (hasForbiddenArgKey(value[key], depth + 1)) return true
+    }
+  } catch { return true }
   return false
 }
 const idText = value => typeof value === 'string' && value.length > 0 && value.length <= 300 ? value : null
-const serverToken = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/.test(value) ? value : null
-const specName = value => typeof value === 'string' && /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(value) ? value : null
+const serverToken = value => typeof value === 'string' && !FORBIDDEN_ARG_KEYS.has(value) && /^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/.test(value) ? value : null
+const specName = value => typeof value === 'string' && !FORBIDDEN_ARG_KEYS.has(value) && /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(value) ? value : null
 const jsonRpcId = value => typeof value === 'string' ? (value.length <= 300 ? value : undefined)
   : Number.isSafeInteger(value) ? value : undefined
 const boundLimit = (value, fallback, min = 0, max = 1_000_000) => Number.isSafeInteger(value) && value >= min && value <= max ? value : fallback
@@ -74,7 +79,8 @@ const resolveLimits = limits => {
 }
 
 /** The --mcp-config value that registers the server with the CLI. */
-export function egdeskMcpConfig(serverName = EGDESK_MCP_SERVER_NAME, { alwaysLoad = false } = {}) {
+export function egdeskMcpConfig(serverName = EGDESK_MCP_SERVER_NAME, options = {}) {
+  const { alwaysLoad = false } = plainObject(options) || {}
   const name = serverToken(serverName)
   if (!name) throw new TypeError('egdeskMcpConfig requires a server name token')
   // u2: `alwaysLoad: true` exempts the server's tools from the CLI's tool-search deferral (https://code.claude.com/docs/en/mcp, "Exempt a server from deferral"; changelog 2.1.121), so the first use of an EG-Desk tool needs no ToolSearch round
@@ -99,7 +105,8 @@ export function egdeskAllowedToolsRule(serverName = EGDESK_MCP_SERVER_NAME) {
  *   namespace spec {type:'namespace', name: ns, tools:[function...]} → tool `ns__name`
  * Returns { tools: [{name, description, inputSchema}], routes: Map(mcpName → {namespace, tool}), skipped }.
  */
-export function mcpToolsFromSpecs(specs, { serverName = EGDESK_MCP_SERVER_NAME, limits = {}, alwaysLoad = false } = {}) {
+export function mcpToolsFromSpecs(specs, options = {}) {
+  const { serverName = EGDESK_MCP_SERVER_NAME, limits = {}, alwaysLoad = false } = plainObject(options) || {}
   const L = resolveLimits(limits)
   const server = serverToken(serverName)
   if (!server) throw new TypeError('mcpToolsFromSpecs requires a server name token')
@@ -140,21 +147,28 @@ function dataUrl(value) {
  * A tool refusal is a tool result Claude can read, not a protocol error.
  */
 export function callToolResultFromResponse(result, error) {
-  if (error != null || !plainObject(result) || typeof result.success !== 'boolean' || !Array.isArray(result.contentItems)) {
-    const message = publicText(extractErrorText(error), 300) || 'EG-Desk refused the tool call'
+  const refuse = err => {
+    const message = publicText(extractErrorText(err).toWellFormed(), 300) || 'EG-Desk refused the tool call'
     return { content: [{ type: 'text', text: JSON.stringify({ error: { code: 'EGDESK_TOOL_REFUSED', message } }) }], isError: true }
   }
-  const content = []
-  for (const item of result.contentItems) {
-    if (item?.type === 'inputText' && typeof item.text === 'string') content.push({ type: 'text', text: item.text })
-    else if (item?.type === 'inputImage' || item?.type === 'inputAudio') {
-      const inline = dataUrl(item.type === 'inputImage' ? item.imageUrl : item.audioUrl)
-      const kind = item.type === 'inputImage' ? 'image' : 'audio'
-      if (inline && inline.mimeType.startsWith(`${kind}/`)) content.push({ type: kind, data: inline.data, mimeType: inline.mimeType })
-      else content.push({ type: 'text', text: `[${kind} not inline; omitted]` })
+  try {
+    if (error != null || !plainObject(result) || typeof result.success !== 'boolean' || !Array.isArray(result.contentItems)) {
+      return refuse(error)
     }
+    const content = []
+    for (const item of result.contentItems) {
+      if (item?.type === 'inputText' && typeof item.text === 'string') content.push({ type: 'text', text: item.text })
+      else if (item?.type === 'inputImage' || item?.type === 'inputAudio') {
+        const inline = dataUrl(item.type === 'inputImage' ? item.imageUrl : item.audioUrl)
+        const kind = item.type === 'inputImage' ? 'image' : 'audio'
+        if (inline && inline.mimeType.startsWith(`${kind}/`)) content.push({ type: kind, data: inline.data, mimeType: inline.mimeType })
+        else content.push({ type: 'text', text: `[${kind} not inline; omitted]` })
+      }
+    }
+    return { content, ...(result.success === false ? { isError: true } : {}) }
+  } catch (err) {
+    return refuse(err)
   }
-  return { content, ...(result.success === false ? { isError: true } : {}) }
 }
 
 /**
@@ -236,7 +250,7 @@ export function createEgdeskClaudeMcp(options = {}) {
       const rpc = plainObject(control.request?.message)
       const name = control.request?.server_name
       const id = jsonRpcId(rpc?.id)
-      if (name !== server) return { write: fail(requestId, id, METHOD_NOT_FOUND, `Server '${typeof name === 'string' ? publicText(name, 64) : ''}' not found`) }
+      if (name !== server) return { write: fail(requestId, id, METHOD_NOT_FOUND, `Server '${typeof name === 'string' ? publicText(name.toWellFormed(), 64) : ''}' not found`) }
       if (!rpc || rpc.jsonrpc !== JSONRPC || typeof rpc.method !== 'string') {
         // A JSON-RPC response or malformed frame: nothing to answer inside, but the control request needs its ack.
         return { write: reply(requestId, { jsonrpc: JSONRPC, result: {} }) }
@@ -264,7 +278,7 @@ export function createEgdeskClaudeMcp(options = {}) {
         case 'ping': return { write: ok(requestId, id, {}) }
         case 'tools/list': return { write: ok(requestId, id, { tools: structuredClone(catalog.tools) }) }
         case 'tools/call': return call(requestId, id, rpc.params, turnId)
-        default: return { write: fail(requestId, id, METHOD_NOT_FOUND, `${publicText(rpc.method, 64)} is not supported by the EG-Desk server`) }
+        default: return { write: fail(requestId, id, METHOD_NOT_FOUND, `${publicText(rpc.method.toWellFormed(), 64)} is not supported by the EG-Desk server`) }
       }
     },
     respond(rpcId, result, error) {
