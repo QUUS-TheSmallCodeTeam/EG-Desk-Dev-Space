@@ -72,8 +72,12 @@ export function summarizeChange(before, after, ref) {
   const textLines = (Array.isArray(after?.text) ? after.text : []).filter(line => !seen.has(String(line))).length
   return { target, targetFields, changedElements: changed, addedElements: added, removedElements: removed,
     overlapsTarget: onTarget ? true : unknownBox && (changed + added + removed) > 0 ? null : false, dialogAppeared, textLines,
-    viewport: !before?.viewport || !after?.viewport ? false : ['width', 'height', 'devicePixelRatio'].some(key => before.viewport[key] !== after.viewport[key]),
-    scrolled: record(before?.scroll) && record(after?.scroll) ? (before.scroll.x !== after.scroll.x || before.scroll.y !== after.scroll.y) : false }
+    viewport: !record(before?.viewport) || !record(after?.viewport) ? false
+      : ['width', 'height', 'devicePixelRatio'].some(key => Number.isFinite(before.viewport[key]) && Number.isFinite(after.viewport[key]) && before.viewport[key] !== after.viewport[key]),
+    scrolled: record(before?.scroll) && record(after?.scroll)
+      ? ((Number.isFinite(before.scroll.x) && Number.isFinite(after.scroll.x) && before.scroll.x !== after.scroll.x)
+        || (Number.isFinite(before.scroll.y) && Number.isFinite(after.scroll.y) && before.scroll.y !== after.scroll.y))
+      : false }
 }
 
 /** The evidence lines for the decision request (closed words and counts; the target's own name is the only page text, compacted by the caller). */

@@ -23,6 +23,7 @@ export async function askRequestedMotion({ goal, client, thresholds, timeoutMs, 
   const text = typeof goal === 'string' ? compactText(goal, 500) : ''
   if (!text) return null
   const t = decisionThresholds(thresholds)
+  const safeTimeoutMs = timeoutMs === undefined ? undefined : (typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.min(timeoutMs, 120_000) : undefined)
   let result
   try {
     result = await client.decide({
@@ -31,7 +32,7 @@ export async function askRequestedMotion({ goal, client, thresholds, timeoutMs, 
         { role: 'user', content: `Request: ${text}` },
       ],
       questions: [MOTION_QUESTION],
-      timeoutMs,
+      timeoutMs: safeTimeoutMs,
       signal,
       authorizeDispatch,
     })
@@ -46,6 +47,7 @@ export const atEdge = (scroll, motion) => Boolean(scroll && Number.isFinite(scro
   (motion === 'bottom' || motion === 'down' ? Math.abs(scroll.maxY - scroll.y) <= 1 : (motion === 'top' || motion === 'up') && Math.abs(scroll.y) <= 1))
 
 export async function runRequestedMotion({ motion, observed, cardId, callTool, act, entry, finish, signal, isDecisionCurrent }) {
+  if (signal?.aborted) return finish('aborted')
   const complete = seen => finish('done', { url: seen.snapshot.url, observationId: seen.observationId })
   const unverified = () => finish('escalated', { reason: 'tool_failed', code: 'BROWSER_ACTION_UNVERIFIED' })
   if (!VALID_MOTIONS.has(motion) || !observed?.snapshot) return unverified()
@@ -56,6 +58,7 @@ export async function runRequestedMotion({ motion, observed, cardId, callTool, a
     if (signal?.aborted) return resolve()
     const onAbort = () => { clearTimeout(timer); resolve() }
     const timer = setTimeout(() => { signal?.removeEventListener?.('abort', onAbort); resolve() }, ms)
+    timer.unref?.()
     signal?.addEventListener?.('abort', onAbort, { once: true })
   })
   const historyMatched = (snap, target) => snap?.url === target && (target !== snapshot.url || (snap.documentId != null && snap.documentId !== snapshot.documentId))

@@ -71,12 +71,13 @@ export function createTerminalStateWatch({ runWatch, flag = () => 'off', decisio
   const jobs = new Set()
   let closed = false
 
+  const safeNow = () => { try { const ts = now(); return typeof ts === 'number' && Number.isFinite(ts) ? ts : Date.now() } catch { return Date.now() } }
   const flagNow = () => { try { const value = flag(); return value === 'advisory' || value === 'on' ? value : 'off' } catch { return 'off' } }
   const validId = id => typeof id === 'string' && !!id && id.length <= 160 && !id.includes('\0')
   const session = id => {
     let entry = sessions.get(id)
     if (!entry) {
-      entry = { tail: '', startedAt: now(), lastOutputAt: null, lastInputAt: null, exit: null, judged: null, judgedKey: null, judgments: 0, busy: false, rev: 0, pendingExit: false, forgotten: false, decoder: new StringDecoder('utf8') }
+      entry = { tail: '', startedAt: safeNow(), lastOutputAt: null, lastInputAt: null, exit: null, judged: null, judgedKey: null, judgments: 0, busy: false, rev: 0, pendingExit: false, forgotten: false, decoder: new StringDecoder('utf8') }
       sessions.set(id, entry)
       while (sessions.size > max.maxSessions) sessions.delete(sessions.keys().next().value)
     }
@@ -100,7 +101,7 @@ export function createTerminalStateWatch({ runWatch, flag = () => 'off', decisio
     if (!entry || entry.busy || entry.forgotten) return null
     const alive = entry.exit === null
     const exitCode = entry.exit?.exitCode ?? null
-    const at = now()
+    const at = safeNow()
     const quietMs = Math.max(0, at - (entry.lastOutputAt ?? entry.startedAt))
     const tail = entry.tail
     const key = `${alive}|${exitCode ?? ''}|${hashOf(tail)}`
@@ -171,7 +172,7 @@ export function createTerminalStateWatch({ runWatch, flag = () => 'off', decisio
     const entry = sessions.get(id)
     if (closed || flagValue === 'off' || !entry || entry.forgotten || (run?.outcome !== 'failed' && run?.outcome !== 'passed')) return null
     const state = run.outcome === 'failed' ? 'completed_error' : 'completed_ok'
-    const agentOwned = owned(id), would = wouldOf(stateResponse(state, { agentOwned })), at = now()
+    const agentOwned = owned(id), would = wouldOf(stateResponse(state, { agentOwned })), at = safeNow()
     entry.judgedKey = `${entry.exit === null}|${entry.exit?.exitCode ?? ''}|${hashOf(entry.tail)}` // this tail is answered; do not ask about it again
     let blocks = null
     try {
@@ -208,7 +209,7 @@ export function createTerminalStateWatch({ runWatch, flag = () => 'off', decisio
       try {
         if (!closed && flagNow() !== 'off' && validId(id) && typeof data === 'string' && data && !data.startsWith('\u001b')) {
           const entry = session(id)
-          entry.lastInputAt = now(); entry.rev++
+          entry.lastInputAt = safeNow(); entry.rev++
           // Enter starts a new command: its output is a new window. The typed text itself is never kept.
           if (/[\r\n]/.test(data)) { entry.tail = ''; entry.judgments = 0; entry.judgedKey = null; entry.judged = null }
         }
@@ -227,7 +228,7 @@ export function createTerminalStateWatch({ runWatch, flag = () => 'off', decisio
               : chunk
             if (text) {
               entry.tail = safeSuffix(entry.tail + text, max.tailChars)
-              entry.lastOutputAt = now(); entry.rev++
+              entry.lastOutputAt = safeNow(); entry.rev++
             }
           }
         }
@@ -280,7 +281,7 @@ export function createTerminalStateWatch({ runWatch, flag = () => 'off', decisio
      */
     terminalFacts() {
       if (closed || flagNow() === 'off') return Object.freeze([])
-      const at = now()
+      const at = safeNow()
       // One row shape for every terminal-like source (terminalFactRow in egdesk-terminal-judge.mjs), plus which session it is.
       return Object.freeze([...sessions].filter(([, entry]) => !entry.forgotten).map(([sessionId, entry]) => Object.freeze({ sessionId,
         ...terminalFactRow({ kind: 'card', running: entry.exit === null, state: entry.judged?.state ?? null, source: entry.judged?.source ?? null, would: entry.judged?.would ?? null,

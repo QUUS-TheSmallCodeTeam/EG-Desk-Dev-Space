@@ -60,21 +60,24 @@ const hostOf = url => { try { const u = new URL(url); return u.protocol === 'htt
 // every result carries the "not for the person" note (the harness rule the page tools follow, u8 D23): its fields are EG-Desk's markings, never words for the person
 const reply = body => ({ success: true, contentItems: [{ type: 'inputText', text: JSON.stringify({ ...body, forYouOnly: body.status === 'done' ? BROWSER_TASK_NOTE + ' ' + BROWSER_DONE_RULE : BROWSER_TASK_NOTE }) }] })
 
+const FORBIDDEN_VALUE_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+const safeTextArg = (v, max) => typeof v === 'string' && v.length <= max && v.isWellFormed() && !v.includes('\0')
+
 export function validateTaskArgs(args) {
   if (!record(args)) return 'arguments must be an object'
   const allowed = new Set(['goal', 'values', 'guidance', 'cardId'])
   if (Object.keys(args).some(key => !allowed.has(key))) return 'unknown argument'
-  if (args.goal !== undefined && (typeof args.goal !== 'string' || args.goal.length > BROWSER_TASK_LIMITS.goal)) return `goal must be at most ${BROWSER_TASK_LIMITS.goal} characters`
-  if (args.cardId !== undefined && (typeof args.cardId !== 'string' || !args.cardId || args.cardId.length > BROWSER_TASK_LIMITS.cardId)) return 'cardId must be a Card id'
+  if (args.goal !== undefined && !safeTextArg(args.goal, BROWSER_TASK_LIMITS.goal)) return `goal must be at most ${BROWSER_TASK_LIMITS.goal} characters`
+  if (args.cardId !== undefined && (!safeTextArg(args.cardId, BROWSER_TASK_LIMITS.cardId) || !args.cardId)) return 'cardId must be a Card id'
   if (args.values !== undefined) {
     if (!record(args.values)) return 'values must be an object of strings'
     const entries = Object.entries(args.values)
     if (entries.length > BROWSER_TASK_LIMITS.values) return `at most ${BROWSER_TASK_LIMITS.values} values`
-    if (entries.some(([key, value]) => !key.trim() || key.length > BROWSER_TASK_LIMITS.valueName || typeof value !== 'string' || !value.length || value.length > BROWSER_TASK_LIMITS.valueChars)) {
+    if (entries.some(([key, value]) => FORBIDDEN_VALUE_KEYS.has(key) || !key.trim() || !safeTextArg(key, BROWSER_TASK_LIMITS.valueName) || !safeTextArg(value, BROWSER_TASK_LIMITS.valueChars) || !value.length)) {
       return `values must map short names to texts of 1 to ${BROWSER_TASK_LIMITS.valueChars} characters`
     }
   }
-  if (args.guidance !== undefined && (!record(args.guidance) || Object.keys(args.guidance).some(key => key !== 'choose') || typeof args.guidance.choose !== 'string' || !args.guidance.choose || args.guidance.choose.length > BROWSER_TASK_LIMITS.choose)) return 'guidance must be {choose: an option id}'
+  if (args.guidance !== undefined && (!record(args.guidance) || Object.keys(args.guidance).some(key => key !== 'choose') || !safeTextArg(args.guidance.choose, BROWSER_TASK_LIMITS.choose) || !args.guidance.choose)) return 'guidance must be {choose: an option id}'
   return null
 }
 
@@ -147,6 +150,8 @@ export function outcomeBody(task, result, { outside = [] } = {}) {
 export function createBrowserTaskTool({ browser, store = createBrowserTaskStore(), storeOf = null, now = Date.now, clock = Date.now, messageOf = null, onStep = null, thresholds, timeoutMs = FOREGROUND_DECISION_TIMEOUT_MS, maxSteps = MAX_TASK_STEPS, pageText = pageTextOn() } = {}) {
   if (!browser || typeof browser.runDirectTask !== 'function' || typeof browser.reflexScope !== 'function') throw new TypeError('the task tool needs the Browser provider (runDirectTask, reflexScope)')
   const t = decisionThresholds(thresholds)
+  const safeTimeoutMs = typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.min(timeoutMs, 120_000) : FOREGROUND_DECISION_TIMEOUT_MS
+  const safeClock = () => { try { const v = clock(); return typeof v === 'number' && Number.isFinite(v) ? v : Date.now() } catch { return Date.now() } }
   const stepBudget = Number.isInteger(maxSteps) && maxSteps >= 0 ? Math.min(maxSteps, 200) : MAX_TASK_STEPS
   const busy = new Set()
   const busyConversations = new Set()
@@ -181,7 +186,7 @@ export function createBrowserTaskTool({ browser, store = createBrowserTaskStore(
     const scope = browser.reflexScope(run, { callId: `${event?.callId ?? task.taskId}.text`, namespace: null }, task.cardId)
     if (!scope?.client) return null
     let picked
-    try { picked = await pickFieldText({ client: scope.client, goal: task.goal, message: said, field: label, host: page?.host ?? null, spans, thresholds: t, timeoutMs, authorizeDispatch: scope.authorizeDispatch }) } catch { return null }
+    try { picked = await pickFieldText({ client: scope.client, goal: task.goal, message: said, field: label, host: page?.host ?? null, spans, thresholds: t, timeoutMs: safeTimeoutMs, authorizeDispatch: scope.authorizeDispatch }) } catch { return null }
     if (typeof scope.isDecisionCurrent === 'function' && !scope.isDecisionCurrent()) return null
     if (!picked.text) return null
     task.spanPicks = (task.spanPicks ?? 0) + 1
@@ -193,7 +198,7 @@ export function createBrowserTaskTool({ browser, store = createBrowserTaskStore(
     const offered = (task.offered || []).find(item => item.id === choose)
     if (!offered) return { outcome: 'guidance_unknown' }
     const scope = browser.reflexScope(run, { callId: `${event?.callId ?? task.taskId}.guide`, namespace: null }, task.cardId, { actor: 'model' })
-    const t0 = clock()
+    const t0 = safeClock()
     if (offered.href) return outside(run, event, task, offered, scope, onPage, emit, t0)
     let observed
     try { observed = await scope.callTool('egdesk_browser_observe', { cardId: task.cardId }) } catch (error) { if (isBrowserUserHold(error)) throw error; return { outcome: 'escalated', reason: 'observe_failed', ...(CODE.test(error?.code ?? '') ? { code: error.code } : {}) } }
@@ -209,7 +214,7 @@ export function createBrowserTaskTool({ browser, store = createBrowserTaskStore(
     const meta = { op: optionOp(match), target: optionTarget(match), ...optionStepDisplay(match, planned.args.text) }
     try {
       await scope.callTool(planned.tool, planned.args)
-      emit({ action: planned.tool, ok: true, stepMs: clock() - t0, ...meta }, 'model')
+      emit({ action: planned.tool, ok: true, stepMs: Math.max(0, safeClock() - t0), ...meta }, 'model')
     } catch (error) {
       if (isBrowserUserHold(error)) throw error
       // a navigation the site redirected or extended: the page that loaded decides (the same rule as the loop's steps and the page tools)
@@ -220,10 +225,10 @@ export function createBrowserTaskTool({ browser, store = createBrowserTaskStore(
       }
       if (!landed) {
         const code = CODE.test(error?.code ?? '') ? error.code : 'TOOL_FAILED'
-        emit({ failed: planned.tool, ok: false, stepMs: clock() - t0, code, ...meta }, 'model')
+        emit({ failed: planned.tool, ok: false, stepMs: Math.max(0, safeClock() - t0), code, ...meta }, 'model')
         return { outcome: 'escalated', reason: 'tool_failed', code }
       }
-      emit({ action: planned.tool, ok: true, stepMs: clock() - t0, ...meta }, 'model')
+      emit({ action: planned.tool, ok: true, stepMs: Math.max(0, safeClock() - t0), ...meta }, 'model')
     }
     try { await scope.callTool('egdesk_browser_wait', match.item.kind === 'navigate' || match.item.readOnly?.kind === 'get_form' ? { cardId: task.cardId, for: 'load', timeoutMs: 10000 } : { cardId: task.cardId, for: 'idle', timeoutMs: 5000 }) } catch (error) { if (isBrowserUserHold(error)) throw error }
     task.userContext.push(`Chosen in the chat for this task: ${offered.label}`)
@@ -242,11 +247,11 @@ export function createBrowserTaskTool({ browser, store = createBrowserTaskStore(
     if (out?.status === 'refused' && out?.code === 'PAGE_REF_UNKNOWN') return { outcome: 'guidance_gone' }
     const meta = { op: 'open', target: compactText(offered.label, 40) }
     if (out?.status !== 'pressed') {
-      emit({ failed: 'egdesk_browser_navigate', ok: false, stepMs: clock() - t0, ...meta, ...(CODE.test(out?.code ?? '') ? { code: out.code } : {}) }, 'model')
+      emit({ failed: 'egdesk_browser_navigate', ok: false, stepMs: Math.max(0, safeClock() - t0), ...meta, ...(CODE.test(out?.code ?? '') ? { code: out.code } : {}) }, 'model')
       if (out?.status === 'person_step') return { outcome: 'escalated', reason: 'human_step', controls: [offered.label] }
       return { outcome: 'escalated', reason: out?.site === 'site-refused' || out?.code === 'BROWSER_NAVIGATE_OUT_OF_SCOPE' ? 'site_not_allowed' : 'tool_failed', ...(CODE.test(out?.code ?? '') ? { code: out.code } : {}) }
     }
-    emit({ action: 'egdesk_browser_navigate', ok: true, stepMs: clock() - t0, ...meta }, 'model')
+    emit({ action: 'egdesk_browser_navigate', ok: true, stepMs: Math.max(0, safeClock() - t0), ...meta }, 'model')
     try { await scope.callTool('egdesk_browser_wait', { cardId: task.cardId, for: 'load', timeoutMs: 10000 }) } catch (error) { if (isBrowserUserHold(error)) throw error }
     onPage({ title: null, host: offered.site ?? null, offSite: [] })
     task.userContext.push(`Chosen in the chat for this task: ${offered.label} (on ${offered.site ?? 'another site'})`)
@@ -308,7 +313,7 @@ export function createBrowserTaskTool({ browser, store = createBrowserTaskStore(
       task.pause = task.status === 'paused' ? { kind: body.status === 'needs_value' || body.status === 'needs_guidance' ? 'need_context' : 'cannot_proceed', code: body.code ?? body.status } : null
     }
     store.touch(task)
-    const elapsedMs = Math.max(0, clock() - started)
+    const elapsedMs = Math.max(0, safeClock() - started)
     emit({ op: 'end', code: body.code, ok: body.status === 'done', stepMs: elapsedMs }, 'decision', body.status)
     return { ...body, ...(body.status === 'done' && result.searchedFor && pageText === true ? { searchedFor: result.searchedFor } : {}), ...(body.status === 'done' && result.arrivalUnobserved === true ? { arrivalUnobserved: true } : {}), ...(body.status === 'done' && typeof result.postedTo === 'string' ? (() => { try { const u = new URL(result.postedTo); return { submittedTo: compactText(u.host + u.pathname, 120) } } catch { return {} } })() : {}), taskId: task.taskId,
       steps: steps.map(step => ({ op: step.op, ...(step.target ? { target: step.target } : {}), ...(step.valueName ? { valueName: step.valueName } : {}), ok: step.ok, ms: step.ms, ...(step.by === 'model' ? { by: 'model' } : {}) })),
@@ -316,7 +321,7 @@ export function createBrowserTaskTool({ browser, store = createBrowserTaskStore(
   }
 
   async function handle(run, event) {
-    const started = clock()
+    const started = safeClock()
     const args = record(event?.arguments) ? event.arguments : {}
     const invalid = validateTaskArgs(args)
     if (invalid) return reply({ status: 'cannot', code: 'TASK_ARGS_INVALID', detail: invalid })
@@ -336,7 +341,7 @@ export function createBrowserTaskTool({ browser, store = createBrowserTaskStore(
         let authority = null
         try { authority = conversationAuthority(run, messageOf?.(run)) } catch { /* unavailable source: no tool work */ }
         const scope = authority && args.goal !== authority.quote ? browser.reflexScope(run, event, picked.cardId) : null
-        if (!await requestedGoal(authority, args.goal, scope, timeoutMs)) return reply({ status: 'needs_guidance', code: 'choice_needed', options: [] })
+        if (!await requestedGoal(authority, args.goal, scope, safeTimeoutMs)) return reply({ status: 'needs_guidance', code: 'choice_needed', options: [] })
         task = store.create({ conversationKey, cardId: picked.cardId, goal: args.goal, authority })
         Object.assign(task, { toolTask: true, offered: [], spanTried: [], eventSeq: 0, lastPage: null })
       } else {

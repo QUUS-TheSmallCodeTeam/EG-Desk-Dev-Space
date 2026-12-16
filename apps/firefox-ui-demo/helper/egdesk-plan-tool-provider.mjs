@@ -107,10 +107,15 @@ export function createPlanToolProvider({ plans, schemaReady = () => true } = {})
       catch { return [] }
     },
     dispatch(run, event) {
-      // The same native call delivered twice proposes once.
+      // The same native call delivered twice proposes once, scoped to the run's board/conversation/agent.
       const callId = typeof event?.callId === 'string' && event.callId.length > 0 && event.callId.length <= 256 ? event.callId : null
       const answerId = typeof run?.answerId === 'string' ? run.answerId : ''
-      const key = callId ? JSON.stringify([answerId, callId]) : null
+      const runId = typeof run?.runId === 'string' ? run.runId : ''
+      const boardId = typeof run?.boardId === 'string' ? run.boardId : ''
+      const conversationId = typeof run?.conversationId === 'string' ? run.conversationId : ''
+      const clientThreadId = typeof run?.clientThreadId === 'string' ? run.clientThreadId : ''
+      const profileId = typeof run?.profileBinding?.profileId === 'string' ? run.profileBinding.profileId : ''
+      const key = callId ? JSON.stringify([answerId, runId, boardId, conversationId, clientThreadId, profileId, callId]) : null
       if (key && calls.has(key)) return calls.get(key)
       const work = this.propose(run, event)
       if (key) {

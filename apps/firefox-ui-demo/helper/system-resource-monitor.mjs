@@ -313,6 +313,19 @@ export function createSystemResourceMonitor({
 } = {}) {
   if (typeof profilePath !== 'string' || !profilePath) throw new TypeError('profilePath is required')
   if (!Number.isSafeInteger(diskTimeoutMs) || diskTimeoutMs < 1 || diskTimeoutMs > 10_000) throw new TypeError('diskTimeoutMs must be between 1 and 10000')
+  const safeInterval = (value, fallback) => (typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : fallback)
+  const effectiveMinIntervalMs = safeInterval(minIntervalMs, SAMPLE_INTERVAL_MS)
+  const effectiveMaxCounterGapMs = safeInterval(maxCounterGapMs, MAX_COUNTER_GAP_MS)
+  const effectiveIdleMinIntervalMs = safeInterval(idleMinIntervalMs, IDLE_MIN_INTERVAL_MS)
+  const effectiveIdleCounterIntervalMs = safeInterval(idleCounterIntervalMs, IDLE_COUNTER_INTERVAL_MS)
+  const effectiveDetailCounterIntervalMs = safeInterval(detailCounterIntervalMs, DETAIL_COUNTER_INTERVAL_MS)
+  const readMonotonicNow = () => {
+    try {
+      const value = monotonicNow()
+      return typeof value === 'number' && Number.isFinite(value) ? value : NaN
+    } catch { return NaN }
+  }
+  const readNow = () => { try { return now() } catch { return NaN } }
 
   let previousCpu = null, previousNetwork = null, previousDiskIo = null
   let cpuReading = null
@@ -332,25 +345,25 @@ export function createSystemResourceMonitor({
       if (closed || pending) return Promise.resolve(null)
       pending = true
       const controller = new AbortController()
-      const onClose = () => controller.abort()
-      abort.signal.addEventListener('abort', onClose, { once: true })
       return new Promise(resolve => {
         let finished = false
         const finish = value => {
           if (finished) return
           finished = true
           clearTimeout(timer)
+          abort.signal.removeEventListener('abort', onClose)
           resolve(value)
         }
+        const onClose = () => { controller.abort(); finish(null) }
+        abort.signal.addEventListener('abort', onClose, { once: true })
         const timer = setTimeout(() => { controller.abort(); finish(null) }, counterTimeoutMs)
         timer.unref?.()
         Promise.resolve().then(() => closed ? null : reader({ signal: controller.signal })).then(
           counters => {
             pending = false
-            abort.signal.removeEventListener('abort', onClose)
-            finish(counters === null ? null : { counters, at: monotonicNow() })
+            finish(counters === null ? null : { counters, at: readMonotonicNow() })
           },
-          () => { pending = false; abort.signal.removeEventListener('abort', onClose); finish(null) },
+          () => { pending = false; finish(null) },
         )
       })
     }
@@ -359,7 +372,8 @@ export function createSystemResourceMonitor({
   const sampleDiskIo = boundedCounterReader(readDiskIo)
 
   function sampleDisk() {
-    if (cachedDisk && monotonicNow() - cachedDiskAt < STORAGE_INTERVAL_MS) return Promise.resolve(cachedDisk)
+    const diskAt = readMonotonicNow()
+    if (cachedDisk && Number.isFinite(diskAt) && Number.isFinite(cachedDiskAt) && diskAt - cachedDiskAt < STORAGE_INTERVAL_MS) return Promise.resolve(cachedDisk)
     // statfs has no cancellation API. Time out the response, but keep at most
     // two underlying reads: one stuck read cannot prevent the next recovery
     // attempt, while repeated stalls cannot grow without bound.
@@ -371,8 +385,11 @@ export function createSystemResourceMonitor({
         if (finished) return // A result arriving after timeout never changes a sample.
         finished = true
         clearTimeout(timer)
-        if (value.status === 'ok') value = { ...value, sampledAt: safeIsoTimestamp(now()) }
-        if (value.status === 'ok' && !closed) { cachedDisk = value; cachedDiskAt = monotonicNow() }
+        if (value.status === 'ok') value = { ...value, sampledAt: safeIsoTimestamp(readNow()) }
+        if (value.status === 'ok' && !closed) {
+          const doneAt = readMonotonicNow()
+          if (Number.isFinite(doneAt)) { cachedDisk = value; cachedDiskAt = doneAt }
+        }
         resolve(value)
       }
       const timer = setTimeout(() => finish(emptyDisk('unavailable')), diskTimeoutMs)
@@ -388,8 +405,12 @@ export function createSystemResourceMonitor({
   // diagnostics sample, without polling disk, network or memory.
   function sampleCpu() {
     if (closed) return null
-    const at = monotonicNow()
-    if (cpuReading && at >= cpuReading.at && at - cpuReading.at < minIntervalMs) return cpuReading
+    const at = readMonotonicNow()
+    if (!Number.isFinite(at)) {
+      previousCpu = null
+      return Object.freeze({ host: 'local-computer', scope: 'host', at: NaN, cpu: Object.freeze(emptyCpu('unavailable')) })
+    }
+    if (cpuReading && Number.isFinite(cpuReading.at) && at >= cpuReading.at && at - cpuReading.at < effectiveMinIntervalMs) return cpuReading
     let cpu = emptyCpu('unavailable')
     try {
       const counters = cpuTotals(readCpus())
@@ -400,7 +421,7 @@ export function createSystemResourceMonitor({
           const idleDelta = counters.idle - previousCpu.idle
           const coresMonotonic = counters.perCore.every((core, index) =>
             core.every((value, field) => value >= previousCpu.perCore[index][field]))
-          if (coresMonotonic && intervalMs >= MIN_COUNTER_INTERVAL_MS && intervalMs <= maxCounterGapMs && totalDelta > 0 && idleDelta >= 0 && idleDelta <= totalDelta) {
+          if (coresMonotonic && intervalMs >= MIN_COUNTER_INTERVAL_MS && intervalMs <= effectiveMaxCounterGapMs && totalDelta > 0 && idleDelta >= 0 && idleDelta <= totalDelta) {
             cpu = { status: 'ok', percent: percent(totalDelta - idleDelta, totalDelta), basis: 'all-logical-cores', intervalMs: Math.round(intervalMs) }
           } else cpu = emptyCpu('warming')
         } else cpu = emptyCpu('warming')
@@ -413,7 +434,8 @@ export function createSystemResourceMonitor({
   }
 
   async function collect(sampleOpts = null) {
-    const { cpu } = sampleCpu()
+    const cpuSample = sampleCpu()
+    const cpu = cpuSample ? cpuSample.cpu : emptyCpu('unavailable')
     let memory = emptyMemory('unavailable')
     try { memory = memorySnapshot(readTotalMemory(), readFreeMemory()) } catch {}
 
@@ -424,8 +446,9 @@ export function createSystemResourceMonitor({
     if (quietMode && countersSupported) {
       const detailOpen = sampleOpts?.detailOpen === true
       const skipExternal = sampleOpts?.skipExternalCounters === true
-      const counterInterval = detailOpen ? detailCounterIntervalMs : idleCounterIntervalMs
-      const counterAge = monotonicNow() - cachedCountersAt
+      const counterInterval = detailOpen ? effectiveDetailCounterIntervalMs : effectiveIdleCounterIntervalMs
+      const counterNow = readMonotonicNow()
+      const counterAge = Number.isFinite(counterNow) && Number.isFinite(cachedCountersAt) ? counterNow - cachedCountersAt : Infinity
       const countersFresh = cachedCountersAt > -Infinity && counterAge < counterInterval
       const detailNeedsWarm = detailOpen && (cachedNetwork?.status === 'warming' || cachedDiskIo?.status === 'warming')
       const detailNeedsUpgrade = detailOpen && !cachedDetailOpen && counterAge >= MIN_COUNTER_INTERVAL_MS
@@ -435,7 +458,7 @@ export function createSystemResourceMonitor({
       const disk = await diskPromise
       const network = cachedNetwork ?? emptyNetwork('warming')
       const diskIo = cachedDiskIo ?? emptyDiskIo('warming')
-      return { version: 1, sampledAt: safeIsoTimestamp(now()), host: 'local-computer', scope: 'host', cpu, memory, disk, diskIo, network }
+      return { version: 1, sampledAt: safeIsoTimestamp(readNow()), host: 'local-computer', scope: 'host', cpu, memory, disk, diskIo, network }
     }
     // EGDESK_IDLE_QUIET_POLLING-END
     const networkPromise = countersSupported ? sampleNetwork() : Promise.resolve(null)
@@ -453,7 +476,7 @@ export function createSystemResourceMonitor({
             const intervalMs = at - previousNetwork.at
             const rxDelta = counters.rxBytes - previousNetwork.rxBytes
             const txDelta = counters.txBytes - previousNetwork.txBytes
-            if (intervalMs >= MIN_COUNTER_INTERVAL_MS && intervalMs <= maxCounterGapMs && rxDelta >= 0n && txDelta >= 0n && rxDelta <= MAX_SAFE_BIGINT && txDelta <= MAX_SAFE_BIGINT) {
+            if (intervalMs >= MIN_COUNTER_INTERVAL_MS && intervalMs <= effectiveMaxCounterGapMs && rxDelta >= 0n && txDelta >= 0n && rxDelta <= MAX_SAFE_BIGINT && txDelta <= MAX_SAFE_BIGINT) {
               const seconds = intervalMs / 1_000
               const rxBytesPerSecond = Math.round(Number(rxDelta) / seconds)
               const txBytesPerSecond = Math.round(Number(txDelta) / seconds)
@@ -494,7 +517,7 @@ export function createSystemResourceMonitor({
               if (read < 0n || write < 0n) valid = false
               readDelta += read; writeDelta += write
             }
-            if (valid && intervalMs >= MIN_COUNTER_INTERVAL_MS && intervalMs <= maxCounterGapMs &&
+            if (valid && intervalMs >= MIN_COUNTER_INTERVAL_MS && intervalMs <= effectiveMaxCounterGapMs &&
                 readDelta <= MAX_SAFE_BIGINT && writeDelta <= MAX_SAFE_BIGINT) {
               const readBytesPerSecond = Math.round(Number(readDelta) * 1_000 / intervalMs)
               const writeBytesPerSecond = Math.round(Number(writeDelta) * 1_000 / intervalMs)
@@ -509,8 +532,11 @@ export function createSystemResourceMonitor({
       } catch { previousDiskIo = null }
     }
 
-    if (!closed && idleQuietPolling === true && countersSupported) { cachedNetwork = network; cachedDiskIo = diskIo; cachedCountersAt = networkReading?.at ?? diskIoReading?.at ?? monotonicNow() } // EGDESK_IDLE_QUIET_POLLING (default on)
-    return { version: 1, sampledAt: safeIsoTimestamp(now()), host: 'local-computer', scope: 'host', cpu, memory, disk, diskIo, network }
+    if (!closed && idleQuietPolling === true && countersSupported) {
+      const nextCountersAt = Number.isFinite(networkReading?.at) ? networkReading.at : Number.isFinite(diskIoReading?.at) ? diskIoReading.at : readMonotonicNow()
+      cachedNetwork = network; cachedDiskIo = diskIo; cachedCountersAt = Number.isFinite(nextCountersAt) ? nextCountersAt : -Infinity
+    } // EGDESK_IDLE_QUIET_POLLING (default on)
+    return { version: 1, sampledAt: safeIsoTimestamp(readNow()), host: 'local-computer', scope: 'host', cpu, memory, disk, diskIo, network }
   }
 
   return {
@@ -525,25 +551,26 @@ export function createSystemResourceMonitor({
           const occluded = options?.occluded === true
           const noClients = typeof hasActiveClients === 'function' && !hasActiveClients()
           const skipExternalCounters = (occluded || noClients) && !detailOpen
-          if (skipExternalCounters && cached && monotonicNow() - cachedAt < idleCounterIntervalMs) return Promise.resolve(cached)
-          const counterAge = monotonicNow() - cachedCountersAt
+          const nowMono = readMonotonicNow()
+          if (skipExternalCounters && cached && Number.isFinite(nowMono) && Number.isFinite(cachedAt) && nowMono - cachedAt < effectiveIdleCounterIntervalMs) return Promise.resolve(cached)
+          const counterAge = Number.isFinite(nowMono) && Number.isFinite(cachedCountersAt) ? nowMono - cachedCountersAt : Infinity
           const detailNeedsRefresh = detailOpen && (
             !cachedDetailOpen
             || cachedNetwork?.status === 'warming'
             || cachedDiskIo?.status === 'warming'
             || cachedCountersAt === -Infinity
-            || counterAge >= detailCounterIntervalMs
+            || counterAge >= effectiveDetailCounterIntervalMs
           )
           const cpuNeedsWarm = !skipExternalCounters && cached?.cpu?.status === 'warming'
-          const effectiveInterval = (detailOpen || cpuNeedsWarm) ? minIntervalMs : Math.max(minIntervalMs, idleMinIntervalMs)
-          if (!detailNeedsRefresh && cached && monotonicNow() - cachedAt < effectiveInterval) return Promise.resolve(cached)
+          const effectiveInterval = (detailOpen || cpuNeedsWarm) ? effectiveMinIntervalMs : Math.max(effectiveMinIntervalMs, effectiveIdleMinIntervalMs)
+          if (!detailNeedsRefresh && cached && Number.isFinite(nowMono) && Number.isFinite(cachedAt) && nowMono - cachedAt < effectiveInterval) return Promise.resolve(cached)
           if (inFlight) {
             if (detailOpen && !inFlightDetailOpen) return inFlight.catch(() => null).then(() => runQuietSample())
             return inFlight
           }
           inFlightDetailOpen = detailOpen
           inFlight = collect({ detailOpen, skipExternalCounters }).then(value => {
-            if (!closed) { cached = value; cachedAt = monotonicNow(); cachedDetailOpen = detailOpen }
+            if (!closed) { const doneAt = readMonotonicNow(); cached = value; cachedAt = Number.isFinite(doneAt) ? doneAt : -Infinity; cachedDetailOpen = detailOpen }
             return value
           }).finally(() => { inFlight = null; inFlightDetailOpen = false })
           return inFlight
@@ -551,10 +578,11 @@ export function createSystemResourceMonitor({
         return runQuietSample()
       }
       // EGDESK_IDLE_QUIET_POLLING-END
-      if (cached && monotonicNow() - cachedAt < minIntervalMs) return Promise.resolve(cached)
+      const nowMono = readMonotonicNow()
+      if (cached && Number.isFinite(nowMono) && Number.isFinite(cachedAt) && nowMono - cachedAt < effectiveMinIntervalMs) return Promise.resolve(cached)
       if (inFlight) return inFlight
       inFlight = collect().then(value => {
-        if (!closed) { cached = value; cachedAt = monotonicNow() }
+        if (!closed) { const doneAt = readMonotonicNow(); cached = value; cachedAt = Number.isFinite(doneAt) ? doneAt : -Infinity }
         return value
       }).finally(() => { inFlight = null })
       return inFlight

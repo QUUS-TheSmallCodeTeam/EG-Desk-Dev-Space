@@ -180,6 +180,7 @@ export const entryWallEvidence = (message, cards, indices) => [`User message: ${
  * the combined reading. Any failure of the follow-up leaves the first result as it was (nothing is entered on a guess).
  */
 export async function entryWallFollowUp({ message, cards, entry, client, timeoutMs = FOREGROUND_DECISION_TIMEOUT_MS, signal, authorizeDispatch, answers = null }) {
+  if (signal?.aborted) return null
   const indices = wallCandidates(entry, cards)
   if (!indices.length) return null
   try {
@@ -318,16 +319,18 @@ export async function decideResume({ message, pause, question = null, detectChan
 
 /** One task per conversation, kept in memory only (never persisted, never logged). */
 export function createBrowserTaskStore({ now = Date.now, ttlMs = BROWSER_TASK_TTL_MS, maxTasks = MAX_TASKS } = {}) {
+  const safeNow = () => { try { const v = typeof now === 'function' ? now() : Date.now(); return typeof v === 'number' && Number.isFinite(v) ? v : Date.now() } catch { return Date.now() } }
   const safeTtlMs = Number.isFinite(ttlMs) && ttlMs >= 0 ? ttlMs : BROWSER_TASK_TTL_MS
   const safeMaxTasks = Number.isInteger(maxTasks) && maxTasks >= 1 ? maxTasks : MAX_TASKS
   const tasks = new Map() // taskId -> task
-  const live = task => task && (task.status === 'running' || task.status === 'paused') && now() - task.updatedAt <= safeTtlMs
+  const live = task => task && (task.status === 'running' || task.status === 'paused') && safeNow() - task.updatedAt <= safeTtlMs
   return {
     create({ conversationKey, cardId, goal, authority = null }) {
       for (const task of tasks.values()) if (task.conversationKey === conversationKey && live(task)) { task.status = 'cancelled'; try { task.abort?.abort() } catch {} }
       while (tasks.size >= safeMaxTasks) tasks.delete(tasks.keys().next().value)
+      const ts = safeNow()
       const task = { taskId: `bt_${randomBytes(6).toString('hex')}`, conversationKey, cardId, authority, goal: compactText(goal, MAX_MESSAGE), status: 'running',
-        pause: null, userContext: [], state: null, prior: null, memoryPacket: null, memoryPages: [], memory: null, pendingWrite: null, trail: [], resolved: [], pendingAsk: null, confirm: null, host: '', steps: 0, actions: { fill: 0, navigate: 0, scroll: 0 }, segments: 0, liveStep: 0, lastActionAt: null, asked: false, question: null, entryAsks: 0, createdAt: now(), updatedAt: now() }
+        pause: null, userContext: [], state: null, prior: null, memoryPacket: null, memoryPages: [], memory: null, pendingWrite: null, trail: [], resolved: [], pendingAsk: null, confirm: null, host: '', steps: 0, actions: { fill: 0, navigate: 0, scroll: 0 }, segments: 0, liveStep: 0, lastActionAt: null, asked: false, question: null, entryAsks: 0, createdAt: ts, updatedAt: ts }
       tasks.set(task.taskId, task)
       storedActivityTasks.add(task)
       return task
@@ -351,10 +354,10 @@ export function createBrowserTaskStore({ now = Date.now, ttlMs = BROWSER_TASK_TT
       pick.goal = compactText(`${compactText(pick.goalBase, MAX_GOAL_BASE_CHARS)}${pick.changes.map(text => ` / Update from the person while the task ran: ${text}`).join('')}`, MAX_MESSAGE)
       pick.pendingAsk = null; pick.confirm = null // an answer to a question of the old goal is not an answer of the new one
       if (pick.status === 'running') { pick.replan = true; try { pick.abort?.abort() } catch { /* the segment may be over */ } }
-      pick.updatedAt = now()
+      pick.updatedAt = safeNow()
       return pick
     },
-    touch(task) { task.updatedAt = now() },
+    touch(task) { task.updatedAt = safeNow() },
     // c37 (open items): the conversation's newest live task (running or paused inside the TTL), or null. Read-only.
     active(conversationKey) {
       let pick = null
@@ -366,15 +369,15 @@ export function createBrowserTaskStore({ now = Date.now, ttlMs = BROWSER_TASK_TT
     retry(task) {
       if (!task || task.status !== 'paused' || !task.cardId) return false
       task.state = null; task.steps = 0; task.actions = { fill: 0, navigate: 0, scroll: 0 }; task.liveStep = 0; task.trail = []
-      task.pendingAsk = null; task.confirm = null; task.asked = false; task.question = null; task.pause = null; task.status = 'running'; task.updatedAt = now()
+      task.pendingAsk = null; task.confirm = null; task.asked = false; task.question = null; task.pause = null; task.status = 'running'; task.updatedAt = safeNow()
       return true
     },
     // The conversation was deleted (chat forgetConversation): its tasks go, running or paused. -> how many.
     forget(conversationKey) { let n = 0; for (const [id, task] of [...tasks]) if (task.conversationKey === conversationKey) { task.status = 'cancelled'; try { task.abort?.abort() } catch {}; tasks.delete(id); n++ } return n },
     // The host tells the task when its question (or its "cannot proceed") has reached the person as a posted message.
-    markAsked(task, asked = true) { if (task) { task.asked = asked === true; task.updatedAt = now() } },
+    markAsked(task, asked = true) { if (task) { task.asked = asked === true; task.updatedAt = safeNow() } },
     // The host records the message in which the person was asked (bounded); the resume judgment reads it.
-    noteQuestion(task, text) { if (task && task.status === 'paused' && typeof text === 'string' && text.trim()) { task.question = compactText(text, MAX_RESUME_QUESTION); task.updatedAt = now() } },
+    noteQuestion(task, text) { if (task && task.status === 'paused' && typeof text === 'string' && text.trim()) { task.question = compactText(text, MAX_RESUME_QUESTION); task.updatedAt = safeNow() } },
     // c18: what the task is doing, for the heartbeat's note judgment and its check (R1): the goal as the person wrote it (bounded), the host
     // of the card it works on, the steps done and the last closed outcome. Read-only. The heartbeat's caller sends each part only where
     // the run's egress gate allows its kind (the goal as browser_task_record, the host as page_text); no label, path, URL or page text.
@@ -396,12 +399,12 @@ export function createBrowserTaskStore({ now = Date.now, ttlMs = BROWSER_TASK_TT
     facts(conversationKey) {
       let pick = null
       for (const task of tasks.values()) {
-        if (task.conversationKey !== conversationKey || now() - task.updatedAt > safeTtlMs) continue
+        if (task.conversationKey !== conversationKey || safeNow() - task.updatedAt > safeTtlMs) continue
         const active = task.status === 'running' || task.status === 'paused'
         if (!pick || (active && !pick.active) || (active === pick.active && task.updatedAt >= pick.task.updatedAt)) pick = { task, active }
       }
       if (!pick) return null
-      const task = pick.task, at = now()
+      const task = pick.task, at = safeNow()
       const waiting = task.status === 'paused' && task.pause?.kind === 'need_context'
       const blocked = task.status === 'paused' && task.pause?.kind === 'cannot_proceed'
       const stepsDone = task.steps + (task.status === 'running' ? task.liveStep : 0)
@@ -418,8 +421,8 @@ export function createBrowserTaskStore({ now = Date.now, ttlMs = BROWSER_TASK_TT
     // The loop's own observer hook (see runBrowserReflex onStep): never read by the loop.
     progress(task, { step, action } = {}) {
       if (Number.isSafeInteger(step)) task.liveStep = step
-      if (typeof action === 'string' && action !== 'egdesk_browser_observe' && action !== 'egdesk_browser_wait') { task.lastActionAt = now(); task.lastKind = LAST_KIND_OF_TOOL[action] ?? 'acted' }
-      task.updatedAt = now()
+      if (typeof action === 'string' && action !== 'egdesk_browser_observe' && action !== 'egdesk_browser_wait') { task.lastActionAt = safeNow(); task.lastKind = LAST_KIND_OF_TOOL[action] ?? 'acted' }
+      task.updatedAt = safeNow()
     },
     get(taskId) { return tasks.get(taskId) ?? null },
     get size() { return tasks.size },

@@ -1,3 +1,4 @@
+import { safeSlice } from './codex-chat-values.mjs'
 import { choiceQuestion, compactText, decisionThresholds, readChoice } from './egdesk-decision-questions.mjs'
 import { FOREGROUND_DECISION_TIMEOUT_MS } from './egdesk-decision-client.mjs'
 
@@ -40,12 +41,13 @@ export async function askChoiceReply({ message, candidates, client, thresholds: 
   const text = compactText(message.normalize('NFC'), MAX_MESSAGE)
   if (!text) return null
   const thresholds = decisionThresholds(overrides)
+  const safeTimeoutMs = typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.min(timeoutMs, 120_000) : FOREGROUND_DECISION_TIMEOUT_MS
   let result
   try {
     result = await client.decide({
       input: choiceReplyInput(text, list),
       questions: [choiceQuestion('browser_choice_reply', CHOICE_REPLY_QUESTION, choiceReplyOptions(list))],
-      timeoutMs,
+      timeoutMs: safeTimeoutMs,
       signal,
       authorizeDispatch,
     })
@@ -63,8 +65,9 @@ export async function askChoiceReply({ message, candidates, client, thresholds: 
 
 /** The reply with the asked list in the order the person saw it (safe fallback when no single choice is resolved). */
 export function choiceListLine(message, candidates, { maxChars = 400 } = {}) {
+  const cap = Number.isFinite(maxChars) && maxChars > 0 ? Math.min(Math.floor(maxChars), 4000) : 400
   const list = cleanCandidates(candidates)
-  const said = String(message ?? '').replace(/\s+/g, ' ').trim().slice(0, maxChars)
+  const said = safeSlice(String(message ?? '').replace(/\s+/g, ' ').trim(), cap)
   return list.length < 2 ? said : `${said}\n(The person had been asked to choose between, in this order: ${list.map((label, i) => `${i + 1}. ${label}`).join(' / ')})`
 }
 
@@ -73,11 +76,12 @@ export function choiceListLine(message, candidates, { maxChars = 400 } = {}) {
  * or safely falls back to `choiceListLine` without guessing when unconfigured, uncertain, failed, or `none`.
  */
 export async function resolveChoiceContextLine({ message, candidates, client, thresholds, timeoutMs = FOREGROUND_DECISION_TIMEOUT_MS, signal, authorizeDispatch, maxChars = 400 } = {}) {
+  const cap = Number.isFinite(maxChars) && maxChars > 0 ? Math.min(Math.floor(maxChars), 4000) : 400
   const list = cleanAllCandidates(candidates)
-  const said = String(message ?? '').replace(/\s+/g, ' ').trim().slice(0, maxChars)
+  const said = safeSlice(String(message ?? '').replace(/\s+/g, ' ').trim(), cap)
   if (list.length < 2) return said
   const hit = await askChoiceReply({ message, candidates: list, client, thresholds, timeoutMs, signal, authorizeDispatch })
-  if (!hit) return choiceListLine(message, list, { maxChars })
+  if (!hit) return choiceListLine(message, list, { maxChars: cap })
   const order = list.map((label, i) => `${i + 1}. ${label}`).join(' / ')
   return `Chose "${hit.label}" (option ${hit.index + 1} of the options the person was asked to choose between, in this order: ${order}); the person said: ${said}`
 }

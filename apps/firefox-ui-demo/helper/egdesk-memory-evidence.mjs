@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { constants, closeSync, lstatSync, mkdirSync, openSync, realpathSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import path from 'node:path'
-import { isOwnedAndPrivate } from './egdesk-private-files.mjs'
+import { hasSymlinkAncestorSync, isOwnedAndPrivate } from './egdesk-private-files.mjs'
 import { assertPatchedSqliteRuntime } from './egdesk-sqlite-runtime.mjs'
 import { choiceQuestion, decisionThresholds, readChoice } from './egdesk-decision-questions.mjs'
 
@@ -156,10 +156,11 @@ function selectedLines(text, { startLine, endLine }) {
 
 const stat = p => lstatSync(p, { throwIfNoEntry: false })
 function location(dataDir, create, inspectRuntime = true) {
+  check(!hasSymlinkAncestorSync(dataDir))
   let root = stat(dataDir)
   if (!root && !create) return null
   if (!root) { mkdirSync(dataDir, { recursive: true, mode: 0o700 }); root = stat(dataDir) }
-  check(root?.isDirectory() && !root.isSymbolicLink())
+  check(!hasSymlinkAncestorSync(dataDir) && root?.isDirectory() && !root.isSymbolicLink())
   const canonical = realpathSync.native(dataDir)
   check(isOwnedAndPrivate(canonical, root, 0o022))
   const dir = path.join(canonical, 'memory-evidence')
@@ -667,12 +668,13 @@ export async function askMemoryEvidenceFollowup({ message, client, thresholds: o
   const text = typeof message === 'string' ? message.normalize('NFKC').trim() : ''
   if (!text || text.length > 4000) return { status: 'none', reason: 'invalid_input' }
   const thresholds = decisionThresholds(overrides)
+  const safeTimeoutMs = timeoutMs === undefined ? undefined : (typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.min(timeoutMs, 120_000) : undefined)
   let result
   try {
     result = await client.decide({
       input: memoryEvidenceFollowupInput(text),
       questions: [memoryEvidenceFollowupQuestion],
-      timeoutMs,
+      timeoutMs: safeTimeoutMs,
       signal,
     })
   } catch {

@@ -160,9 +160,11 @@ export async function judgeNunchi({ message, previousReply = null, client, signa
   const none = { kind: null, about: null, strength: null, direction: null, language: null, change: null, forceful: null, changeMass: null, forceMass: null, mannerMass: null, inferred: [] }
   const withPrevious = typeof previousReply === 'string' && previousReply.trim() !== ''
   if (!client || typeof message !== 'string' || !message.trim()) return { status: 'fallback', reason: 'not_configured', reading: none, withPrevious, usage: null }
+  if (signal?.aborted) return { status: 'fallback', reason: 'aborted', reading: none, withPrevious, usage: null }
+  const safeTimeoutMs = typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.min(timeoutMs, 120_000) : NUNCHI_LIMITS.timeoutMs
   const { input, questions } = nunchiRequest({ message, previousReply })
   let result
-  try { result = await client.decide({ input, questions, timeoutMs, signal }) } catch (error) { return { status: 'fallback', reason: error?.code ?? 'unreachable', reading: none, withPrevious, usage: null } }
+  try { result = await client.decide({ input, questions, timeoutMs: safeTimeoutMs, signal }) } catch (error) { return { status: 'fallback', reason: typeof error?.code === 'string' && /^[A-Za-z0-9_.-]{1,64}$/.test(error.code) ? error.code : 'unreachable', reading: none, withPrevious, usage: null } }
   return { status: 'ready', reading: readNunchi(result.answers), withPrevious, usage: result.usage ?? null }
 }
 

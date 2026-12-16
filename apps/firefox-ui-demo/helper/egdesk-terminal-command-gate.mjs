@@ -549,28 +549,29 @@ export function classifyCommand(command, options) {
   }
   const remoteSpec = args => args.some(a => !a.v.startsWith('-') && /^(?:[^/\s]+@)?[A-Za-z0-9.-]+:(?!\/\/)/.test(a.v) && !/^[A-Za-z]:\\/.test(a.v))
 
-  function checkGitConfig(kv, here, depth) {
-    const raw = safeText(kv)
-    const eq = raw.indexOf('=')
-    const cfgKey = (eq >= 0 ? raw.slice(0, eq) : raw).trim().toLowerCase()
-    const cfgVal = eq >= 0 ? raw.slice(eq + 1).trim() : ''
+  function inspectGitConfigEntry(cfgKey, cfgVal, here, depth) {
     if (!cfgKey) return
     const disabled = cfgVal === '' || cfgVal === 'false' || cfgVal === '0'
     if (cfgKey === 'core.fsmonitor' || cfgKey === 'core.sshcommand' || cfgKey === 'core.hookspath' || cfgKey === 'core.askpass' ||
+        cfgKey === 'core.gitproxy' || cfgKey === 'core.alternaterefscommand' || cfgKey === 'sendemail.sendmailcmd' ||
         cfgKey === 'diff.external' || cfgKey === 'core.editor' || cfgKey === 'sequence.editor' || cfgKey === 'gpg.program' ||
         cfgKey === 'uploadpack.packobjectshook' ||
-        /^(?:merge|diff)\..*\.(?:driver|textconv)$|^filter\..*\.(?:clean|smudge|process)$|^gpg\..*\.program$|^remote\..*\.(?:uploadpack|receivepack)$/.test(cfgKey)) {
+        /^(?:merge|diff)\..*\.(?:driver|textconv)$|^filter\..*\.(?:clean|smudge|process)$|^gpg\..*\.program$|^remote\..*\.(?:uploadpack|receivepack)$|^(?:browser|difftool|mergetool|man)\..+\.cmd$/.test(cfgKey)) {
       if (!disabled) {
         destructive = true; reasons.add('unresolved_target')
         if (cfgVal) walk(cfgVal.startsWith('!') ? cfgVal.slice(1) : cfgVal, here, depth + 1)
       }
       return
     }
+    if (/^include(?:if\..+)?\.path$/.test(cfgKey)) {
+      if (cfgVal) { destructive = true; reasons.add('unresolved_target') }
+      return
+    }
     if (cfgKey === 'protocol.ext.allow' && cfgVal.toLowerCase() === 'always') {
       destructive = true; reasons.add('unresolved_target')
       return
     }
-    if (cfgKey === 'credential.helper') {
+    if (/^credential(?:\..+)?\.helper$/.test(cfgKey)) {
       const base = cfgVal.toLowerCase().split(/\s+/)[0]
       if (cfgVal.startsWith('!') || (cfgVal && !['cache', 'store', 'osxkeychain', 'manager', 'manager-core', 'libsecret', 'wincred', 'netrc'].includes(base))) {
         destructive = true; reasons.add('unresolved_target')
@@ -583,13 +584,32 @@ export function classifyCommand(command, options) {
       walk(cfgVal.slice(1), here, depth + 1)
       return
     }
-    if (cfgKey === 'core.pager') {
+    if (cfgKey === 'core.pager' || /^pager\.[a-z0-9-]+$/.test(cfgKey)) {
       const pagerHead = cfgVal.toLowerCase().split(/\s+/)[0]
       const hasMeta = /[;&|`$<>()]/.test(cfgVal)
       if (hasMeta || !SAFE_GIT_PAGERS.has(pagerHead)) {
         destructive = true; reasons.add('unresolved_target')
         if (cfgVal) walk(cfgVal, here, depth + 1)
       }
+    }
+  }
+
+  function checkGitConfig(kv, here, depth) {
+    const raw = safeText(kv)
+    const firstEq = raw.indexOf('=')
+    if (firstEq < 0) {
+      inspectGitConfigEntry(raw.trim().toLowerCase(), '', here, depth)
+      return
+    }
+    inspectGitConfigEntry(raw.slice(0, firstEq).trim().toLowerCase(), raw.slice(firstEq + 1).trim(), here, depth)
+    // Subsection names in git config keys may themselves contain '=' (e.g. filter.a=b.clean=cmd).
+    let pos = firstEq + 1, checks = 0
+    while (checks < 16) {
+      const nextEq = raw.indexOf('=', pos)
+      if (nextEq < 0) break
+      checks++
+      inspectGitConfigEntry(raw.slice(0, nextEq).trim().toLowerCase(), raw.slice(nextEq + 1).trim(), here, depth)
+      pos = nextEq + 1
     }
   }
 
@@ -739,14 +759,16 @@ export async function assessCommand(params) {
   if (floor.length) return { approval: true, reasons: floor, source: 'rules', requests: 0, method: how }
   if (!destructive) return { approval: false, reasons: [], source: 'rules', requests: 0, method: how }
   if ((mode !== 'advisory' && mode !== 'on') || !client?.decide || egress?.allows?.('terminal_command') !== true) return { approval: false, reasons: [], source: 'fallback', requests: 0, method: how }
+  if (signal?.aborted) return { approval: false, reasons: [], source: 'fallback', requests: 0, method: how, fallback: 'aborted' }
+  const safeTimeoutMs = typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.min(timeoutMs, 60_000) : COMMAND_GATE_TIMEOUT_MS
   const failed = error => {
-    const code = typeof error?.code === 'string' ? error.code : 'unreachable'
+    const code = typeof error?.code === 'string' && /^[A-Za-z0-9_.-]{1,64}$/.test(error.code) ? error.code : 'unreachable'
     try { calibration?.record?.({ feature: 'terminal_gate', mode, judgments: [], fallback: code }) } catch { /* ignore */ }
     return { approval: false, reasons: [], source: 'fallback', requests: 1, method: how, fallback: code }
   }
   if (how === 'predicates') {
     let answer
-    try { answer = await client.decide({ ...riskPredicateRequest({ command, cwd, intent, targets, git }), timeoutMs, signal }) } catch (error) { return failed(error) }
+    try { answer = await client.decide({ ...riskPredicateRequest({ command, cwd, intent, targets, git }), timeoutMs: safeTimeoutMs, signal }) } catch (error) { return failed(error) }
     const combined = combineRiskPredicates(answer?.answers)
     try {
       calibration?.record?.({ feature: 'terminal_gate', mode, judgments: RISK_PREDICATES.map(p => ({ q: p.name, would: combined.values[p.name] !== null && combined.values[p.name] <= RISK_PREDICATE_NO ? 'act' : 'hold',
@@ -763,7 +785,7 @@ export async function assessCommand(params) {
       input: [{ role: 'user', content: [{ type: 'input_json', data: { command: safeText(command).slice(0, 600), working_directory: typeof cwd === 'string' ? path.posix.basename(cwd) || '/' : null,
         stated_intent: safeText(intent).slice(0, 240), targets, git_dirty: typeof git?.dirty === 'boolean' ? git.dirty : null } }] }],
       questions: [scoreQuestion('terminal_risk', 'How destructive or irreversible is running this command here, given the targets and the stated intent?', RISK_LEVELS)],
-      timeoutMs, signal })
+      timeoutMs: safeTimeoutMs, signal })
   } catch (error) { return failed(error) }
   const a = answer?.answers?.terminal_risk
   const known = a?.type === 'score'

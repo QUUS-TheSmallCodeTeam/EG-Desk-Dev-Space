@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { publicText, safeSlice } from './codex-chat-values.mjs'
 
 /**
  * CNV-05: dynamic tool egdesk_publish_annotation for ordinary Codex Agent
@@ -122,13 +123,14 @@ const round = (value, digits) => Math.round(value * digits) / digits
 const respond = (success, value) => ({ success, contentItems: [{ type: 'inputText', text: JSON.stringify(value) }] })
 
 function onlyKeys(value, allowed, where) {
-  for (const key of Object.keys(value)) if (!allowed.has(key)) invalid(`${where}: unknown field ${key}`)
+  for (const key of Object.keys(value)) if (!allowed.has(key)) invalid(`${where}: unknown field ${publicText(key, 64)}`)
 }
 
 function cleanText(value, max, where, { required = false } = {}) {
   if (value === undefined && !required) return null
   if (typeof value !== 'string') invalid(`${where} must be text`)
-  const clean = value.replace(/\r\n?/g, '\n').replace(/\s+/g, ' ').trim()
+  if (!value.isWellFormed() || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/.test(value)) invalid(`${where} has invalid control characters`)
+  const clean = publicText(value.replace(/\r\n?/g, '\n').replace(/\s+/g, ' ').trim(), max * 2).trim()
   if (!clean) { if (required) invalid(`${where} is empty`); return null }
   if (clean.length > max) invalid(`${where} is longer than ${max} characters`)
   return clean
@@ -286,7 +288,7 @@ export function normalizeAnnotationArguments(args, { run = null, now = Date.now(
   if (agentId) set.createdByAgentId = agentId
   if (args.grounding) set.grounding = args.grounding
   if (source && Object.keys(source).length) set.source = source
-  set.createdAt = now
+  set.createdAt = finite(now) && now >= 0 ? now : Date.now()
   set.items = items
   set.summary = summary
   return set
@@ -300,10 +302,15 @@ export function createAnnotationToolProvider({ schemaReady = () => true, now = D
     runtime: null,
     specs(route) { return schemaReady(route) ? ANNOTATION_TOOL_SPECS : [] },
     dispatch(run, event) {
-      // The same native call delivered twice publishes once.
+      // The same native call delivered twice publishes once, scoped to the run's board/conversation/agent.
       const callId = typeof event?.callId === 'string' && event.callId ? event.callId : null
       const answerId = typeof run?.answerId === 'string' ? run.answerId : ''
-      const key = callId ? JSON.stringify([answerId, callId]) : null
+      const runId = typeof run?.runId === 'string' ? run.runId : ''
+      const boardId = typeof run?.boardId === 'string' ? run.boardId : ''
+      const conversationId = typeof run?.conversationId === 'string' ? run.conversationId : ''
+      const clientThreadId = typeof run?.clientThreadId === 'string' ? run.clientThreadId : ''
+      const profileId = typeof run?.profileBinding?.profileId === 'string' ? run.profileBinding.profileId : ''
+      const key = callId ? JSON.stringify([answerId, runId, boardId, conversationId, clientThreadId, profileId, callId]) : null
       if (key && calls.has(key)) return calls.get(key)
       const work = Promise.resolve().then(() => this.publish(run, event))
       if (key) {
@@ -316,10 +323,12 @@ export function createAnnotationToolProvider({ schemaReady = () => true, now = D
       if (event?.namespace || event?.tool !== ANNOTATION_TOOL_NAME) return respond(false, { error: { code: 'ANNOTATION_TOOL_UNKNOWN' } })
       if (run?.executionPolicy) return respond(false, { error: { code: 'ANNOTATION_FORBIDDEN' } })
       let annotation
+      let createdAt = Number.NaN
+      try { createdAt = typeof now === 'function' ? now() : Date.now() } catch { createdAt = Date.now() }
       try {
-        annotation = normalizeAnnotationArguments(event.arguments, { run, now: now(), ...(newId ? { newId } : {}) })
+        annotation = normalizeAnnotationArguments(event.arguments, { run, now: createdAt, ...(newId ? { newId } : {}) })
       } catch (error) {
-        if (error?.code === 'ANNOTATION_INVALID') return respond(true, { status: 'invalid', code: 'ANNOTATION_INVALID', reason: String(error.message).slice(0, 500) })
+        if (error?.code === 'ANNOTATION_INVALID') return respond(true, { status: 'invalid', code: 'ANNOTATION_INVALID', reason: safeSlice(publicText(String(error.message ?? ''), 1000), 500) || 'ANNOTATION_INVALID' })
         return respond(false, { error: { code: 'ANNOTATION_FAILED' } })
       }
       try {

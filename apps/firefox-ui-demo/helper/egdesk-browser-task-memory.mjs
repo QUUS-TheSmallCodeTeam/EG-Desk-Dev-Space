@@ -1,3 +1,4 @@
+import { publicText } from './codex-chat-values.mjs'
 import { sameSiteNavigation } from './egdesk-browser-tool-runtime.mjs'
 import { compactText } from './egdesk-decision-questions.mjs'
 import { allowsPage } from './egdesk-wiki-reconstruction.mjs'
@@ -32,7 +33,8 @@ const dayOf = ms => {
   return Number.isNaN(d.getTime()) ? null : d.toISOString().slice(0, 10)
 }
 const stripPrefix = text => String(text ?? '').replace(/^\[[A-Z]\d+\]\s*/, '')
-export const labelKey = text => compactText(stripPrefix(text), 60).replace(/[\r\n|@]/g, ' ')
+const scrubText = (text, max) => compactText(publicText(String(text ?? ''), max * 2), max)
+export const labelKey = text => scrubText(stripPrefix(text), 60).replace(/[\r\n|@]/g, ' ')
 
 // A path without query or fragment; a long or token-like segment becomes '*'. Returns '' when it cannot be a path.
 export function safePath(href) {
@@ -42,7 +44,7 @@ export function safePath(href) {
   const parts = pathname.split('/').filter(Boolean).slice(0, 6).map(part => {
     let seg = part
     try { seg = decodeURIComponent(part) } catch { /* keep raw */ }
-    if (seg.length > 32 || /^[0-9a-f]{12,}$/i.test(seg) || /^(?=.*\d)(?=.*[a-z])[a-z0-9_-]{16,}$/i.test(seg) || /[@=\s]/.test(seg)) return '*'
+    if (seg.length > 32 || /^[0-9a-f]{12,}$/i.test(seg) || /^(?=.*\d)(?=.*[a-z])[a-z0-9_.-]{16,}$/i.test(seg) || /[@=\s]/.test(seg) || publicText(seg) !== seg) return '*'
     return seg
   })
   return `/${parts.join('/')}`
@@ -62,7 +64,7 @@ export function outcomeCandidate({ taskId, goal, host, outcome, trail = [], reso
   if (!done && !(outcome?.status === 'stuck' && STUCK_CODES.has(outcome.code))) return null
   const day = dayOf(now)
   if (!day) return null
-  const goalText = compactText(goal, 120).replace(/[\r\n]/g, ' ')
+  const goalText = scrubText(goal, 120).replace(/[\r\n]/g, ' ')
   const lines = ['브라우저 작업 기록', `요청: ${goalText}`, `사이트: ${host} / 날짜: ${day}`]
   for (const item of (Array.isArray(resolved) ? resolved : []).slice(0, MAX_RESOLVED)) {
     if (!record(item) || !ASKED.has(item.asked)) continue
@@ -81,8 +83,10 @@ export function outcomeCandidate({ taskId, goal, host, outcome, trail = [], reso
 
 /** The strict reverse of outcomeCandidate().text; null for anything that does not match the layout exactly. */
 export function parseOutcomeText(text) {
-  if (typeof text !== 'string' || !text.startsWith('브라우저 작업 기록\n')) return null
-  const lines = text.split('\n')
+  if (typeof text !== 'string') return null
+  const normalized = text.normalize('NFC')
+  if (!normalized.startsWith('브라우저 작업 기록\n')) return null
+  const lines = normalized.split('\n')
   const goal = /^요청: (.*)$/.exec(lines[1] ?? '')
   const site = /^사이트: ([a-z0-9.-]{1,120}) \/ 날짜: (\d{4}-\d{2}-\d{2})$/.exec(lines[2] ?? '')
   const last = lines.at(-1)
@@ -112,7 +116,7 @@ export function priorFromMemory(pages, { scope = null, hosts = [] } = {}) {
     if (!allowed) continue
     const rec = parseOutcomeText(page.body)
     const hostList = Array.isArray(hosts) ? hosts : []
-    if (rec && hostList.some(host => typeof host === 'string' && host && sameSiteNavigation(`https://${host}/`, `https://${rec.host}/`))) parsed.push({ ...rec, pageId: page.id })
+    if (rec && hostList.some(host => typeof host === 'string' && /^[a-z0-9.-]{1,120}$/i.test(host) && sameSiteNavigation(`https://${host}/`, `https://${rec.host}/`))) parsed.push({ ...rec, pageId: page.id })
   }
   parsed.sort((a, b) => (a.day < b.day ? 1 : a.day > b.day ? -1 : (a.outcome.status === 'done' ? 0 : 1) - (b.outcome.status === 'done' ? 0 : 1)))
   return parsed[0] ?? null
