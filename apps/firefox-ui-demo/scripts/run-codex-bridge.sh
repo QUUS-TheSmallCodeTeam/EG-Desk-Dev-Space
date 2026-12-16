@@ -4,13 +4,14 @@ set -euo pipefail
 # Retired prerelease Board draft variables must not reach any child process.
 unset EGDESK_BOARD_AGENT_DRAFT_API_KEY EGDESK_BOARD_AGENT_DRAFT_MODEL
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(dirname "$SCRIPT_DIR")"
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(dirname -- "$SCRIPT_DIR")"
 BRIDGE_ENTRY="$REPO_ROOT/helper/codex-bridge-server.mjs"
 
 # Use the same project-local Node for every store hosted by this bridge. Never
 # fall back to PATH: a Node 24 build can still contain a vulnerable SQLite.
 NODE_VERSION="$(<"$REPO_ROOT/.node-version")"
+NODE_VERSION="${NODE_VERSION%$'\r'}"
 [[ "$NODE_VERSION" =~ ^24\.[0-9]+\.[0-9]+$ ]] || { echo "[egdesk-codex-bridge] invalid Node version pin" >&2; exit 1; }
 case "$(uname -s)" in Darwin) NODE_OS=darwin ;; Linux) NODE_OS=linux ;; *) echo "[egdesk-codex-bridge] unsupported OS" >&2; exit 1 ;; esac
 case "$(uname -m)" in arm64|aarch64) NODE_ARCH=arm64 ;; x86_64|amd64) NODE_ARCH=x64 ;; *) echo "[egdesk-codex-bridge] unsupported CPU" >&2; exit 1 ;; esac

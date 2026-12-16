@@ -51,8 +51,15 @@ if [[ ! -d "$PROFILE" ]]; then
   exit 1
 fi
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(dirname "$SCRIPT_DIR")"
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(dirname -- "$SCRIPT_DIR")"
+BUILD_TMP=""
+USERCHROME_TMP=""
+cleanup_tmp_files() {
+  if [[ -n "${BUILD_TMP:-}" ]]; then rm -f -- "$BUILD_TMP" 2>/dev/null || true; fi
+  if [[ -n "${USERCHROME_TMP:-}" ]]; then rm -f -- "$USERCHROME_TMP" 2>/dev/null || true; fi
+}
+trap cleanup_tmp_files EXIT
 # Validate before the writer, overlay copy, or startup-cache cleanup can touch
 # any profile. The writer repeats this check for direct invocations.
 PROFILE="$(node "$SCRIPT_DIR/validate-firefox-profile.mjs" "$PROFILE")"
@@ -95,12 +102,15 @@ cp -R "$REPO_ROOT"/overlay/resources/. "$PROFILE/chrome/resources/"
 BUILD_MARKER="$PROFILE/chrome/resources/egdesk-bridge-build.json"
 if BUILD_HASH="$(node "$REPO_ROOT/helper/egdesk-bridge-build.mjs" 2>/dev/null)" && [[ "$BUILD_HASH" =~ ^[a-f0-9]{64}$ ]] \
   && BUILD_TMP="$(mktemp "$PROFILE/chrome/resources/.egdesk-bridge-build.XXXXXX" 2>/dev/null)"; then
-  if ! { printf '{"buildHash":"%s"}\n' "$BUILD_HASH" > "$BUILD_TMP" && mv -f "$BUILD_TMP" "$BUILD_MARKER"; }; then
-    rm -f "$BUILD_TMP" "$BUILD_MARKER" 2>/dev/null || true
+  if ! { printf '{"buildHash":"%s"}\n' "$BUILD_HASH" > "$BUILD_TMP" && mv -f -- "$BUILD_TMP" "$BUILD_MARKER"; }; then
+    rm -f -- "$BUILD_TMP" "$BUILD_MARKER" 2>/dev/null || true
+    BUILD_TMP=""
     echo "[warn] could not write the expected bridge build marker; stale-bridge detection is off for this launch" >&2
+  else
+    BUILD_TMP=""
   fi
 else
-  rm -f "$BUILD_MARKER" 2>/dev/null || true
+  rm -f -- "$BUILD_MARKER" 2>/dev/null || true
   echo "[warn] bridge build hash unavailable; stale-bridge detection is off for this launch" >&2
 fi
 
@@ -116,8 +126,10 @@ if {
 } > "$USERCHROME_TMP"; then
   chmod 0600 "$USERCHROME_TMP"
   mv -f -- "$USERCHROME_TMP" "$PROFILE/chrome/userChrome.css"
+  USERCHROME_TMP=""
 else
   rm -f -- "$USERCHROME_TMP" 2>/dev/null || true
+  USERCHROME_TMP=""
   exit 1
 fi
 
@@ -136,8 +148,8 @@ PROFILE_LEAF="${PROFILE#"$FIREFOX_PROFILES_ROOT"}"
 if [[ "${HOME:-}" == /* && "$PROFILE" == "$FIREFOX_PROFILES_ROOT"?* \
   && "$PROFILE_LEAF" != */* && "$PROFILE_LEAF" != *..* && "$PROFILE_LEAF" != . ]]; then
   LOCAL_PROFILE="$CACHE_HOME/Library/Caches/Firefox/Profiles/$PROFILE_LEAF"
-  if [[ -d "$LOCAL_PROFILE" && ! -L "$LOCAL_PROFILE" && "$(cd "$LOCAL_PROFILE" && pwd -P)" == "$LOCAL_PROFILE" ]]; then
-    rm -rf "$LOCAL_PROFILE/startupCache"
+  if [[ -d "$LOCAL_PROFILE" && ! -L "$LOCAL_PROFILE" && "$(CDPATH= cd -- "$LOCAL_PROFILE" && pwd -P)" == "$LOCAL_PROFILE" ]]; then
+    rm -rf -- "$LOCAL_PROFILE/startupCache"
   elif [[ -e "$LOCAL_PROFILE" || -L "$LOCAL_PROFILE" ]]; then
     echo "[warn] local startup cache left in place: $LOCAL_PROFILE is not a plain folder" >&2
   fi
@@ -156,7 +168,7 @@ if [[ "$(uname -s)" == "Darwin" && "${EGDESK_ALLOW_FIREFOX_AUTO_UPDATE:-0}" != "
     && "$APP_DIR_NO_EXT" == /* && "$APP_DIR_NO_EXT" != *..* ]]; then
     UPDATES_BASE="$CACHE_HOME/Library/Caches/Mozilla/updates"
     STAGED_UPDATE_DIR="$UPDATES_BASE$APP_DIR_NO_EXT"
-    if [[ -d "$STAGED_UPDATE_DIR" && ! -L "$STAGED_UPDATE_DIR" && "$(cd -- "$STAGED_UPDATE_DIR" && pwd -P)" == "$STAGED_UPDATE_DIR" ]]; then
+    if [[ -d "$STAGED_UPDATE_DIR" && ! -L "$STAGED_UPDATE_DIR" && "$(CDPATH= cd -- "$STAGED_UPDATE_DIR" && pwd -P)" == "$STAGED_UPDATE_DIR" ]]; then
       if [[ ! -L "$STAGED_UPDATE_DIR/active-update.xml" ]]; then
         rm -f -- "$STAGED_UPDATE_DIR/active-update.xml" 2>/dev/null || true
       fi
@@ -172,6 +184,7 @@ fi
 BRIDGE_STATE="$(node "$REPO_ROOT/helper/egdesk-ontology-http.mjs" --check-existing-bridge "$PROFILE")"
 if [[ "$BRIDGE_STATE" == absent ]]; then
   NODE_VERSION="$(<"$REPO_ROOT/.node-version")"
+  NODE_VERSION="${NODE_VERSION%$'\r'}"
   [[ "$NODE_VERSION" =~ ^24\.[0-9]+\.[0-9]+$ ]] || { echo "[ERROR] invalid Node version pin in $REPO_ROOT/.node-version" >&2; exit 1; }
   case "$(uname -s)" in Darwin) NODE_OS=darwin ;; Linux) NODE_OS=linux ;; *) echo "[ERROR] unsupported OS for pinned Node runtime" >&2; exit 1 ;; esac
   case "$(uname -m)" in arm64|aarch64) NODE_ARCH=arm64 ;; x86_64|amd64) NODE_ARCH=x64 ;; *) echo "[ERROR] unsupported CPU for pinned Node runtime" >&2; exit 1 ;; esac

@@ -16,6 +16,18 @@ refuse_symlink() {
   fi
 }
 
+refuse_symlink_chain_under() {
+  local base="$1" rel="$2" cur="$1" rest="$2" seg=""
+  refuse_symlink "$base"
+  while [[ -n "$rest" ]]; do
+    seg="${rest%%/*}"
+    if [[ "$seg" == "$rest" ]]; then rest=""; else rest="${rest#*/}"; fi
+    [[ -z "$seg" ]] && continue
+    cur="${cur}/${seg}"
+    refuse_symlink "$cur"
+  done
+}
+
 resolve_home_dir() {
   local user="$1"
   if [[ ! "$user" =~ ^[A-Za-z0-9._-]+$ ]] || [[ "$user" == "." || "$user" == ".." || "$user" == -* ]]; then
@@ -52,9 +64,13 @@ case "$CURRENT_OS" in
   Darwin)
     if [[ -d "/Applications/Firefox.app/Contents/Resources" && ! -L "/Applications/Firefox.app/Contents/Resources" ]]; then
       FF_INSTALL="/Applications/Firefox.app/Contents/Resources"
+      refuse_symlink "$(dirname -- "$FF_INSTALL")"
+      refuse_symlink "$(dirname -- "$(dirname -- "$FF_INSTALL")")"
     elif [[ -d "$TARGET_HOME/Applications/Firefox.app/Contents/Resources" && ! -L "$TARGET_HOME/Applications/Firefox.app/Contents/Resources" ]]; then
+      refuse_symlink_chain_under "$TARGET_HOME" "Applications/Firefox.app/Contents/Resources"
       FF_INSTALL="$TARGET_HOME/Applications/Firefox.app/Contents/Resources"
     fi
+    refuse_symlink_chain_under "$TARGET_HOME" "Library/Application Support/Firefox/Profiles"
     FF_PROFILES_ROOT="$TARGET_HOME/Library/Application Support/Firefox/Profiles"
     ;;
   Linux)
@@ -64,6 +80,7 @@ case "$CURRENT_OS" in
         break
       fi
     done
+    refuse_symlink_chain_under "$TARGET_HOME" ".mozilla/firefox"
     FF_PROFILES_ROOT="$TARGET_HOME/.mozilla/firefox"
     ;;
   *)

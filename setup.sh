@@ -11,7 +11,7 @@
 
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 REF_DIR="$SCRIPT_DIR/references"
 REGISTRY="$HOME/.claude/eg-library.tsv"
 PROJECT_REFS_FILE="$REF_DIR/project-refs.txt"
@@ -208,7 +208,7 @@ check_repo_size() {
 lookup_registry() {
     local ref_name="$1"
     REG_URL=""; REG_NAME=""; REG_TYPE=""; REG_TAGS=""; REG_DESC=""
-    if [ ! -f "$REGISTRY" ] || [ -L "$REGISTRY" ]; then
+    if [ -L "$CLAUDE_DIR" ] || [ ! -f "$REGISTRY" ] || [ -L "$REGISTRY" ]; then
         return 1
     fi
     local raw_line
@@ -235,7 +235,7 @@ lookup_registry() {
 #   Grouped: "browser-automation/playwright|playwright"
 
 read_project_refs() {
-    if [ ! -f "$PROJECT_REFS_FILE" ] || [ -L "$PROJECT_REFS_FILE" ]; then
+    if [ -L "$REF_DIR" ] || [ ! -f "$PROJECT_REFS_FILE" ] || [ -L "$PROJECT_REFS_FILE" ]; then
         echo "   ❌ $PROJECT_REFS_FILE not found (or is a symlink)" >&2
         exit 1
     fi
@@ -393,6 +393,7 @@ check_health() {
 # ─── Orphan Check ───
 
 check_orphans() {
+    assert_not_symlink "$REF_DIR"
     local expected_paths=()
     local rel_path _name
     while IFS='|' read -r rel_path _name; do
@@ -403,7 +404,7 @@ check_orphans() {
     local gitdir repo_dir rel found expected
     while IFS= read -r gitdir; do
         repo_dir="$(dirname "$gitdir")"
-        rel="${repo_dir#$REF_DIR/}"
+        rel="${repo_dir#"$REF_DIR/"}"
         found=false
         for expected in "${expected_paths[@]+"${expected_paths[@]}"}"; do
             [ "$expected" = "$rel" ] && found=true && break
@@ -633,6 +634,7 @@ if [ "$ACTION" = "edit" ]; then
     validate_ref_name "$EDIT_NAME" || { echo "❌ Invalid reference name: $EDIT_NAME" >&2; exit 1; }
     validate_tsv_field "$ADD_TAGS" || { echo "❌ Invalid characters in --tags" >&2; exit 1; }
     validate_tsv_field "$ADD_DESC" || { echo "❌ Invalid characters in --desc" >&2; exit 1; }
+    assert_not_symlink "$CLAUDE_DIR"
     assert_not_symlink "$REGISTRY"
     echo "✏️  Editing $EDIT_NAME in global registry..."
 
@@ -677,6 +679,7 @@ if [ "$ACTION" = "remove" ]; then
         exit 1
     fi
     validate_ref_name "$REMOVE_NAME" || { echo "❌ Invalid reference name: $REMOVE_NAME" >&2; exit 1; }
+    assert_not_symlink "$REF_DIR"
     assert_not_symlink "$PROJECT_REFS_FILE"
     echo "➖ Removing $REMOVE_NAME from this project..."
 

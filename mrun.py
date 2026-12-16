@@ -54,21 +54,35 @@ def load_script(arg, max_bytes=MAX_SCRIPT_BYTES):
     if not isinstance(arg, str):
         raise ValueError('script argument must be a string')
     is_existing_path = False
-    st = None
+    lst = None
     if '\0' not in arg:
         try:
-            st = os.stat(arg)
+            lst = os.lstat(arg)
             is_existing_path = True
         except OSError as exc:
             if exc.errno not in (errno.ENOENT, errno.ENOTDIR, errno.ENAMETOOLONG):
                 raise ValueError(f'cannot access script file {arg}: {exc}') from exc
     if is_existing_path:
-        if not stat.S_ISREG(st.st_mode):
+        if stat.S_ISLNK(lst.st_mode):
+            raise ValueError(f'script path must not be a symlink: {arg}')
+        if not stat.S_ISREG(lst.st_mode):
             raise ValueError(f'script path is not a regular file: {arg}')
-        if st.st_size > max_bytes:
+        if lst.st_size > max_bytes:
             raise ValueError(f'script file exceeds maximum size ({max_bytes} bytes): {arg}')
-        with open(arg, 'rb') as handle:
-            raw = handle.read(max_bytes + 1)
+        flags = os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0)
+        fd = os.open(arg, flags)
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode):
+                raise ValueError(f'script path is not a regular file: {arg}')
+            if st.st_size > max_bytes:
+                raise ValueError(f'script file exceeds maximum size ({max_bytes} bytes): {arg}')
+            with os.fdopen(fd, 'rb') as handle:
+                fd = -1
+                raw = handle.read(max_bytes + 1)
+        finally:
+            if fd >= 0:
+                os.close(fd)
         if len(raw) > max_bytes:
             raise ValueError(f'script file exceeds maximum size ({max_bytes} bytes): {arg}')
         return raw.decode('utf-8'), True
@@ -99,18 +113,24 @@ def main():
         s.connect((HOST, PORT))
 
         # Greeting
-        recv_pkt(s)
+        greeting = recv_pkt(s)
+        if not isinstance(greeting, dict):
+            raise ValueError('invalid or missing Marionette greeting')
 
         # New session
         send_cmd(s, cid, "WebDriver:NewSession", {"capabilities": {"alwaysMatch": {"acceptInsecureCerts": True}}})
         session_res = recv_pkt(s, timeout=15)
         if isinstance(session_res, list) and len(session_res) >= 4 and session_res[0] == 1 and not session_res[2]:
             session_open = True
+        else:
+            raise ValueError(f'Marionette NewSession failed: {str(session_res)[:500]}')
         cid += 1
 
         # Chrome context
         send_cmd(s, cid, "Marionette:SetContext", {"value": "chrome"})
-        recv_pkt(s)
+        ctx_res = recv_pkt(s)
+        if not (isinstance(ctx_res, list) and len(ctx_res) >= 4 and ctx_res[0] == 1 and not ctx_res[2]):
+            raise ValueError(f'Marionette SetContext failed: {str(ctx_res)[:500]}')
         cid += 1
 
         # Execute
@@ -120,9 +140,10 @@ def main():
             if result[2]:
                 err = result[2]
                 if isinstance(err, dict):
-                    print(f"[ERROR] {err.get('error', '?')}: {str(err.get('message', ''))[:2000]}")
+                    print(f"[ERROR] {err.get('error', '?')}: {str(err.get('message', ''))[:2000]}", file=sys.stderr)
                 else:
-                    print(f"[ERROR] {str(err)[:2000]}")
+                    print(f"[ERROR] {str(err)[:2000]}", file=sys.stderr)
+                sys.exit(1)
             else:
                 val = result[3]
                 if isinstance(val, dict) and 'value' in val:
@@ -136,7 +157,8 @@ def main():
         elif result is not None:
             print(json.dumps(result, ensure_ascii=False)[:4000])
         else:
-            print("[No result]")
+            print("[No result]", file=sys.stderr)
+            sys.exit(1)
     except (OSError, ValueError) as exc:
         print(f"[ERROR] {exc}", file=sys.stderr)
         sys.exit(1)

@@ -13,6 +13,16 @@ if [[ "$(uname -s)" != "Darwin" ]]; then
   exit 1
 fi
 
+for check_dir in "$REPO_ROOT/helper" "$HELPER_DIR"; do
+  if [[ -L "$check_dir" || ! -d "$check_dir" ]]; then
+    echo "[ERROR] Refusing symlinked or non-directory helper dir: $check_dir" >&2
+    exit 1
+  fi
+done
+if [[ -L "$SRC" || ! -f "$SRC" ]]; then
+  echo "[ERROR] Refusing symlinked or missing helper source: $SRC" >&2
+  exit 1
+fi
 if [[ -L "$BUILD_DIR" ]] || { [[ -e "$BUILD_DIR" ]] && [[ ! -d "$BUILD_DIR" ]]; }; then
   echo "[ERROR] Refusing symlinked or non-directory build dir: $BUILD_DIR" >&2
   exit 1

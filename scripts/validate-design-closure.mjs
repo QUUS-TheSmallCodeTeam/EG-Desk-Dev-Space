@@ -129,11 +129,27 @@ function localLinkErrors(file, text, cache) {
   return errors;
 }
 
+function readContainedDocument(relativeFile) {
+  const fullPath = path.join(root, relativeFile);
+  const canonical = resolveContainedTarget(fullPath);
+  if (!canonical) {
+    throw new Error(`document escapes repository root: ${relativeFile}`);
+  }
+  const stat = fs.statSync(canonical);
+  if (!stat.isFile()) {
+    throw new Error(`document is not a regular file: ${relativeFile}`);
+  }
+  if (stat.size > MAX_LINK_TARGET_BYTES) {
+    throw new Error(`document exceeds size limit: ${relativeFile}`);
+  }
+  return fs.readFileSync(canonical, "utf8");
+}
+
 function validate() {
   const failures = [];
   const pending = [];
   const texts = Object.fromEntries(Object.entries(files).map(([key, file]) =>
-    [key, fs.readFileSync(path.join(root, file), "utf8")],
+    [key, readContainedDocument(file)],
   ));
   let currentTrace = "";
   let inActionTable = false;

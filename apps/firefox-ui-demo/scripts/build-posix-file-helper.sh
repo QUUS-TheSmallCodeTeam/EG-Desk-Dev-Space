@@ -2,11 +2,23 @@
 set -eu
 
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-source_file="$script_dir/../helper/posix-file-helper/egdesk-file-create.c"
-build_dir="$script_dir/../helper/posix-file-helper/build"
+helper_root="$script_dir/../helper"
+helper_dir="$helper_root/posix-file-helper"
+source_file="$helper_dir/egdesk-file-create.c"
+build_dir="$helper_dir/build"
 binary="$build_dir/egdesk-file-create"
 compiler=${CC:-cc}
 
+for check_dir in "$helper_root" "$helper_dir"; do
+    if [ -L "$check_dir" ] || [ ! -d "$check_dir" ]; then
+        printf '[ERROR] Unsafe helper directory: %s\n' "$check_dir" >&2
+        exit 1
+    fi
+done
+if [ -L "$source_file" ] || [ ! -f "$source_file" ]; then
+    printf '[ERROR] Unsafe helper source file: %s\n' "$source_file" >&2
+    exit 1
+fi
 if [ -L "$build_dir" ] || { [ -e "$build_dir" ] && [ ! -d "$build_dir" ]; }; then
     printf '[ERROR] Unsafe build directory: %s\n' "$build_dir" >&2
     exit 1

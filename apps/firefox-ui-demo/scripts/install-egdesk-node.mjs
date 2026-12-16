@@ -36,9 +36,25 @@ export async function sha256File(filename) {
 
 const MAX_ARCHIVE_BYTES = 128 * 1024 * 1024;
 
+export function assertOfficialNodeUrl(rawUrl) {
+  let parsed;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new Error(`Invalid Node download URL: ${rawUrl}`);
+  }
+  if (parsed.protocol !== 'https:' || parsed.hostname !== 'nodejs.org' || parsed.port
+      || parsed.username || parsed.password || parsed.search || parsed.hash
+      || !parsed.pathname.startsWith('/dist/v') || parsed.pathname.includes('..')) {
+    throw new Error(`Refusing non-official Node download URL: ${rawUrl}`);
+  }
+  return parsed.href;
+}
+
 async function downloadArchive(url, destination) {
+  const safeUrl = assertOfficialNodeUrl(url);
   const response = await new Promise((resolve, reject) => {
-    const request = https.get(url, resolve);
+    const request = https.get(safeUrl, resolve);
     request.on('error', reject);
     request.setTimeout(120000, () => request.destroy(new Error('Node download timed out')));
   });
@@ -87,12 +103,19 @@ function assertSafeExecutablePath(rootDir, executablePath, platform, label) {
   }
 }
 
-function validateArchiveEntries(archive, expectedRoot) {
-  const listing = execFileSync('tar', ['-tf', archive], { encoding: 'utf8', windowsHide: true, maxBuffer: 16 * 1024 * 1024 });
+export function validateArchiveEntries(archive, expectedRoot) {
+  const tarEnv = { ...process.env, LC_ALL: 'C' };
+  const listing = execFileSync('tar', ['-tf', archive], { encoding: 'utf8', windowsHide: true, maxBuffer: 16 * 1024 * 1024, env: tarEnv });
+  const verbose = execFileSync('tar', ['-tvf', archive], { encoding: 'utf8', windowsHide: true, maxBuffer: 16 * 1024 * 1024, env: tarEnv });
   const prefix = `${expectedRoot}/`;
-  for (const rawLine of listing.split(/\r?\n/)) {
-    const entry = rawLine.trim();
-    if (!entry) continue;
+  const entries = listing.split(/\r?\n/).filter(line => line.trim().length > 0);
+  const verboseLines = verbose.split(/\r?\n/).filter(line => line.trim().length > 0);
+  if (entries.length !== verboseLines.length) {
+    throw new Error('Archive listing mismatch during verification');
+  }
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i].trim();
+    const vline = verboseLines[i];
     if (entry.includes('\0') || entry.startsWith('/') || entry.startsWith('\\') || /^[A-Za-z]:/.test(entry)) {
       throw new Error(`Unsafe archive member path: ${entry}`);
     }
@@ -102,7 +125,56 @@ function validateArchiveEntries(archive, expectedRoot) {
     if (normalized !== expectedRoot && !normalized.startsWith(prefix)) {
       throw new Error(`Archive member escaped expected root ${expectedRoot}: ${entry}`);
     }
+    const kind = vline[0];
+    if (kind !== '-' && kind !== 'd' && kind !== 'l' && kind !== 'h') {
+      throw new Error(`Unsafe archive member type (${kind}) refused: ${entry}`);
+    }
+    if (kind === 'l') {
+      const marker = `${entry} -> `;
+      const idx = vline.lastIndexOf(marker);
+      if (idx < 0) throw new Error(`Unparseable archive symlink refused: ${entry}`);
+      const linkTarget = vline.slice(idx + marker.length);
+      if (!linkTarget || linkTarget.includes('\0') || linkTarget.startsWith('/') || linkTarget.startsWith('\\') || /^[A-Za-z]:/.test(linkTarget)) {
+        throw new Error(`Unsafe archive symlink target refused: ${entry} -> ${linkTarget}`);
+      }
+      const resolvedLink = path.posix.normalize(path.posix.join(path.posix.dirname(normalized), linkTarget.replaceAll('\\', '/')));
+      if (resolvedLink !== expectedRoot && !resolvedLink.startsWith(prefix)) {
+        throw new Error(`Archive symlink escaped expected root ${expectedRoot}: ${entry} -> ${linkTarget}`);
+      }
+    } else if (kind === 'h') {
+      const marker = `${entry} link to `;
+      const idx = vline.lastIndexOf(marker);
+      if (idx < 0) throw new Error(`Unparseable archive hardlink refused: ${entry}`);
+      const linkTarget = vline.slice(idx + marker.length);
+      const normTarget = linkTarget.replaceAll('\\', '/');
+      if (!normTarget || normTarget.includes('\0') || normTarget.startsWith('/') || /^[A-Za-z]:/.test(normTarget)
+          || normTarget.split('/').includes('..') || !normTarget.startsWith(prefix)) {
+        throw new Error(`Archive hardlink escaped expected root ${expectedRoot}: ${entry} -> ${linkTarget}`);
+      }
+    }
   }
+}
+
+function assertExtractedTreeContained(rootDir) {
+  const realRoot = fs.realpathSync.native(rootDir);
+  const rootPrefix = `${realRoot}${path.sep}`;
+  const walk = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      const st = fs.lstatSync(full);
+      if (st.isSymbolicLink()) {
+        const target = fs.readlinkSync(full);
+        if (path.isAbsolute(target)) throw new Error(`Extracted absolute symlink refused: ${full}`);
+        const resolved = path.resolve(dir, target);
+        if (resolved !== realRoot && !resolved.startsWith(rootPrefix)) {
+          throw new Error(`Extracted symlink escaped runtime root: ${full}`);
+        }
+      } else if (st.isDirectory()) {
+        walk(full);
+      }
+    }
+  };
+  walk(realRoot);
 }
 
 export function verifyPinnedNode(executable) {
@@ -157,6 +229,7 @@ export async function installPinnedNode({ appRoot = EGDESK_APP_ROOT, platform = 
     const extracted = path.join(stage, artifact.name);
     const extractedStat = fs.lstatSync(extracted);
     if (!extractedStat.isDirectory() || extractedStat.isSymbolicLink()) throw new Error(`Unsafe extracted runtime directory: ${extracted}`);
+    assertExtractedTreeContained(extracted);
     const stagedExecutable = path.join(extracted, ...(platform === 'win32' ? ['node.exe'] : ['bin', 'node']));
     assertSafeExecutablePath(extracted, stagedExecutable, platform, 'staged runtime executable');
     const runtime = verifyPinnedNode(stagedExecutable);
@@ -168,7 +241,10 @@ export async function installPinnedNode({ appRoot = EGDESK_APP_ROOT, platform = 
           { recursive: true, force: false, errorOnExist: true, verbatimSymlinks: true });
       }
     }
-    catch (error) { throw new Error(`Runtime copy failed; inspect the incomplete directory ${destination}: ${error.message}`); }
+    catch (error) {
+      try { fs.rmSync(destination, { recursive: true, force: true }); } catch {}
+      throw new Error(`Runtime copy failed; cleaned up incomplete directory ${destination}: ${error.message}`);
+    }
     return { status: 'installed', executable, runtime, archiveSha256: actualSha256 };
   } finally {
     try {

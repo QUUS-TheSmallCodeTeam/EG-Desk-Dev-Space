@@ -14,7 +14,7 @@ if [[ ! -d "$PROFILE" ]]; then
   exit 1
 fi
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 PROFILE="$(node "$SCRIPT_DIR/validate-firefox-profile.mjs" "$PROFILE")"
 
 # Preserve unrelated preferences; explicit false values also override prefs.js
@@ -97,7 +97,7 @@ const marker = '// EG-Desk remote automation (managed by write-userjs.sh).';
 const original = targetStat ? fs.readFileSync(target, 'utf8') : '';
 const retained = original.split(/\r?\n/).filter(line => {
   if (line === marker) return false;
-  const match = line.match(/^\s*user_pref\(\s*["']([^"']+)["']\s*,[^;]*\);\s*(?:\/\/.*)?$/);
+  const match = line.match(/^\s*user_pref\(\s*["']([^"']+)["']\s*,.*\);\s*(?:\/\/.*)?$/);
   return !match || !strip.has(match[1]);
 }).join('\n').replace(/\n*$/, '');
 const settings = [...managed].map(([key, value]) =>
