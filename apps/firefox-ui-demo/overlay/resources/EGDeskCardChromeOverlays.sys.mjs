@@ -568,6 +568,16 @@ export function computeQuickbarPlacement(cardRect, {
   let blockedByNeighbor = false;
 
   const anchorTop = hasChromeBar ? (cardRect.top - chromeBarHeight) : cardRect.top;
+  const activeChromeBarBox = (hasChromeBar && chromeBarHeight > 0)
+    ? {
+      left: cardRect.left,
+      top: cardRect.top - chromeBarHeight,
+      right: cardRect.right,
+      bottom: cardRect.top,
+      width: cardRect.width,
+      height: chromeBarHeight,
+    }
+    : null;
   const aboveY = Math.round(anchorTop - gap - h);
   if (aboveY >= topSafeY && aboveY + h <= safeBottom
     && !overlapsDock(centeredLeft, aboveY)
@@ -612,8 +622,16 @@ export function computeQuickbarPlacement(cardRect, {
     }
   }
   if (allowHideOnNeighborCollision && blockedByNeighbor
-    && (overlapsNeighbor(centeredLeft, pinnedY) || overlapsBox(cardRect, centeredLeft, pinnedY, 0))) {
+    && (overlapsNeighbor(centeredLeft, pinnedY) || overlapsBox(cardRect, centeredLeft, pinnedY, 0) || overlapsBox(activeChromeBarBox, centeredLeft, pinnedY, 0))) {
     return null;
+  }
+  if (overlapsBox(activeChromeBarBox, centeredLeft, pinnedY, 0)) {
+    const belowOwnBarY = Math.round(Math.min(safeBottom - h, Math.ceil(activeChromeBarBox.bottom + gap)));
+    if (belowOwnBarY >= pinnedY && !overlapsDock(centeredLeft, belowOwnBarY) && !overlapsBox(activeChromeBarBox, centeredLeft, belowOwnBarY, 0)) {
+      pinnedY = belowOwnBarY;
+    } else {
+      return null;
+    }
   }
   return { left: centeredLeft, top: pinnedY, placement: 'pinned-top' };
 }
