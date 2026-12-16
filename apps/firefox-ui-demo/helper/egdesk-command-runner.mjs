@@ -1,3 +1,4 @@
+import { ChildProcess } from 'node:child_process'
 import { StringDecoder } from 'node:string_decoder'
 import { suffixBytes, prefixBytes } from './codex-run-outputs.mjs'
 
@@ -38,8 +39,9 @@ export const COMMAND_ENV_APPROVED_ONLY = Object.freeze(['SSH_AUTH_SOCK'])
 export function commandEnvironment(source = {}, { approved = false } = {}) {
   const src = source && typeof source === 'object' ? source : {}
   const env = {}
-  for (const name of COMMAND_ENV_INHERITED) if (typeof src[name] === 'string' && src[name]) env[name] = src[name]
-  if (approved === true) for (const name of COMMAND_ENV_APPROVED_ONLY) if (typeof src[name] === 'string' && src[name]) env[name] = src[name]
+  const validVal = name => Object.hasOwn(src, name) && typeof src[name] === 'string' && src[name].length > 0 && !src[name].includes('\0')
+  for (const name of COMMAND_ENV_INHERITED) if (validVal(name)) env[name] = src[name]
+  if (approved === true) for (const name of COMMAND_ENV_APPROVED_ONLY) if (validVal(name)) env[name] = src[name]
   return { ...env, ...COMMAND_ENV_FIXED }
 }
 
@@ -63,12 +65,23 @@ const shown = state => ({ text: state.head + (state.tail ? (state.total > Buffer
 export function createCommandRunner({ spawn, env = process.env, killGroup = null, now = () => performance.now(), setTimer = (fn, ms) => setTimeout(fn, ms),
   clearTimer = handle => clearTimeout(handle), limits = {} } = {}) {
   if (typeof spawn !== 'function') throw new TypeError('createCommandRunner needs a spawn function')
-  const L = { ...COMMAND_RUNNER_LIMITS, ...limits }
+  const rawLimits = limits && typeof limits === 'object' ? limits : {}
   const safeMs = (value, fallback) => (Number.isFinite(value) && value > 0 ? Math.min(Math.floor(value), 2_147_483_647) : fallback)
+  const safeBytes = (value, fallback) => (Number.isSafeInteger(value) && value >= 0 && value <= 10 * 1024 * 1024 ? value : fallback)
+  const L = {
+    softNoticeMs: safeMs(rawLimits.softNoticeMs, COMMAND_RUNNER_LIMITS.softNoticeMs),
+    timeoutMs: safeMs(rawLimits.timeoutMs, COMMAND_RUNNER_LIMITS.timeoutMs),
+    killGraceMs: safeMs(rawLimits.killGraceMs, COMMAND_RUNNER_LIMITS.killGraceMs),
+    headBytes: safeBytes(rawLimits.headBytes, COMMAND_RUNNER_LIMITS.headBytes),
+    tailBytes: safeBytes(rawLimits.tailBytes, COMMAND_RUNNER_LIMITS.tailBytes),
+  }
   const kill = (child, sig) => {
     const pid = child?.pid
-    const validGroupPid = Number.isSafeInteger(pid) && pid > 1
+    const validGroupPid = Number.isSafeInteger(pid) && pid > 1 && pid !== process.pid
     try { if (validGroupPid && typeof killGroup === 'function') { killGroup(child, sig); return } } catch { /* fall back */ }
+    if (validGroupPid && killGroup === null && process.platform !== 'win32' && child instanceof ChildProcess) {
+      try { process.kill(-pid, sig); return } catch { /* group already gone or not detached */ }
+    }
     try { child?.kill?.(sig) } catch { /* already gone */ }
   }
   return function run({ command, cwd, timeoutMs = L.timeoutMs, signal = null, itemId = null, output = null, onFacts = () => {}, approved = false } = {}) {
@@ -90,19 +103,24 @@ export function createCommandRunner({ spawn, env = process.env, killGroup = null
         if (signalled) return
         signalled = true
         kill(child, 'SIGTERM')
-        graceTimer ??= setTimer(() => { if (!done) kill(child, 'SIGKILL') }, graceMs)
+        if (!graceTimer) {
+          graceTimer = setTimer(() => { if (!done) kill(child, 'SIGKILL') }, graceMs)
+          graceTimer?.unref?.()
+        }
       }
       softTimer = setTimer(() => {
         if (done || aborted || timedOut) return
         softNotice = true
         facts({ running: true, runningMs: Math.round(now() - began), softNotice: true })
       }, softMs)
+      softTimer?.unref?.()
       hardTimer = setTimer(() => {
         if (done || aborted) return
         timedOut = true
         if (softTimer) { clearTimer(softTimer); softTimer = null }
         signalStop()
       }, hardMs)
+      hardTimer?.unref?.()
       const onAbort = () => {
         if (done || aborted) return
         aborted = true
@@ -112,6 +130,7 @@ export function createCommandRunner({ spawn, env = process.env, killGroup = null
       }
       signal?.addEventListener?.('abort', onAbort, { once: true })
       const sink = (state, chunk) => {
+        if (done) return
         const text = typeof chunk === 'string' ? chunk
           : Buffer.isBuffer(chunk) ? state.decoder.write(chunk)
           : state.decoder.write(Buffer.from(chunk))

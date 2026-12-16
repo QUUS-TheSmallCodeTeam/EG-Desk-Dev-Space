@@ -3,6 +3,7 @@ import { mkdtemp, realpath, rmdir } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { chatError } from './codex-chat-values.mjs'
+import { hasSymlinkAncestorSync } from './egdesk-private-files.mjs'
 import {
   buildClaudeArgs, checkClaudeVersion, createClaudeTransport, detectApiKeyEnv,
   CLAUDE_TRANSPORT_CHECKED_VERSION,
@@ -113,6 +114,9 @@ export class ClaudeReaderClient {
     if (typeof getScope !== 'function' || typeof snapshot !== 'function' || typeof executablePath !== 'string' || executablePath.includes('\0') || !path.isAbsolute(executablePath)) {
       throw new TypeError('ClaudeReaderClient requires server scope, status and an absolute resolved executablePath')
     }
+    if (!limits || typeof limits !== 'object' || Array.isArray(limits)) {
+      throw new TypeError('Invalid Reader safety limits')
+    }
     for (const [name, value] of Object.entries(limits)) {
       if (!Object.hasOwn(CLAUDE_READER_LIMITS, name) || !positive(value) || value > CLAUDE_READER_LIMITS[name]) throw new TypeError(`Invalid Reader safety limit: ${name}`)
     }
@@ -166,8 +170,9 @@ export class ClaudeReaderClient {
       throw fail('ENGINE_CAPACITY_UNKNOWN', 'Strict Reader needs native capacity, current usage and verified stream-json text/tool-output bounds')
     }
     const isolation = this.getIsolationProof({ authority, configuration })
+    const currentNow = this.now()
     if (isolation?.status !== 'verified' || !sameScope(authority, isolation) || isolation.engineBuild !== snapshot.version ||
-        !hash(isolation.metadataHash) || !Number.isFinite(isolation.expiresAt) || isolation.expiresAt <= this.now() ||
+        !hash(isolation.metadataHash) || !Number.isFinite(currentNow) || !Number.isFinite(isolation.expiresAt) || isolation.expiresAt <= currentNow ||
         isolation.hooksDisabled !== true || isolation.noApiKey !== true) {
       throw fail('READER_ISOLATION_UNAVAILABLE', 'Managed hooks and subscription-only policy have not been verified for this scope/build')
     }
@@ -223,12 +228,18 @@ export class ClaudeReaderClient {
     const abort = () => this.reject(child, fail('READ_CANCELLED', 'Reader cancelled; no packet was delivered'))
     input.signal?.addEventListener('abort', abort, { once: true })
     const timer = setTimeout(() => this.reject(child, fail('READER_TIMEOUT', 'Reader timed out; completion was not confirmed')), this.limits.timeoutMs)
+    timer.unref?.()
     const ownerTimer = setInterval(() => { try { this.check(child) } catch (error) { this.reject(child, error) } }, this.limits.ownerPollMs)
+    ownerTimer.unref?.()
     // Startup is raced against cancellation/timeout too; an unresolved slot,
     // init or metadata request cannot postpone cancellation of this read.
     let startupSettled
+    child.startupDone = false
     child.startup = new Promise(doneStartup => { startupSettled = doneStartup })
-    this.start(child, boundedInput).catch(error => this.reject(child, error)).finally(startupSettled)
+    this.start(child, boundedInput).then(
+      () => { child.startupDone = true; startupSettled() },
+      error => { child.startupDone = true; startupSettled(); this.reject(child, error) },
+    )
     try {
       const result = await done
       this.check(child)
@@ -240,7 +251,14 @@ export class ClaudeReaderClient {
     } finally {
       clearTimeout(timer); clearInterval(ownerTimer)
       input.signal?.removeEventListener('abort', abort)
-      void this.close(child)
+      const closing = this.close(child)
+      if (child.startupDone && !child.transport) {
+        this.children.delete(child.id)
+        child.lease?.release()
+        await closing.catch(() => {})
+      } else {
+        void closing
+      }
     }
   }
 
@@ -264,7 +282,7 @@ export class ClaudeReaderClient {
       !child.input.cwd.includes('\0') && typeof workspace?.cwd === 'string' && !workspace.cwd.includes('\0') &&
       path.resolve(workspace.cwd) === path.resolve(child.input.cwd)
     if (!workspace || typeof workspace.cwd !== 'string' || workspace.cwd.includes('\0') || !path.isAbsolute(workspace.cwd) ||
-        workspace.cwd === child.input.cwd || sameAsParentCwd || typeof workspace.dispose !== 'function') {
+        hasSymlinkAncestorSync(workspace.cwd) || workspace.cwd === child.input.cwd || sameAsParentCwd || typeof workspace.dispose !== 'function') {
       throw fail('READER_ISOLATION_UNAVAILABLE', 'Reader requires a dedicated empty workspace, not the parent working directory')
     }
     const rejectTool = () => {
@@ -458,6 +476,7 @@ export class ClaudeReaderClient {
     try {
       return await Promise.race([this.close(child), new Promise(resolve => {
         timer = setTimeout(() => resolve({ nativeThreadId: child.id, status: 'stop-pending' }), this.limits.closeWaitMs)
+        timer.unref?.()
       })])
     } finally { clearTimeout(timer) }
   }

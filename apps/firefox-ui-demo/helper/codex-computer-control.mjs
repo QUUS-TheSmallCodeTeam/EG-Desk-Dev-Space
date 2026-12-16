@@ -35,6 +35,7 @@ const unverified = message => chatError('COMPUTER_CONTROL_UNVERIFIED', `${messag
 
 // Which listed server 'off' turns off, or must find off on the thread.
 function controlTarget(server, computerUse, directNames) {
+  if (!server || typeof server !== 'object') return null
   const kind = nativeMcpServerKind(server, { computerUse: computerUse.has(server.name) })
   if (hasPluginId(server)) return PLUGIN_CONTROL_KINDS.has(kind) ? 'plugin' : null
   if (kind !== 'desktop') return null
@@ -91,8 +92,12 @@ export async function verifyComputerControlOff(request, threadId, plan) {
   const computerUse = plan?.computerUse instanceof Set ? plan.computerUse : new Set()
   const directNames = plan?.directNames instanceof Set ? plan.directNames : new Set()
   for (const server of servers) {
+    if (!server || typeof server !== 'object') throw unverified('The thread reported a malformed MCP server entry')
     if (!controlTarget(server, computerUse, directNames)) continue
-    if (Reflect.ownKeys(server.tools).length || server.resources.length || server.resourceTemplates.length || server.toolsError != null || server.runtimeStatus !== 'disabled') {
+    if (!server.tools || typeof server.tools !== 'object' || Array.isArray(server.tools) ||
+        !Array.isArray(server.resources) || !Array.isArray(server.resourceTemplates) ||
+        Reflect.ownKeys(server.tools).length || server.resources.length || server.resourceTemplates.length ||
+        server.toolsError != null || server.runtimeStatus !== 'disabled') {
       throw unverified('The thread still has a tool that can control the computer')
     }
   }

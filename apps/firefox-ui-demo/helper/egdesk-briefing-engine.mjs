@@ -44,7 +44,7 @@ export function shapeDesign(value) {
     const emphasis = ownVal(s, 'emphasis')
     const fallback = ownVal(s, 'fallback')
     return { text: text(ownVal(s, 'text'), 2000) ?? '', targets: (Array.isArray(rawTargets) ? rawTargets : []).slice(0, MAX_TARGETS).filter(a => typeof a === 'string' && a.length <= 64),
-      ...(typeof emphasis === 'string' ? { emphasis: emphasis.slice(0, 32) } : {}), ...(typeof fallback === 'string' ? { fallback: fallback.slice(0, 1000) } : {}) }
+      ...(typeof emphasis === 'string' ? { emphasis: safeSlice(emphasis, 32) } : {}), ...(typeof fallback === 'string' ? { fallback: safeSlice(fallback, 1000) } : {}) }
   })
   const rawNews = ownVal(value, 'newComponents')
   const news = Array.isArray(rawNews) ? rawNews.slice(0, MAX_NEW).filter(n => n && typeof n === 'object' && !Array.isArray(n))
@@ -139,7 +139,7 @@ const unfence = value => { const m = /^\s*```[a-zA-Z]*\n([\s\S]*?)\n```\s*$/.exe
  * engine.stats() → { turns, elapsedMs, refused } (content-free; plus schemaInvalid when outputSchema is on).
  */
 export function createBriefingEngine(options = {}) {
-  const { runText, report = '', now = Date.now, limits = {}, outputSchema = false, effort = null } = safeObj(options)
+  const { runText, report = '', now = Date.now, limits = {}, outputSchema = false, effort = null, signal: engineSignal = null } = safeObj(options)
   if (typeof runText !== 'function') throw new TypeError('runText is required')
   const rawLimits = safeObj(limits)
   const L = { ...BRIEFING_ENGINE_LIMITS, ...Object.fromEntries(Object.entries(rawLimits).filter(([k, v]) => Object.hasOwn(BRIEFING_ENGINE_LIMITS, k) && typeof v === 'number' && Number.isFinite(v) && v > 0)) }
@@ -147,7 +147,8 @@ export function createBriefingEngine(options = {}) {
   const readNow = () => { try { const t = now(); return Number.isFinite(t) ? t : NaN } catch { return NaN } }
   const started = readNow()
   let turns = 0, refused = 0, schemaInvalid = 0, last = null
-  const ask = async (prompt, schema = null, kindEffort = null) => {
+  const ask = async (prompt, schema = null, kindEffort = null, reqSignal = null) => {
+    if (engineSignal?.aborted || reqSignal?.aborted) { refused++; last = 'aborted'; return null }
     const at = readNow()
     const elapsed = Number.isFinite(started) && Number.isFinite(at) ? Math.max(0, at - started) : Infinity
     const left = L.totalMs - elapsed
@@ -157,7 +158,8 @@ export function createBriefingEngine(options = {}) {
     // thing again will not help, and the flow reads it through engine.lastFailure().
     const allotted = Math.max(1, Math.min(L.turnMs, left))
     const timedOut = () => { const end = readNow(); return Number.isFinite(end) && end - at >= allotted - 250 }
-    try { const reply = await runText(prompt, { timeoutMs: allotted, ...(schema ? { outputSchema: schema } : {}), ...(kindEffort ? { effort: kindEffort } : {}) }); if (typeof reply === 'string' && reply.length <= L.replyMax) return reply; last = reply === null || reply === undefined ? (timedOut() ? 'timeout' : 'no-reply') : 'unusable'; return null } catch { last = timedOut() ? 'timeout' : 'no-reply'; return null }
+    const activeSignal = reqSignal || engineSignal || null
+    try { const reply = await runText(prompt, { timeoutMs: allotted, ...(schema ? { outputSchema: schema } : {}), ...(kindEffort ? { effort: kindEffort } : {}), ...(activeSignal ? { signal: activeSignal } : {}) }); if (engineSignal?.aborted || reqSignal?.aborted) { last = 'aborted'; return null } if (typeof reply === 'string' && reply.length <= L.replyMax) return reply; last = reply === null || reply === undefined ? (timedOut() ? 'timeout' : 'no-reply') : 'unusable'; return null } catch { last = engineSignal?.aborted || reqSignal?.aborted ? 'aborted' : timedOut() ? 'timeout' : 'no-reply'; return null }
   }
   // The schema of a request (null when off or for a kind that is not constrained). A request that cannot be described is asked without one, as with the flag off.
   const schemaOf = request => { if (outputSchema !== true) return null; try { return outputSchemaFor(request) } catch { return null } }
@@ -168,28 +170,29 @@ export function createBriefingEngine(options = {}) {
     if (value === null || violation(value, schema)) { schemaInvalid++; return null }
     return stripNulls(kind, value)
   }
-  const run = async request => {
+  const run = async (request, reqSignal = null) => {
+    if (engineSignal?.aborted || reqSignal?.aborted) { refused++; last = 'aborted'; return null }
     const kind = request?.kind
     const schema = schemaOf(request)
     if (schema) {
       const prompt = kind === 'briefing_fill' ? fillPrompt(request) : kind === 'briefing_design' ? designPrompt(request, answer) : redesignPrompt(request, answer)
-      const reply = await ask(prompt, schema, kind === 'briefing_fill' ? effort : null)
+      const reply = await ask(prompt, schema, kind === 'briefing_fill' ? effort : null, reqSignal)
       if (typeof reply !== 'string') return null
       const value = constrained(reply, schema, kind)
       return value && kind !== 'briefing_fill' ? shapeDesign(value) : value
     }
-    if (kind === 'briefing_design') return shapeDesign(parseEngineJson(await ask(designPrompt(request, answer)), L.replyMax))
-    if (kind === 'briefing_redesign' || kind === 'briefing_redesign_inconclusive') return shapeDesign(parseEngineJson(await ask(redesignPrompt(request, answer)), L.replyMax))
-    if (kind === 'briefing_fill') return parseEngineJson(await ask(fillPrompt(request), null, effort), L.replyMax)
+    if (kind === 'briefing_design') return shapeDesign(parseEngineJson(await ask(designPrompt(request, answer), null, null, reqSignal), L.replyMax))
+    if (kind === 'briefing_redesign' || kind === 'briefing_redesign_inconclusive') return shapeDesign(parseEngineJson(await ask(redesignPrompt(request, answer), null, null, reqSignal), L.replyMax))
+    if (kind === 'briefing_fill') return parseEngineJson(await ask(fillPrompt(request), null, effort, reqSignal), L.replyMax)
     if (kind === 'briefing_component') {
-      const reply = await ask(componentPrompt(request, answer), null, effort)
+      const reply = await ask(componentPrompt(request, answer), null, effort, reqSignal)
       const markdown = typeof reply === 'string' ? safeSlice(unfence(reply), L.componentMax) : ''
       return markdown ? { markdown } : null
     }
     return null
   }
   // The reason the last request produced nothing usable: 'timeout' | 'no-reply' | 'refused' (turn or time bound) | 'unusable' (a reply, but not the asked shape); null after a usable one.
-  const engine = async request => { last = null; const out = await run(request); if (out === null || out === undefined) last ??= 'unusable'; else last = null; return out }
+  const engine = async (request, reqOptions = null) => { last = null; const out = await run(request, reqOptions?.signal ?? null); if (out === null || out === undefined) last ??= 'unusable'; else last = null; return out }
   engine.lastFailure = () => last
   engine.stats = () => {
     const cur = readNow()

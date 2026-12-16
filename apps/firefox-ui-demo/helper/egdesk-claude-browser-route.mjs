@@ -7,11 +7,26 @@
 import { PAGE_TOOLS_PROVIDER_ID } from './egdesk-page-tools.mjs'
 
 /** the Claude browser capability is live: the harness is on (runtime.claudeHarness() !== null) and the page tools provider is registered */
-export const claudeBrowserLive = ({ harness, toolProviders }) => harness != null && (toolProviders ?? []).some(provider => provider?.providerId === PAGE_TOOLS_PROVIDER_ID)
+export const claudeBrowserLive = input => {
+  if (!input || typeof input !== 'object') return false
+  const { harness, toolProviders } = input
+  return harness != null && Array.isArray(toolProviders) && toolProviders.some(provider => provider?.providerId === PAGE_TOOLS_PROVIDER_ID)
+}
 
 /**
  * browserSchemaReady({ claudeLive, claudeReady, codexReady }) -> route => boolean   (route: { engineId, engineProfileId })
- * claudeLive(): the capability is live. claudeReady(): the Claude adapter is ready and can prove bounded execution. codexReady(route): the Codex slot's own answer.
+ * claudeLive(): the capability is live. claudeReady(route): the Claude adapter is ready and can prove bounded execution. codexReady(route): the Codex slot's own answer.
  */
-export const browserSchemaReady = ({ claudeLive = () => false, claudeReady = () => false, codexReady }) =>
-  route => (route?.engineId === 'claude' && claudeLive() ? claudeReady() === true : codexReady(route))
+export const browserSchemaReady = options => {
+  const { claudeLive = () => false, claudeReady = () => false, codexReady = null } = options && typeof options === 'object' ? options : {}
+  return route => {
+    try {
+      if (route?.engineId === 'claude' && typeof claudeLive === 'function' && claudeLive() === true) {
+        return typeof claudeReady === 'function' && claudeReady(route) === true
+      }
+      return typeof codexReady === 'function' && codexReady(route) === true
+    } catch {
+      return false
+    }
+  }
+}

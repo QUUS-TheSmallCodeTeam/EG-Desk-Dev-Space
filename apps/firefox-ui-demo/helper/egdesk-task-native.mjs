@@ -18,7 +18,7 @@ function requireValue(condition, code, message, status = 409) {
   if (!condition) throw nativeTaskError(code, message, status);
 }
 function ref(value) {
-  return typeof value === 'string' && value.length > 0 && value.length <= 2048 && !/[\u0000-\u001f]/.test(value);
+  return typeof value === 'string' && value.length > 0 && value.length <= 2048 && !/[\u0000-\u001f\u007f]/.test(value) && value.isWellFormed();
 }
 function checkedBinding(value, approval = false) {
   requireValue(value && Object.keys(value).length === BINDING.length &&

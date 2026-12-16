@@ -12,8 +12,27 @@
 import { createHash } from 'node:crypto'
 
 export const PREFILL_LIMITS = Object.freeze({ entries: 16, ttlMs: 10 * 60_000, replyMax: 16_000 })
+function safeStringify(value) {
+  try {
+    return JSON.stringify(value ?? null) ?? 'null'
+  } catch {
+    const seen = new WeakSet()
+    try {
+      return JSON.stringify(value ?? null, (_k, v) => {
+        if (typeof v === 'bigint') return v.toString()
+        if (v && typeof v === 'object') {
+          if (seen.has(v)) return '[Circular]'
+          seen.add(v)
+        }
+        return v
+      }) ?? 'null'
+    } catch {
+      return '"[Unserializable]"'
+    }
+  }
+}
 /** The identity of a fill request: the hash of its JSON (fillRequest builds the same keys in the same order every time). */
-export const requestKey = want => createHash('sha256').update(JSON.stringify(want ?? null)).digest('hex')
+export const requestKey = want => createHash('sha256').update(safeStringify(want)).digest('hex')
 
 /** createPrefillStore({ now, limits }) -> { begin(key), claim(key), has(key), size } ; an entry: { speculate(engine, want), serve(want), stats() } */
 export function createPrefillStore({ now = Date.now, limits = {} } = {}) {
@@ -22,28 +41,47 @@ export function createPrefillStore({ now = Date.now, limits = {} } = {}) {
     ttlMs: Number.isFinite(limits?.ttlMs) && limits.ttlMs >= 0 ? limits.ttlMs : PREFILL_LIMITS.ttlMs,
     replyMax: Number.isSafeInteger(limits?.replyMax) && limits.replyMax >= 1 ? limits.replyMax : PREFILL_LIMITS.replyMax,
   }
+  const readNow = () => { try { const t = now(); return Number.isFinite(t) ? t : NaN } catch { return NaN } }
+  const validKey = key => typeof key === 'string' && key.length > 0 && key.length <= 512
+  const fitsReplyMax = reply => {
+    try {
+      const json = JSON.stringify(reply)
+      return typeof json === 'string' && Buffer.byteLength(json, 'utf8') <= L.replyMax
+    } catch { return false }
+  }
   const entries = new Map()
-  const drop = () => { for (const [k, e] of entries) if (now() - e.at > L.ttlMs) entries.delete(k); while (entries.size > L.entries) entries.delete(entries.keys().next().value) }
+  const drop = () => {
+    const cur = readNow()
+    if (!Number.isFinite(cur)) {
+      for (const [k, entry] of [...entries]) { entries.delete(k); try { entry._drop?.() } catch {} }
+      return
+    }
+    for (const [k, e] of entries) if (!Number.isFinite(e.at) || cur < e.at || cur - e.at > L.ttlMs) { entries.delete(k); try { e._drop?.() } catch {} }
+    while (entries.size > L.entries) { const k = entries.keys().next().value; const e = entries.get(k); entries.delete(k); try { e?._drop?.() } catch {} }
+  }
   return {
     get size() { drop(); return entries.size },
-    has: key => { drop(); return entries.has(key) },
+    has: key => { drop(); return validKey(key) && entries.has(key) },
     begin(key) {
       drop()
-      if (entries.has(key)) return null
+      const at = readNow()
+      if (!validKey(key) || !Number.isFinite(at) || entries.has(key)) return null
       const replies = new Map(), counts = { sent: 0, served: 0, missed: 0, nullReplies: 0 }
       // The board handler runs one Decision request at a time (a second one is answered 'manual'): the prefill's own judge requests are counted here so the flow after the answer can wait for them
       // (idle()) instead of colliding with one still in flight. judgesDone is set when the prefill reaches its fill (no judge request follows it) or ends.
       let judging = 0, judgesDone = false, waiters = []
       const wake = () => { if (judging === 0 && judgesDone) { const w = waiters; waiters = []; for (const r of w) r() } }
-      const entry = { at: now(), claimed: false, counts,
+      const entry = { at, claimed: false, counts,
         judging: delta => { judging = Math.max(0, judging + (Number.isFinite(delta) ? delta : 0)); wake() }, judgesFinished: () => { judgesDone = true; wake() },
-        idle: (maxMs = 15_000) => {
-          if (judging === 0 && judgesDone) return Promise.resolve()
+        idle: (maxMs = 15_000, { signal = null } = {}) => {
+          if ((judging === 0 && judgesDone) || signal?.aborted) return Promise.resolve()
           const waitMs = Number.isFinite(maxMs) && maxMs >= 0 ? maxMs : 15_000
           return new Promise(resolve => {
-            const done = () => { clearTimeout(t); resolve() }
-            const t = setTimeout(() => { waiters = waiters.filter(w => w !== done); resolve() }, waitMs)
+            const done = () => { clearTimeout(t); signal?.removeEventListener?.('abort', onAbort); resolve() }
+            const onAbort = () => { waiters = waiters.filter(w => w !== done); done() }
+            const t = setTimeout(() => { waiters = waiters.filter(w => w !== done); signal?.removeEventListener?.('abort', onAbort); resolve() }, waitMs)
             t.unref?.()
+            signal?.addEventListener?.('abort', onAbort, { once: true })
             waiters.push(done)
           })
         },
@@ -54,7 +92,14 @@ export function createPrefillStore({ now = Date.now, limits = {} } = {}) {
           if (replies.has(k)) return replies.get(k).promise
           counts.sent++
           const slot = { failure: null, promise: null }
-          slot.promise = Promise.resolve().then(() => engine(want)).then(reply => { if (reply === null || reply === undefined) { counts.nullReplies++; slot.failure = typeof engine.lastFailure === 'function' ? engine.lastFailure() : null } return reply ?? null }, () => { counts.nullReplies++; return null })
+          slot.promise = Promise.resolve().then(() => engine(want)).then(reply => {
+            if (reply === null || reply === undefined || !fitsReplyMax(reply)) {
+              counts.nullReplies++
+              slot.failure = typeof engine.lastFailure === 'function' ? engine.lastFailure() : null
+              return null
+            }
+            return reply
+          }, () => { counts.nullReplies++; return null })
           replies.set(k, slot)
           return slot.promise
         },
@@ -64,7 +109,7 @@ export function createPrefillStore({ now = Date.now, limits = {} } = {}) {
           if (!slot) { counts.missed++; return undefined }
           replies.delete(k)
           const reply = await slot.promise
-          if (reply === null) { counts.missed++; return undefined }
+          if (reply === null || !fitsReplyMax(reply)) { counts.missed++; return undefined }
           let cloned
           try { cloned = structuredClone(reply) } catch { counts.missed++; return undefined }
           counts.served++
@@ -79,7 +124,7 @@ export function createPrefillStore({ now = Date.now, limits = {} } = {}) {
       return entry
     },
     /** the entry of this answer, once: the route that claims it owns its replies */
-    claim(key) { drop(); const e = entries.get(key); if (!e || e.claimed) return null; e.claimed = true; return e },
+    claim(key) { drop(); if (!validKey(key)) return null; const e = entries.get(key); if (!e || e.claimed) return null; e.claimed = true; return e },
     /** drop all cached prefill entries belonging to a deleted conversation */
     forgetConversation(conversationId) {
       if (typeof conversationId !== 'string' || !conversationId) return 0

@@ -1,4 +1,6 @@
 import { createHash } from 'node:crypto';
+import path from 'node:path';
+import { hasSymlinkAncestorSync } from './egdesk-private-files.mjs';
 import { openWorkflowStore, readLegacyFile } from './egdesk-workflow-store.mjs';
 
 const LEGACY_FILE = 'task-events.json';
@@ -31,6 +33,9 @@ function checkSequence(events, offset = 0) {
 
 // The JSON journal written before RT-07, checked exactly as it was read then.
 function legacyJournal(directory) {
+  if (typeof directory !== 'string' || !path.isAbsolute(directory) || directory.includes('\0') || hasSymlinkAncestorSync(directory)) {
+    throw new TypeError('Legacy task directory must be a non-symlink directory');
+  }
   const bytes = readLegacyFile(directory, LEGACY_FILE);
   if (bytes === null) return null;
   let envelope;

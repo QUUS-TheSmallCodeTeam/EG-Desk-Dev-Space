@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
+import { hasSymlinkAncestor } from './egdesk-private-files.mjs'
 import { classifyCommand } from './egdesk-terminal-command-gate.mjs'
 import { redactStructuredSecrets, terminalFactRow } from './egdesk-terminal-judge.mjs'
 import { judgeHealth, judgeWorktree } from './egdesk-run-conditions.mjs'
@@ -40,7 +41,18 @@ export const COMMAND_TOOL_SPECS = Object.freeze([Object.freeze({
 })])
 
 const respond = (success, value) => ({ success, contentItems: [{ type: 'inputText', text: JSON.stringify(value) }] })
-const tail = (text, max) => (typeof text === 'string' ? (text.length > max ? { text: text.slice(-max), truncated: true } : { text, truncated: false }) : { text: '', truncated: false })
+const tail = (text, max) => {
+  if (typeof text !== 'string') return { text: '', truncated: false }
+  const cap = Number.isSafeInteger(max) && max > 0 ? max : 0
+  if (!cap) return { text: '', truncated: text.length > 0 }
+  if (text.length <= cap) return { text, truncated: false }
+  let start = text.length - cap
+  if (start > 0 && start < text.length) {
+    const hi = text.charCodeAt(start - 1), lo = text.charCodeAt(start)
+    if (hi >= 0xd800 && hi <= 0xdbff && lo >= 0xdc00 && lo <= 0xdfff) start += 1
+  }
+  return { text: text.slice(start), truncated: true }
+}
 
 /** The judgement the ledger uses here: the runtime's gate, and a destructive command that could not be judged needs the person. */
 export function executorAssess(runtimeAssess, { home } = {}) {
@@ -69,7 +81,15 @@ export function executorAssess(runtimeAssess, { home } = {}) {
  */
 export function createCommandExecutorProvider({ mode = () => 'off', ledger = null, workspaceOf = () => null, runner = null, onFacts = () => {}, outputFor = () => null,
   ask = null, gitStatus = null, onConditions = () => {}, limits = {} } = {}) {
-  const L = { ...COMMAND_EXECUTOR_LIMITS, ...limits }
+  const rawLimits = limits && typeof limits === 'object' ? limits : {}
+  const posLimit = (k, fallback) => Number.isSafeInteger(rawLimits[k]) && rawLimits[k] > 0 ? rawLimits[k] : fallback
+  const L = {
+    commandChars: posLimit('commandChars', COMMAND_EXECUTOR_LIMITS.commandChars),
+    outputChars: posLimit('outputChars', COMMAND_EXECUTOR_LIMITS.outputChars),
+    timeoutMs: posLimit('timeoutMs', COMMAND_EXECUTOR_LIMITS.timeoutMs),
+    maxTimeoutMs: posLimit('maxTimeoutMs', COMMAND_EXECUTOR_LIMITS.maxTimeoutMs),
+  }
+  if (L.timeoutMs > L.maxTimeoutMs) L.timeoutMs = L.maxTimeoutMs
   const on = () => { try { return mode() === 'on' } catch { return false } }
   const facts = (run, row) => { try { onFacts(run, row) } catch { /* facts are advisory */ } }
   const calls = new Map()
@@ -89,7 +109,7 @@ export function createCommandExecutorProvider({ mode = () => 'off', ledger = nul
     runtime: null,
     specs() { return on() ? COMMAND_TOOL_SPECS : [] },
     dispatch(run, event) {
-      const key = `${run?.answerId ?? run?.runId ?? ''}/${event?.callId ?? ''}`
+      const key = `${run?.conversationId ?? ''}/${run?.answerId ?? run?.runId ?? ''}/${event?.callId ?? ''}`
       if (event?.callId && calls.has(key)) return calls.get(key) // the same native call delivered twice runs once
       const work = this.execute(run, event)
       if (event?.callId) { calls.set(key, work); while (calls.size > 256) calls.delete(calls.keys().next().value) }
@@ -130,8 +150,9 @@ export function createCommandExecutorProvider({ mode = () => 'off', ledger = nul
       let root = null
       try { root = workspaceOf(run) } catch { root = null }
       if (typeof root !== 'string' || !path.isAbsolute(root) || root.includes('\0')) return respond(true, noFolderBody('COMMAND_NO_FOLDER'))
-      if (typeof args.cwd === 'string' && args.cwd.includes('\0')) return respond(true, { status: 'invalid', code: 'COMMAND_CWD_OUTSIDE' })
+      if (args.cwd !== undefined && (typeof args.cwd !== 'string' || args.cwd.includes('\0'))) return respond(true, { status: 'invalid', code: 'COMMAND_CWD_OUTSIDE' })
       const resolvedRoot = path.resolve(root)
+      if (await hasSymlinkAncestor(resolvedRoot)) return respond(true, { status: 'invalid', code: 'COMMAND_CWD_OUTSIDE' })
       const rootPrefix = resolvedRoot.endsWith(path.sep) ? resolvedRoot : `${resolvedRoot}${path.sep}`
       const cwd = path.resolve(resolvedRoot, typeof args.cwd === 'string' && args.cwd ? args.cwd : '.')
       if (cwd !== resolvedRoot && !cwd.startsWith(rootPrefix)) return respond(true, { status: 'invalid', code: 'COMMAND_CWD_OUTSIDE' })

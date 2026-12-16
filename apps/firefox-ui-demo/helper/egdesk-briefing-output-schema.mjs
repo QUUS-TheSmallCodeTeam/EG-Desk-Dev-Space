@@ -13,12 +13,16 @@
 
 const NULL = Object.freeze({ type: 'null' })
 const MAX_SCHEMA_DEPTH = 32
+const MAX_ARRAY_LEN = 10_000
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
 const isPlainObject = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+const validPropName = name => typeof name === 'string' && name.length > 0 && name.length <= 128 && !FORBIDDEN_KEYS.has(name) && name.isWellFormed()
 const obj = (properties, required = Object.keys(properties)) => ({ type: 'object', additionalProperties: false, required, properties })
 const nullable = schema => ({ anyOf: [schema, NULL] })
 
 /** The schema of ONE slot as the catalog describes it: a text, one of the item's material aliases, or a list of rows with exactly the listed fields. */
-export function slotSchema(slot, item) {
+export function slotSchema(slot, item, depth = 0) {
+  if (depth > MAX_SCHEMA_DEPTH) throw new TypeError('max schema depth exceeded')
   if (!isPlainObject(slot)) throw new TypeError(`unknown slot type ${slot?.type}`)
   if (slot.type === 'text') return slot.copy === true ? nullable({ type: 'string' }) : { type: 'string' } // copy: null = the cited material's own words, copied by code (c35)
   if (slot.type === 'material') {
@@ -27,12 +31,16 @@ export function slotSchema(slot, item) {
     return { type: 'string', enum: mats }
   }
   if (slot.type === 'list') {
-    if (!Array.isArray(slot.of)) throw new TypeError('list slot requires field descriptors')
-    return { type: 'array', items: obj(Object.fromEntries(slot.of.map(f => [f.name, slotSchema(f, item)]))) }
+    if (!Array.isArray(slot.of) || !slot.of.length || slot.of.length > 64) throw new TypeError('list slot requires field descriptors')
+    const entries = slot.of.map(f => {
+      if (!isPlainObject(f) || !validPropName(f.name)) throw new TypeError('invalid list field descriptor')
+      return [f.name, slotSchema(f, item, depth + 1)]
+    })
+    return { type: 'array', items: obj(Object.fromEntries(entries)) }
   }
   throw new TypeError(`unknown slot type ${slot?.type}`)
 }
-const optionalSlot = (slot, item) => nullable(slotSchema(slot, item))
+const optionalSlot = (slot, item) => nullable(slotSchema(slot, item, 0))
 
 /**
  * fillOutputSchema(guide, { only }) -> the schema of a briefing_fill reply: { title, items: { <item id>: { text, fallback, slots: { <slot>: value|null } } }, unfillable }.
@@ -40,11 +48,17 @@ const optionalSlot = (slot, item) => nullable(slotSchema(slot, item))
  */
 export function fillOutputSchema(guide, { only = null } = {}) {
   const rawItems = Array.isArray(guide?.items) ? guide.items : []
-  const items = rawItems.filter(i => isPlainObject(i) && typeof i.id === 'string' && (!only || only.has(i.id)))
+  const items = rawItems.filter(i => isPlainObject(i) && validPropName(i.id) && (!only || only.has(i.id)))
   if (!items.length) throw new TypeError('the guide has no item to fill')
   const ids = [...new Set(items.map(i => i.id))]
   // c35: a step's fallback is only in the schema when the guide asks for it (the request's compact guide does not; the validator then uses the step's text)
-  const itemSchema = item => obj({ text: { type: 'string' }, ...((Array.isArray(item.step) ? item.step : [{ name: 'fallback' }]).some(s => s?.name === 'fallback') ? { fallback: { type: 'string' } } : {}), slots: obj(Object.fromEntries((Array.isArray(item.slots) ? item.slots : []).map(s => [s.name, optionalSlot(s, item)]))) })
+  const itemSchema = item => {
+    const slotEntries = (Array.isArray(item.slots) ? item.slots : []).map(s => {
+      if (!isPlainObject(s) || !validPropName(s.name)) throw new TypeError('invalid slot descriptor')
+      return [s.name, optionalSlot(s, item)]
+    })
+    return obj({ text: { type: 'string' }, ...((Array.isArray(item.step) ? item.step : [{ name: 'fallback' }]).some(s => s?.name === 'fallback') ? { fallback: { type: 'string' } } : {}), slots: obj(Object.fromEntries(slotEntries)) })
+  }
   return obj({ title: { type: 'string' }, items: obj(Object.fromEntries(items.map(i => [i.id, itemSchema(i)]))),
     unfillable: { type: 'array', items: obj({ item: { type: 'string', enum: ids }, slot: { type: 'string' }, reason: { type: 'string' } }) } })
 }
@@ -114,12 +128,13 @@ export function violation(value, schema, at = '$', depth = 0) {
   }
   if (schema.type === 'null') return value === null ? null : `${at}: expected null`
   if (Object.hasOwn(schema, 'enum') && (!Array.isArray(schema.enum) || !schema.enum.includes(value))) return `${at}: not one of the allowed values`
-  if (schema.type === 'string') return typeof value === 'string' ? null : `${at}: expected a string`
+  if (schema.type === 'string') return typeof value === 'string' && value.isWellFormed() ? null : `${at}: expected a string`
   if (schema.type === 'boolean') return typeof value === 'boolean' ? null : `${at}: expected a boolean`
   if (schema.type === 'integer') return typeof value === 'number' && Number.isInteger(value) ? null : `${at}: expected an integer`
   if (schema.type === 'number') return typeof value === 'number' && Number.isFinite(value) ? null : `${at}: expected a number`
   if (schema.type === 'array') {
     if (!Array.isArray(value)) return `${at}: expected an array`
+    if (value.length > MAX_ARRAY_LEN) return `${at}: array too large`
     if (!isPlainObject(schema.items)) return `${at}: unsupported schema`
     for (let i = 0; i < value.length; i++) { const r = violation(value[i], schema.items, `${at}[${i}]`, depth + 1); if (r) return r }
     return null
@@ -127,8 +142,8 @@ export function violation(value, schema, at = '$', depth = 0) {
   if (schema.type === 'object') {
     if (!isPlainObject(value)) return `${at}: expected an object`
     if (!isPlainObject(schema.properties) || !Array.isArray(schema.required)) return `${at}: unsupported schema`
-    for (const k of Object.keys(value)) if (!Object.hasOwn(schema.properties, k)) return `${at}.${k}: not a listed property`
-    for (const k of schema.required) if (!Object.hasOwn(value, k)) return `${at}.${k}: missing`
+    for (const k of Object.keys(value)) if (FORBIDDEN_KEYS.has(k) || !Object.hasOwn(schema.properties, k)) return `${at}.${k}: not a listed property`
+    for (const k of schema.required) if (FORBIDDEN_KEYS.has(k) || !Object.hasOwn(value, k)) return `${at}.${k}: missing`
     for (const k of Object.keys(schema.properties)) { const r = violation(value[k], schema.properties[k], `${at}.${k}`, depth + 1); if (r) return r }
     return null
   }
@@ -143,7 +158,7 @@ export function stripNulls(kind, value) {
   const safe = isPlainObject(value) ? value : {}
   if (kind === 'briefing_fill') {
     const rawItems = isPlainObject(safe.items) ? safe.items : {}
-    const items = Object.fromEntries(Object.entries(rawItems).filter(([, item]) => isPlainObject(item)).map(([id, item]) => [id, { ...item, slots: Object.fromEntries(Object.entries(isPlainObject(item.slots) ? item.slots : {}).filter(([, v]) => v !== null)) }]))
+    const items = Object.fromEntries(Object.entries(rawItems).filter(([id, item]) => !FORBIDDEN_KEYS.has(id) && isPlainObject(item)).map(([id, item]) => [id, { ...Object.fromEntries(Object.entries(item).filter(([k]) => !FORBIDDEN_KEYS.has(k))), slots: Object.fromEntries(Object.entries(isPlainObject(item.slots) ? item.slots : {}).filter(([k, v]) => !FORBIDDEN_KEYS.has(k) && v !== null)) }]))
     return { title: safe.title, items, ...(Array.isArray(safe.unfillable) && safe.unfillable.length ? { unfillable: safe.unfillable } : {}) }
   }
   const steps = Array.isArray(safe.steps) ? safe.steps.filter(isPlainObject).map(s => ({ text: s.text, targets: s.targets, ...(s.emphasis ? { emphasis: s.emphasis } : {}), fallback: s.fallback })) : []

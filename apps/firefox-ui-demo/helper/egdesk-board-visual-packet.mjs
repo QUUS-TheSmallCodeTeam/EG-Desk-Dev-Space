@@ -1,4 +1,5 @@
 import { deflateSync, inflateSync } from 'node:zlib'
+import { publicText } from './codex-chat-values.mjs'
 import { choiceQuestion } from './egdesk-decision-questions.mjs'
 
 export const boardVisualNames = Object.freeze({
@@ -190,11 +191,12 @@ export function attachBoardVisual(prepared, visual) {
   if (!message || typeof message !== 'object' || message.role !== 'user' || !Array.isArray(message.content) || message.content.length !== 2) return null
   const [cue, scene] = message.content
   // Fail closed on schema drift: this adapter only accepts the board planner's packet.
-  if (!cue || typeof cue !== 'object' || cue.type !== 'input_text' ||
+  if (!cue || typeof cue !== 'object' || cue.type !== 'input_text' || typeof cue.text !== 'string' || !cue.text.isWellFormed() ||
       !scene || typeof scene !== 'object' || scene.type !== 'input_json' || !scene.data || typeof scene.data !== 'object' || Array.isArray(scene.data) ||
       !question || typeof question !== 'object' || question.type !== 'choice' || question.name !== 'board_view' ||
       typeof question.instructions !== 'string' || !Array.isArray(question.choices) ||
       !question.choices.every(x => x && typeof x === 'object' && typeof x.value === 'string')) return null
+  const safeCue = { type: 'input_text', text: publicText(cue.text, 280) }
   const choices = dto.candidates.filter(key => !prepared.options.includes(key))
   const base = prepared.options.filter(k => k !== 'pair' || dto.allowPair !== false)
   const mergedChoices = [
@@ -208,7 +210,7 @@ export function attachBoardVisual(prepared, visual) {
     return null
   }
   return { ...prepared, options: [...base, ...choices], packet: {
-    input: [{ role: 'user', content: [cue, { type: 'input_json', data: { ...scene.data, composition: dto.composition } },
+    input: [{ role: 'user', content: [safeCue, { type: 'input_json', data: { ...scene.data, composition: dto.composition } },
       { type: 'input_image', image_url: dto.image, detail: 'low' }] }],
     questions: [nextQuestion],
   } }

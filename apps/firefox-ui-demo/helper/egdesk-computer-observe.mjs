@@ -66,18 +66,26 @@ export const COMPUTER_DENY_BUNDLES = Object.freeze([
   // system security prompts and settings
   'com.apple.SecurityAgent', 'com.apple.loginwindow', 'com.apple.systempreferences', 'com.apple.coreservices.uiagent', 'com.apple.UserNotificationCenter',
 ])
-const DENY_NAME = /^(?:eg-?desk\b|terminal$|iterm2?$|1password|bitwarden|lastpass|dashlane|keychain access$|passwords$|chatgpt$|codex\b|claude$)/i
+const DENY_NAME = /^(?:eg-?desk\b|terminal(?:\.app)?$|iterm2?(?:\.app)?$|1password|bitwarden|lastpass|dashlane|keychain access(?:\.app)?$|passwords(?:\.app)?$|chatgpt(?:\.app)?$|codex\b|claude(?:\b|\.app))/i
 
 export function bundleDenied(bundleId, extra = []) {
-  if (typeof bundleId !== 'string' || !bundleId) return false
-  const lower = bundleId.toLowerCase()
-  return [...COMPUTER_DENY_BUNDLES, ...extra].some(rule => {
-    const r = String(rule).toLowerCase()
+  if (typeof bundleId !== 'string') return false
+  const lower = bundleId.normalize('NFC').trim().toLowerCase()
+  if (!lower) return false
+  const rules = [...COMPUTER_DENY_BUNDLES, ...(Array.isArray(extra) ? extra : [])]
+  return rules.some(rule => {
+    if (typeof rule !== 'string') return false
+    const r = rule.normalize('NFC').trim().toLowerCase()
+    if (!r) return false
     return r.endsWith('.') ? lower.startsWith(r) : lower === r || lower.startsWith(`${r}.`)
   })
 }
-export const appDenied = (app, { ownPids = [], extraDeny = [] } = {}) =>
-  Boolean(app) && (ownPids.includes(app.pid) || bundleDenied(app.bundleId, extraDeny) || (!app.bundleId && DENY_NAME.test(String(app.name ?? ''))) || DENY_NAME.test(String(app.name ?? '')))
+export const appDenied = (app, { ownPids = [], extraDeny = [] } = {}) => {
+  if (!app || typeof app !== 'object') return false
+  const pids = Array.isArray(ownPids) ? ownPids : []
+  const cleanName = typeof app.name === 'string' ? app.name.normalize('NFC').trim() : ''
+  return pids.includes(app.pid) || bundleDenied(app.bundleId, extraDeny) || (cleanName.length > 0 && DENY_NAME.test(cleanName))
+}
 
 // What a failed helper request means to the model (closed codes + one fixed hint each; no helper text is passed on).
 const HELPER_CODES = Object.freeze({
@@ -111,10 +119,13 @@ const refuse = body => reply(true, body)
 const SAFE_NAME = value => typeof value === 'string' && value ? publicText(value, 128) : null
 
 /** The text of the first-look card (a proposal: owner approval pending; the card itself is the existing computerElicitation card). */
-export const computerAppCard = appName => ({
-  appName,
-  message: `Agent가 '${appName}' 앱의 창 하나를 화면 이미지와 접근성 요소로 읽으려 합니다. 비밀번호 칸 등은 가려지고, 이번 작업에서만 허락됩니다.`,
-})
+export const computerAppCard = appName => {
+  const safe = SAFE_NAME(appName) || 'app'
+  return {
+    appName: safe,
+    message: `Agent가 '${safe}' 앱의 창 하나를 화면 이미지와 접근성 요소로 읽으려 합니다. 비밀번호 칸 등은 가려지고, 이번 작업에서만 허락됩니다.`,
+  }
+}
 
 /**
  * createComputerObserveProvider({ host, ask, ownPids?, extraDeny?, onRecord? })
@@ -152,15 +163,22 @@ export function createComputerObserveProvider({ host, ask, ownPids = [], extraDe
     const raw = await host.listWindows({ titles: true })
     return (Array.isArray(raw?.windows) ? raw.windows : []).filter(w => w && w.pid === app.pid && w.layer === 0 && w.onScreen !== false)
   }
-  async function approve(run, app) {
+  async function approve(run, app, signal = null) {
+    if (signal?.aborted || run?.stopRequested === true) return false
     const s = stateOf(run), key = keyOf(app)
     if (s.accepted.has(key)) return true
     if (s.declined.has(key)) return false
     let pending = s.pending.get(key)
     if (!pending) {
-      pending = Promise.resolve().then(() => (typeof ask === 'function' ? ask(run, computerAppCard(SAFE_NAME(app.name) || app.bundleId || 'app')) : 'decline'))
+      pending = Promise.resolve().then(() => (typeof ask === 'function' ? ask(run, computerAppCard(SAFE_NAME(app.name) || SAFE_NAME(app.bundleId) || 'app')) : 'decline'))
         .catch(() => 'decline')
-        .then(answer => { if (answer === 'accept') s.accepted.add(key); else if (answer === 'decline') s.declined.add(key); s.pending.delete(key); return answer === 'accept' })
+        .then(answer => {
+          s.pending.delete(key)
+          if (signal?.aborted || run?.stopRequested === true) return false
+          if (answer === 'accept') s.accepted.add(key)
+          else if (answer === 'decline') s.declined.add(key)
+          return answer === 'accept'
+        })
       s.pending.set(key, pending)
     }
     return pending
@@ -169,7 +187,16 @@ export function createComputerObserveProvider({ host, ask, ownPids = [], extraDe
   // The adapter provider for one call: it resolves the target again (so a window that changed between the card and the read is caught), and
   // keeps what the closed adapter result drops (the helper's mask summary, the helper's failure code) in `extras`.
   function callProvider(extras) {
-    const locate = async target => {
+    const checkPermissions = async kind => {
+      if (extras.signal?.aborted || extras.run?.stopRequested === true) { extras.error = OWN.notApproved; throw new Error('aborted') }
+      let perms = null
+      try { perms = await host.permissions?.() } catch { perms = null }
+      if (perms?.screenLocked === true) { extras.error = HELPER_CODES.screen_locked; throw new Error('screen-locked') }
+      if (kind === 'capture' && perms?.screenRecording === false) { extras.error = HELPER_CODES.permission_missing; throw new Error('permission-missing') }
+      if (kind === 'readElements' && perms?.accessibility === false) { extras.error = HELPER_CODES.permission_missing; throw new Error('permission-missing') }
+    }
+    const locate = async (target, kind) => {
+      await checkPermissions(kind)
       const resolved = await resolveApp(target.app, await openApps())
       if (resolved.error) { extras.error = resolved.error; throw new Error('app') }
       const app = resolved.app
@@ -214,21 +241,23 @@ export function createComputerObserveProvider({ host, ask, ownPids = [], extraDe
         })
       },
       async capture(args) {
-        const { app, window } = await asked(() => locate(args.target))
+        const { app, window } = await asked(() => locate(args.target, 'capture'))
         const result = await asked(() => host.capture({ windowId: window.windowId, pid: app.pid, ...(args.maxEdge ? { maxEdge: args.maxEdge } : {}) }))
-        extras.masked = result?.masked && Number.isSafeInteger(result.masked.count) ? { count: result.masked.count, reasons: Array.isArray(result.masked.reasons) ? result.masked.reasons.filter(r => typeof r === 'string').slice(0, 8).map(r => r.slice(0, 40)) : [] } : null
-        extras.app = app.bundleId || app.name
+        extras.masked = result?.masked && Number.isSafeInteger(result.masked.count) ? { count: result.masked.count, reasons: Array.isArray(result.masked.reasons) ? result.masked.reasons.filter(r => typeof r === 'string').slice(0, 8).map(r => publicText(r, 40)) : [] } : null
+        extras.app = SAFE_NAME(app.bundleId) || SAFE_NAME(app.name)
         return result
       },
       async readElements(args) {
-        const { app, window } = await asked(() => locate(args.target))
-        extras.app = app.bundleId || app.name
+        const { app, window } = await asked(() => locate(args.target, 'readElements'))
+        extras.app = SAFE_NAME(app.bundleId) || SAFE_NAME(app.name)
         return asked(() => host.readElements({ windowId: window.windowId, pid: app.pid }))
       },
     }
   }
 
   async function handle(run, event) {
+    const signal = event?.signal ?? run?.signal ?? null
+    if (signal?.aborted) return refuse(refusal(OWN.notApproved))
     const tool = event?.tool, method = typeof tool === 'string' && Object.hasOwn(METHOD_OF, tool) ? METHOD_OF[tool] : null
     if (event?.namespace || !method) return refuse(refusal(['unknown_tool', 'No such computer tool.']))
     const args = event.arguments && typeof event.arguments === 'object' && !Array.isArray(event.arguments) ? event.arguments : {}
@@ -240,7 +269,7 @@ export function createComputerObserveProvider({ host, ask, ownPids = [], extraDe
       else if (method !== 'listWindows') return refuse(refusedResult(COMPUTER_ADAPTER_CODES.INVALID_ARGUMENTS, { hint: 'Check the target.app argument.' }))
       if (method === 'capture' && args.maxEdge !== undefined) adapterArgs.maxEdge = args.maxEdge
     }
-    const extras = { run }
+    const extras = { run, signal }
     const records = []
     const adapter = createComputerAdapter({ provider: callProvider(extras), lease: null, deliveryCeiling: 'view-only', onRecord: record => { records.push(record); try { onRecord(record) } catch {} } })
     if (method === 'capture' || method === 'readElements') {
@@ -251,11 +280,16 @@ export function createComputerObserveProvider({ host, ask, ownPids = [], extraDe
       }
       if (resolved.error) return refuse(refusal(resolved.error))
       // Do not ask the person for an app a locked screen cannot show anyway (U3, D12).
-      try { if ((await host.permissions?.())?.screenLocked === true) return refuse(refusal(HELPER_CODES.screen_locked)) } catch { /* unknown: go on */ }
-      if (!(await approve(run, resolved.app))) return refuse(refusal(OWN.notApproved))
+      try {
+        const perms = await host.permissions?.()
+        if (perms?.screenLocked === true) return refuse(refusal(HELPER_CODES.screen_locked))
+        if (method === 'capture' && perms?.screenRecording === false) return refuse(refusal(HELPER_CODES.permission_missing))
+        if (method === 'readElements' && perms?.accessibility === false) return refuse(refusal(HELPER_CODES.permission_missing))
+      } catch { /* unknown: go on */ }
+      if (!(await approve(run, resolved.app, signal))) return refuse(refusal(OWN.notApproved))
       extras.approvedAppKey = keyOf(resolved.app)
     }
-    const result = await adapter.call(method, adapterArgs, { commandId: `${event.callId ?? 'call'}`.slice(0, 128) })
+    const result = await adapter.call(method, adapterArgs, { commandId: `${event.callId ?? 'call'}`.slice(0, 128), signal })
     if (result.ok !== true) return refuse(extras.error ? refusal(extras.error) : refusal(HELPER_CODES.capture_failed))
     if (method === 'listApps') return reply(true, { status: 'apps', apps: result.apps.map(({ name, bundleId, active }) => ({ name, bundleId, active })) })
     if (method === 'listWindows') {

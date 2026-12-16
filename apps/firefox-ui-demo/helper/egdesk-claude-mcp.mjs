@@ -24,7 +24,7 @@
 // Pure: no I/O, no clock, no process, no logging. Arguments and results pass
 // through without being recorded; stats() holds counters with fixed keys only.
 
-import { publicText } from './codex-chat-values.mjs'
+import { publicText, safeSlice } from './codex-chat-values.mjs'
 import { extractErrorText } from './egdesk-error-text.mjs'
 import { CLAUDE_MCP_OUTPUT_LIMIT_TOKENS, claudeToolResultBound } from './egdesk-claude-limits.mjs'
 
@@ -46,6 +46,17 @@ const REQUEST_CANCELLED = -32800
 const COUNTED_METHODS = new Set(['initialize', 'ping', 'tools/list', 'tools/call', 'notifications/initialized', 'notifications/cancelled'])
 
 const plainObject = value => value && typeof value === 'object' && !Array.isArray(value) ? value : null
+const FORBIDDEN_ARG_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+function hasForbiddenArgKey(value, depth = 0) {
+  if (depth > 32) return true
+  if (!value || typeof value !== 'object') return false
+  if (Array.isArray(value)) return value.some(item => hasForbiddenArgKey(item, depth + 1))
+  for (const key of Object.keys(value)) {
+    if (FORBIDDEN_ARG_KEYS.has(key)) return true
+    if (hasForbiddenArgKey(value[key], depth + 1)) return true
+  }
+  return false
+}
 const idText = value => typeof value === 'string' && value.length > 0 && value.length <= 300 ? value : null
 const serverToken = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/.test(value) ? value : null
 const specName = value => typeof value === 'string' && /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(value) ? value : null
@@ -103,7 +114,7 @@ export function mcpToolsFromSpecs(specs, { serverName = EGDESK_MCP_SERVER_NAME, 
     let inputSchema
     try { inputSchema = structuredClone(schema) } catch { skipped++; return }
     routes.set(mcpName, Object.freeze({ namespace: namespace || null, tool: name }))
-    tools.push({ name: mcpName, ...(typeof fn.description === 'string' && fn.description ? { description: fn.description.slice(0, L.maxDescription) } : {}), inputSchema,
+    tools.push({ name: mcpName, ...(typeof fn.description === 'string' && fn.description ? { description: safeSlice(fn.description, L.maxDescription) } : {}), inputSchema,
       // u2: the tool's own mark to load upfront (docs: "Mark a tool to load upfront or stay deferred", `_meta` "anthropic/alwaysLoad"): a second way to the same end as the server's alwaysLoad
       ...(alwaysLoad ? { _meta: { 'anthropic/alwaysLoad': true } } : {}) })
   }
@@ -174,7 +185,8 @@ export function boundedCallToolResult(result, limitTokens = CLAUDE_MCP_OUTPUT_LI
  *   owns(rpcId) / listTools() / stats()
  * rpcIds are strings `claude:<threadId>:mcp:<n>` unless nextRpcId is given.
  */
-export function createEgdeskClaudeMcp({ alwaysLoad = false, threadId, tools = [], serverName = EGDESK_MCP_SERVER_NAME, serverVersion = '1', nextRpcId = null, limits = {}, outputLimitTokens = CLAUDE_MCP_OUTPUT_LIMIT_TOKENS } = {}) {
+export function createEgdeskClaudeMcp(options = {}) {
+  const { alwaysLoad = false, threadId, tools = [], serverName = EGDESK_MCP_SERVER_NAME, serverVersion = '1', nextRpcId = null, limits = {}, outputLimitTokens = CLAUDE_MCP_OUTPUT_LIMIT_TOKENS } = plainObject(options) || {}
   if (!idText(threadId)) throw new TypeError('createEgdeskClaudeMcp requires a threadId')
   if (!Number.isSafeInteger(outputLimitTokens) || outputLimitTokens <= 0) throw new TypeError('createEgdeskClaudeMcp requires a positive outputLimitTokens')
   const L = resolveLimits(limits)
@@ -196,7 +208,7 @@ export function createEgdeskClaudeMcp({ alwaysLoad = false, threadId, tools = []
     const p = plainObject(params)
     const route = typeof p?.name === 'string' ? catalog.routes.get(p.name) : undefined
     if (!route) return { write: fail(requestId, id, INVALID_PARAMS, 'Unknown tool') }
-    if (p.arguments !== undefined && !plainObject(p.arguments)) return { write: fail(requestId, id, INVALID_PARAMS, 'Tool arguments must be an object') }
+    if (p.arguments !== undefined && (!plainObject(p.arguments) || hasForbiddenArgKey(p.arguments))) return { write: fail(requestId, id, INVALID_PARAMS, 'Tool arguments must be an object') }
     if (byRequest.has(requestId)) return { write: fail(requestId, id, INVALID_REQUEST, 'Duplicate control request id') }
     if (pending.size >= L.maxPending) return { write: fail(requestId, id, INVALID_REQUEST, 'Too many EG-Desk tool calls in flight') }
     const rpcId = makeId()
@@ -213,17 +225,18 @@ export function createEgdeskClaudeMcp({ alwaysLoad = false, threadId, tools = []
   }
 
   return {
-    handle(message, { turnId = null } = {}) {
-      const control = message?.kind ? message : (message?.type === 'control_request' ? {
+    handle(message, handleOptions = {}) {
+      const { turnId = null } = plainObject(handleOptions) || {}
+      const control = message?.type === 'control_request' ? {
         kind: message.request?.subtype === 'mcp_message' ? 'mcpMessage' : 'other', requestId: idText(message.request_id), request: plainObject(message.request),
-      } : null)
+      } : (message?.kind ? message : null)
       if (control?.kind !== 'mcpMessage' || !idText(control.requestId)) return {}
       stats.messages++
       const requestId = control.requestId
       const rpc = plainObject(control.request?.message)
       const name = control.request?.server_name
       const id = jsonRpcId(rpc?.id)
-      if (name !== server) return { write: fail(requestId, id, METHOD_NOT_FOUND, `Server '${typeof name === 'string' ? name.slice(0, 64) : ''}' not found`) }
+      if (name !== server) return { write: fail(requestId, id, METHOD_NOT_FOUND, `Server '${typeof name === 'string' ? publicText(name, 64) : ''}' not found`) }
       if (!rpc || rpc.jsonrpc !== JSONRPC || typeof rpc.method !== 'string') {
         // A JSON-RPC response or malformed frame: nothing to answer inside, but the control request needs its ack.
         return { write: reply(requestId, { jsonrpc: JSONRPC, result: {} }) }
@@ -251,7 +264,7 @@ export function createEgdeskClaudeMcp({ alwaysLoad = false, threadId, tools = []
         case 'ping': return { write: ok(requestId, id, {}) }
         case 'tools/list': return { write: ok(requestId, id, { tools: structuredClone(catalog.tools) }) }
         case 'tools/call': return call(requestId, id, rpc.params, turnId)
-        default: return { write: fail(requestId, id, METHOD_NOT_FOUND, `${rpc.method.slice(0, 64)} is not supported by the EG-Desk server`) }
+        default: return { write: fail(requestId, id, METHOD_NOT_FOUND, `${publicText(rpc.method, 64)} is not supported by the EG-Desk server`) }
       }
     },
     respond(rpcId, result, error) {
