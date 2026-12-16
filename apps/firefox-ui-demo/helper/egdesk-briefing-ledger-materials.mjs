@@ -7,8 +7,9 @@
 
 /** Keys, tokens, emails, credentials and home paths, masked. Commit ids and lane/agent ids are kept (they are identifiers, not secrets). */
 const KO_SECRET_LABELS = ['비밀번호', '패스워드', '비번', '암호', '인증번호', '토큰', '인증키', '인증 키', 'API키', 'API 키', 'api키', 'api 키']
+const KO_COUNT_UNIT = ['만', '천', '백', '억'].flatMap(u => [u, u.normalize('NFD')]).join('|')
 const KO_SECRET_RE = new RegExp(
-  `((?:${[...new Set(KO_SECRET_LABELS.flatMap(w => [w, w.normalize('NFD')]))].join('|')}))([ \\t]{0,4}[:=][ \\t]{0,4})(?!\\[masked)[^\\s,;)]+`,
+  `(?<![0-9](?:[kKmM]|${KO_COUNT_UNIT})?)((?:${[...new Set(KO_SECRET_LABELS.flatMap(w => [w, w.normalize('NFD')]))].join('|')}))([ \\t]{0,4}[:=][ \\t]{0,4})(?!\\[masked)[^\\s,;)]+`,
   'g',
 )
 const BASIC_AUTH_RE = /\b(Basic[ \t]{1,8})([A-Za-z0-9+/=_-]{8,512})(?![A-Za-z0-9+/=_-])/gi

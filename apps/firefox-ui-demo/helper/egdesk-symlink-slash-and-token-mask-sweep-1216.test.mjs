@@ -523,12 +523,24 @@ test('Class B1: all 6 central masking/detection modules redact or reject the ful
     )
   }
 
-  // Benign prose must not false-positive
+  // Compound Korean secret labels (e.g. 접근토큰:) still redact while numeric token counts (13,579토큰:) do not false-positive
+  const compoundSecret = '접근토큰: myCompoundToken456'
+  assert.equal(publicText(compoundSecret).includes('myCompoundToken456'), false, 'publicText leaked compound token')
+  assert.equal(maskSecrets(compoundSecret).includes('myCompoundToken456'), false, 'maskSecrets leaked compound token')
+  assert.ok(secretsIn(compoundSecret).length > 0, 'secretsIn missed compound token')
+  assert.equal(maskBriefingSecrets(compoundSecret).includes('myCompoundToken456'), false, 'maskBriefingSecrets leaked compound token')
+  assert.equal(looksSecret(compoundSecret), true, 'looksSecret missed compound token')
+
+  // Benign prose must not false-positive (including Korean numeric LLM token counts before colon)
   const benignCases = [
     'Basic authentication works as expected',
     'Basic Authentication setup complete',
     'BASIC MODE active',
     '실호출 3건·2,399토큰 3/3.',
+    '첫 턴 2건·13,579토큰: PG 통과(계획 .99)',
+    '중간 턴 3.4k토큰: 통과',
+    '요약 10만토큰: 완료',
+    `${'요약 10만토큰'.normalize('NFD')}: 완료`,
     '빠른 길로 가 주세요',
   ]
   for (const text of benignCases) {
