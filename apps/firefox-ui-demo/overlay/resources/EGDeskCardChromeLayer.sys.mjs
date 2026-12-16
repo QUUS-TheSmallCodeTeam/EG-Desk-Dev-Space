@@ -2332,6 +2332,22 @@ export function createCardChromeLayerController({
         for (const hit of entry.resizeEls) hit.hidden = !layout.showResize;
       }
     }
+    const hudTopFloor = Number.isFinite(g.hudTopFloor) ? g.hudTopFloor : 0;
+    const hudBarTopOffset = (
+      !topClampEnabled
+      && hudTopFloor > 0
+      && !g.focusMode
+      && g.baseBarHeight > 0
+      && g.effectiveSubbarHeight === 0
+      && (screenRect.top - g.baseBarHeight) < hudTopFloor
+      && screenRect.bottom >= (hudTopFloor + g.baseBarHeight)
+    ) ? (hudTopFloor - screenRect.top) : null;
+    const hudChromeInsetPx = (() => {
+      if (hudBarTopOffset === null) return null;
+      const overlapScreen = Math.min(g.baseBarHeight, Math.max(0, (hudTopFloor + g.baseBarHeight) - screenRect.top));
+      if (!(overlapScreen > 0.5)) return null;
+      return `${Math.round((overlapScreen / zoom) * 10) / 10}px`;
+    })();
     const barTopOffset = (topClampEnabled && layout.topClamped) ? layout.barTopOffset : null;
     if (topClampEnabled && barTopOffset !== null) {
       const clampedAbsTop = Math.round((screenTop + barTopOffset) * 10) / 10;
@@ -2344,6 +2360,27 @@ export function createCardChromeLayerController({
         entry.cache.topClamped = '1';
         entry.item.setAttribute(CARD_CHROME_TOP_CLAMPED_ATTR, '1');
       }
+      if (entry.cache.hudTopClamped !== undefined) {
+        delete entry.cache.hudTopClamped;
+        entry.item.removeAttribute?.('data-egd-hud-top-clamped');
+      }
+      clearCardHudChromeInset(entry);
+    } else if (!topClampEnabled && hudBarTopOffset !== null) {
+      const clampedAbsTop = Math.round((screenTop + hudBarTopOffset) * 10) / 10;
+      const barTopPx = `${Math.round((clampedAbsTop - topNum) * 10) / 10}px`;
+      if (entry.cache.barTop !== barTopPx) {
+        entry.cache.barTop = barTopPx;
+        entry.bar.style.top = barTopPx;
+      }
+      if (entry.cache.hudTopClamped !== '1') {
+        entry.cache.hudTopClamped = '1';
+        entry.item.setAttribute('data-egd-hud-top-clamped', '1');
+      }
+      if (entry.cache.topClamped !== undefined) {
+        delete entry.cache.topClamped;
+        entry.item.removeAttribute?.(CARD_CHROME_TOP_CLAMPED_ATTR);
+      }
+      syncCardHudChromeInset(entry, card, hudChromeInsetPx);
     } else {
       if (entry.cache.barTop) {
         entry.cache.barTop = '';
@@ -2353,6 +2390,11 @@ export function createCardChromeLayerController({
         delete entry.cache.topClamped;
         entry.item.removeAttribute?.(CARD_CHROME_TOP_CLAMPED_ATTR);
       }
+      if (entry.cache.hudTopClamped !== undefined) {
+        delete entry.cache.hudTopClamped;
+        entry.item.removeAttribute?.('data-egd-hud-top-clamped');
+      }
+      clearCardHudChromeInset(entry);
     }
     const dockTopAttr = layout.dockInsideTop ? '1' : '0';
     if (entry.cache.dockInsideTop !== dockTopAttr) {
@@ -4844,6 +4886,7 @@ export function createCardChromeLayerController({
         resizable: m.resizable,
         baseBarHeight: m.baseBarHeight,
         effectiveSubbarHeight: m.subbarState?.visible ? m.subbarState.height : 0,
+        hudTopFloor,
         minimizedActive: Boolean(m.minimizedTileState?.active),
         hybridMode: m.hybridMode,
         zStr,
@@ -5571,6 +5614,7 @@ export function createCardChromeLayerController({
   return {
     host,
     isEnabled: () => enabled,
+    isPointerOpActive: () => Boolean(activeDrag || activeResize),
     isRequested: () => requested, // 임시 이름 (Lane P1F-d): 룩과 상관없이 요청된 값
     refreshLook: applyEffectiveEnabled, // 임시 이름 (Lane P1F-d): 루트 관찰자가 없는 환경에서 룩 재판정
     setEnabled,

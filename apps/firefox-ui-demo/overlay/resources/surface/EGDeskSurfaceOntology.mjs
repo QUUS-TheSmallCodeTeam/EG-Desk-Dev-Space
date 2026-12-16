@@ -1774,6 +1774,11 @@ export function createOntologyZone(deps) {
       }
       dragState = null;
       if (v2._stopVisualGraphDrag === stopActiveDrag) v2._stopVisualGraphDrag = null;
+      const deskState = deps?.state || win?.__egdesk?.state || null;
+      if (deskState && deskState._ontologyGraphDragActive) {
+        deskState._ontologyGraphDragActive = false;
+        try { deskState.canvasDesignBar?.flushDeferredClearance?.(); } catch {}
+      }
     };
 
     const cameraGroup = svgEl('g', {
@@ -1932,6 +1937,8 @@ export function createOntologyZone(deps) {
         moved: false,
       };
       v2._stopVisualGraphDrag = stopActiveDrag;
+      const deskState = deps?.state || win?.__egdesk?.state || null;
+      if (deskState) deskState._ontologyGraphDragActive = true;
       toggleDragDocListeners(doc, 'addEventListener', inputMode);
       if (win && typeof win.addEventListener === 'function') {
         win.addEventListener('blur', onDragCancel);
