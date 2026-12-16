@@ -14,7 +14,8 @@ export { PAGE_TOOLS_FLAG, BROWSER_TASK_TOOL_FLAG }
  * createPageToolsWiring({ env, getChat, ledger? }) -> null | { toolProviders }
  *   getChat() -> the CodexChatRuntime (read lazily: the runtime is made after this wiring); its browserToolProvider() is the Browser provider
  */
-export function createPageToolsWiring({ env = process.env, getChat, ledger = null, procedures = null } = {}) {
+export function createPageToolsWiring(options = {}) {
+  const { env = process.env, getChat, ledger = null, procedures = null } = options && typeof options === 'object' ? options : {}
   if (!pageToolsEnabled(env)) return null
   if (typeof getChat !== 'function') throw new TypeError('page tools need getChat')
   const browser = { dispatch: (run, event) => {
@@ -27,13 +28,19 @@ export function createPageToolsWiring({ env = process.env, getChat, ledger = nul
   // the tool still works (spans from the goal only, no step events leave it).
   const provider = () => { const live = getChat()?.browserToolProvider?.(); if (!live?.runDirectTask || !live?.reflexScope) throw new Error('no Browser provider'); return live }
   let pageProvider = null // its runtime (set by the chat runtime) carries lane L5's hooks: browserTaskStep(run, info, ids) and browserTasks()
-  const messageOf = run => getChat()?.browserTaskMessage?.(run) ?? null
+  const messageOf = run => { try { return getChat()?.browserTaskMessage?.(run) ?? null } catch { return null } }
+  const reportStep = (run, event) => {
+    try {
+      const hook = pageProvider?.runtime?.browserTaskStep
+      return typeof hook === 'function' ? hook(run, event, { taskId: event?.taskId, cardId: event?.cardId }) : getChat()?.browserTaskStep?.(run, event)
+    } catch { return undefined }
+  }
   const taskTool = browserTaskToolEnabled(env) ? createBrowserTaskTool({
     browser: { runDirectTask: (run, args) => provider().runDirectTask(run, args), reflexScope: (run, event, cardId) => provider().reflexScope(run, event, cardId),
       directEntryEnabled: () => { try { return provider().directEntryEnabled?.() === true } catch { return false } } },
     messageOf,
-    onStep: (run, event) => { const hook = pageProvider?.runtime?.browserTaskStep; return typeof hook === 'function' ? hook(run, event, { taskId: event?.taskId, cardId: event?.cardId }) : getChat()?.browserTaskStep?.(run, event) },
-    storeOf: () => pageProvider?.runtime?.browserTasks?.() ?? null,
+    onStep: reportStep,
+    storeOf: () => { try { return pageProvider?.runtime?.browserTasks?.() ?? null } catch { return null } },
     pageText: pageTextOn(env),
   }) : null
   // round g: the browser procedure tools (EGDESK_BROWSER_PROCEDURES=on and the procedure service host injected as `procedures`, an object or a getter); none otherwise
@@ -46,7 +53,7 @@ export function createPageToolsWiring({ env = process.env, getChat, ledger = nul
       if (!host) { built = null; builtFor = null; return null }
       if (host !== builtFor) {
         const next = createProcedureTools({ procedures: host, env, ...(procedureTalk ? { talk: procedureTalk } : {}), browser: { reflexScope: (run, event, cardId) => provider().reflexScope(run, event, cardId) },
-          onStep: (run, event) => { const hook = pageProvider?.runtime?.browserTaskStep; return typeof hook === 'function' ? hook(run, event, { taskId: event?.taskId, cardId: event?.cardId }) : getChat()?.browserTaskStep?.(run, event) } })
+          onStep: reportStep })
         built = next
         builtFor = host
       }
@@ -58,8 +65,8 @@ export function createPageToolsWiring({ env = process.env, getChat, ledger = nul
     }
   }
   const procedureTools = procedureToolsEnabled(env) && procedures ? {
-    get names() { return liveProcedureTools()?.names ?? [] },
-    get specs() { return liveProcedureTools()?.specs ?? [] },
+    get names() { try { const v = liveProcedureTools()?.names; return Array.isArray(v) ? v : [] } catch { return [] } },
+    get specs() { try { const v = liveProcedureTools()?.specs; return Array.isArray(v) ? v : [] } catch { return [] } },
     handle: (run, event) => {
       const live = liveProcedureTools()
       if (!live?.handle) throw new Error('no procedure tools')

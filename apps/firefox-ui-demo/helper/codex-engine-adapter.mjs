@@ -4,7 +4,7 @@
 // call order the runtime used before adapters existed. Calls are not wrapped
 // in async functions, so a synchronous failure stays synchronous.
 import { publicAuthIdentityKey } from './codex-auth-state.mjs'
-import { chatError } from './codex-chat-values.mjs'
+import { chatError, publicText } from './codex-chat-values.mjs'
 import { createCodexSingleToolController, resolveSingleToolMcpFlag } from './egdesk-engine-single-mcp.mjs'
 
 export const CODEX_ENGINE_ID = 'codex'
@@ -26,14 +26,23 @@ const VERSION_STATUSES = new Set(['supported', 'untested', 'unsupported'])
  * model/list catalog (codex-model-catalog.mjs) or null when unknown. No token,
  * credential location or executable path is read or returned.
  */
-export function describeCodexEngine({ ready = false, starting = false, blocked = false, version = null, versionSupported = null, versionStatus = null, installed = null, auth = null, usage = null, residentProcesses = 0, models = null, extraProfiles = [], residentLimit = 1 } = {}) {
+export function describeCodexEngine(options = {}) {
+  const { ready = false, starting = false, blocked = false, version = null, versionSupported = null, versionStatus = null, installed = null, auth = null, usage = null, residentProcesses = 0, models = null, extraProfiles = [], residentLimit = 1 } =
+    options && typeof options === 'object' ? options : {}
   const signedIn = auth?.isLoggedIn === true
+  const safeLimit = Number.isSafeInteger(residentLimit) && residentLimit > 0 ? residentLimit : 1
   const added = (Array.isArray(extraProfiles) ? extraProfiles : []).filter(row => row && row.id !== CODEX_ENGINE_PROFILE_ID).map(row => ({
-    id: row.id, label: typeof row.label === 'string' ? row.label : null, credentialStore: 'egdesk-owned', active: false, owned: true,
+    id: row.id, label: typeof row.label === 'string' ? publicText(row.label.toWellFormed(), 120) : null, credentialStore: 'egdesk-owned', active: false, owned: true,
     status: row.runnable === true ? 'available' : 'notYet', auth: profileAuth(row.auth), usage: null,
     version: publicVersion(row.version), models: row.models ?? null,
     // L1 c25 (room-account flag): the last access failure of this profile's own server, status data only
-    ...(row.accessFailure && ['auth', 'quota', 'permission'].includes(row.accessFailure.kind) ? { accessFailure: { kind: row.accessFailure.kind, cause: row.accessFailure.cause ?? null, at: row.accessFailure.at } } : {}),
+    ...(row.accessFailure && ['auth', 'quota', 'permission'].includes(row.accessFailure.kind) ? {
+      accessFailure: {
+        kind: row.accessFailure.kind,
+        cause: typeof row.accessFailure.cause === 'string' ? publicText(row.accessFailure.cause.toWellFormed(), 300) : null,
+        at: Number.isFinite(row.accessFailure.at) ? row.accessFailure.at : null,
+      },
+    } : {}),
   }))
   return {
     id: CODEX_ENGINE_ID, label: 'Codex',
@@ -50,7 +59,7 @@ export function describeCodexEngine({ ready = false, starting = false, blocked =
       auth: profileAuth(auth),
       usage: usage ?? null,
     }, ...added],
-    runtime: { residentProcesses: Number.isSafeInteger(residentProcesses) && residentProcesses > 0 ? residentProcesses : 0, residentLimit, idleTimeoutMs: null },
+    runtime: { residentProcesses: Number.isSafeInteger(residentProcesses) && residentProcesses > 0 ? residentProcesses : 0, residentLimit: safeLimit, idleTimeoutMs: null },
     models: Array.isArray(models) ? models : null,
   }
 }
@@ -129,14 +138,18 @@ export function isStaleLoginFailure(params, currentLoginId) {
   return params?.success !== true && typeof params?.loginId === 'string' && params.loginId !== currentLoginId
 }
 
-export function createCodexEngineAdapter({ request, respond, getOwnerKey = () => null, isReady = () => true,
-  describe = null, refresh = null, getModels = () => null, getBoardPeerContract = () => null, getSteerContract = () => null, getThreadDelete = () => false, profiles = null,
-  singleToolMcp = undefined, env = null, bridgePort = null, getGuidanceContext = null, fetchImpl = fetch } = {}) {
+export function createCodexEngineAdapter(options = {}) {
+  const { request, respond, getOwnerKey = () => null, isReady = () => true,
+    describe = null, refresh = null, getModels = () => null, getBoardPeerContract = () => null, getSteerContract = () => null, getThreadDelete = () => false, profiles = null,
+    singleToolMcp = undefined, env = null, bridgePort = null, getGuidanceContext = null, fetchImpl = fetch } =
+    options && typeof options === 'object' ? options : {}
   const sinks = new Set()
   const deliver = (kind, value, profileId) => {
     for (const sink of [...sinks]) {
-      if (profileId === undefined) sink[kind]?.(CODEX_ENGINE_ID, value)
-      else sink[kind]?.(CODEX_ENGINE_ID, value, profileId)
+      try {
+        if (profileId === undefined) sink[kind]?.(CODEX_ENGINE_ID, value)
+        else sink[kind]?.(CODEX_ENGINE_ID, value, profileId)
+      } catch {}
     }
   }
   const shared = id => id == null || id === CODEX_ENGINE_PROFILE_ID
@@ -247,6 +260,12 @@ export function createCodexEngineAdapter({ request, respond, getOwnerKey = () =>
       deliver('serverRequest', message, id)
     },
     connection: (state, id) => deliver('connection', { ready: state?.ready === true, ...(state?.processLost ? { processLost: true } : {}) }, id),
-    dispose: async () => { singleTool?.dispose(); await profiles?.dispose(); sinks.clear() },
+    dispose: async () => {
+      let firstError = null
+      try { singleTool?.dispose() } catch (error) { firstError ??= error }
+      try { await profiles?.dispose() } catch (error) { firstError ??= error }
+      finally { sinks.clear() }
+      if (firstError) throw firstError
+    },
   }
 }

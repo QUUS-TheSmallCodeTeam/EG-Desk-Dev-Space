@@ -24,6 +24,7 @@ import { spawn } from 'node:child_process'
 import os from 'node:os'
 import path from 'node:path'
 import { engineVersionStatus } from './egdesk-native-capabilities.mjs'
+import { publicText } from './codex-chat-values.mjs'
 import { CLAUDE_TRANSPORT_MIN_VERSION } from './claude-engine-transport.mjs'
 
 // Upper bound on one CLI run, so a hung CLI cannot wedge later probes.
@@ -65,17 +66,31 @@ const signal = value => typeof value === 'string' && value.trim().length > 0 && 
 const PLAN = /^[A-Za-z][A-Za-z0-9 _.-]{0,39}$/
 
 const CONTROL_CHARS = /[\u0000-\u001f\u007f]/
+const MAX_JSON_DEPTH = 32
+
+function exceedsJsonDepth(value, maxDepth = MAX_JSON_DEPTH, depth = 0) {
+  if (depth > maxDepth) return true
+  if (!value || typeof value !== 'object') return false
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i++) if (exceedsJsonDepth(value[i], maxDepth, depth + 1)) return true
+    return false
+  }
+  for (const key of Object.keys(value)) if (exceedsJsonDepth(value[key], maxDepth, depth + 1)) return true
+  return false
+}
 
 function publicEmail(value) {
-  if (typeof value !== 'string') return null
+  if (typeof value !== 'string' || !value.isWellFormed()) return null
   const email = value.trim()
-  return email.length <= 320 && !CONTROL_CHARS.test(email) && /^[^\s@]+@[^\s@]+$/.test(email) ? email : null
+  if (email.length > 320 || CONTROL_CHARS.test(email) || !/^[^\s@]+@[^\s@]+$/.test(email)) return null
+  return publicText(email, 320) === email ? email : null
 }
 
 function publicPlan(value) {
-  if (typeof value !== 'string') return null
+  if (typeof value !== 'string' || !value.isWellFormed()) return null
   const plan = value.trim()
-  return PLAN.test(plan) ? plan : null
+  if (!PLAN.test(plan)) return null
+  return publicText(plan, 40) === plan ? plan : null
 }
 
 // One "Claude": a newer CLI reports "Claude Max", an older one "max".
@@ -96,7 +111,7 @@ export function claudeAuthFromCliStatus(stdout) {
   if (typeof stdout !== 'string' || stdout.length > 65536) return null
   let parsed
   try { parsed = JSON.parse(stdout.trim()) } catch { return null }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || exceedsJsonDepth(parsed)) return null
   if (typeof parsed.loggedIn !== 'boolean') return null
   const apiProvider = signal(parsed.apiProvider) ? parsed.apiProvider.trim() : null
   if (apiProvider === 'gateway') return { status: 'signedIn', method: 'gateway', label: 'Custom model gateway', account: null, planType: null }
@@ -158,7 +173,11 @@ export function resolveClaudeExecutable(env = process.env, { platform = process.
  * Resolves { status, stdout, timedOut } and never rejects; output above
  * maxBytes or a run past timeoutMs is killed and reported as status null.
  */
-export function runBounded(file, args, { env = process.env, cwd = os.tmpdir(), timeoutMs = CLAUDE_PROBE_TIMEOUT_MS, maxBytes = 65536, spawnImpl = spawn } = {}) {
+export function runBounded(file, args, options = {}) {
+  const { env = process.env, cwd = os.tmpdir(), timeoutMs = CLAUDE_PROBE_TIMEOUT_MS, maxBytes = 65536, spawnImpl = spawn } =
+    options && typeof options === 'object' ? options : {}
+  const safeTimeoutMs = Number.isFinite(timeoutMs) && timeoutMs > 0 && timeoutMs <= 600_000 ? Math.trunc(timeoutMs) : CLAUDE_PROBE_TIMEOUT_MS
+  const safeMaxBytes = Number.isSafeInteger(maxBytes) && maxBytes > 0 && maxBytes <= 4 * 1024 * 1024 ? maxBytes : 65536
   return new Promise(resolve => {
     let child = null, timer = null, stdout = '', size = 0, settled = false, timedOut = false
     const finish = status => {
@@ -170,7 +189,7 @@ export function runBounded(file, args, { env = process.env, cwd = os.tmpdir(), t
     const stop = () => { try { child?.kill('SIGKILL') } catch {} }
     try { child = spawnImpl(file, args, { env, cwd, shell: false, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }) }
     catch { finish(null); return }
-    timer = setTimeout(() => { timedOut = true; stop(); finish(null) }, timeoutMs)
+    timer = setTimeout(() => { timedOut = true; stop(); finish(null) }, safeTimeoutMs)
     timer.unref?.()
     child.stdout?.setEncoding?.('utf8')
     child.stdout?.on('error', () => { stop(); finish(null) })
@@ -178,7 +197,7 @@ export function runBounded(file, args, { env = process.env, cwd = os.tmpdir(), t
       if (settled) return
       const text = String(chunk)
       size += Buffer.byteLength(text)
-      if (size > maxBytes) { stop(); finish(null); return }
+      if (size > safeMaxBytes) { stop(); finish(null); return }
       stdout += text
     })
     child.on('error', () => finish(null))
@@ -191,10 +210,13 @@ export function runBounded(file, args, { env = process.env, cwd = os.tmpdir(), t
  * installed false: no executable found. auth.status 'unknown': the CLI did
  * not answer in the expected shape (timeout, old CLI, broken install).
  */
-export async function probeClaudeEngine({ env = process.env, cwd = os.tmpdir(), platform = process.platform, home = os.homedir(), resolve = resolveClaudeExecutable, run = runBounded, now = Date.now, timeoutMs = CLAUDE_PROBE_TIMEOUT_MS } = {}) {
+export async function probeClaudeEngine(options = {}) {
+  const { env = process.env, cwd = os.tmpdir(), platform = process.platform, home = os.homedir(), resolve = resolveClaudeExecutable, run = runBounded, now = Date.now, timeoutMs = CLAUDE_PROBE_TIMEOUT_MS } =
+    options && typeof options === 'object' ? options : {}
+  const safeNow = () => { try { const t = now(); return Number.isFinite(t) ? t : Date.now() } catch { return Date.now() } }
   let executable = null
   try { executable = resolve(env, { platform, home }) } catch { executable = null }
-  if (typeof executable !== 'string' || !executable) return { installed: false, version: null, versionStatus: null, auth: null, checkedAt: now() }
+  if (typeof executable !== 'string' || !executable) return { installed: false, version: null, versionStatus: null, auth: null, checkedAt: safeNow() }
   const launch = { env: claudeProbeEnvironment(env), cwd, timeoutMs }
   const readVersion = async () => {
     try {
@@ -216,7 +238,7 @@ export async function probeClaudeEngine({ env = process.env, cwd = os.tmpdir(), 
     version = await readVersion()
     auth = await readAuth()
   }
-  return { installed: true, version, versionStatus: engineVersionStatus(version, CLAUDE_VERSION_POLICY), auth: auth ?? { ...UNKNOWN_AUTH }, checkedAt: now() }
+  return { installed: true, version, versionStatus: engineVersionStatus(version, CLAUDE_VERSION_POLICY), auth: auth ?? { ...UNKNOWN_AUTH }, checkedAt: safeNow() }
 }
 
 // D-S1 login button (SUB-08·12): the screen opens a Terminal card
@@ -253,7 +275,11 @@ const NOT_CHECKED = Object.freeze({ installed: null, version: null, versionStatu
  * one finished within minIntervalMs ('check again' button). onChange(snapshot)
  * runs only when the public part changed.
  */
-export function createClaudeEngineStatus({ probe = () => probeClaudeEngine(), getProfileId = () => 'claude-default', onChange = () => {}, now = Date.now, minIntervalMs = CLAUDE_STATUS_MIN_INTERVAL_MS } = {}) {
+export function createClaudeEngineStatus(options = {}) {
+  const { probe = () => probeClaudeEngine(), getProfileId = () => 'claude-default', onChange = () => {}, now = Date.now, minIntervalMs = CLAUDE_STATUS_MIN_INTERVAL_MS } =
+    options && typeof options === 'object' ? options : {}
+  const safeNow = () => { try { const t = now(); return Number.isFinite(t) ? t : Date.now() } catch { return Date.now() } }
+  const safeMinInterval = Number.isFinite(minIntervalMs) && minIntervalMs >= 0 && minIntervalMs <= 600_000 ? minIntervalMs : CLAUDE_STATUS_MIN_INTERVAL_MS
   let selection = null
   const active = () => {
     let id = null
@@ -268,11 +294,12 @@ export function createClaudeEngineStatus({ probe = () => probeClaudeEngine(), ge
   const publicPart = snapshot => JSON.stringify({ installed: snapshot.installed, version: snapshot.version, versionStatus: snapshot.versionStatus, auth: snapshot.auth })
   const run = entry => {
     entry.running = (async () => {
-      let next
-      try { next = await probe(entry.id) } catch { next = { ...NOT_CHECKED, checkedAt: now() } }
+      let raw
+      try { raw = await probe(entry.id) } catch { raw = null }
+      const next = raw && typeof raw === 'object' && !Array.isArray(raw) ? { ...NOT_CHECKED, ...raw } : { ...NOT_CHECKED }
       if (active() !== entry) return snapshot() // including A → B → A
       const changed = publicPart(next) !== publicPart(entry.current)
-      entry.current = { ...NOT_CHECKED, ...next, checkedAt: Number.isFinite(next?.checkedAt) ? next.checkedAt : now() }
+      entry.current = { ...next, checkedAt: Number.isFinite(next.checkedAt) ? next.checkedAt : safeNow() }
       if (changed) { try { onChange(snapshot()) } catch {} }
       return snapshot()
     })().finally(() => { entry.running = null })
@@ -280,12 +307,15 @@ export function createClaudeEngineStatus({ probe = () => probeClaudeEngine(), ge
   }
   return {
     snapshot,
-    refresh({ force = false, maxAgeMs = CLAUDE_STATUS_MAX_AGE_MS } = {}) {
+    refresh(refreshOptions = {}) {
+      const { force = false, maxAgeMs = CLAUDE_STATUS_MAX_AGE_MS } = refreshOptions && typeof refreshOptions === 'object' ? refreshOptions : {}
+      const safeMaxAge = Number.isFinite(maxAgeMs) && maxAgeMs >= 0 ? maxAgeMs : CLAUDE_STATUS_MAX_AGE_MS
       const entry = active()
       if (!entry.id) return Promise.resolve(snapshot())
       if (entry.running) return entry.running
-      const age = entry.current.checkedAt === null ? Infinity : now() - entry.current.checkedAt
-      if (age < (force ? minIntervalMs : maxAgeMs)) return Promise.resolve(snapshot())
+      const cur = safeNow()
+      const age = entry.current.checkedAt === null || !Number.isFinite(entry.current.checkedAt) ? Infinity : cur - entry.current.checkedAt
+      if (age >= 0 && age < (force ? safeMinInterval : safeMaxAge)) return Promise.resolve(snapshot())
       return run(entry)
     },
   }
