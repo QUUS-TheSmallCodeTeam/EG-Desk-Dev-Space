@@ -96,6 +96,7 @@ export function escapeRegistryGaps(ids = []) {
 // Registry ids in the order one Escape after another would close them when
 // all are open (tier first; inside a tier the later registration first).
 export function escapeCloseOrder(ids = ESCAPE_LAYER_REGISTRY.map(layer => layer.id)) {
+  if (!Array.isArray(ids)) return [];
   const index = new Map(ESCAPE_LAYER_REGISTRY.map((layer, i) => [layer.id, i]));
   return ids.filter(id => index.has(id)).sort((a, b) => {
     const ta = ESCAPE_TIERS.indexOf(escapeTierOf(escapeLayerSpec(a).kind));
@@ -108,7 +109,8 @@ export function escapeCloseOrder(ids = ESCAPE_LAYER_REGISTRY.map(layer => layer.
 // window: Escape closes it. A pinned Chat sits beside the window by the user's
 // choice and is not "on top", so Escape passes on (the window goes back to its
 // size and the pinned Chat stays open, as hudKeptOnRestore says).
-export function chatPeekEscapeOpen({ fullscreen = false, mode = 'maximized', hudMode = 'hidden' } = {}) {
+export function chatPeekEscapeOpen(options = {}) {
+  const { fullscreen = false, mode = 'maximized', hudMode = 'hidden' } = options && typeof options === 'object' ? options : {};
   return !!fullscreen && mode !== 'focus' && hudMode === 'peek';
 }
 
@@ -118,15 +120,16 @@ export function chatPeekEscapeOpen({ fullscreen = false, mode = 'maximized', hud
 // page did not use the key and nothing else is open above, Escape ends the
 // focus view, the way Escape leaves a browser's full screen. The first-run
 // Browser focus screen is left through its own button and never by Escape.
-export function focusViewEscapeRoute({
-  key, composing = false, defaultPrevented = false, repeat = false,
-  mode = null, initialBrowserFocus = false, topKind = null,
-} = {}) {
+export function focusViewEscapeRoute(options = {}) {
+  const {
+    key, composing = false, isComposing = false, keyCode = 0, which = 0, defaultPrevented = false, repeat = false,
+    mode = null, initialBrowserFocus = false, topKind = null,
+  } = options && typeof options === 'object' ? options : {};
   const no = reason => ({ act: false, reason });
   if (key !== 'Escape') return no('not-escape');
   if (mode !== 'focus') return no('not-focus-view');
   if (initialBrowserFocus) return no('first-run-focus');
-  if (composing) return no('composing');
+  if (composing || isComposing || keyCode === 229 || which === 229) return no('composing');
   if (defaultPrevented) return no('already-handled');
   if (repeat) return no('held');
   if (topKind != null && topKind !== 'focus') return no('layer-above');
@@ -136,11 +139,16 @@ export function focusViewEscapeRoute({
 // ---------------------------------------------------------------------------
 // Roving tabindex (DSN-04)
 
+const ROVING_MAX_COUNT = 10000;
+const safeRovingCount = count => (Number.isSafeInteger(count) && count > 0 ? Math.min(count, ROVING_MAX_COUNT) : 0);
+
 // Which item of a group keeps tabindex 0: the focused one, else the last one
 // focused, else the first usable one. -1 when none is usable.
-export function rovingStop({ count = 0, focused = -1, lastFocused = -1, isSkipped = () => false } = {}) {
-  const safeCount = Number.isSafeInteger(count) && count > 0 ? count : 0;
-  const ok = i => Number.isInteger(i) && i >= 0 && i < safeCount && !isSkipped(i);
+export function rovingStop(options = {}) {
+  const { count = 0, focused = -1, lastFocused = -1, isSkipped } = options && typeof options === 'object' ? options : {};
+  const safeCount = safeRovingCount(count);
+  const skip = typeof isSkipped === 'function' ? isSkipped : () => false;
+  const ok = i => Number.isInteger(i) && i >= 0 && i < safeCount && !skip(i);
   if (ok(focused)) return focused;
   if (ok(lastFocused)) return lastFocused;
   for (let i = 0; i < safeCount; i++) if (ok(i)) return i;
@@ -149,8 +157,9 @@ export function rovingStop({ count = 0, focused = -1, lastFocused = -1, isSkippe
 
 // tabindex values for the group: 0 on the stop, -1 everywhere else.
 export function rovingTabIndexes(options = {}) {
-  const safeCount = Number.isSafeInteger(options?.count) && options.count > 0 ? options.count : 0;
-  const stop = rovingStop({ ...options, count: safeCount });
+  const opts = options && typeof options === 'object' ? options : {};
+  const safeCount = safeRovingCount(opts.count);
+  const stop = rovingStop({ ...opts, count: safeCount });
   return Array.from({ length: safeCount }, (_, i) => (i === stop ? 0 : -1));
 }
 
@@ -158,15 +167,17 @@ const ROVING_STEP = Object.freeze({ ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, A
 
 // Next index for an arrow key inside a one-row group (wraps at both ends).
 // Left/Up go back, Right/Down go on, Home/End jump. null for other keys.
-export function rovingNextIndex(key, { count = 0, current = -1, isSkipped = () => false, loop = true } = {}) {
-  const safeCount = Number.isSafeInteger(count) && count > 0 ? count : 0;
+export function rovingNextIndex(key, options = {}) {
+  const { count = 0, current = -1, isSkipped, loop = true } = options && typeof options === 'object' ? options : {};
+  const safeCount = safeRovingCount(count);
+  const skip = typeof isSkipped === 'function' ? isSkipped : () => false;
   const step = typeof key === 'string' && Object.hasOwn(ROVING_STEP, key) ? ROVING_STEP[key] : 0;
   if (!safeCount) return null;
   if (key === 'Home' || key === 'End') {
     const forward = key === 'Home';
     for (let n = 0; n < safeCount; n++) {
       const i = forward ? n : safeCount - 1 - n;
-      if (!isSkipped(i)) return i;
+      if (!skip(i)) return i;
     }
     return null;
   }
@@ -179,7 +190,7 @@ export function rovingNextIndex(key, { count = 0, current = -1, isSkipped = () =
       if (!loop) return validCurrent ? current : null;
       i = ((i % safeCount) + safeCount) % safeCount;
     }
-    if (!isSkipped(i)) return i;
+    if (!skip(i)) return i;
   }
   return validCurrent ? current : null;
 }
@@ -187,23 +198,34 @@ export function rovingNextIndex(key, { count = 0, current = -1, isSkipped = () =
 // ---------------------------------------------------------------------------
 // Keyboard name tooltip (DSN-04)
 
+function sanitizeTooltipStr(value) {
+  let s = String(value ?? '');
+  if (typeof s.toWellFormed === 'function') s = s.toWellFormed();
+  return s.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
 // The name shown when a control gets keyboard focus: its aria-label, else the
 // part of its title before ' — ' (the rest is the longer hover help), else
 // its own text. '' when there is nothing to say.
-export function keyboardTooltipText({ ariaLabel = '', title = '', text = '', max = 80 } = {}) {
-  const clean = value => String(value ?? '').replace(/\s+/g, ' ').trim();
-  const name = clean(ariaLabel) || clean(String(title ?? '').split(' — ')[0]) || clean(text);
+export function keyboardTooltipText(options = {}) {
+  const { ariaLabel = '', title = '', text = '', max = 80 } = options && typeof options === 'object' ? options : {};
+  const name = sanitizeTooltipStr(ariaLabel) || sanitizeTooltipStr(String(title ?? '').split(' — ')[0]) || sanitizeTooltipStr(text);
   if (!name) return '';
   const safeMax = Number.isFinite(max) ? Math.floor(max) : 80;
   if (safeMax <= 0) return '';
   if (name.length <= safeMax) return name;
-  return safeMax === 1 ? '…' : `${name.slice(0, safeMax - 1)}…`;
+  if (safeMax === 1) return '…';
+  let cut = safeMax - 1;
+  const last = name.charCodeAt(cut - 1);
+  if (last >= 0xD800 && last <= 0xDBFF) cut -= 1;
+  return `${name.slice(0, Math.max(0, cut))}…`;
 }
 
 // A tooltip whose text equals what the control already shows adds nothing.
-export function keyboardTooltipNeeded({ name = '', visibleText = '' } = {}) {
-  const clean = value => String(value ?? '').replace(/\s+/g, ' ').trim();
-  return !!clean(name) && clean(name) !== clean(visibleText);
+export function keyboardTooltipNeeded(options = {}) {
+  const { name = '', visibleText = '' } = options && typeof options === 'object' ? options : {};
+  const cleanName = sanitizeTooltipStr(name);
+  return !!cleanName && cleanName !== sanitizeTooltipStr(visibleText);
 }
 
 // Where the tooltip goes: under the control, or above it when the control is
@@ -242,8 +264,9 @@ const ARROWS = Object.freeze({ ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: 
 //   { type: 'select-toggle' }              Shift+Space (keyboard Shift-click),
 //   null                                   anything else (left alone).
 // ⌘/Ctrl combinations belong to undo/redo and app shortcuts, never here.
-export function windowHeaderKeyAction({ key, shiftKey = false, altKey = false, metaKey = false, ctrlKey = false, isComposing = false, keyCode = 0 } = {}) {
-  if (isComposing || keyCode === 229 || metaKey || ctrlKey) return null;
+export function windowHeaderKeyAction(options = {}) {
+  const { key, shiftKey = false, altKey = false, metaKey = false, ctrlKey = false, isComposing = false, keyCode = 0, which = 0 } = options && typeof options === 'object' ? options : {};
+  if (isComposing || keyCode === 229 || which === 229 || metaKey || ctrlKey) return null;
   const arrow = typeof key === 'string' && Object.hasOwn(ARROWS, key) ? ARROWS[key] : null;
   if (arrow) return { type: 'move', dx: arrow[0], dy: arrow[1], shift: !!shiftKey, free: !!altKey };
   if ((key === ' ' || key === 'Spacebar') && shiftKey && !altKey) return { type: 'select-toggle' };
@@ -276,8 +299,9 @@ export function windowKeyMove(rect, action, { grid = WINDOW_KEY_GRID_PX, snap = 
 }
 
 // Spoken after a keyboard move (aria-live), in Korean.
-export function windowKeyMoveStatus(point, { snap = true, free = false } = {}) {
-  if (!point) return '';
+export function windowKeyMoveStatus(point, options = {}) {
+  if (!point || !Number.isFinite(point.x) || !Number.isFinite(point.y)) return '';
+  const { snap = true, free = false } = options && typeof options === 'object' ? options : {};
   const how = free ? '격자 해제' : snap ? '24px 격자' : '맞춤 꺼짐';
   return `창 위치 ${Math.round(point.x)}, ${Math.round(point.y)} · ${how}`;
 }

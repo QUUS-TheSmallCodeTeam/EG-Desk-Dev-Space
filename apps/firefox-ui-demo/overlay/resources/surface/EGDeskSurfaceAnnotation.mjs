@@ -39,15 +39,71 @@ export function createAnnotationZone(deps) {
   const annotationEntries = new Map();
   // Per-card hide (not saved): card elements, so a closed card's state goes with it.
   const annotationHiddenCards = new WeakSet();
+  const observedBodies = new Set();
+  const pendingResizeCards = new Set();
   let annotationResizeObserver = null;
+  let annotationResizeRaf = null;
+
+  const ANNO_KO_SECRET_LABELS = [
+    '비밀번호', '패스워드', '비번', '암호', '인증번호', '토큰', '인증키', '인증 키', 'API키', 'API 키', 'api키', 'api 키',
+  ];
+  const ANNO_KO_COUNT_UNIT = ['만', '천', '백', '억'].flatMap(u => [u, u.normalize('NFD')]).join('|');
+  const ANNO_KO_SECRET_RE = new RegExp(
+    `(?<![0-9](?:[kKmM]|${ANNO_KO_COUNT_UNIT})?)(?:${[...new Set(ANNO_KO_SECRET_LABELS.flatMap(w => [w, w.normalize('NFD')]))].join('|')})[ \\t]{0,4}[:=][ \\t]{0,4}(?!\\[(?:token|key|url|email|phone|account|redacted|REDACTED)\\])\\S+`,
+    'g',
+  );
+  const ANNO_BASIC_AUTH_RE = /\bBasic[ \t]{1,8}([A-Za-z0-9+/=_-]{8,512})(?![A-Za-z0-9+/=_-])/gi;
+  const annoIsPlausibleBasicToken = tok =>
+    /^[A-Za-z0-9+/]{7,}={1,2}$/.test(tok)
+    || (tok.length >= 12 && /[a-z]/.test(tok) && (/[A-Z]/.test(tok.slice(1)) || /[0-9+/=]/.test(tok)));
+  const ANNO_SECRET_PATTERNS = [
+    ['[key]', /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY[A-Z ]{0,20}-----[\s\S]*?(?:-----END [A-Z0-9 ]{0,40}PRIVATE KEY[A-Z ]{0,20}-----|$)/g],
+    ['[key]', /(?<![A-Za-z0-9])(?:sk|pk|rk)-[A-Za-z0-9_-]{12,}(?![A-Za-z0-9_-])/gi],
+    ['[key]', /\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})(?![A-Za-z0-9_])/g],
+    ['[key]', /\bxox[abprs]-[A-Za-z0-9-]{10,}(?![A-Za-z0-9-])/g],
+    ['[key]', /\b(?:AKIA|ASIA)[0-9A-Z]{16}(?![A-Za-z0-9_])/g],
+    ['[key]', /(?<![A-Za-z0-9])AIza[0-9A-Za-z_-]{20,}(?![0-9A-Za-z_-])/gi],
+    ['[url]', /(?<![A-Za-z0-9+.-])[a-z][a-z0-9+.-]{0,24}:\/\/[^\s/"'<>?#:@]{1,128}:[^\s/"'<>?#@]{0,256}@[^\s)"'`,]*/gi],
+    ['[token]', /(?<![A-Za-z0-9])ya29\.[A-Za-z0-9._-]{16,}(?![A-Za-z0-9._-])/gi],
+    ['[token]', /(?<![A-Za-z0-9_./-])1\/\/0[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])/g],
+    ['[token]', /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,}={0,2}(?![A-Za-z0-9_=-])/g],
+    ['[token]', /\b(?:set-)?cookie[ \t]*:[ \t]*[^\r\n"']+/gi],
+    ['[token]', /\bBearer[ \t]{1,8}[A-Za-z0-9._~+/=-]{8,}/gi],
+    ['[token]', /\b(?:bearer|token|password|passwd|secret|api[_-]?key|cookie)[ \t]{0,4}[:=][ \t]{0,4}\S+/gi],
+    ['[token]', ANNO_KO_SECRET_RE],
+  ];
+  function redactAnnotationText(raw) {
+    if (typeof raw !== 'string' || !raw) return '';
+    let out = typeof raw.toWellFormed === 'function' ? raw.toWellFormed() : raw;
+    out = out
+      .replace(/\b(Bearer|Basic)[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]+/gi, '$1 ')
+      .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '');
+    for (const [mark, re] of ANNO_SECRET_PATTERNS) out = out.replace(re, mark);
+    return out.replace(ANNO_BASIC_AUTH_RE, (match, tok) => (annoIsPlausibleBasicToken(tok) ? '[token]' : match));
+  }
+  function sliceCodePointsSafe(text, max) {
+    if (text.length <= max) return text;
+    let end = max;
+    const code = text.charCodeAt(end - 1);
+    if (code >= 0xD800 && code <= 0xDBFF) end -= 1;
+    return text.slice(0, Math.max(0, end));
+  }
 
   const annotationSafeId = (id) => String(id).replace(/[^A-Za-z0-9_-]/g, '-');
   const annotationLayerId = (id) => `egd-annotation-${annotationSafeId(id)}`;
   const annotationCopy = (value) => JSON.parse(JSON.stringify(value));
 
   function annotationSummaryOf(raw, set) {
-    const text = typeof raw === 'string' ? raw.replace(/\s+/g, ' ').trim().slice(0, ANNOTATION_SUMMARY_MAX) : '';
-    return text || AnnotationState.annotationSummaryText(set);
+    const cleaned = typeof raw === 'string'
+      ? sliceCodePointsSafe(
+        (typeof raw.toWellFormed === 'function' ? raw.toWellFormed() : raw)
+          .replace(/[\u0000-\u001f\u007f]/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim(),
+        ANNOTATION_SUMMARY_MAX,
+      )
+      : '';
+    return cleaned || AnnotationState.annotationSummaryText(set);
   }
 
   function annotationCard(entry) {
@@ -116,9 +172,10 @@ export function createAnnotationZone(deps) {
   }
 
   function annotationMarkNodes(projected, ink, markerId) {
+    const safeInk = Number.isFinite(ink) && ink > 0 ? ink : 1;
     const common = {
       class: `egd-annotation-mark egd-annotation-mark-${projected.type}`,
-      'stroke-width': String(2 * ink),
+      'stroke-width': String(2 * safeInk),
       data: { annotationItemId: projected.id, status: projected.status },
     };
     const title = annotationTitle(projected);
@@ -126,18 +183,20 @@ export function createAnnotationZone(deps) {
     const nodes = [];
     if (projected.rect) {
       const { x, y, width, height } = projected.rect;
-      const dash = projected.status === 'proposed' ? `${6 * ink} ${4 * ink}` : null;
+      if (![x, y, width, height].every(Number.isFinite) || width < 0 || height < 0) return nodes;
+      const dash = projected.status === 'proposed' ? `${6 * safeInk} ${4 * safeInk}` : null;
       if (projected.type === 'ellipse') {
         nodes.push(withTitle(svgEl('ellipse', { ...common, cx: String(x + width / 2), cy: String(y + height / 2),
           rx: String(width / 2), ry: String(height / 2), 'stroke-dasharray': dash })));
       } else {
         nodes.push(withTitle(svgEl('rect', { ...common, x: String(x), y: String(y), width: String(width), height: String(height),
-          rx: String(3 * ink), 'stroke-dasharray': projected.type === 'highlight' ? null : dash })));
+          rx: String(3 * safeInk), 'stroke-dasharray': projected.type === 'highlight' ? null : dash })));
       }
     } else if (projected.line) {
       const { x1, y1, x2, y2 } = projected.line;
+      if (![x1, y1, x2, y2].every(Number.isFinite)) return nodes;
       nodes.push(withTitle(svgEl('line', { ...common, x1: String(x1), y1: String(y1), x2: String(x2), y2: String(y2),
-        'stroke-dasharray': projected.status === 'proposed' ? `${6 * ink} ${4 * ink}` : null,
+        'stroke-dasharray': projected.status === 'proposed' ? `${6 * safeInk} ${4 * safeInk}` : null,
         'marker-end': projected.type === 'arrow' ? `url(#${markerId})` : null })));
     }
     return nodes;
@@ -146,15 +205,32 @@ export function createAnnotationZone(deps) {
   function annotationLabelNode(projected, ink) {
     const at = projected.point || (projected.rect ? { x: projected.rect.x, y: projected.rect.y }
       : projected.line ? { x: projected.line.x1, y: projected.line.y1 } : null);
-    if (!at || !projected.label) return null;
+    if (!at || !projected.label || !Number.isFinite(at.x) || !Number.isFinite(at.y)) return null;
+    const safeInk = Number.isFinite(ink) && ink > 0 ? ink : 1;
     const above = projected.type !== 'label';
     return el('span', {
       class: `egd-annotation-label${above ? ' egd-annotation-label-tag' : ''}`,
       title: annotationTitle(projected),
       data: { annotationItemId: projected.id, status: projected.status },
-      style: { left: `${at.x}px`, top: `${at.y}px`, fontSize: `${12 * ink}px`, padding: `${1 * ink}px ${5 * ink}px`,
-        borderRadius: `${4 * ink}px`, borderWidth: `${1 * ink}px`, transform: above ? 'translateY(-100%)' : null },
+      style: { left: `${at.x}px`, top: `${at.y}px`, fontSize: `${12 * safeInk}px`, padding: `${1 * safeInk}px ${5 * safeInk}px`,
+        borderRadius: `${4 * safeInk}px`, borderWidth: `${1 * safeInk}px`, transform: above ? 'translateY(-100%)' : null },
     }, projected.label);
+  }
+
+  function annotationPruneObservers() {
+    if (!annotationResizeObserver || !observedBodies.size) return;
+    const activeBodies = new Set();
+    for (const entry of annotationEntries.values()) {
+      if (entry.set.space !== 'card' || AnnotationState.annotationSetStatus(entry.set) === 'dismissed') continue;
+      if (entry.card?.isConnected) activeBodies.add(annotationBarHost(entry.card));
+    }
+    for (const body of [...observedBodies]) {
+      if (!body.isConnected || !activeBodies.has(body)) {
+        try { annotationResizeObserver.unobserve?.(body); } catch {}
+        delete body._egdAnnotationObserved;
+        observedBodies.delete(body);
+      }
+    }
   }
 
   function annotationRemoveViews(entry) {
@@ -166,21 +242,39 @@ export function createAnnotationZone(deps) {
     entry.bar?.remove();
     entry.layer = null;
     entry.bar = null;
+    if (entry.card && !entry.card.isConnected) entry.card = null;
+    annotationPruneObservers();
   }
 
   function annotationObserve(card) {
     if (typeof ResizeObserver !== 'function') return;
     annotationResizeObserver ||= new ResizeObserver((records) => {
-      const cards = new Set(records.map(record => record.target.closest?.('.egd-canvas-card')).filter(Boolean));
-      const rerender = () => {
+      for (const record of records) {
+        const targetCard = record.target.closest?.('.egd-canvas-card');
+        if (targetCard?.isConnected) pendingResizeCards.add(targetCard);
+        else {
+          try { annotationResizeObserver.unobserve?.(record.target); } catch {}
+          delete record.target._egdAnnotationObserved;
+          observedBodies.delete(record.target);
+        }
+      }
+      const flush = () => {
+        annotationResizeRaf = null;
+        const cards = new Set(pendingResizeCards);
+        pendingResizeCards.clear();
         for (const entry of annotationEntries.values()) if (cards.has(entry.card)) annotationRender(entry);
+        annotationPruneObservers();
       };
-      if (typeof requestAnimationFrame === 'function') requestAnimationFrame(rerender);
-      else rerender();
+      if (typeof requestAnimationFrame === 'function') {
+        if (annotationResizeRaf == null) annotationResizeRaf = requestAnimationFrame(flush);
+      } else {
+        flush();
+      }
     });
     const body = annotationBarHost(card);
     if (body._egdAnnotationObserved) return;
     body._egdAnnotationObserved = true;
+    observedBodies.add(body);
     annotationResizeObserver.observe(body);
   }
 
@@ -255,7 +349,8 @@ export function createAnnotationZone(deps) {
     const bar = annotationBar(entry, status, freshness, projection);
     if (entry.set.space === 'canvas') {
       const first = projection.items.find(item => item.visible);
-      const at = first?.rect || (first?.line ? { x: Math.min(first.line.x1, first.line.x2), y: Math.min(first.line.y1, first.line.y2) } : first?.point) || { x: 0, y: 0 };
+      const rawAt = first?.rect || (first?.line ? { x: Math.min(first.line.x1, first.line.x2), y: Math.min(first.line.y1, first.line.y2) } : first?.point) || { x: 0, y: 0 };
+      const at = { x: Number.isFinite(rawAt?.x) ? rawAt.x : 0, y: Number.isFinite(rawAt?.y) ? rawAt.y : 0 };
       bar.classList.add('egd-annotation-bar-canvas');
       Object.assign(bar.style, { left: `${at.x}px`, top: `${at.y}px` });
       if (entry.bar?.isConnected && entry.bar.parentNode === barParent) entry.bar.replaceWith(bar);
@@ -369,7 +464,8 @@ export function createAnnotationZone(deps) {
     try {
       next = AnnotationState.acceptAnnotations(entry.set, { itemIds, current: annotationCurrent(entry, card) });
     } catch (error) {
-      entry.notice = error?.code === 'ANNOTATION_STALE' ? `받지 않았습니다: ${error.message}` : '표식을 받지 못했습니다.';
+      const safeErr = redactAnnotationText(typeof error?.message === 'string' ? error.message : '');
+      entry.notice = error?.code === 'ANNOTATION_STALE' ? `받지 않았습니다: ${safeErr}` : '표식을 받지 못했습니다.';
       annotationRender(entry);
       return false;
     }
@@ -385,24 +481,39 @@ export function createAnnotationZone(deps) {
 
   function annotationTrim() {
     if (annotationEntries.size <= ANNOTATION_SET_LIMIT) return;
-    // Oldest first, never a set that still holds kept marks.
+    // Pass 1: oldest first, never a set that still holds kept marks.
     for (const [id, entry] of annotationEntries) {
       if (annotationEntries.size <= ANNOTATION_SET_LIMIT) break;
       if (AnnotationState.annotationSetForBoard(entry.set)) continue;
       annotationRemoveViews(entry);
       annotationEntries.delete(id);
     }
+    // Pass 2: if still over limit, evict oldest card-space sets whose card is no longer connected.
+    if (annotationEntries.size > ANNOTATION_SET_LIMIT) {
+      for (const [id, entry] of annotationEntries) {
+        if (annotationEntries.size <= ANNOTATION_SET_LIMIT) break;
+        if (entry.set.space !== 'card' || annotationCard(entry)) continue;
+        annotationRemoveViews(entry);
+        annotationEntries.delete(id);
+      }
+    }
+    annotationPruneObservers();
   }
 
   // chat.event 'annotation.published' on the run that published it. An
   // Agent can only propose: any status it sent becomes 'proposed'.
   function receivePublishedAnnotation(run, details) {
-    const raw = details?.annotation;
+    let raw, rawSummary, answerId;
     let set;
-    try { set = AnnotationState.normalizeAnnotationSet(raw); } catch { return null; }
+    try {
+      raw = details?.annotation;
+      set = AnnotationState.normalizeAnnotationSet(raw);
+      rawSummary = raw?.summary;
+      answerId = typeof run?.answerId === 'string' ? run.answerId : null;
+    } catch { return null; }
     if (annotationEntries.has(set.id)) return set.id;
     set = { ...set, items: set.items.map(({ edit, ...item }) => ({ ...item, status: 'proposed' })) };
-    const entry = { set, summary: annotationSummaryOf(raw?.summary, set), answerId: typeof run?.answerId === 'string' ? run.answerId : null,
+    const entry = { set, summary: annotationSummaryOf(rawSummary, set), answerId,
       card: null, receivedUri: null, notice: null, layer: null, bar: null, expanded: false, emphasis: false };
     annotationEntries.set(set.id, entry);
     annotationTrim();
@@ -608,6 +719,7 @@ export function createAnnotationZone(deps) {
 
   function refreshAnnotations(card = null) {
     for (const entry of annotationEntries.values()) if (!card || annotationCard(entry) === card) annotationRender(entry);
+    annotationPruneObservers();
   }
 
   return {
