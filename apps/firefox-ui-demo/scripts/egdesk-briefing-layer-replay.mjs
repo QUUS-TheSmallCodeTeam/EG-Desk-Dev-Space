@@ -253,5 +253,5 @@ export async function main(argv = process.argv.slice(2), { print = line => conso
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  main(process.argv.slice(2)).then(code => { process.exitCode = code }, error => { console.error(redactSecrets(error?.message ?? error)); process.exitCode = 1 })
+  try { process.exitCode = await main(process.argv.slice(2)) } catch (error) { console.error(redactSecrets(error?.message ?? error)); process.exitCode = 1 }
 }

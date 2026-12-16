@@ -165,6 +165,8 @@ function isDirectEntry() {
   }
 }
 
+export const main = runDecisionMeasureCli
+
 if (isDirectEntry()) {
-  process.exitCode = await runDecisionMeasureCli(process.argv.slice(2), { env: process.env })
+  process.exitCode = await main(process.argv.slice(2), { env: process.env })
 }
