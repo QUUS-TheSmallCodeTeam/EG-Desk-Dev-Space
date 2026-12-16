@@ -64,7 +64,15 @@ const parseSafePageWebUrl = (raw, maxChars = PAGE_LIMITS.urlChars) => {
   return parsed
 }
 const CREDENTIAL_ROLES = new Set(['password', 'passwordbox'])
-const CREDENTIAL_LABEL = /(비밀번호|패스워드|password|passcode|카드\s*번호|card\s*number|cvv|cvc|주민\s*등록|주민번호|보안\s*코드|인증\s*번호|otp|pin\b)/i
+const INVISIBLE_FORMAT_RE = /[\u00AD\u034F\u180E\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]/g
+const cleanCredentialText = value => String(value ?? '').replace(INVISIBLE_FORMAT_RE, '').normalize('NFKC').replace(INVISIBLE_FORMAT_RE, '')
+const CREDENTIAL_LABEL = /(비밀\s*번호|패스워드|password|passcode|카드\s*번호|card\s*number|cvv|cvc|주민\s*등록|주민번호|보안\s*코드|인증\s*(?:번호|코드)|otp|\bpin\b)/i
+const isCredentialElement = element => {
+  if (!element || typeof element !== 'object') return false
+  if (CREDENTIAL_ROLES.has(String(element.role)) || String(element.type ?? '').toLowerCase() === 'password' || String(element.nav?.type ?? '').toLowerCase() === 'password') return true
+  if (element.sensitive === true || element.nav?.sensitiveRegion === true) return true
+  return CREDENTIAL_LABEL.test(cleanCredentialText(element.label)) || CREDENTIAL_LABEL.test(cleanCredentialText(element.name))
+}
 
 function parse(response) {
   try { return { ok: response?.success === true, data: JSON.parse(response?.contentItems?.[0]?.text ?? 'null') } } catch { return { ok: false, data: null } }
@@ -146,8 +154,7 @@ export function createPageToolsProvider({ mode = () => 'off', browser = null, le
   /** What an action on this element would do: 'auto' | 'approval' | 'person' | 'disabled' (code only). */
   function classify(snapshot, options, element, requestedOption) {
     if (element.disabled === true) return { act: 'disabled' }
-    const label = String(element.label ?? '')
-    if (CREDENTIAL_ROLES.has(String(element.role)) || String(element.type ?? '').toLowerCase() === 'password' || CREDENTIAL_LABEL.test(label)) return { act: 'person', why: 'credential' }
+    if (isCredentialElement(element)) return { act: 'person', why: 'credential' }
     const option = options.find(item => item.item.element.ref === element.ref)
     if (option) {
       if (option.item.kind === 'navigate' || option.item.kind === 'fill') return { act: 'auto', option }
@@ -189,7 +196,7 @@ export function createPageToolsProvider({ mode = () => 'off', browser = null, le
         if (elements.length >= L.elements) break
         if (typeof element?.ref !== 'string') continue
         const verdict = classify(snapshot, obs.options, element, granted)
-        elements.push({ ref: element.ref, role: String(element.role ?? ''), label: short(element.label, L.labelChars), ...(element.href ? { href: pathOf(element.href) ?? undefined } : {}), ...(element.value ? { value: short(element.value, 60) } : {}), ...(verdict.option?.item.kind === 'choice' && element.tag === 'select' ? { options: [verdict.option.item.desired] } : {}), act: verdict.act })
+        elements.push({ ref: element.ref, role: String(element.role ?? ''), label: short(element.label, L.labelChars), ...(element.href ? { href: pathOf(element.href) ?? undefined } : {}), ...(verdict.act !== 'person' && element.value ? { value: short(element.value, 60) } : {}), ...(verdict.option?.item.kind === 'choice' && element.tag === 'select' ? { options: [verdict.option.item.desired] } : {}), act: verdict.act })
       }
       body.elements = elements
       // L57: the controls were cut (here or at the source's 80): the model is told, it did not see them all
@@ -214,18 +221,25 @@ export function createPageToolsProvider({ mode = () => 'off', browser = null, le
     const cardId = picked.card.cardId
     if (typeof args.ref !== 'string' || !args.ref) return refused('PAGE_REF_REQUIRED')
     let obs = recall(run, cardId)
-    if (!obs) { obs = await observe(run, event, cardId); if (obs.error) return respond(true, { status: 'refused', code: obs.error }) }
+    if (!obs) {
+      obs = await observe(run, event, cardId)
+      const demotedObs = checkStillInteractive(run, cardId)
+      if (demotedObs) return demotedObs
+      if (obs.error) return respond(true, { status: 'refused', code: obs.error })
+    }
     const { snapshot } = obs
     const element = (snapshot.interactiveElements ?? []).find(item => item.ref === args.ref)
     if (!element) return respond(true, { status: 'refused', code: 'PAGE_REF_UNKNOWN', next: 'read_again' })
     if (opaque(element.href) || opaque(snapshot.url)) return respond(true, { status: 'refused', code: 'BROWSER_CARD_OPAQUE' })
     const eligible = obs.options.some(o => o.item.element.ref === element.ref && (o.item.kind === 'choice' || o.item.kind === 'press'))
     const granted = eligible && await requested(run, event, cardId, obs)
+    const demotedReq = checkStillInteractive(run, cardId)
+    if (demotedReq) return demotedReq
     const label = short(element.label, L.labelChars)
     // L46 (임시 이름): the same authority the entry loop has for ONE same-site, non-sensitive POST submit. The target must be the form's one write-submit as the CODE proves it (buildReflexCandidates with the
     // person's authority), and the person's words of this turn (conversation layer, never the engine's arguments or the page) must request THIS submit, decided by the loop's predicate (authorizePostSubmit);
     // the human message id is consumed BEFORE the press in the ledger the entry shares. Anything else (login, payment, code, bot check, no request, already spent) stays the person's step below.
-    if (kind === 'press' && element.disabled !== true && !CREDENTIAL_LABEL.test(String(element.label ?? '')) && !opaque(snapshot.url)) {
+    if (kind === 'press' && element.disabled !== true && !isCredentialElement(element) && !opaque(snapshot.url)) {
       let authority = null
       try { authority = conversationAuthority(run, messageOf(run)) } catch { authority = null }
       const post = authority ? buildReflexCandidates(snapshot, { authority, askSite: true, textComboboxes: true }).options.find(o => o.item.postUrl && o.item.element.ref === element.ref) : null
@@ -305,6 +319,8 @@ export function createPageToolsProvider({ mode = () => 'off', browser = null, le
       let moved = null, from = snapshot.url
       for (const attempt of [1, 2]) {
         const fresh = await observe(run, event, cardId, `siteobs${attempt}`)
+        const demotedSiteStep = checkStillInteractive(run, cardId)
+        if (demotedSiteStep) return demotedSiteStep
         from = fresh.snapshot?.url ?? from
         if (fresh.error) return respond(true, { status: 'refused', code: fresh.error })
         if (!linkOf(fresh.snapshot)) return respond(true, { status: 'refused', code: 'PAGE_REF_UNKNOWN', next: 'read_again' })

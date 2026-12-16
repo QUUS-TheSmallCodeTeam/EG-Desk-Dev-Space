@@ -152,8 +152,15 @@ const receiptText = (change, name, revision, n) => change === 'removed' ? TALK_C
  * State kept in memory only (the conversation's procedure, the one change that can be undone, the waiting question): a bridge restart forgets
  * them, so after a restart nothing can be undone by talk and a waiting question is gone (nothing was changed by it).
  */
-export function createProcedureTalk({ enabled = () => false, procedures, client, store = null, thresholds, log, now = Date.now, newId = () => randomBytes(8).toString('hex') } = {}) {
-  const byThread = new Map() // clientThreadId -> { procedureId, lastStepIndex, undo: { procedureId, before, updatedAt, change, turns } | null, pending: { id, procedureId, kind, stepId, index, confirm, turns } | null }
+export function createProcedureTalk({ enabled = () => false, procedures, client, store = null, thresholds, log, now: rawNow = Date.now, newId = () => randomBytes(8).toString('hex') } = {}) {
+  const now = () => {
+    try {
+      const t = typeof rawNow === 'function' ? Number(rawNow()) : Date.now()
+      if (Number.isFinite(t)) return t
+    } catch {}
+    return Date.now()
+  }
+  const byThread = new Map() // clientThreadId -> { procedureId, lastStepIndex, undo: { procedureId, before, updatedAt, change, turns } | null, pending: { id, procedureId, kind, stepId, index, confirm, turns, clientThreadId, conversationId } | null }
   const seen = new Map()
   const inFlight = new Map()
   const keepSeen = (key, out) => { seen.set(key, out); if (seen.size > 200) seen.delete(seen.keys().next().value); return out }
@@ -263,7 +270,7 @@ export function createProcedureTalk({ enabled = () => false, procedures, client,
         if (plan.action === 'apply') { state.pending = null; return done(await apply(state, procedure, plan, asked.index, turn)) }
         if (plan.action !== 'ask') return done({ status: 'none' })
         state.procedureId = procedure.id
-        state.pending = { id: newId(), procedureId: procedure.id, kind: plan.pendingKind, stepId: asked.stepId, index: asked.index, confirm: plan.confirm, turns: PROCEDURE_TALK_TURNS + 1, clientThreadId }
+        state.pending = { id: newId(), procedureId: procedure.id, kind: plan.pendingKind, stepId: asked.stepId, index: asked.index, confirm: plan.confirm, turns: PROCEDURE_TALK_TURNS + 1, clientThreadId, conversationId: turn.conversationId }
         return done({ status: 'ask', pendingId: state.pending.id, yes: TALK_COPY.askYes, no: TALK_COPY.askNo,
           text: plan.pendingKind === 'remove' ? TALK_COPY.askRemove(procedure.name, asked.index + 1, plan.confirm) : TALK_COPY.askConfirmOff(procedure.name, asked.index + 1, plan.confirm) })
       })()
@@ -275,6 +282,8 @@ export function createProcedureTalk({ enabled = () => false, procedures, client,
       if (!validTurn(body?.turn) || typeof body?.pendingId !== 'string' || (body.answer !== 'yes' && body.answer !== 'no')) return { status: 'none', reason: 'invalid_input' }
       const state = [...byThread.values()].find(item => item.pending?.id === body.pendingId)
       if (!state) return { status: 'none' }
+      if (state.pending.conversationId && state.pending.conversationId !== body.turn.conversationId) return { status: 'none' }
+      if (typeof body.clientThreadId === 'string' && body.clientThreadId && state.pending.clientThreadId && state.pending.clientThreadId !== body.clientThreadId) return { status: 'none' }
       if (body.answer === 'no') { state.pending = null; return { status: 'none' } }
       const out = await applyPending(state, body.turn, body.pendingId)
       // the button's receipt replaces what the turn's repeat (a redraw) would answer

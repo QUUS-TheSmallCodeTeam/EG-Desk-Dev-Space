@@ -34,6 +34,7 @@ import {
   createAntigravityPermissionBroker,
   createAntigravityTranslator,
 } from './antigravity-acp-translate.mjs'
+import { hasSymlinkAncestorSync } from './egdesk-private-files.mjs'
 
 export { ANTIGRAVITY_ENGINE_ID, ANTIGRAVITY_ENGINE_PROFILE_ID, ANTIGRAVITY_MODEL_FLAG, ANTIGRAVITY_USER_MESSAGES }
 
@@ -62,6 +63,34 @@ function isSameOrInside(candidate, root) {
   if (!candidate || !root) return false
   const rel = path.relative(root, candidate)
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel))
+}
+
+function hasSymlinkAncestorWithFs(dirPath, fsImpl) {
+  if (fsImpl === fs) return hasSymlinkAncestorSync(dirPath)
+  if (typeof dirPath !== 'string' || !dirPath || dirPath.includes('\0') || !path.isAbsolute(dirPath)) return true
+  const pathImpl = /^[A-Za-z]:[\\/]/.test(dirPath) ? path.win32 : path.posix
+  const cleanDir = pathImpl.resolve(dirPath)
+  const root = pathImpl.parse(cleanDir).root
+  const rel = cleanDir.slice(root.length)
+  if (!rel) return false
+  const parts = rel.split(/[\\/]+/).filter(Boolean)
+  let cur = root
+  for (const part of parts) {
+    cur = pathImpl.join(cur, part)
+    let st
+    try { st = fsImpl.lstatSync(cur) } catch (err) {
+      if (err?.code === 'ENOENT') break
+      return true
+    }
+    if (st.isSymbolicLink()) {
+      if (process.platform === 'darwin' && (cur === '/tmp' || cur === '/var' || cur === '/etc') && st.uid === 0) {
+        try { if (fsImpl.realpathSync(cur) === `/private${cur}`) continue } catch {}
+      }
+      return true
+    }
+    if (!st.isDirectory()) return true
+  }
+  return false
 }
 
 /**
@@ -116,11 +145,13 @@ export function prepareAntigravityNeutralFolder({ dataDir = null, env = process.
   if (dataDir !== null && dataDir !== undefined) {
     if (!isAbs(dataDir)) return null
     const cleanDataDir = path.resolve(dataDir)
+    if (hasSymlinkAncestorWithFs(cleanDataDir, fsImpl)) return null
     try {
       let existingData = null
       try { existingData = fsImpl.lstatSync(cleanDataDir) } catch {}
       if (existingData && (!existingData.isDirectory() || existingData.isSymbolicLink())) return null
       if (!existingData) fsImpl.mkdirSync(cleanDataDir, { recursive: true, mode: 0o700 })
+      if (hasSymlinkAncestorWithFs(cleanDataDir, fsImpl)) return null
       const dataStat = fsImpl.lstatSync(cleanDataDir)
       if (!dataStat.isDirectory() || dataStat.isSymbolicLink()) return null
       const realDataDir = fsImpl.realpathSync(cleanDataDir)
@@ -177,12 +208,14 @@ export function prepareAntigravityNeutralFolder({ dataDir = null, env = process.
   const tmpBase = path.resolve(rawTmpBase)
   try {
     if (tmpEnv) {
+      if (hasSymlinkAncestorWithFs(tmpBase, fsImpl)) return null
       let existingTmp = null
       try { existingTmp = fsImpl.lstatSync(tmpBase) } catch {}
       if (existingTmp && (!existingTmp.isDirectory() || existingTmp.isSymbolicLink())) return null
     }
     fsImpl.mkdirSync(tmpBase, { recursive: true })
     if (tmpEnv) {
+      if (hasSymlinkAncestorWithFs(tmpBase, fsImpl)) return null
       const tmpStat = fsImpl.lstatSync(tmpBase)
       if (!tmpStat.isDirectory() || tmpStat.isSymbolicLink()) return null
     }
@@ -281,10 +314,17 @@ export function createAntigravityEngineAdapter(options = {}) {
     mcpLiveStats = null,
     log = null,
     randomUUID = nodeRandomUUID,
-    now = Date.now,
+    now: rawNow = Date.now,
     setTimer = (fn, ms) => { const timer = setTimeout(fn, ms); timer.unref?.(); return timer },
     clearTimer = timer => clearTimeout(timer),
   } = options
+  const now = () => {
+    try {
+      const t = typeof rawNow === 'function' ? Number(rawNow()) : Date.now()
+      if (Number.isFinite(t)) return t
+    } catch {}
+    return Date.now()
+  }
 
   const limits = { ...ANTIGRAVITY_ADAPTER_DEFAULTS }
   for (const key of Object.keys(limits)) {

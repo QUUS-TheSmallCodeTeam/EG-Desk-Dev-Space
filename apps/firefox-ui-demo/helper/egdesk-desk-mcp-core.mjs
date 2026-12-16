@@ -13,6 +13,7 @@
  */
 
 import { extractErrorText } from './egdesk-error-text.mjs'
+import { maskSecrets } from './egdesk-secret-mask.mjs'
 import { redactLocalPathsInSnippet, redactSensitiveText } from '../overlay/resources/EGDeskTextSanitizer.sys.mjs'
 
 export const DESK_MCP_PROTOCOL_VERSION = '2024-11-05'
@@ -27,7 +28,7 @@ const DESK_MAX_RESPONSE_BYTES = 4 * 1024 * 1024
 function sanitizeDeskErrorText(raw) {
   const text = typeof raw === 'string' ? raw : ''
   if (!text) return 'Bridge connection failed'
-  let s = text
+  let s = text.toWellFormed()
   try {
     s = redactLocalPathsInSnippet(s)
     const redacted = redactSensitiveText(s, {
@@ -39,11 +40,23 @@ function sanitizeDeskErrorText(raw) {
     })
     s = typeof redacted === 'string' ? redacted : (typeof redacted?.text === 'string' ? redacted.text : s)
   } catch {}
+  try {
+    s = maskSecrets(s)
+  } catch {}
   return s
-    .replace(/\b(?:sk-[A-Za-z0-9_-]{12,}|ghp_[A-Za-z0-9]{20,}|Bearer\s+[A-Za-z0-9._~+/=-]{12,})\b/g, '[redacted]')
+    .replace(/\b(?:sk-[A-Za-z0-9_-]{12,}|ghp_[A-Za-z0-9]{20,}|Bearer\s+[A-Za-z0-9._~+/=-]{12,})\b/gi, '[redacted]')
     .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '[email]')
     .replace(/(?:\/Users\/|\/home\/|\/private\/var\/|[A-Za-z]:\\Users\\)[^\s"'<>|]+/g, '[local-path]')
+    .toWellFormed()
     .slice(0, 300)
+}
+
+function sanitizeDeskErrorPayload(data, status) {
+  if (!plainObject(data)) return { ok: false, status }
+  const out = { ...data }
+  if (typeof out.error === 'string') out.error = sanitizeDeskErrorText(out.error)
+  if (typeof out.message === 'string') out.message = sanitizeDeskErrorText(out.message)
+  return out
 }
 
 async function readBoundedDeskJson(res, maxBytes, signal) {
@@ -106,7 +119,7 @@ export function resolveDeskBridgeBaseUrl({ baseUrl = null, port = null, env = pr
   if (typeof baseUrl === 'string' && baseUrl.trim()) {
     const normalized = `${baseUrl.trim().replace(/\/+$/, '')}/`
     if (!isLoopbackDeskOrigin(normalized)) {
-      throw new TypeError(`EG-Desk bridge URL must be loopback http://127.0.0.1:<port> (got ${baseUrl.slice(0, 80)})`)
+      throw new TypeError(`EG-Desk bridge URL must be loopback http://127.0.0.1:<port> (got ${maskSecrets(baseUrl.slice(0, 80))})`)
     }
     return normalized.slice(0, -1)
   }
@@ -331,32 +344,27 @@ export function createDeskMcpServer({
   }
 
   async function callTool(name, args = {}, { signal = null } = {}) {
+    const replyFrom = res => toolContent(res.ok ? (res.data || { ok: true, status: res.status }) : sanitizeDeskErrorPayload(res.data, res.status), { isError: !res.ok })
     try {
       if (name === 'desk_inspect') {
-        const res = await bridgeFetch('/v1/desk/inspect', { signal })
-        return toolContent(res.data || { ok: false, status: res.status }, { isError: !res.ok })
+        return replyFrom(await bridgeFetch('/v1/desk/inspect', { signal }))
       }
       if (name === 'desk_arrange') {
-        const res = await bridgeFetch('/v1/desk/arrange', { method: 'POST', body: args, signal })
-        return toolContent(res.data || { ok: false, status: res.status }, { isError: !res.ok })
+        return replyFrom(await bridgeFetch('/v1/desk/arrange', { method: 'POST', body: args, signal }))
       }
       if (name === 'desk_connect') {
-        const res = await bridgeFetch('/v1/desk/connect', { method: 'POST', body: args, signal })
-        return toolContent(res.data || { ok: false, status: res.status }, { isError: !res.ok })
+        return replyFrom(await bridgeFetch('/v1/desk/connect', { method: 'POST', body: args, signal }))
       }
       if (name === 'desk_annotate') {
-        const res = await bridgeFetch('/v1/desk/annotate', { method: 'POST', body: args, signal })
-        return toolContent(res.data || { ok: false, status: res.status }, { isError: !res.ok })
+        return replyFrom(await bridgeFetch('/v1/desk/annotate', { method: 'POST', body: args, signal }))
       }
       if (name === 'desk_choreograph') {
-        const res = await bridgeFetch('/v1/desk/choreograph', { method: 'POST', body: args, signal })
-        return toolContent(res.data || { ok: false, status: res.status }, { isError: !res.ok })
+        return replyFrom(await bridgeFetch('/v1/desk/choreograph', { method: 'POST', body: args, signal }))
       }
       if (name === 'desk_resource_posture') {
-        const res = await bridgeFetch('/v1/resource-utilization', { signal })
-        return toolContent(res.data || { ok: false, status: res.status }, { isError: !res.ok })
+        return replyFrom(await bridgeFetch('/v1/resource-utilization', { signal }))
       }
-      return toolContent({ ok: false, error: `Unknown tool: ${name}` }, { isError: true })
+      return toolContent({ ok: false, error: `Unknown tool: ${sanitizeDeskErrorText(String(name)).slice(0, 64)}` }, { isError: true })
     } catch (err) {
       return toolContent({ ok: false, error: sanitizeDeskErrorText(extractErrorText(err)) }, { isError: true })
     }
@@ -397,7 +405,7 @@ export function createDeskMcpServer({
       const result = await callTool(paramsObj.name, paramsObj.arguments || {}, { signal })
       return okResult(id, result)
     }
-    return errResult(id, -32601, `Method not found: ${method.slice(0, 64)}`)
+    return errResult(id, -32601, `Method not found: ${sanitizeDeskErrorText(method).slice(0, 64)}`)
   }
 
   return {

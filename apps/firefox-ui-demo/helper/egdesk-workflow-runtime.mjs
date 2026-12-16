@@ -3,6 +3,7 @@ import path from 'node:path'
 import { sendJson } from './codex-bridge-http.mjs'
 import { publicText } from './codex-chat-values.mjs'
 import { extractErrorText } from './egdesk-error-text.mjs'
+import { maskSecrets } from './egdesk-secret-mask.mjs'
 import { appendAnswers } from './egdesk-await-resume.mjs'
 import { createAwaitGateRouter } from './egdesk-await-router.mjs'
 import { createWorkflowEventBus, createWorkflowEventHttpHandler } from './egdesk-event-bus.mjs'
@@ -200,7 +201,7 @@ export async function openWorkflowRuntime({
     handleSources = createTaskSourceHttpHandler({ sources, ensureAuth: auth, checkOpen, sourceScope, port, hintsOfBoard: boardId => plans?.hintsOfBoard?.(boardId) })
     handlePlans = createTaskPlanHttpHandler({ plans, ensureAuth: auth, checkOpen, port })
   } catch (error) {
-    tasksError = publicText(extractErrorText(error), 1000) || 'Local task storage failed to open'
+    tasksError = publicText(maskSecrets(extractErrorText(error)), 1000).toWellFormed() || 'Local task storage failed to open'
     unsubscribeGraph()
     unsubscribeGraph = () => {}
     router?.close()
@@ -255,7 +256,11 @@ export async function openWorkflowRuntime({
     bus, files,
     // The public workflow event omits query and fragment. Never use it to prove a destination that requires either.
     watchPopupLoad(opener, href) {
-      const url = new URL(href), cursor = bus.stats().seq
+      if (typeof href !== 'string' || !href.trim()) return null
+      let url
+      try { url = new URL(href) } catch { return null }
+      if (url.protocol !== 'http:' && url.protocol !== 'https:') return null
+      const cursor = bus.stats().seq
       if (url.search || url.hash) return null
       return () => bus.recent({ owner, since: cursor }).events.some(({ topic, payload }) => topic === 'browser.loaded' &&
         payload.openerCardId === opener && payload.cardId !== opener && payload.origin === url.origin && payload.path === url.pathname)

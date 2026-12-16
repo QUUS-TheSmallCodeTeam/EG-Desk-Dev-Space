@@ -21,6 +21,7 @@ import path from 'node:path'
 import { engineVersionStatus } from './egdesk-native-capabilities.mjs'
 import { publicModelRows } from './codex-model-catalog.mjs'
 import { buildAcpChildEnv } from './antigravity-acp-client.mjs'
+import { hasSymlinkAncestorSync } from './egdesk-private-files.mjs'
 
 export const ANTIGRAVITY_ENGINE_FLAG = 'EGDESK_ENGINE_ANTIGRAVITY'
 export const ANTIGRAVITY_MODEL_FLAG = 'EGDESK_ANTIGRAVITY_MODEL'
@@ -154,12 +155,14 @@ function createProbeEmptyDir(env = process.env) {
   const realHome = safeReal(os.homedir())
   try {
     if (tmpEnv) {
+      if (hasSymlinkAncestorSync(rawBase)) return null
       let existing = null
       try { existing = lstatSync(rawBase) } catch {}
       if (existing && (existing.isSymbolicLink() || !existing.isDirectory())) return null
     }
     mkdirSync(rawBase, { recursive: true })
     if (tmpEnv) {
+      if (hasSymlinkAncestorSync(rawBase)) return null
       const stat = lstatSync(rawBase)
       if (!stat.isDirectory() || stat.isSymbolicLink()) return null
     }
@@ -242,10 +245,17 @@ export function runBoundedAgy(file, args, { env = process.env, cwd = null, timeo
  * credential store or token file.
  */
 export async function probeAntigravityEngine({ env = process.env, cwd = null, platform = process.platform, home = os.homedir(), resolve = resolveAntigravityExecutable, run = runBoundedAgy, now = Date.now, timeoutMs = ANTIGRAVITY_PROBE_TIMEOUT_MS } = {}) {
+  const safeNow = () => {
+    try {
+      const t = typeof now === 'function' ? Number(now()) : Date.now()
+      if (Number.isFinite(t)) return t
+    } catch {}
+    return Date.now()
+  }
   let executable = null
   try { executable = resolve(env, { platform, home }) } catch { executable = null }
   if (typeof executable !== 'string' || !executable) {
-    return { installed: false, version: null, versionStatus: null, auth: null, models: null, checkedAt: now() }
+    return { installed: false, version: null, versionStatus: null, auth: null, models: null, checkedAt: safeNow() }
   }
   const childEnv = buildAcpChildEnv(env)
   let ephemeralDir = null
@@ -259,7 +269,7 @@ export async function probeAntigravityEngine({ env = process.env, cwd = null, pl
         versionStatus: engineVersionStatus(null, ANTIGRAVITY_VERSION_POLICY),
         auth: { ...UNKNOWN_AUTH },
         models: null,
-        checkedAt: now(),
+        checkedAt: safeNow(),
       }
     }
     probeCwd = ephemeralDir
@@ -311,7 +321,7 @@ export async function probeAntigravityEngine({ env = process.env, cwd = null, pl
     versionStatus: engineVersionStatus(version, ANTIGRAVITY_VERSION_POLICY),
     auth,
     models,
-    checkedAt: now(),
+    checkedAt: safeNow(),
   }
 }
 
@@ -338,6 +348,13 @@ const NOT_CHECKED = Object.freeze({ installed: null, version: null, versionStatu
  * createClaudeEngineStatus).
  */
 export function createAntigravityEngineStatus({ probe = () => probeAntigravityEngine(), onChange = () => {}, now = Date.now, minIntervalMs = ANTIGRAVITY_STATUS_MIN_INTERVAL_MS } = {}) {
+  const safeNow = () => {
+    try {
+      const t = typeof now === 'function' ? Number(now()) : Date.now()
+      if (Number.isFinite(t)) return t
+    } catch {}
+    return Date.now()
+  }
   let current = { ...NOT_CHECKED }
   let running = null
   const snapshot = () => ({
@@ -350,12 +367,12 @@ export function createAntigravityEngineStatus({ probe = () => probeAntigravityEn
     snapshot,
     refresh({ force = false, maxAgeMs = ANTIGRAVITY_STATUS_MAX_AGE_MS } = {}) {
       if (running) return running
-      const age = current.checkedAt === null ? Infinity : now() - current.checkedAt
+      const age = current.checkedAt === null ? Infinity : safeNow() - current.checkedAt
       if (age < (force ? minIntervalMs : maxAgeMs)) return Promise.resolve(snapshot())
       running = (async () => {
         let next
-        try { next = await probe() } catch { next = { ...NOT_CHECKED, checkedAt: now() } }
-        const merged = { ...NOT_CHECKED, ...next, checkedAt: Number.isFinite(next?.checkedAt) ? next.checkedAt : now() }
+        try { next = await probe() } catch { next = { ...NOT_CHECKED, checkedAt: safeNow() } }
+        const merged = { ...NOT_CHECKED, ...next, checkedAt: Number.isFinite(next?.checkedAt) ? next.checkedAt : safeNow() }
         const changed = publicPart(merged) !== publicPart(current)
         current = merged
         if (changed) { try { onChange(snapshot()) } catch {} }

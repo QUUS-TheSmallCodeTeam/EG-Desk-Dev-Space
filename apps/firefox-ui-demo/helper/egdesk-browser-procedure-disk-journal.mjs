@@ -11,7 +11,7 @@ import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { publicText } from './codex-chat-values.mjs'
 import { authOpaqueOn, isAuthOpaqueUrl } from './egdesk-auth-opaque.mjs'
-import { fieldDisplaySafe } from './egdesk-browser-reflex.mjs'
+import { fieldDisplaySafe, isSensitiveLabel } from './egdesk-browser-reflex.mjs'
 import { hasSymlinkAncestorSync } from './egdesk-private-files.mjs'
 import { enableSqliteWalMode } from './egdesk-sqlite-runtime.mjs'
 
@@ -22,11 +22,37 @@ const PRUNE_EVERY = 100
 const MAX_RUNS_LISTED = 50
 const MAX_ENTRY_BYTES = 64 * 1024
 const MAX_ID_CHARS = 512
-const host = url => { if (typeof url !== 'string') return ''; try { return new URL(url).host } catch { return '' } }
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+const INVISIBLE_FORMAT_RE = /[\u00AD\u034F\u180E\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]/g
+const cleanSensitive = value => String(value ?? '').replace(INVISIBLE_FORMAT_RE, '').normalize('NFKC').replace(INVISIBLE_FORMAT_RE, '')
+const isHttpUrl = value => {
+  if (typeof value !== 'string' || !value.trim()) return false
+  try { const u = new URL(value); return u.protocol === 'http:' || u.protocol === 'https:' } catch { return false }
+}
+const host = url => { if (typeof url !== 'string') return ''; try { const u = new URL(url); return (u.protocol === 'http:' || u.protocol === 'https:') ? u.host : '' } catch { return '' } }
 const isRecord = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value)
 const idOk = value => typeof value === 'string' && value.trim() !== '' && value.length <= MAX_ID_CHARS && !value.includes('\0')
 const isPasswordToken = value => typeof value === 'string' && value.trim().toLowerCase() === 'password'
 const isSecretText = value => typeof value === 'string' && value.length > 0 && (value.includes('[REDACTED') || publicText(value, Infinity) !== value)
+
+function stripUnsafeKeys(value, depth = 0, seen = new WeakSet()) {
+  if (depth > 32) throw new TypeError('Journal entry nesting depth exceeded')
+  if (typeof value === 'string') return value.isWellFormed() ? value : value.toWellFormed()
+  if (value === null || typeof value !== 'object') return value
+  if (seen.has(value)) throw new TypeError('Circular journal entry')
+  seen.add(value)
+  try {
+    if (Array.isArray(value)) return value.map(item => stripUnsafeKeys(item, depth + 1, seen))
+    const out = {}
+    for (const key of Object.keys(value)) {
+      if (FORBIDDEN_KEYS.has(key)) continue
+      out[key] = stripUnsafeKeys(value[key], depth + 1, seen)
+    }
+    return out
+  } finally {
+    seen.delete(value)
+  }
+}
 
 function assertRegularUnlinked(filePath, required) {
   let stat
@@ -43,24 +69,43 @@ function assertRegularUnlinked(filePath, required) {
 /** The entry as it may be written: values only for a field that is safe to show. */
 export function journalSafeEntry(entry) {
   if (!isRecord(entry)) return entry
-  const target = isRecord(entry.expectedTarget) ? entry.expectedTarget : {}
+  const cleanEntry = stripUnsafeKeys(entry)
+  if (!isRecord(cleanEntry)) return entry
+  const target = isRecord(cleanEntry.expectedTarget) ? cleanEntry.expectedTarget : {}
   const rawLabel = (typeof target.label === 'string' && target.label.trim()) || (typeof target.role === 'string' && target.role) || 'field'
-  const label = rawLabel.normalize('NFKC')
-  const sensitiveRegion = isRecord(entry.facts) && entry.facts.sensitiveRegion === true
-  const factsPassword = isRecord(entry.facts) && isPasswordToken(entry.facts.type)
-  const secretText = isSecretText(entry.text)
-  const postTextSecret = isRecord(entry.postcondition) && ['target-value', 'visible-text'].includes(entry.postcondition.kind) && isSecretText(entry.postcondition.value)
+  const label = cleanSensitive(rawLabel)
+  const targetNameSensitive = typeof target.name === 'string' && target.name.trim() !== '' && isSensitiveLabel(cleanSensitive(target.name))
+  const sensitiveRegion = isRecord(cleanEntry.facts) && cleanEntry.facts.sensitiveRegion === true
+  const factsPassword = isRecord(cleanEntry.facts) && isPasswordToken(cleanEntry.facts.type)
+  const secretText = isSecretText(cleanEntry.text)
+  const postTextSecret = isRecord(cleanEntry.postcondition) && ['target-value', 'visible-text', 'url'].includes(cleanEntry.postcondition.kind) && isSecretText(cleanEntry.postcondition.value)
+  const postBadUrl = isRecord(cleanEntry.postcondition) && cleanEntry.postcondition.kind === 'url' && typeof cleanEntry.postcondition.value === 'string' && cleanEntry.postcondition.value !== '' && !isHttpUrl(cleanEntry.postcondition.value)
   const targetValueSecret = isSecretText(target.value)
-  const safe = fieldDisplaySafe({ displayValueSafe: entry.displaySafe === true, label }) && !isPasswordToken(target.role) && !isPasswordToken(target.type) && !factsPassword && !sensitiveRegion && !secretText
-  if (safe && !postTextSecret && !targetValueSecret) return entry
-  const out = { ...entry }
+  const safe = fieldDisplaySafe({ displayValueSafe: cleanEntry.displaySafe === true, label }) && !targetNameSensitive && !isPasswordToken(target.role) && !isPasswordToken(target.type) && !factsPassword && !sensitiveRegion && !secretText
+  const out = { ...cleanEntry }
+  for (const urlKey of ['url', 'pageUrl', 'afterUrl']) {
+    if (typeof out[urlKey] === 'string' && out[urlKey] !== '' && !isHttpUrl(out[urlKey])) delete out[urlKey]
+  }
+  if (typeof out.pageTitle === 'string' && isSecretText(out.pageTitle)) {
+    out.pageTitle = publicText(out.pageTitle, 240)
+  }
   if (!safe) delete out.text
   if (isRecord(out.postcondition)) {
     if (out.postcondition.kind === 'target-value' && (!safe || postTextSecret)) out.postcondition = { kind: 'target-value' }
     else if (out.postcondition.kind === 'visible-text' && postTextSecret) out.postcondition = { kind: 'visible-text' }
+    else if (out.postcondition.kind === 'url' && (postBadUrl || postTextSecret)) out.postcondition = { kind: 'url' }
   }
-  if (isRecord(out.expectedTarget) && 'value' in out.expectedTarget && (!safe || targetValueSecret)) {
-    out.expectedTarget = { ...out.expectedTarget, value: '' }
+  if (isRecord(out.expectedTarget)) {
+    let nextTarget = out.expectedTarget
+    if ('value' in nextTarget && (!safe || targetValueSecret)) nextTarget = { ...nextTarget, value: '' }
+    if (typeof nextTarget.label === 'string' && isSecretText(nextTarget.label)) {
+      nextTarget = { ...nextTarget, label: publicText(nextTarget.label, 240) }
+    }
+    if (typeof nextTarget.href === 'string' && nextTarget.href !== '' && !isHttpUrl(nextTarget.href)) {
+      nextTarget = { ...nextTarget }
+      delete nextTarget.href
+    }
+    out.expectedTarget = nextTarget
   }
   return out
 }
@@ -95,8 +140,11 @@ export function openDiskActJournal({ filename, now = Date.now, retentionDays = J
     ? Math.min(MAX_RETENTION_DAYS, retentionDays)
     : JOURNAL_RETENTION_DAYS
   const safeNow = () => {
-    const t = typeof now === 'function' ? Number(now()) : Date.now()
-    return Number.isFinite(t) ? t : Date.now()
+    try {
+      const t = typeof now === 'function' ? Number(now()) : Date.now()
+      if (Number.isFinite(t)) return t
+    } catch {}
+    return Date.now()
   }
   let db
   try {
@@ -139,7 +187,7 @@ export function openDiskActJournal({ filename, now = Date.now, retentionDays = J
     forget: db.prepare('DELETE FROM act_journal WHERE client_thread_id = ?'),
     count: db.prepare('SELECT COUNT(*) AS n FROM act_journal'),
   }
-  const parse = row => { try { const e = JSON.parse(row.entry); return isRecord(e) ? e : null } catch { return null } }
+  const parse = row => { try { const e = stripUnsafeKeys(JSON.parse(row.entry)); return isRecord(e) ? e : null } catch { return null } }
   const cutoff = (t = safeNow()) => (typeof t === 'number' && Number.isFinite(t) ? t : safeNow()) - keepDays * DAY_MS
   let writes = 0
   const prune = (t = safeNow()) => Number(q.prune.run(cutoff(t)).changes || 0)

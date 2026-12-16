@@ -17,12 +17,32 @@ export const MAX_PROCEDURES = 200
  *   saveCaptured({ clientThreadId, cardId, runId?, name? }) -> save result, or { ok: false, empty: true }
  *   recentRuns({ days?, clientThreadId?, cardId? }) -> [{ runId, clientThreadId, cardId, startedAt, endedAt, stepCount, host, title, labels }]
  */
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+function stripUnsafeKeys(value, depth = 0) {
+  if (depth > 32) return null
+  if (value === null || typeof value !== 'object') return value
+  if (Array.isArray(value)) return value.map(item => stripUnsafeKeys(item, depth + 1))
+  const out = {}
+  for (const key of Object.keys(value)) {
+    if (FORBIDDEN_KEYS.has(key)) continue
+    out[key] = stripUnsafeKeys(value[key], depth + 1)
+  }
+  return out
+}
+
 export function createProcedureService(options) {
-  const { store, journal, now = Date.now, newId = () => `proc-${randomBytes(8).toString('hex')}` } = options && typeof options === 'object' ? options : {}
+  const { store, journal, now: rawNow = Date.now, newId = () => `proc-${randomBytes(8).toString('hex')}` } = options && typeof options === 'object' ? options : {}
   if (!store?.records) throw new TypeError('A workflow store is required')
+  const now = () => {
+    try {
+      const t = typeof rawNow === 'function' ? Number(rawNow()) : Date.now()
+      if (Number.isFinite(t)) return t
+    } catch {}
+    return Date.now()
+  }
   const read = row => {
     try {
-      const p = JSON.parse(row?.json)
+      const p = stripUnsafeKeys(JSON.parse(row?.json))
       if (!p || typeof p !== 'object' || Array.isArray(p)) return null
       if (typeof p.id !== 'string' || typeof p.name !== 'string' || !Array.isArray(p.steps)) return null
       if (p.params !== undefined && (!Array.isArray(p.params) || p.params.some(param => !param || typeof param !== 'object'))) return null
