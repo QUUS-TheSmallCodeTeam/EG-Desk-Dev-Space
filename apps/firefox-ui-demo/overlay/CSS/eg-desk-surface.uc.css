@@ -42205,6 +42205,64 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   }
 }
 /* -- Wave 7 Extreme A11y, Forced-Colors, Large-Font Modal & BiDi Fixes END -- */
+/* -- Wave 8 AgentFollow, Board-Menu Hover Stability & Narrow Board-Chip Fixes BEGIN -- */
+/* [W8-D1] Clear the 32px Layer-2 card chrome bar when Agent on-site presence badge sits outside above card, and place inset browser onsite badges cleanly below the browser toolbar without overlapping webpage headings. */
+:root.egd-design-virtual.egd-agent-onsite-presence[data-egd-card-chrome-layer="1"] .egd-canvas-card:not(.egd-card-collapsed, .egd-card-fullscreen, .egd-side-dock-card, .egd-widget-chromeless) > .egd-agent-onsite:not([data-egd-onsite-inset="true"]) {
+  top: var(--egd-onsite-outset-top, calc(-42px - 32px / var(--egd-camera-zoom, 1)));
+}
+:root.egd-design-virtual.egd-agent-onsite-presence[data-egd-card-chrome-layer="1"] .egd-browser-card:not(.egd-card-collapsed) > .egd-agent-onsite[data-egd-onsite-inset="true"] {
+  top: max(var(--egd-onsite-inset-top, 6px), 46px);
+  left: auto;
+  right: 12px;
+  max-width: min(300px, calc(100% - 24px));
+  transform: none;
+}
+/* [W8-D2] Prevent 50px horizontal hover-shift of [data-testid="board-menu"] ('...') inside offset board-label pills by placing hover-revealed metadata after the menu button in flex order. */
+:root.egd-design-virtual.egd-focus-view-quiet-chrome[data-egd-focus-quiet-chrome="on"] #egd-canvas-layer[data-egd-board-label="far"] .egd-board-region-head[data-egd-focus-quiet-label-offset="true"] > .egd-board-region-menu-button {
+  order: 0;
+  flex: 0 0 auto;
+}
+:root.egd-design-virtual.egd-focus-view-quiet-chrome[data-egd-focus-quiet-chrome="on"] #egd-canvas-layer[data-egd-board-label="far"] .egd-board-region-head[data-egd-focus-quiet-label-offset="true"] > :is(.egd-board-region-current, .egd-board-region-project[data-status="connected"], .egd-board-region-topics) {
+  order: 2;
+}
+/* [W8-D6] Layer-2 chrome board chip: guarantee readable minimum width on >=380px bars and clean compact pill fallback on <380px bars so narrow cards never render a sliced half-glyph ('W ∨') or bare chevron ('∨'). */
+:root.egd-design-virtual .egd-card-chrome-item[data-chrome-board-compact="0"] > .egd-card-chrome-bar > .egd-card-chrome-title {
+  min-width: 64px;
+}
+:root.egd-design-virtual .egd-card-chrome-item[data-chrome-board-compact="0"] > .egd-card-chrome-bar > .egd-desk-window-board {
+  flex: 0 2 auto;
+  min-width: 52px;
+  max-width: 96px;
+}
+:root.egd-design-virtual .egd-card-chrome-item[data-chrome-board-compact="1"] > .egd-card-chrome-bar > .egd-desk-window-board {
+  display: none;
+}
+:root.egd-design-virtual .egd-card-chrome-item[data-chrome-board-compact="1"] > .egd-card-chrome-bar > .egd-desk-window-board-menu[data-owned="owned"] {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  min-height: 20px;
+  max-height: 20px;
+  padding: 0 6px;
+  border: 1px solid var(--egd-outline-variant);
+  border-radius: var(--egd-radius-xl);
+  background: var(--egd-primary-container);
+  color: var(--egd-primary);
+}
+:root.egd-design-virtual .egd-card-chrome-item[data-chrome-board-compact="1"] > .egd-card-chrome-bar > .egd-desk-window-board-menu[data-owned="owned"]::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--egd-primary);
+  flex: 0 0 auto;
+}
+:root.egd-design-virtual .egd-card-chrome-item[data-chrome-board-compact="1"] > .egd-card-chrome-bar > .egd-desk-window-board-menu[data-owned="owned"]:is(:hover, [aria-expanded="true"]) {
+  background: var(--egd-hover);
+  color: var(--egd-on-surface);
+}
+/* -- Wave 8 AgentFollow, Board-Menu Hover Stability & Narrow Board-Chip Fixes END -- */
 /* EGD-DESIGN-V9-VISQAFIX-END */
 
 /* ==== EGD-DESIGN-VIRTUAL-END ==== */

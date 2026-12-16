@@ -27,6 +27,7 @@ export const CARD_CHROME_NARROW_WIDTH_PX = 120;
 // 임시 이름: 좁은 카드 제목 최소 폭 확보를 위한 단계별 폭 기준(120~149px: 닫기만, 150~259px: 집중 보기+닫기, 260px~: 전체)
 export const CARD_CHROME_TIGHT_WIDTH_PX = 150;
 export const CARD_CHROME_COMPACT_WIDTH_PX = 260;
+export const CARD_CHROME_BOARD_COMPACT_WIDTH_PX = 380; // 임시 이름(승인 대기): W8-D6 좁은 카드 보드 칩 콤팩트 전환 폭 기준
 export const CARD_CHROME_MIN_RESIZE_SCREEN_PX = 48;
 export const CARD_CHROME_TOPBAR_HEIGHT_PX = 52;
 export const CARD_CHROME_OFFSCREEN_MARGIN_PX = 64;
@@ -2307,6 +2308,7 @@ export function createCardChromeLayerController({
       if (entry.cache.height !== heightPx) { entry.cache.height = heightPx; entry.item.style.height = heightPx; }
       const narrowAttr = layout.narrow ? '1' : '0';
       const densityAttr = layout.density || (layout.narrow ? 'narrow' : 'full');
+      const boardCompactAttr = screenWidth < CARD_CHROME_BOARD_COMPACT_WIDTH_PX ? '1' : '0';
       const resizableAttr = layout.showResize ? '1' : '0';
       if (entry.cache.narrow !== narrowAttr) {
         entry.cache.narrow = narrowAttr;
@@ -2317,6 +2319,11 @@ export function createCardChromeLayerController({
         entry.cache.density = densityAttr;
         entry.item.dataset.chromeDensity = densityAttr;
         entry.item.setAttribute('data-chrome-density', densityAttr);
+      }
+      if (entry.cache.boardCompact !== boardCompactAttr) {
+        entry.cache.boardCompact = boardCompactAttr;
+        entry.item.dataset.chromeBoardCompact = boardCompactAttr;
+        entry.item.setAttribute('data-chrome-board-compact', boardCompactAttr);
       }
       if (entry.cache.resizable !== resizableAttr) {
         entry.cache.resizable = resizableAttr;
@@ -2548,7 +2555,7 @@ export function createCardChromeLayerController({
       width,
       height,
       hadMaxHeight,
-      startSyncSeq: syncSeq,
+      startSyncSeq: typeof syncSeq === 'number' ? syncSeq : 0,
       moved: false,
       limits: {
         minWidth: parseNum(style?.minWidth, 320) || 320,
@@ -4571,11 +4578,13 @@ export function createCardChromeLayerController({
           const selectedAttr = selected ? '1' : '0';
           const narrowAttr = layout.narrow ? '1' : '0';
           const densityAttr = layout.density || (layout.narrow ? 'narrow' : 'full');
+          const boardCompactAttr = screenRect.width < CARD_CHROME_BOARD_COMPACT_WIDTH_PX ? '1' : '0';
           const fullscreenAttr = isFullscreen ? '1' : '0';
           if (entry.cache.active !== activeAttr) { entry.cache.active = activeAttr; entry.item.dataset.active = activeAttr; entry.item.setAttribute('data-active', activeAttr); }
           if (entry.cache.selected !== selectedAttr) { entry.cache.selected = selectedAttr; entry.item.dataset.selected = selectedAttr; entry.item.setAttribute('data-selected', selectedAttr); }
           if (entry.cache.narrow !== narrowAttr) { entry.cache.narrow = narrowAttr; entry.item.dataset.narrow = narrowAttr; entry.item.setAttribute('data-narrow', narrowAttr); }
           if (entry.cache.density !== densityAttr) { entry.cache.density = densityAttr; entry.item.dataset.chromeDensity = densityAttr; entry.item.setAttribute('data-chrome-density', densityAttr); }
+          if (entry.cache.boardCompact !== boardCompactAttr) { entry.cache.boardCompact = boardCompactAttr; entry.item.dataset.chromeBoardCompact = boardCompactAttr; entry.item.setAttribute('data-chrome-board-compact', boardCompactAttr); }
           if (entry.cache.fullscreen !== fullscreenAttr) { entry.cache.fullscreen = fullscreenAttr; entry.item.dataset.fullscreen = fullscreenAttr; entry.item.setAttribute('data-fullscreen', fullscreenAttr); }
           if (entry.cache.resizable !== '0') {
             entry.cache.resizable = '0';
@@ -4677,6 +4686,7 @@ export function createCardChromeLayerController({
       const selectedAttr = selected ? '1' : '0';
       const narrowAttr = layout.narrow ? '1' : '0';
       const densityAttr = layout.density || (layout.narrow ? 'narrow' : 'full');
+      const boardCompactAttr = screenRect.width < CARD_CHROME_BOARD_COMPACT_WIDTH_PX ? '1' : '0';
       const fullscreenAttr = isFullscreen ? '1' : '0';
       const dockTopAttr = layout.dockInsideTop ? '1' : '0';
       const resizableAttr = layout.showResize ? '1' : '0';
@@ -4716,6 +4726,11 @@ export function createCardChromeLayerController({
         entry.cache.density = densityAttr;
         entry.item.dataset.chromeDensity = densityAttr;
         entry.item.setAttribute('data-chrome-density', densityAttr);
+      }
+      if (entry.cache.boardCompact !== boardCompactAttr) {
+        entry.cache.boardCompact = boardCompactAttr;
+        entry.item.dataset.chromeBoardCompact = boardCompactAttr;
+        entry.item.setAttribute('data-chrome-board-compact', boardCompactAttr);
       }
       if (entry.cache.fullscreen !== fullscreenAttr) {
         entry.cache.fullscreen = fullscreenAttr;

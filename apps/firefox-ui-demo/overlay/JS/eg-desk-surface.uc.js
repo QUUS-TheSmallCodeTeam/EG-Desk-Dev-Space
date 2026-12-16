@@ -9440,21 +9440,43 @@
 
   function normalizeBrowserUri(rawUrl = 'https://duckduckgo.com', { preserveFragment = false } = {}) {
     let url = String(rawUrl || '').trim() || 'https://duckduckgo.com';
+    if (/[\u0000-\u001f\u007f]/.test(url)) return '';
     if (!/^[a-z][a-z0-9+.-]*:/i.test(url)) {
+      const compact = url.replace(/\s+/g, '');
+      if (/^(?:javascript|data|vbscript|file|about|chrome|resource|view-source|blob|jar|moz-extension):/i.test(compact)) {
+        return '';
+      }
       url = /^[\w-]+(\.[\w-]+)+/.test(url)
         ? 'https://' + url
         : 'https://duckduckgo.com/?q=' + encodeURIComponent(url);
     }
     try {
       const parsed = new URL(url);
+      const proto = parsed.protocol.toLowerCase();
+      const startUri = typeof EGDESK_START_URI === 'string' ? EGDESK_START_URI : 'chrome://userchrome/content/egdesk-start.html';
+      const isAllowedAbout = proto === 'about:' && parsed.pathname.toLowerCase() === 'blank';
+      const isAllowedStart = parsed.href === startUri || url === startUri;
+      if (proto !== 'http:' && proto !== 'https:' && !isAllowedAbout && !isAllowedStart) {
+        return '';
+      }
+      if (proto === 'http:' || proto === 'https:') {
+        if (!parsed.hostname || parsed.origin === 'null') return '';
+        const authPart = url.slice(parsed.protocol.length + 2).split(/[/?#]/, 1)[0];
+        if (authPart.includes('\\')) return '';
+        if (!parsed.hostname.startsWith('[') && parsed.hostname.split('.').some(seg => !seg)) return '';
+        if (parsed.port) {
+          const portNum = Number(parsed.port);
+          if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) return '';
+        }
+      }
       parsed.hostname = parsed.hostname.toLowerCase();
-      if ((parsed.protocol === 'https:' && parsed.port === '443') || (parsed.protocol === 'http:' && parsed.port === '80')) {
+      if ((proto === 'https:' && parsed.port === '443') || (proto === 'http:' && parsed.port === '80')) {
         parsed.port = '';
       }
       if (!preserveFragment) parsed.hash = '';
       return parsed.toString();
     } catch {
-      return url;
+      return '';
     }
   }
 
@@ -10110,10 +10132,12 @@
     notice?._doneNoticeCleanup?.();
     if (!notice) {
       notice = el('div', { id: 'egd-board-notice', role: 'status', class: 'egd-edge egd-frosted' });
+      const origNoticeRemove = notice.remove.bind(notice);
+      notice.remove = () => { notice._doneNoticeCleanup?.(); return origNoticeRemove(); };
       document.documentElement.appendChild(notice);
     }
     notice.replaceChildren(document.createTextNode(text), el('button', {
-      'aria-label': '안내 닫기', onclick: () => { notice._doneNoticeCleanup?.(); notice.remove(); },
+      'aria-label': '안내 닫기', onclick: () => notice.remove(),
     }, deskIcon('close')));
   }
 
@@ -22031,8 +22055,42 @@
       const zoom = Number.isFinite(Number(state?.zoom)) && Number(state.zoom) > 0 ? Number(state.zoom) : 1;
       const markRect = typeof mark.getBoundingClientRect === 'function' ? mark.getBoundingClientRect() : null;
       const badgeHeightScreen = markRect && markRect.height > 0 ? markRect.height : AGENT_ONSITE_INSET_LAYOUT.badgeOutsetPx * zoom;
-      const outsetScreen = Math.max(AGENT_ONSITE_INSET_LAYOUT.badgeOutsetPx * zoom, badgeHeightScreen);
-      const minTopScreen = railBottom + AGENT_ONSITE_INSET_LAYOUT.railGapPx;
+      const badgeWidthScreen = markRect && markRect.width > 0 ? markRect.width : 240 * zoom;
+      let chromeBarHeightScreen = 0;
+      const rootEl = document?.documentElement;
+      const chromeLayerActive = Boolean(rootEl && (rootEl.getAttribute?.('data-egd-card-chrome-layer') === '1' || rootEl.dataset?.egdCardChromeLayer === '1'));
+      const cardHasChromeBar = chromeLayerActive
+        && !card.classList?.contains?.('egd-card-collapsed')
+        && !card.classList?.contains?.('egd-card-fullscreen')
+        && !card.classList?.contains?.('egd-side-dock-card')
+        && !card.classList?.contains?.('egd-widget-chromeless');
+      if (cardHasChromeBar) {
+        const chromeLayer = document.getElementById?.('egd-card-chrome-layer');
+        const chromeBar = card.id && chromeLayer?.querySelector?.(`[data-card-id="${card.id}"] > .egd-card-chrome-bar`);
+        const barRect = chromeBar && typeof chromeBar.getBoundingClientRect === 'function' ? chromeBar.getBoundingClientRect() : null;
+        if (barRect && barRect.height > 0 && barRect.top < cardRect.top) {
+          chromeBarHeightScreen = Math.max(barRect.height, cardRect.top - barRect.top);
+        } else {
+          chromeBarHeightScreen = 32;
+        }
+      }
+      let topObstacleBottom = railBottom;
+      const followPillEl = document.getElementById?.('egd-agent-follow-pill');
+      if (followPillEl && followPillEl.isConnected !== false && !followPillEl.hidden
+        && followPillEl.classList?.contains?.('egd-agent-follow-pill-visible')
+        && typeof followPillEl.getBoundingClientRect === 'function') {
+        const pillRect = followPillEl.getBoundingClientRect();
+        if (pillRect && pillRect.width > 0 && pillRect.height > 0 && Number.isFinite(pillRect.bottom)) {
+          const badgeOutsetLeft = cardRect.left;
+          const badgeOutsetRight = cardRect.left + Math.max(badgeWidthScreen, 240 * zoom);
+          if (pillRect.right > badgeOutsetLeft && pillRect.left < badgeOutsetRight) {
+            topObstacleBottom = Math.max(topObstacleBottom, pillRect.bottom);
+          }
+        }
+      }
+      const chromeGapScreen = chromeBarHeightScreen > 0 ? 6 : 0;
+      const outsetScreen = chromeBarHeightScreen + chromeGapScreen + Math.max(AGENT_ONSITE_INSET_LAYOUT.badgeOutsetPx * zoom, badgeHeightScreen);
+      const minTopScreen = topObstacleBottom + AGENT_ONSITE_INSET_LAYOUT.railGapPx;
       const clippedAbove = (cardRect.top - outsetScreen) < minTopScreen;
       if (clippedAbove) {
         const badgeHeightWorld = badgeHeightScreen / zoom;
@@ -22041,17 +22099,27 @@
           AGENT_ONSITE_INSET_LAYOUT.insetPadPx,
           Math.floor(cardHeightWorld - badgeHeightWorld - AGENT_ONSITE_INSET_LAYOUT.insetPadPx),
         );
-        const neededInsetWorld = Math.ceil((minTopScreen - cardRect.top) / zoom);
+        const neededInsetWorld = Math.ceil(((railBottom + AGENT_ONSITE_INSET_LAYOUT.railGapPx) - cardRect.top) / zoom);
         const insetTopWorld = Math.min(maxInsetWorld, Math.max(AGENT_ONSITE_INSET_LAYOUT.insetPadPx, neededInsetWorld));
         if (mark.dataset && mark.dataset.egdOnsiteInset !== 'true') mark.dataset.egdOnsiteInset = 'true';
         const topVal = `${insetTopWorld}px`;
         if (mark.style?.getPropertyValue?.('--egd-onsite-inset-top') !== topVal) {
           mark.style?.setProperty?.('--egd-onsite-inset-top', topVal);
         }
+        mark.style?.removeProperty?.('--egd-onsite-outset-top');
         return true;
       }
       if (mark.dataset?.egdOnsiteInset !== undefined) delete mark.dataset.egdOnsiteInset;
       mark.style?.removeProperty?.('--egd-onsite-inset-top');
+      if (chromeBarHeightScreen > 0) {
+        const outsetTopWorld = Math.ceil((chromeBarHeightScreen + chromeGapScreen + badgeHeightScreen) / zoom);
+        const outsetVal = `-${outsetTopWorld}px`;
+        if (mark.style?.getPropertyValue?.('--egd-onsite-outset-top') !== outsetVal) {
+          mark.style?.setProperty?.('--egd-onsite-outset-top', outsetVal);
+        }
+      } else {
+        mark.style?.removeProperty?.('--egd-onsite-outset-top');
+      }
       return false;
     } catch { return false; }
   }
@@ -54990,7 +55058,7 @@
     // L38 (egdesk.perf.staggerBrowserLoad, default on): a card restored from the saved Desk defers its src and loads through the queue below.
     const staggerLoad = !options.deferInitialLoad && state.agenda?.restoreInProgress === true && perfStaggerBrowserLoadEnabled();
     if (staggerLoad) options = { ...options, deferInitialLoad: true };
-    const normalizedUrl = normalizeBrowserNavigationUri(initialUrl);
+    const normalizedUrl = normalizeBrowserNavigationUri(initialUrl) || 'about:blank';
     const identityRequired = Object.hasOwn(options, 'browserIdentity') || options.sourceRef?.browserIdentityRequired === true || !!options.sourceRef?.browserIdentityKey;
     // BRW-02: a user-opened site follows its remembered account context, if any.
     const browserIdentity = identityRequired ? options.browserIdentity
@@ -55086,7 +55154,7 @@
       canGoBack: false,
       canGoForward: false,
       security: browserSecurityKind(normalizedUrl),
-      homeUrl: normalizeBrowserNavigationUri(options.homeUrl || 'https://duckduckgo.com'),
+      homeUrl: normalizeBrowserNavigationUri(options.homeUrl || 'https://duckduckgo.com') || 'https://duckduckgo.com/',
       history: [normalizedUrl],
       historyIndex: 0,
     };
@@ -55334,9 +55402,15 @@
       return { canGoBack, canGoForward };
     };
     const updateHistoryFlags = () => {
+      const hasCardHistory = Array.isArray(browserState.history) && browserState.history.length > 0;
+      if (hasCardHistory) {
+        browserState.canGoBack = browserState.historyIndex > 0;
+        browserState.canGoForward = browserState.historyIndex < browserState.history.length - 1;
+        return;
+      }
       const nativeHistory = readNativeHistoryFlags();
-      browserState.canGoBack = browserState.historyIndex > 0 || nativeHistory.canGoBack;
-      browserState.canGoForward = browserState.historyIndex < browserState.history.length - 1 || nativeHistory.canGoForward;
+      browserState.canGoBack = nativeHistory.canGoBack;
+      browserState.canGoForward = nativeHistory.canGoForward;
     };
     const pushBrowserHistory = (url, options = {}) => {
       const normalized = normalizeBrowserNavigationUri(url);
@@ -56479,6 +56553,23 @@
     const loadBrowserUri = (url) => {
       try {
         if (!requireBrowserContext()) return false;
+        if (typeof url !== 'string' || !url || /[\u0000-\u001f\u007f]/.test(url)) return false;
+        const trimmedUrl = url.trim();
+        const lowerUrl = trimmedUrl.toLowerCase();
+        const startUri = typeof EGDESK_START_URI === 'string' ? EGDESK_START_URI : 'chrome://userchrome/content/egdesk-start.html';
+        if (lowerUrl !== 'about:blank' && !lowerUrl.startsWith('about:blank#') && trimmedUrl !== startUri) {
+          let parsed;
+          try { parsed = new URL(trimmedUrl); } catch { return false; }
+          if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+          if (!parsed.hostname || parsed.origin === 'null') return false;
+          const authPart = trimmedUrl.slice(parsed.protocol.length + 2).split(/[/?#]/, 1)[0];
+          if (authPart.includes('\\')) return false;
+          if (!parsed.hostname.startsWith('[') && parsed.hostname.split('.').some(seg => !seg)) return false;
+          if (parsed.port) {
+            const portNum = Number(parsed.port);
+            if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) return false;
+          }
+        }
         if (xulBrowser?.localName === 'browser' && xulBrowser.getAttribute('src') === url) xulBrowser.removeAttribute('src');
         xulBrowser?.setAttribute?.('src', url);
         if ('src' in xulBrowser) xulBrowser.src = url;
@@ -56490,9 +56581,43 @@
     };
     const navigateBrowser = (rawUrl, navOptions = {}) => {
       if (!requireBrowserContext()) return null;
+      const rawCandidate = rawUrl || browserState.uri || browserState.homeUrl;
+      const rejectInvalidNavigation = () => {
+        urlInput.value = browserVisibleAddress(browserState.uri);
+        syncBrowserChrome();
+        return null;
+      };
+      if (typeof rawCandidate !== 'string' || /[\u0000-\u001f\u007f]/.test(rawCandidate)) {
+        return rejectInvalidNavigation();
+      }
+      const trimmedCandidate = rawCandidate.trim();
+      const startUri = typeof EGDESK_START_URI === 'string' ? EGDESK_START_URI : 'chrome://userchrome/content/egdesk-start.html';
+      if (trimmedCandidate && trimmedCandidate !== startUri && !/^about:blank(?:#|$)/i.test(trimmedCandidate)) {
+        if (/^[a-z][a-z0-9+.-]*:/i.test(trimmedCandidate)) {
+          let parsedRaw;
+          try { parsedRaw = new URL(trimmedCandidate); } catch { return rejectInvalidNavigation(); }
+          if (parsedRaw.protocol !== 'http:' && parsedRaw.protocol !== 'https:') return rejectInvalidNavigation();
+          if (!parsedRaw.hostname || parsedRaw.origin === 'null') return rejectInvalidNavigation();
+          const authPart = trimmedCandidate.slice(parsedRaw.protocol.length + 2).split(/[/?#]/, 1)[0];
+          if (authPart.includes('\\')) return rejectInvalidNavigation();
+          if (!parsedRaw.hostname.startsWith('[') && parsedRaw.hostname.split('.').some(seg => !seg)) return rejectInvalidNavigation();
+          if (parsedRaw.port) {
+            const portNum = Number(parsedRaw.port);
+            if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) return rejectInvalidNavigation();
+          }
+        } else if (/^(?:javascript|data|vbscript|file|about|chrome|resource|view-source|blob|jar|moz-extension):/i.test(trimmedCandidate.replace(/\s+/g, ''))) {
+          return rejectInvalidNavigation();
+        }
+      }
+      const url = normalizeBrowserNavigationUri(rawCandidate);
+      if (!url || typeof url !== 'string') return rejectInvalidNavigation();
+      if (url !== startUri && !/^about:blank(?:#|$)/i.test(url)) {
+        let parsedNorm;
+        try { parsedNorm = new URL(url); } catch { return rejectInvalidNavigation(); }
+        if (parsedNorm.protocol !== 'http:' && parsedNorm.protocol !== 'https:') return rejectInvalidNavigation();
+      }
       agentNavigationGuard = null;
       agentProjection.invalidate();
-      const url = normalizeBrowserNavigationUri(rawUrl || browserState.uri || browserState.homeUrl);
       browserState.uri = url;
       browserState.security = browserSecurityKind(url);
       browserState.title = browserDisplayHost(url);
@@ -56523,6 +56648,11 @@
         syncBrowserChrome();
         return getBrowserStateSnapshot();
       }
+      if (Array.isArray(browserState.history) && browserState.history.length > 0) {
+        updateHistoryFlags();
+        syncBrowserChrome();
+        return false;
+      }
       try {
         setBrowserLoading(true);
         xulBrowser?.goBack?.();
@@ -56550,6 +56680,11 @@
         markAgendaDirty('browser-forward', card);
         syncBrowserChrome();
         return getBrowserStateSnapshot();
+      }
+      if (Array.isArray(browserState.history) && browserState.history.length > 0) {
+        updateHistoryFlags();
+        syncBrowserChrome();
+        return false;
       }
       try {
         setBrowserLoading(true);
@@ -67709,10 +67844,12 @@
         state.cameraFollowRevision = (state.cameraFollowRevision || 0) + 1;
         preziArcPlayerInstance?.cancel?.();
         syncWorkingBubbleFollowState();
+        try { state.agentOnsitePresence?.syncBadgeInsets?.(); } catch {}
       },
       onStop: () => {
         preziArcPlayerInstance?.cancel?.();
         syncWorkingBubbleFollowState();
+        try { state.agentOnsitePresence?.syncBadgeInsets?.(); } catch {}
       },
       onSameCardYield: (detail) => {
         if (!detail?.notice) return;
