@@ -42,7 +42,22 @@ const ROLE_DEFAULTS = Object.freeze({
  * 'first' | 'last' | null. orientation 'both' (radio groups) takes all four
  * arrows; horizontal arrows swap in RTL.
  */
-export function compositeKeyIntent(key, { orientation = 'horizontal', direction = 'ltr', homeEnd = true } = {}) {
+const FN_UNSAFE_CTRL_RE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069\u200e\u200f\u061c]+/g;
+const FN_LONE_SURROGATE_RE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
+const MAX_DOM_WALK = 256;
+
+function safeCleanText(raw) {
+  if (raw === null || raw === undefined || typeof raw === 'symbol') return '';
+  let str;
+  if (typeof raw === 'string') str = raw;
+  else {
+    try { str = String(raw); } catch { return ''; }
+  }
+  return str.replace(FN_UNSAFE_CTRL_RE, ' ').replace(FN_LONE_SURROGATE_RE, '').replace(/\s+/g, ' ').trim();
+}
+
+export function compositeKeyIntent(key, opts) {
+  const { orientation = 'horizontal', direction = 'ltr', homeEnd = true } = opts && typeof opts === 'object' ? opts : {};
   const rtl = direction === 'rtl';
   const right = rtl ? 'previous' : 'next';
   const left = rtl ? 'next' : 'previous';
@@ -62,7 +77,8 @@ export function compositeKeyIntent(key, { orientation = 'horizontal', direction 
  * current -1 (focus on no item) treats next as first and previous as last.
  * Without loop the edge item stays. Returns -1 when every item is skipped.
  */
-export function nextCompositeIndex({ count, current = -1, intent, isSkipped = () => false, loop = true }) {
+export function nextCompositeIndex(opts) {
+  const { count, current = -1, intent, isSkipped = () => false, loop = true } = opts && typeof opts === 'object' ? opts : {};
   if (!Number.isInteger(count) || count <= 0) return -1;
   const cur = Number.isInteger(current) ? current : -1;
   const usable = i => Number.isInteger(i) && i >= 0 && i < count && !isSkipped(i);
@@ -91,8 +107,9 @@ export function nextCompositeIndex({ count, current = -1, intent, isSkipped = ()
  * input (base-ui caret boundary): no selection API, Shift held, a selection,
  * the caret not at the edge the key moves past, or Home/End in a non-empty field.
  */
-export function textInputKeepsKey({ intent, selectionStart, selectionEnd, valueLength, shiftKey = false }) {
-  if (selectionStart == null || shiftKey || selectionStart !== selectionEnd) return true;
+export function textInputKeepsKey(opts) {
+  const { intent, selectionStart, selectionEnd, valueLength, shiftKey = false } = opts && typeof opts === 'object' ? opts : {};
+  if (selectionStart == null || shiftKey || !Number.isFinite(selectionStart) || !Number.isFinite(selectionEnd) || !Number.isFinite(valueLength) || selectionStart !== selectionEnd) return true;
   if (intent === 'next') return selectionStart < valueLength;
   if (intent === 'previous') return selectionStart > 0;
   if (intent === 'first' || intent === 'last') return valueLength > 0;
@@ -103,7 +120,8 @@ export function textInputKeepsKey({ intent, selectionStart, selectionEnd, valueL
  * The item that gets tabindex=0: the last focused item if still usable, else
  * the selected one (checked radio, selected tab), else the first usable item.
  */
-export function entryFocusIndex({ count, isSkipped = () => false, lastFocused = -1, selected = -1 }) {
+export function entryFocusIndex(opts) {
+  const { count, isSkipped = () => false, lastFocused = -1, selected = -1 } = opts && typeof opts === 'object' ? opts : {};
   const usable = i => Number.isInteger(i) && i >= 0 && i < count && !isSkipped(i);
   if (usable(lastFocused)) return lastFocused;
   if (usable(selected)) return selected;
@@ -111,13 +129,14 @@ export function entryFocusIndex({ count, isSkipped = () => false, lastFocused = 
 }
 
 /** Accessible name, tooltip text and aria-keyshortcuts kept apart (moz-button). */
-export function tooltipContent({ name, shortcut = '', ariaShortcut = '' } = {}) {
-  const label = String(name || '').trim();
-  const keys = String(shortcut || '').trim();
+export function tooltipContent(opts) {
+  const { name, shortcut = '', ariaShortcut = '' } = opts && typeof opts === 'object' ? opts : {};
+  const label = safeCleanText(name);
+  const keys = safeCleanText(shortcut);
   return {
     ariaLabel: label,
     tooltip: keys ? `${label} (${keys})` : label,
-    ariaKeyShortcuts: String(ariaShortcut || '').trim() || null,
+    ariaKeyShortcuts: safeCleanText(ariaShortcut) || null,
   };
 }
 
@@ -130,13 +149,17 @@ export function tooltipContent({ name, shortcut = '', ariaShortcut = '' } = {}) 
  * so tests run without waiting. onChange and subscribe() listeners receive
  * {openId, instant}.
  */
-export function createTooltipController({
-  delay = TOOLTIP_DELAY_MS,
-  closeDelay = TOOLTIP_COOLDOWN_MS,
-  cooldown = TOOLTIP_COOLDOWN_MS,
-  timers = { setTimeout: (fn, ms) => setSystemTimeout(fn, ms), clearTimeout: id => clearSystemTimeout(id) }, // round j: the system scope has no setTimeout
-  onChange = () => {},
-} = {}) {
+export function createTooltipController(opts) {
+  const {
+    delay: rawDelay = TOOLTIP_DELAY_MS,
+    closeDelay: rawCloseDelay = TOOLTIP_COOLDOWN_MS,
+    cooldown: rawCooldown = TOOLTIP_COOLDOWN_MS,
+    timers = { setTimeout: (fn, ms) => setSystemTimeout(fn, ms), clearTimeout: id => clearSystemTimeout(id) }, // round j: the system scope has no setTimeout
+    onChange = () => {},
+  } = opts && typeof opts === 'object' ? opts : {};
+  const delay = Number.isFinite(rawDelay) && rawDelay >= 0 ? rawDelay : TOOLTIP_DELAY_MS;
+  const closeDelay = Number.isFinite(rawCloseDelay) && rawCloseDelay >= 0 ? rawCloseDelay : TOOLTIP_COOLDOWN_MS;
+  const cooldown = Number.isFinite(rawCooldown) && rawCooldown >= 0 ? rawCooldown : TOOLTIP_COOLDOWN_MS;
   let openId = null;
   let instant = false;
   let warmedUp = false;
@@ -144,10 +167,21 @@ export function createTooltipController({
   let warmupTimer = null;
   let closeTimer = null;
   let cooldownTimer = null;
-  const listeners = new Set([onChange]);
-  const clear = timer => { if (timer != null) timers.clearTimeout(timer); return null; };
-  const emit = () => { for (const listener of [...listeners]) listener({ openId, instant }); };
+  let disposed = false;
+  const listeners = new Set(typeof onChange === 'function' ? [onChange] : []);
+  const clear = timer => {
+    if (timer != null) {
+      try { timers.clearTimeout(timer); } catch {}
+    }
+    return null;
+  };
+  const emit = () => {
+    for (const listener of [...listeners]) {
+      try { listener({ openId, instant }); } catch {}
+    }
+  };
   const open = (id, isInstant) => {
+    if (disposed) return;
     closeTimer = clear(closeTimer);
     warmupTimer = clear(warmupTimer);
     cooldownTimer = clear(cooldownTimer);
@@ -159,36 +193,41 @@ export function createTooltipController({
     emit();
   };
   const startCooldown = () => {
+    if (disposed) return;
     cooldownTimer = clear(cooldownTimer);
-    cooldownTimer = timers.setTimeout(() => { cooldownTimer = null; warmedUp = false; }, Math.max(cooldown, closeDelay));
+    cooldownTimer = timers.setTimeout(() => { cooldownTimer = null; if (!disposed) warmedUp = false; }, Math.max(cooldown, closeDelay));
   };
   const closeNow = (isInstant = false) => {
     closeTimer = clear(closeTimer);
     if (openId == null) return false;
     openId = null;
     instant = isInstant;
-    emit();
+    if (!disposed) emit();
     return true;
   };
   return {
-    show(id, { immediate = false } = {}) {
-      if (id == null) return;
+    show(id, showOpts) {
+      if (disposed || id == null) return;
+      const { immediate = false } = showOpts && typeof showOpts === 'object' ? showOpts : {};
       if (openId === id) { closeTimer = clear(closeTimer); cooldownTimer = clear(cooldownTimer); return; }
       if (immediate || warmedUp) { open(id, openId != null || warmedUp); return; }
       if (pendingId === id && warmupTimer != null) return;
       warmupTimer = clear(warmupTimer);
       pendingId = id;
-      warmupTimer = timers.setTimeout(() => { warmupTimer = null; open(id, false); }, delay);
+      warmupTimer = timers.setTimeout(() => { warmupTimer = null; if (!disposed) open(id, false); }, delay);
     },
-    hide(id, { immediate = false } = {}) {
+    hide(id, hideOpts) {
+      if (disposed) return;
+      const { immediate = false } = hideOpts && typeof hideOpts === 'object' ? hideOpts : {};
       if (pendingId === id) { warmupTimer = clear(warmupTimer); pendingId = null; }
       if (openId !== id) return;
       if (immediate || closeDelay <= 0) closeNow();
-      else if (closeTimer == null) closeTimer = timers.setTimeout(() => { closeTimer = null; closeNow(); }, closeDelay);
+      else if (closeTimer == null) closeTimer = timers.setTimeout(() => { closeTimer = null; if (!disposed) closeNow(); }, closeDelay);
       if (warmedUp) startCooldown();
     },
     /** Escape: closes the open tooltip at once; true if one was open. */
     escape() {
+      if (disposed) return false;
       warmupTimer = clear(warmupTimer);
       pendingId = null;
       const closed = closeNow();
@@ -196,14 +235,21 @@ export function createTooltipController({
       return closed;
     },
     getState: () => ({ openId, instant, warmedUp, pendingId }),
-    subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
+    subscribe(listener) {
+      if (disposed || typeof listener !== 'function') return () => {};
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
     dispose() {
+      if (disposed) return;
+      disposed = true;
       warmupTimer = clear(warmupTimer);
       closeTimer = clear(closeTimer);
       cooldownTimer = clear(cooldownTimer);
       pendingId = null;
       warmedUp = false;
       openId = null;
+      listeners.clear();
     },
   };
 }
@@ -224,9 +270,14 @@ const isTextInput = el => (el.tagName === 'INPUT' && !['button', 'checkbox', 'ra
 const isNativeActivator = el => el.tagName === 'BUTTON' || (el.tagName === 'INPUT' && ['button', 'submit', 'reset', 'checkbox', 'radio'].includes(el.type));
 
 function itemFrom(items, target) {
-  for (let node = target; node; node = node.parentNode) {
+  const seen = new Set();
+  let node = target;
+  for (let depth = 0; node && depth < MAX_DOM_WALK; depth++) {
+    if (seen.has(node)) return -1;
+    seen.add(node);
     const index = items.indexOf(node);
     if (index >= 0) return index;
+    try { node = node.parentNode; } catch { return -1; }
   }
   return -1;
 }
@@ -236,7 +287,9 @@ function itemFrom(items, target) {
  * no native `disabled`), so a Back button that turns off while focused does
  * not drop focus; `focusable: false` uses native disabled.
  */
-export function setItemDisabled(el, disabled, { focusable = true } = {}) {
+export function setItemDisabled(el, disabled, opts) {
+  const { focusable = true } = opts && typeof opts === 'object' ? opts : {};
+  if (!el) return;
   if (focusable) {
     if (disabled) el.setAttribute('aria-disabled', 'true'); else el.removeAttribute('aria-disabled');
     el.removeAttribute('disabled');
@@ -262,13 +315,15 @@ export function setItemDisabled(el, disabled, { focusable = true } = {}) {
  * the next bind with the same restoreKey puts focus back on the selected item
  * if focus was lost).
  */
-export function bindComposite(root, options = {}) {
+export function bindComposite(root, rawOptions) {
+  const options = rawOptions && typeof rawOptions === 'object' ? rawOptions : {};
   const existing = bindings.get(root);
   if (existing) { existing.update(options); existing.sync(); return existing; }
   const role = options.role || root.getAttribute('role') || 'toolbar';
   const defaults = Object.hasOwn(ROLE_DEFAULTS, role) ? ROLE_DEFAULTS[role] : ROLE_DEFAULTS.toolbar;
   const config = { ...defaults, loop: true, direction: 'ltr', ...options };
   let lastFocusedKey = null;
+  let destroyed = false;
 
   const keyOf = (el, index) => (config.itemKey ? config.itemKey(el) : index);
   const readItems = (container = root) => {
@@ -336,7 +391,7 @@ export function bindComposite(root, options = {}) {
   };
 
   const onKeyDown = event => {
-    if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.altKey || event.ctrlKey || event.metaKey) return;
+    if (destroyed || !event || event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.which === 229 || event.key === 'Process' || event.altKey || event.ctrlKey || event.metaKey) return;
     const items = readItems();
     const current = itemFrom(items, event.target);
     if (current < 0) return;
@@ -367,6 +422,7 @@ export function bindComposite(root, options = {}) {
     if (config.selectionFollowsFocus && !isAriaDisabled(items[next])) select(items[next], next, event);
   };
   const onFocusIn = event => {
+    if (destroyed || !event) return;
     const items = readItems();
     const index = itemFrom(items, event.target);
     if (index < 0) return;
@@ -375,6 +431,7 @@ export function bindComposite(root, options = {}) {
   };
   // aria-disabled does not stop clicks; stop them before the item's handler.
   const onClickCapture = event => {
+    if (destroyed || !event) return;
     const items = readItems();
     const index = itemFrom(items, event.target);
     if (index >= 0 && isAriaDisabled(items[index])) {
@@ -390,18 +447,21 @@ export function bindComposite(root, options = {}) {
     root,
     role,
     sync: () => sync(),
-    update(next) { Object.assign(config, next); },
+    update(next) { if (next && typeof next === 'object') Object.assign(config, next); },
     /** Focuses an item by index or itemKey value. */
     focusItem(target) {
+      if (destroyed) return;
       const items = readItems();
       const index = typeof target === 'number' ? target : items.findIndex((el, i) => keyOf(el, i) === target);
       if (Number.isInteger(index) && index >= 0 && index < items.length) focusAt(items, index);
     },
     destroy() {
-      root.removeEventListener('keydown', onKeyDown);
-      root.removeEventListener('focusin', onFocusIn);
-      root.removeEventListener('click', onClickCapture, true);
+      if (destroyed) return;
+      destroyed = true;
       bindings.delete(root);
+      try { root.removeEventListener('keydown', onKeyDown); } catch {}
+      try { root.removeEventListener('focusin', onFocusIn); } catch {}
+      try { root.removeEventListener('click', onClickCapture, true); } catch {}
     },
   };
   bindings.set(root, binding);
@@ -419,20 +479,26 @@ export const bindTabs = (root, { activation = 'automatic', ...options } = {}) =>
  * Remembers which composite item had focus before a re-render, and puts focus
  * back on the same item (by itemKey or index) afterwards.
  */
-export function focusSnapshot(root, { selector = '[tabindex]', itemKey = null } = {}) {
-  const active = root.ownerDocument?.activeElement;
+export function focusSnapshot(root, opts) {
+  const { selector = '[tabindex]', itemKey = null } = opts && typeof opts === 'object' ? opts : {};
+  if (!root || typeof root.querySelectorAll !== 'function') return null;
+  let active = null;
+  try { active = root.ownerDocument?.activeElement; } catch { return null; }
   const items = [...root.querySelectorAll(selector)];
   const index = itemFrom(items, active);
   if (index < 0) return null;
   return { index, key: itemKey ? itemKey(items[index]) : null, selector };
 }
 
-export function restoreFocus(root, snapshot, { itemKey = null } = {}) {
-  if (!snapshot) return false;
+export function restoreFocus(root, snapshot, opts) {
+  const { itemKey = null } = opts && typeof opts === 'object' ? opts : {};
+  if (!root || !snapshot || typeof snapshot !== 'object' || typeof snapshot.selector !== 'string') return false;
   const items = [...root.querySelectorAll(snapshot.selector)].filter(el => !isHidden(el) && !isNativeDisabled(el));
   if (!items.length) return false;
   let index = itemKey && snapshot.key != null ? items.findIndex(el => itemKey(el) === snapshot.key) : -1;
-  if (index < 0) index = Math.min(snapshot.index, items.length - 1);
+  if (index < 0) {
+    index = Number.isInteger(snapshot.index) ? Math.max(0, Math.min(snapshot.index, items.length - 1)) : 0;
+  }
   items[index].focus();
   return true;
 }
@@ -444,33 +510,48 @@ export function restoreFocus(root, snapshot, { itemKey = null } = {}) {
  * with state {openId, instant, trigger, text}. While open, aria-describedby
  * points at `tooltipId` when the text adds something to the name.
  */
-export function bindTooltipTriggers(root, {
-  controller,
-  render = () => {},
-  selector = '[data-egd-tooltip]',
-  tooltipId = 'egd-tooltip',
-  isFocusVisible = el => { try { return el.matches(':focus-visible'); } catch { return true; } },
-} = {}) {
+export function bindTooltipTriggers(root, opts) {
+  const {
+    controller,
+    render = () => {},
+    selector = '[data-egd-tooltip]',
+    tooltipId = 'egd-tooltip',
+    isFocusVisible = el => { try { return el.matches(':focus-visible'); } catch { return true; } },
+  } = opts && typeof opts === 'object' ? opts : {};
   let counter = 0;
+  let destroyed = false;
   const triggers = new Map();
   const idOf = el => {
     if (!el.getAttribute('data-egd-tooltip-id')) el.setAttribute('data-egd-tooltip-id', `t${++counter}`);
     const id = el.getAttribute('data-egd-tooltip-id');
     if (triggers.size > 128) {
       for (const [k, node] of triggers) if (node?.isConnected === false) triggers.delete(k);
+      while (triggers.size > 256) triggers.delete(triggers.keys().next().value);
     }
     triggers.set(id, el);
     return id;
   };
   const triggerFrom = target => {
-    for (let node = target; node && node !== root.parentNode; node = node.parentNode) {
-      if (node.getAttribute && node.matches?.(selector)) return node;
+    const seen = new Set();
+    let node = target;
+    let stopAt = null;
+    try { stopAt = root.parentNode; } catch {}
+    for (let depth = 0; node && node !== stopAt && depth < MAX_DOM_WALK; depth++) {
+      if (seen.has(node)) return null;
+      seen.add(node);
+      try {
+        if (node.getAttribute && node.matches?.(selector)) return node;
+        node = node.parentNode;
+      } catch {
+        return null;
+      }
     }
     return null;
   };
   let described = null;
   const listener = state => {
-    if (described) { described.removeAttribute('aria-describedby'); described = null; }
+    if (destroyed) return;
+    if (described) { try { described.removeAttribute('aria-describedby'); } catch {} described = null; }
     const trigger = state.openId ? triggers.get(state.openId) : null;
     const text = trigger?.getAttribute('data-egd-tooltip') || '';
     if (trigger && text && text !== trigger.getAttribute('aria-label')) {
@@ -483,29 +564,34 @@ export function bindTooltipTriggers(root, {
   const unsubscribe = ctl.subscribe(listener);
 
   const onFocusIn = event => {
+    if (destroyed || !event) return;
     const trigger = triggerFrom(event.target);
     if (trigger && isFocusVisible(trigger)) ctl.show(idOf(trigger));
   };
   const onFocusOut = event => {
+    if (destroyed || !event) return;
     const trigger = triggerFrom(event.target);
     if (trigger) ctl.hide(idOf(trigger), { immediate: true });
   };
   const onOver = event => {
+    if (destroyed || !event) return;
     const trigger = triggerFrom(event.target);
     if (trigger && !trigger.contains?.(event.relatedTarget)) ctl.show(idOf(trigger));
   };
   const onOut = event => {
+    if (destroyed || !event) return;
     const trigger = triggerFrom(event.target);
     if (trigger && !trigger.contains?.(event.relatedTarget)) ctl.hide(idOf(trigger));
   };
   const onPress = event => {
+    if (destroyed || !event) return;
     if (event.type === 'keydown' && event.key === 'Escape') return;
     const trigger = triggerFrom(event.target);
     if (trigger) ctl.hide(idOf(trigger), { immediate: true });
   };
   // Escape closes the tooltip first and is not passed to the layer below.
   const onDocumentKey = event => {
-    if (event.isComposing || event.keyCode === 229) return;
+    if (destroyed || !event || event.isComposing || event.keyCode === 229 || event.which === 229 || event.key === 'Process') return;
     if (event.key === 'Escape' && ctl.getState().openId != null && ctl.escape()) event.stopPropagation();
   };
   const doc = root.ownerDocument;
@@ -519,17 +605,19 @@ export function bindTooltipTriggers(root, {
   return {
     controller: ctl,
     destroy() {
-      root.removeEventListener('focusin', onFocusIn);
-      root.removeEventListener('focusout', onFocusOut);
-      root.removeEventListener('mouseover', onOver);
-      root.removeEventListener('mouseout', onOut);
-      root.removeEventListener('pointerdown', onPress);
-      root.removeEventListener('keydown', onPress);
-      doc?.removeEventListener('keydown', onDocumentKey, true);
-      unsubscribe();
+      if (destroyed) return;
+      destroyed = true;
+      try { root.removeEventListener('focusin', onFocusIn); } catch {}
+      try { root.removeEventListener('focusout', onFocusOut); } catch {}
+      try { root.removeEventListener('mouseover', onOver); } catch {}
+      try { root.removeEventListener('mouseout', onOut); } catch {}
+      try { root.removeEventListener('pointerdown', onPress); } catch {}
+      try { root.removeEventListener('keydown', onPress); } catch {}
+      try { doc?.removeEventListener('keydown', onDocumentKey, true); } catch {}
+      try { unsubscribe(); } catch {}
       triggers.clear();
       if (!controller) ctl.dispose();
-      if (described) { described.removeAttribute('aria-describedby'); described = null; }
+      if (described) { try { described.removeAttribute('aria-describedby'); } catch {} described = null; }
     },
   };
 }

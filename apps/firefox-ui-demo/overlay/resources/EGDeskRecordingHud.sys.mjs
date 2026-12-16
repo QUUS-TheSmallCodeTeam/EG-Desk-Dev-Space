@@ -45,25 +45,64 @@ export const RECORDING_HUD_COPY = Object.freeze({
  * userInitiated: true|false (true only when a person pressed the record button). Receivers treat every value other than
  * 'started' as a stop.
  */
+const HUD_UNSAFE_CTRL_RE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069\u200e\u200f\u061c]+/g;
+const HUD_LONE_SURROGATE_RE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
+const HUD_KO_EXTRA_SECRET_RE = /(?<![0-9.,kKmM만천백억\p{L}])(시크릿(?:\s*키)?|비밀\s*키|보안\s*키|액세스\s*토큰|리프레시\s*토큰)\s*([:=])\s*(?:"[^"\n]+"|'[^'\n]+'|[^\s,;]+)/giu;
+
+function sliceHudUtf16Safe(str, max) {
+  if (typeof str !== 'string' || !str || !(max > 0)) return '';
+  if (str.length <= max) return str;
+  let cut = max;
+  const code = str.charCodeAt(cut - 1);
+  if (code >= 0xd800 && code <= 0xdbff) cut -= 1;
+  return str.slice(0, cut);
+}
+
+function sanitizeHudText(raw) {
+  if (typeof raw !== 'string' || !raw) return '';
+  let out = raw.replace(HUD_UNSAFE_CTRL_RE, ' ').replace(HUD_LONE_SURROGATE_RE, '');
+  if (/[\u1100-\u11ff]/.test(out)) {
+    const nfc = out.normalize('NFC');
+    const replaced = nfc.replace(HUD_KO_EXTRA_SECRET_RE, '$1$2 [REDACTED]');
+    if (replaced !== nfc) out = replaced;
+  } else {
+    out = out.replace(HUD_KO_EXTRA_SECRET_RE, '$1$2 [REDACTED]');
+  }
+  return out.replace(/\s+/g, ' ').trim();
+}
+
 export function normalizeRecordingSessionEvent(event) {
   if (!event || typeof event !== 'object') return null;
-  if (event.type !== 'recording') return null;
-  if (event.state !== 'started' && event.state !== 'stopped') return null;
-  if (typeof event.id !== 'string' || !event.id) return null;
-  if (typeof event.startedAtMs !== 'number' || !Number.isFinite(event.startedAtMs)) return null;
-  if (typeof event.dir !== 'string') return null;
-  return {
-    type: 'recording',
-    state: event.state,
-    id: event.id,
-    startedAtMs: Math.trunc(event.startedAtMs),
-    dir: event.dir,
-    ...(event.state === 'started' ? { userInitiated: event.userInitiated === true } : {}),
-    // round 20261215 P6S-a: a stop of a failed recording carries saved: false (and a short reason code)
-    ...(event.state === 'stopped' && event.saved === false
-      ? { saved: false, ...(typeof event.reason === 'string' && event.reason ? { reason: event.reason.slice(0, 60) } : {}) }
-      : {}),
-  };
+  try {
+    const type = event.type;
+    if (type !== 'recording') return null;
+    const state = event.state;
+    if (state !== 'started' && state !== 'stopped') return null;
+    const id = event.id;
+    if (typeof id !== 'string' || !id) return null;
+    const startedAtMs = event.startedAtMs;
+    if (typeof startedAtMs !== 'number' || !Number.isFinite(startedAtMs)) return null;
+    const dir = event.dir;
+    if (typeof dir !== 'string') return null;
+    const userInitiated = state === 'started' ? event.userInitiated === true : undefined;
+    const saved = state === 'stopped' ? event.saved : undefined;
+    const rawReason = state === 'stopped' && saved === false ? event.reason : undefined;
+    const cleanReason = typeof rawReason === 'string' ? sliceHudUtf16Safe(sanitizeHudText(rawReason), 60) : '';
+    return {
+      type: 'recording',
+      state,
+      id,
+      startedAtMs: Math.trunc(startedAtMs),
+      dir,
+      ...(state === 'started' ? { userInitiated } : {}),
+      // round 20261215 P6S-a: a stop of a failed recording carries saved: false (and a short reason code)
+      ...(state === 'stopped' && saved === false
+        ? { saved: false, ...(cleanReason ? { reason: cleanReason } : {}) }
+        : {}),
+    };
+  } catch {
+    return null;
+  }
 }
 
 function dispatchNormalizedDetail(win, detail) {
@@ -101,7 +140,8 @@ export const RECORDING_DIR_LOOKUP_MS = 3000;
  * The wait is bounded by a timer race on the given setTimeout/clearTimeout (the window's, from the record button controller), not by
  * AbortSignal.timeout(): this module runs in Firefox's system scope, which is not a window, and there AbortSignal.timeout() throws.
  */
-export function createRecordingDirFill({ requestUrl = sub => sub, fetch: fetchFn = globalThis.fetch, setTimeout: setTimer, clearTimeout: clearTimer, timeoutMs = RECORDING_DIR_LOOKUP_MS } = {}) {
+export function createRecordingDirFill(opts) {
+  const { requestUrl = sub => sub, fetch: fetchFn = globalThis.fetch, setTimeout: setTimer, clearTimeout: clearTimer, timeoutMs = RECORDING_DIR_LOOKUP_MS } = opts && typeof opts === 'object' ? opts : {};
   const waitMs = typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : RECORDING_DIR_LOOKUP_MS;
   const startTimer = typeof setTimer === 'function' ? setTimer : (typeof globalThis.setTimeout === 'function' ? globalThis.setTimeout.bind(globalThis) : null);
   const stopTimer = typeof clearTimer === 'function' ? clearTimer : (typeof globalThis.clearTimeout === 'function' ? globalThis.clearTimeout.bind(globalThis) : null);
@@ -126,7 +166,13 @@ export function createRecordingDirFill({ requestUrl = sub => sub, fetch: fetchFn
       if (timer !== null && stopTimer) { try { stopTimer(timer); } catch {} }
     }
   }
-  const fill = async (event) => (event && typeof event === 'object' && event.dir === undefined ? { ...event, dir: await lookup(event.id) } : event);
+  const fill = async (event) => {
+    try {
+      return event && typeof event === 'object' && event.dir === undefined ? { ...event, dir: await lookup(event.id) } : event;
+    } catch {
+      return event;
+    }
+  };
   function queue(event, deliver) {
     const queued = generation;
     const run = chain.then(() => fill(event)).then((filled) => (queued === generation ? deliver(filled) : undefined));
@@ -153,7 +199,7 @@ export function formatElapsedMs(ms) {
 
 /** Maps bridge refusal/error codes to plain Korean action descriptions. */
 export function describeRecordingError(reason) {
-  const raw = extractErrorText(reason);
+  const raw = sanitizeHudText(extractErrorText(reason));
   if (!raw) return RECORDING_HUD_COPY.reasonNetwork;
   if (raw.includes('screen-recording-permission')) return RECORDING_HUD_COPY.reasonPermission;
   if (raw.includes('recorder-unavailable')) return RECORDING_HUD_COPY.reasonUnavailable;
@@ -170,10 +216,18 @@ export function describeRecordingError(reason) {
  * createRecordingHudController(deps) -> { mount, setEnabled, onSessionEvent, click, status, destroy }
  * Temporary name (임시 이름, Lane P6a).
  */
-export function createRecordingHudController(deps = {}) {
+export function createRecordingHudController(rawDeps) {
+  const deps = rawDeps && typeof rawDeps === 'object' ? rawDeps : {};
   const win = deps.window;
   const doc = deps.document;
-  const now = deps.now || (() => Date.now());
+  const rawNow = typeof deps.now === 'function' ? deps.now : (() => Date.now());
+  const now = () => {
+    try {
+      const n = rawNow();
+      if (typeof n === 'number' && Number.isFinite(n)) return n;
+    } catch {}
+    return Date.now();
+  };
   const setInt = deps.setInterval
     || (typeof win?.setInterval === 'function' ? win.setInterval.bind(win) : null)
     || (typeof globalThis.setInterval === 'function' ? globalThis.setInterval.bind(globalThis) : (() => null));
@@ -213,6 +267,7 @@ export function createRecordingHudController(deps = {}) {
   // 임시 이름 (round 20261215 P6S-a): 브리지 연결이 끊긴 뒤 다음 setEnabled(true) 에서 브리지 상태를 다시 읽는다
   let resyncOnEnable = false;
   let button = null;
+  let onButtonClick = null;
   let labelEl = null;
   let elapsedEl = null;
   let mountedTarget = null;
@@ -241,8 +296,9 @@ export function createRecordingHudController(deps = {}) {
 
   function stopTimer() {
     if (timer != null) {
-      clearInt(timer);
+      const t = timer;
       timer = null;
+      try { clearInt(t); } catch {}
     }
   }
 
@@ -310,16 +366,17 @@ export function createRecordingHudController(deps = {}) {
     button.appendChild(dot);
     button.appendChild(labelEl);
     button.appendChild(elapsedEl);
-    button.addEventListener('click', ev => {
+    onButtonClick = ev => {
       try { ev?.stopPropagation?.(); } catch {}
       void click();
-    });
+    };
+    button.addEventListener('click', onButtonClick);
     render();
     return button;
   }
 
   function mount(target) {
-    if (destroyed || !target) return null;
+    if (destroyed || !target || !doc) return null;
     const btn = ensureButton();
     mountedTarget = target;
     if (btn.parentNode !== target) {
@@ -344,7 +401,7 @@ export function createRecordingHudController(deps = {}) {
       if (!res?.ok) return;
       const body = await res.json();
       if (destroyed || !enabled || gen !== opGen) return;
-      if (body?.status === 'recording' && body?.recording?.id) {
+      if (body?.status === 'recording' && typeof body?.recording?.id === 'string' && body.recording.id) {
         const parsedMs = Number.isFinite(body.recording.startedAtMs)
           ? body.recording.startedAtMs
           : Date.parse(body.recording.requestedAt || '');
@@ -412,16 +469,18 @@ export function createRecordingHudController(deps = {}) {
     const normalized = normalizeRecordingSessionEvent(event);
     if (!normalized) {
       // 'started' / 'stopped' 밖의 값(recording, failed, error, cancelled, idle, finished, 알 수 없는 값)은 정지로 처리한다.
-      if (event?.type === 'recording' && event.state !== 'started' && active
-        && (typeof event.id !== 'string' || !event.id || event.id === active.id)) {
-        const stopped = { type: 'recording', state: 'stopped', id: active.id, startedAtMs: Math.trunc(active.startedAtMs), dir: active.dir || '' };
-        rememberStoppedId(active.id);
-        stopTimer();
-        active = null;
-        phase = 'idle';
-        render();
-        return dispatchNormalizedDetail(win, stopped);
-      }
+      try {
+        if (event?.type === 'recording' && event.state !== 'started' && active
+          && (typeof event.id !== 'string' || !event.id || event.id === active.id)) {
+          const stopped = { type: 'recording', state: 'stopped', id: active.id, startedAtMs: Math.trunc(active.startedAtMs), dir: active.dir || '' };
+          rememberStoppedId(active.id);
+          stopTimer();
+          active = null;
+          phase = 'idle';
+          render();
+          return dispatchNormalizedDetail(win, stopped);
+        }
+      } catch {}
       return null;
     }
     if (normalized.state === 'started') {
@@ -595,10 +654,16 @@ export function createRecordingHudController(deps = {}) {
     enabled = false;
     opGen += 1;
     stopTimer();
-    if (button && button.parentNode) {
-      try { button.remove(); } catch {}
+    if (button) {
+      if (onButtonClick) {
+        try { button.removeEventListener?.('click', onButtonClick); } catch {}
+      }
+      if (button.parentNode) {
+        try { button.remove(); } catch {}
+      }
     }
     button = null;
+    onButtonClick = null;
     labelEl = null;
     elapsedEl = null;
     mountedTarget = null;

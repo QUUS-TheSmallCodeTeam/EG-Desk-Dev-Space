@@ -83,13 +83,42 @@ export function normalizePreziViewport(viewport) {
   };
 }
 
-export function normalizePreziCamera(camera, { minZoom = PREZI_DEFAULT_MIN_ZOOM, maxZoom = PREZI_DEFAULT_MAX_ZOOM } = {}) {
+const PREZI_UNSAFE_CTRL_RE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069\u200e\u200f\u061c]+/g;
+const PREZI_LONE_SURROGATE_RE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
+const PREZI_SECRET_RE = /\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}|\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\b|\b(?:sk-[A-Za-z0-9_-]{12,}|(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9_-]{10,}|AIza[0-9A-Za-z_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|(?:AKIA|ASIA)[0-9A-Z]{16}|ya29\.[A-Za-z0-9._-]{16,})\b|(?<![A-Za-z0-9_./-])1\/\/0[A-Za-z0-9._-]{20,}(?![A-Za-z0-9._-])|\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|secret[_-]?key|client[_-]?secret|password|passwd|pwd|secret)\s*[:=]\s*(?:"[^"\n]+"|'[^'\n]+'|[^\s,;]+)/gi;
+const PREZI_KO_SECRET_RE = /(?<![0-9.,kKmM만천백억\p{L}])(비밀\s*번호|패스워드|비번|암호(?!화)|시크릿(?:\s*키)?|인증\s*토큰|액세스\s*토큰|리프레시\s*토큰|API\s*키|비밀\s*키|보안\s*키)\s*([:=])\s*(?:"[^"\n]+"|'[^'\n]+'|[^\s,;]+)/giu;
+
+function safePreziStr(v) {
+  if (typeof v === 'string') return v;
+  if (v === null || v === undefined || typeof v === 'symbol') return '';
+  try { return String(v); } catch { return ''; }
+}
+
+function sanitizePreziLabel(raw) {
+  let out = safePreziStr(raw)
+    .replace(PREZI_UNSAFE_CTRL_RE, ' ')
+    .replace(PREZI_LONE_SURROGATE_RE, '')
+    .replace(PREZI_SECRET_RE, '[REDACTED]');
+  if (/[\u1100-\u11ff]/.test(out)) {
+    const nfc = out.normalize('NFC');
+    const replaced = nfc.replace(PREZI_KO_SECRET_RE, '$1$2 [REDACTED]');
+    if (replaced !== nfc) out = replaced;
+  } else {
+    out = out.replace(PREZI_KO_SECRET_RE, '$1$2 [REDACTED]');
+  }
+  return out.replace(/\s+/g, ' ').trim();
+}
+
+export function normalizePreziCamera(camera, opts) {
   if (!camera || typeof camera !== 'object') return null;
+  const { minZoom = PREZI_DEFAULT_MIN_ZOOM, maxZoom = PREZI_DEFAULT_MAX_ZOOM } = opts && typeof opts === 'object' ? opts : {};
+  const safeMinZoom = isFiniteNum(minZoom) && minZoom > 0 ? minZoom : PREZI_DEFAULT_MIN_ZOOM;
+  const safeMaxZoom = isFiniteNum(maxZoom) && maxZoom >= safeMinZoom ? maxZoom : Math.max(safeMinZoom, PREZI_DEFAULT_MAX_ZOOM);
   const panX = isFiniteNum(camera.pan?.x) ? camera.pan.x : (isFiniteNum(camera.x) ? camera.x : null);
   const panY = isFiniteNum(camera.pan?.y) ? camera.pan.y : (isFiniteNum(camera.y) ? camera.y : null);
   const rawZoom = isFiniteNum(camera.zoom) && camera.zoom > 0 ? camera.zoom : null;
   if (panX === null || panY === null || rawZoom === null) return null;
-  const zoom = clamp(rawZoom, minZoom, maxZoom);
+  const zoom = clamp(rawZoom, safeMinZoom, safeMaxZoom);
   return {
     pan: { x: panX, y: panY },
     zoom,
@@ -126,7 +155,7 @@ function normalizeRect(rect) {
   const y = isFiniteNum(rect.y) ? rect.y : (isFiniteNum(rect.top) ? rect.top : null);
   const width = isFiniteNum(rect.width) ? rect.width : null;
   const height = isFiniteNum(rect.height) ? rect.height : null;
-  if (x === null || y === null || width === null || height === null || width <= 0 || height <= 0) {
+  if (x === null || y === null || width === null || height === null || width <= 0 || height <= 0 || !isFiniteNum(x + width) || !isFiniteNum(y + height)) {
     return null;
   }
   return { x, y, width, height };
@@ -135,12 +164,13 @@ function normalizeRect(rect) {
 /**
  * Computes a target camera pose that frames a world-space rect cleanly within viewport.
  */
-export function computeRectFramingCamera(rect, viewport, {
-  paddingPx = 48,
-  minZoom = PREZI_DEFAULT_MIN_ZOOM,
-  maxZoom = 1.25,
-  preferredZoom = null,
-} = {}) {
+export function computeRectFramingCamera(rect, viewport, opts) {
+  const {
+    paddingPx = 48,
+    minZoom = PREZI_DEFAULT_MIN_ZOOM,
+    maxZoom = 1.25,
+    preferredZoom = null,
+  } = opts && typeof opts === 'object' ? opts : {};
   const r = normalizeRect(rect);
   if (!r) return null;
   const vp = normalizePreziViewport(viewport);
@@ -175,21 +205,22 @@ export function computeRectFramingCamera(rect, viewport, {
  *
  * Under `reducedMotion: true`, collapses deterministically to an instant cut (`durationMs: 0`).
  */
-export function planPreziCameraArc({
-  fromCamera,
-  toCamera,
-  viewport,
-  reducedMotion = false,
-  minZoom = PREZI_DEFAULT_MIN_ZOOM,
-  maxZoom = PREZI_DEFAULT_MAX_ZOOM,
-  durationMs = null,
-  minDurationMs = PREZI_DEFAULT_MIN_DURATION_MS,
-  maxDurationMs = PREZI_DEFAULT_MAX_DURATION_MS,
-  apexZoomOverride = null,
-  curveArcRatio = 0.08,
-} = {}) {
+export function planPreziCameraArc(opts) {
+  const {
+    fromCamera,
+    toCamera,
+    viewport,
+    reducedMotion = false,
+    minZoom = PREZI_DEFAULT_MIN_ZOOM,
+    maxZoom = PREZI_DEFAULT_MAX_ZOOM,
+    durationMs = null,
+    minDurationMs = PREZI_DEFAULT_MIN_DURATION_MS,
+    maxDurationMs = PREZI_DEFAULT_MAX_DURATION_MS,
+    apexZoomOverride = null,
+    curveArcRatio = 0.08,
+  } = opts && typeof opts === 'object' ? opts : {};
   const safeMinZoom = isFiniteNum(minZoom) && minZoom > 0 ? minZoom : PREZI_DEFAULT_MIN_ZOOM;
-  const safeMaxZoom = isFiniteNum(maxZoom) && maxZoom > safeMinZoom ? maxZoom : PREZI_DEFAULT_MAX_ZOOM;
+  const safeMaxZoom = isFiniteNum(maxZoom) && maxZoom > safeMinZoom ? maxZoom : Math.max(safeMinZoom, PREZI_DEFAULT_MAX_ZOOM);
   const vp = normalizePreziViewport(viewport);
   const to = normalizePreziCamera(toCamera, { minZoom: safeMinZoom, maxZoom: safeMaxZoom });
   if (!to) return null;
@@ -200,14 +231,19 @@ export function planPreziCameraArc({
 
   const fromWorld = cameraToWorldCenter(from, vp);
   const toWorld = cameraToWorldCenter(to, vp);
+  if (!isFiniteNum(fromWorld.x) || !isFiniteNum(fromWorld.y) || !isFiniteNum(toWorld.x) || !isFiniteNum(toWorld.y)) {
+    return null;
+  }
   const dx = toWorld.x - fromWorld.x;
   const dy = toWorld.y - fromWorld.y;
-  const worldDistance = Math.hypot(dx, dy);
+  const rawDistance = Math.hypot(dx, dy);
+  const overflowed = !isFiniteNum(dx) || !isFiniteNum(dy) || !isFiniteNum(rawDistance);
+  const worldDistance = overflowed ? 0 : rawDistance;
   const zoomDelta = Math.abs(Math.log(to.zoom / from.zoom));
 
   const minEndZoom = Math.min(from.zoom, to.zoom);
   const spanScale = Math.min(vp.width, vp.height);
-  const distanceSpanRatio = worldDistance > 0
+  const distanceSpanRatio = !overflowed && worldDistance > 0
     ? (worldDistance * minEndZoom) / Math.max(240, spanScale)
     : 0;
 
@@ -230,13 +266,13 @@ export function planPreziCameraArc({
   // Gentle perpendicular arc offset so lateral pans curve organically rather than
   // feeling like rigid mechanical axis slides.
   const safeArcRatio = clamp(isFiniteNum(curveArcRatio) ? curveArcRatio : 0.08, 0, 0.25);
-  const curveMagnitude = distanceSpanRatio > 0.25
+  const curveMagnitude = !overflowed && distanceSpanRatio > 0.25
     ? Math.min(worldDistance * safeArcRatio, 180 / Math.max(0.25, computedApexZoom))
     : 0;
   // Perpendicular unit vector biased slightly upward (-y in screen coordinates)
   let perpX = 0;
   let perpY = 0;
-  if (worldDistance > 1 && curveMagnitude > 0) {
+  if (!overflowed && worldDistance > 1 && curveMagnitude > 0) {
     const ux = dx / worldDistance;
     const uy = dy / worldDistance;
     // Choose the perpendicular direction that arches gently upward on screen
@@ -247,12 +283,13 @@ export function planPreziCameraArc({
     perpY = chosen.y * curveMagnitude;
   }
 
-  const controlWorld = {
-    x: (fromWorld.x + toWorld.x) / 2 + perpX,
-    y: (fromWorld.y + toWorld.y) / 2 + perpY,
-  };
+  const midX = (fromWorld.x + toWorld.x) / 2 + perpX;
+  const midY = (fromWorld.y + toWorld.y) / 2 + perpY;
+  const controlWorld = (!overflowed && isFiniteNum(midX) && isFiniteNum(midY))
+    ? { x: midX, y: midY }
+    : { x: toWorld.x, y: toWorld.y };
 
-  const isReduced = reducedMotion === true;
+  const isReduced = reducedMotion === true || overflowed;
   const isTrivial = worldDistance < 1 && zoomDelta < 0.002;
 
   let resolvedDurationMs = 0;
@@ -301,39 +338,60 @@ export function planPreziCameraArc({
  * or returns the immediate target pose when `arc.reducedMotion` is true.
  */
 export function samplePreziArc(arc, t) {
-  if (!arc || typeof arc !== 'object' || !arc.toCamera) return null;
+  if (!arc || typeof arc !== 'object') return null;
+  const toCam = arc.toCamera;
+  if (!toCam || !isFiniteNum(toCam.pan?.x) || !isFiniteNum(toCam.pan?.y) || !isFiniteNum(toCam.zoom) || toCam.zoom <= 0) {
+    return null;
+  }
+  const toWorld = isFiniteNum(arc.toWorld?.x) && isFiniteNum(arc.toWorld?.y)
+    ? arc.toWorld
+    : cameraToWorldCenter(toCam, arc.viewport);
   const clampedT = clamp(isFiniteNum(t) ? t : 0, 0, 1);
 
   if (arc.reducedMotion === true || arc.durationMs === 0) {
     return {
-      pan: { x: arc.toCamera.pan.x, y: arc.toCamera.pan.y },
-      zoom: arc.toCamera.zoom,
+      pan: { x: toCam.pan.x, y: toCam.pan.y },
+      zoom: toCam.zoom,
       t: clampedT,
       easedT: 1,
       phase: 'instant',
-      worldCenter: { x: arc.toWorld.x, y: arc.toWorld.y },
+      worldCenter: { x: toWorld.x, y: toWorld.y },
     };
+  }
+
+  const fromCam = arc.fromCamera;
+  if (!fromCam || !isFiniteNum(fromCam.pan?.x) || !isFiniteNum(fromCam.pan?.y) || !isFiniteNum(fromCam.zoom) || fromCam.zoom <= 0) {
+    return null;
+  }
+  const fromWorld = isFiniteNum(arc.fromWorld?.x) && isFiniteNum(arc.fromWorld?.y)
+    ? arc.fromWorld
+    : cameraToWorldCenter(fromCam, arc.viewport);
+  const controlWorld = isFiniteNum(arc.controlWorld?.x) && isFiniteNum(arc.controlWorld?.y)
+    ? arc.controlWorld
+    : { x: (fromWorld.x + toWorld.x) / 2, y: (fromWorld.y + toWorld.y) / 2 };
+  if (!isFiniteNum(fromWorld.x) || !isFiniteNum(fromWorld.y) || !isFiniteNum(toWorld.x) || !isFiniteNum(toWorld.y)) {
+    return null;
   }
 
   if (clampedT <= 0) {
     return {
-      pan: { x: arc.fromCamera.pan.x, y: arc.fromCamera.pan.y },
-      zoom: arc.fromCamera.zoom,
+      pan: { x: fromCam.pan.x, y: fromCam.pan.y },
+      zoom: fromCam.zoom,
       t: 0,
       easedT: 0,
       phase: 'zoom-out',
-      worldCenter: { x: arc.fromWorld.x, y: arc.fromWorld.y },
+      worldCenter: { x: fromWorld.x, y: fromWorld.y },
     };
   }
 
   if (clampedT >= 1) {
     return {
-      pan: { x: arc.toCamera.pan.x, y: arc.toCamera.pan.y },
-      zoom: arc.toCamera.zoom,
+      pan: { x: toCam.pan.x, y: toCam.pan.y },
+      zoom: toCam.zoom,
       t: 1,
       easedT: 1,
       phase: 'zoom-in',
-      worldCenter: { x: arc.toWorld.x, y: arc.toWorld.y },
+      worldCenter: { x: toWorld.x, y: toWorld.y },
     };
   }
 
@@ -344,14 +402,16 @@ export function samplePreziArc(arc, t) {
 
   // Quadratic Bezier curve in world space for the camera focal point
   const inv = 1 - eased;
-  const wx = inv * inv * arc.fromWorld.x + 2 * inv * eased * arc.controlWorld.x + eased * eased * arc.toWorld.x;
-  const wy = inv * inv * arc.fromWorld.y + 2 * inv * eased * arc.controlWorld.y + eased * eased * arc.toWorld.y;
+  const wx = inv * inv * fromWorld.x + 2 * inv * eased * controlWorld.x + eased * eased * toWorld.x;
+  const wy = inv * inv * fromWorld.y + 2 * inv * eased * controlWorld.y + eased * eased * toWorld.y;
+  if (!isFiniteNum(wx) || !isFiniteNum(wy)) return null;
 
   // Parabolic zoom interpolation in log-zoom space so optical magnification
   // speed feels uniform to the eye across zoom orders of magnitude.
-  const logFrom = Math.log(arc.fromCamera.zoom);
-  const logApex = Math.log(Math.max(0.05, arc.apexZoom));
-  const logTo = Math.log(arc.toCamera.zoom);
+  const logFrom = Math.log(fromCam.zoom);
+  const safeApex = isFiniteNum(arc.apexZoom) && arc.apexZoom > 0 ? arc.apexZoom : Math.min(fromCam.zoom, toCam.zoom);
+  const logApex = Math.log(Math.max(0.05, safeApex));
+  const logTo = Math.log(toCam.zoom);
 
   let logZoom;
   if (clampedT < PREZI_PHASE_OUT_END) {
@@ -370,11 +430,16 @@ export function samplePreziArc(arc, t) {
   }
 
   const zoom = Math.exp(logZoom);
+  if (!isFiniteNum(zoom) || zoom <= 0) return null;
   const cam = worldCenterToCamera({ x: wx, y: wy }, zoom, arc.viewport);
+  const px = round2(cam.pan.x);
+  const py = round2(cam.pan.y);
+  const pz = round3(cam.zoom);
+  if (!isFiniteNum(px) || !isFiniteNum(py) || !isFiniteNum(pz) || pz <= 0) return null;
 
   return {
-    pan: { x: round2(cam.pan.x), y: round2(cam.pan.y) },
-    zoom: round3(cam.zoom),
+    pan: { x: px, y: py },
+    zoom: pz,
     t: clampedT,
     easedT: round3(eased),
     phase,
@@ -385,17 +450,20 @@ export function samplePreziArc(arc, t) {
 /**
  * Lightweight cancelable RAF player for a planned Prezi camera arc.
  */
-export function createPreziArcPlayer({
-  setCamera,
-  requestAnimationFrame: raf = globalThis.requestAnimationFrame,
-  cancelAnimationFrame: caf = globalThis.cancelAnimationFrame,
-  now = () => (typeof globalThis.performance?.now === 'function' ? globalThis.performance.now() : Date.now()),
-} = {}) {
+export function createPreziArcPlayer(opts) {
+  const {
+    setCamera,
+    requestAnimationFrame: raf = globalThis.requestAnimationFrame,
+    cancelAnimationFrame: caf = globalThis.cancelAnimationFrame,
+    now = () => (typeof globalThis.performance?.now === 'function' ? globalThis.performance.now() : Date.now()),
+  } = opts && typeof opts === 'object' ? opts : {};
   let frameId = null;
   let activeArc = null;
   let running = false;
+  let playGen = 0;
 
   const cancel = () => {
+    playGen += 1;
     if (frameId !== null && typeof caf === 'function') {
       try { caf(frameId); } catch {}
     }
@@ -404,19 +472,21 @@ export function createPreziArcPlayer({
     running = false;
   };
 
-  const play = (arc, { onFrame = null, onComplete = null } = {}) => {
+  const play = (arc, playOpts) => {
+    const { onFrame = null, onComplete = null } = playOpts && typeof playOpts === 'object' ? playOpts : {};
     cancel();
     if (!arc) return false;
+    const myGen = ++playGen;
     activeArc = arc;
 
-    if (arc.reducedMotion === true || arc.durationMs <= 0 || typeof raf !== 'function') {
+    if (arc.reducedMotion === true || !isFiniteNum(arc.durationMs) || arc.durationMs <= 0 || typeof raf !== 'function') {
       const endSample = samplePreziArc(arc, 1);
       if (endSample && typeof setCamera === 'function') {
         setCamera({ pan: endSample.pan, zoom: endSample.zoom }, { immediate: true, phase: endSample.phase });
       }
-      if (activeArc !== arc) return true;
+      if (playGen !== myGen || activeArc !== arc) return true;
       if (typeof onFrame === 'function') onFrame(endSample);
-      if (activeArc !== arc) return true;
+      if (playGen !== myGen || activeArc !== arc) return true;
       activeArc = null;
       running = false;
       if (typeof onComplete === 'function') onComplete(endSample);
@@ -432,7 +502,7 @@ export function createPreziArcPlayer({
     running = true;
 
     const tick = timestamp => {
-      if (!running || activeArc !== arc) return;
+      if (!running || playGen !== myGen || activeArc !== arc) return;
       const hasRafTs = isFiniteNum(timestamp);
       const ts = hasRafTs ? timestamp : clock();
       let t = 1;
@@ -452,12 +522,23 @@ export function createPreziArcPlayer({
           : 1;
       }
       const sample = samplePreziArc(arc, t);
-      if (sample && typeof setCamera === 'function') {
-        setCamera({ pan: sample.pan, zoom: sample.zoom }, { immediate: t >= 1, phase: sample.phase, t });
+      if (!sample) {
+        cancel();
+        return;
       }
-      if (!running || activeArc !== arc) return;
-      if (typeof onFrame === 'function') onFrame(sample);
-      if (!running || activeArc !== arc) return;
+      if (typeof setCamera === 'function') {
+        try {
+          setCamera({ pan: sample.pan, zoom: sample.zoom }, { immediate: t >= 1, phase: sample.phase, t });
+        } catch {
+          cancel();
+          return;
+        }
+      }
+      if (!running || playGen !== myGen || activeArc !== arc) return;
+      if (typeof onFrame === 'function') {
+        try { onFrame(sample); } catch { cancel(); return; }
+      }
+      if (!running || playGen !== myGen || activeArc !== arc) return;
       if (t >= 1) {
         frameId = null;
         activeArc = null;
@@ -465,7 +546,7 @@ export function createPreziArcPlayer({
         if (typeof onComplete === 'function') onComplete(sample);
         return;
       }
-      if (!running || activeArc !== arc) return;
+      if (!running || playGen !== myGen || activeArc !== arc) return;
       frameId = raf(tick);
     };
 
@@ -496,18 +577,19 @@ export function resolveHierarchyLevelForZoom(zoom) {
   return 'detail';
 }
 
-export function createHierarchyNode({
-  id,
-  level = 'card',
-  label = '',
-  rect = null,
-  parentId = null,
-  meta = null,
-} = {}) {
+export function createHierarchyNode(opts) {
+  const {
+    id,
+    level = 'card',
+    label = '',
+    rect = null,
+    parentId = null,
+    meta = null,
+  } = opts && typeof opts === 'object' ? opts : {};
   const cleanId = typeof id === 'string' ? id.trim() : '';
   if (!cleanId) return null;
   const resolvedLevel = PREZI_HIERARCHY_LEVELS.includes(level) ? level : 'card';
-  const cleanLabel = String(label || '').replace(/\s+/g, ' ').trim() || PREZI_HIERARCHY_LABELS[resolvedLevel];
+  const cleanLabel = sanitizePreziLabel(label) || PREZI_HIERARCHY_LABELS[resolvedLevel];
   return {
     id: cleanId,
     level: resolvedLevel,
@@ -528,7 +610,9 @@ export function buildHierarchyPath(nodes, targetId) {
   const list = Array.isArray(nodes) ? nodes : [];
   const byId = new Map();
   for (const raw of list) {
-    const node = raw && typeof raw.depth === 'number' ? raw : createHierarchyNode(raw);
+    const node = raw && typeof raw === 'object' && typeof raw.id === 'string' && raw.id.trim() && isFiniteNum(raw.depth)
+      ? raw
+      : createHierarchyNode(raw);
     if (node) byId.set(node.id, node);
   }
   const cleanTarget = typeof targetId === 'string' ? targetId.trim() : '';
@@ -582,16 +666,19 @@ export function findHierarchyCommonAncestor(fromPath, toPath) {
  * Uses the lowest common ancestor (LCA) level's ideal zoom to guide the overview
  * apex so cross-frame / cross-board hops naturally rise to their shared container.
  */
-export function planHierarchyTransition({
-  fromPath = [],
-  toPath = [],
-  fromCamera,
-  toCamera = null,
-  viewport,
-  reducedMotion = false,
-  paddingPx = 56,
-} = {}) {
-  const targetNode = Array.isArray(toPath) && toPath.length ? toPath[toPath.length - 1] : null;
+export function planHierarchyTransition(opts) {
+  const {
+    fromPath = [],
+    toPath = [],
+    fromCamera,
+    toCamera = null,
+    viewport,
+    reducedMotion = false,
+    paddingPx = 56,
+  } = opts && typeof opts === 'object' ? opts : {};
+  const safeFromPath = Array.isArray(fromPath) ? fromPath.filter(n => n && typeof n === 'object') : [];
+  const safeToPath = Array.isArray(toPath) ? toPath.filter(n => n && typeof n === 'object') : [];
+  const targetNode = safeToPath.length ? safeToPath[safeToPath.length - 1] : null;
   const targetBand = targetNode && Object.hasOwn(PREZI_LEVEL_ZOOM_BANDS, targetNode.level)
     ? PREZI_LEVEL_ZOOM_BANDS[targetNode.level]
     : null;
@@ -603,8 +690,8 @@ export function planHierarchyTransition({
     }) : null);
   if (!resolvedToCamera) return null;
 
-  const lca = findHierarchyCommonAncestor(fromPath, toPath);
-  const fromTail = Array.isArray(fromPath) && fromPath.length ? fromPath[fromPath.length - 1] : null;
+  const lca = findHierarchyCommonAncestor(safeFromPath, safeToPath);
+  const fromTail = safeFromPath.length ? safeFromPath[safeFromPath.length - 1] : null;
   const crossesSiblings = Boolean(fromTail && targetNode && fromTail.id !== targetNode.id);
   let apexZoomOverride = null;
   if (crossesSiblings && lca && lca.id !== targetNode.id && lca.id !== fromTail.id) {
@@ -624,8 +711,8 @@ export function planHierarchyTransition({
     lca,
     fromNode: fromTail,
     toNode: targetNode,
-    path: Array.isArray(toPath) ? [...toPath] : [],
-    breadcrumb: (Array.isArray(toPath) ? toPath : []).map(n => n.label).join(' › '),
+    path: [...safeToPath],
+    breadcrumb: safeToPath.map(n => safePreziStr(n.label)).filter(Boolean).join(' › '),
     arc,
   };
 }
@@ -644,15 +731,17 @@ function rectContainsRect(outer, inner) {
  * (`parentRect`) to a child entity (`childRect`), handling horizontal, vertical,
  * and nested parent-to-child spatial layouts cleanly without kinks or zero-length paths.
  */
-export function computeHierarchyConnectorPath(parentRect, childRect, {
-  curvature = 0.42,
-  nestedHeaderOffsetPx = 28,
-} = {}) {
+export function computeHierarchyConnectorPath(parentRect, childRect, opts) {
+  const {
+    curvature = 0.42,
+    nestedHeaderOffsetPx = 28,
+  } = opts && typeof opts === 'object' ? opts : {};
   const p = normalizeRect(parentRect);
   const c = normalizeRect(childRect);
   if (!p || !c) return null;
 
   const safeCurvature = clamp(isFiniteNum(curvature) ? curvature : 0.42, 0.15, 0.85);
+  const safeHeaderOffset = isFiniteNum(nestedHeaderOffsetPx) && nestedHeaderOffsetPx >= 0 ? nestedHeaderOffsetPx : 28;
   const nested = rectContainsRect(p, c);
 
   let start;
@@ -663,7 +752,7 @@ export function computeHierarchyConnectorPath(parentRect, childRect, {
 
   if (nested) {
     orientation = 'nested';
-    const headerY = p.y + Math.min(Math.max(12, nestedHeaderOffsetPx), p.height * 0.25);
+    const headerY = p.y + Math.min(Math.max(12, safeHeaderOffset), p.height * 0.25);
     start = { x: round2(p.x + 18), y: round2(headerY) };
     end = { x: round2(c.x + Math.min(24, c.width * 0.25)), y: round2(c.y) };
     const dy = end.y - start.y;
@@ -717,6 +806,9 @@ export function computeHierarchyConnectorPath(parentRect, childRect, {
 
   const xs = [start.x, cp1.x, cp2.x, end.x];
   const ys = [start.y, cp1.y, cp2.y, end.y];
+  if (!xs.every(isFiniteNum) || !ys.every(isFiniteNum) || !isFiniteNum(midpoint.x) || !isFiniteNum(midpoint.y) || !isFiniteNum(length)) {
+    return null;
+  }
   const minX = Math.min(...xs);
   const maxX = Math.max(...xs);
   const minY = Math.min(...ys);
