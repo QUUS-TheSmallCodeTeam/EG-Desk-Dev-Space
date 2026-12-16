@@ -72,6 +72,62 @@ const ownSet = (map, key, value) => {
   else map[key] = value;
   return value;
 };
+const CHAT_FORBIDDEN_DRAFT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const CHAT_UNSAFE_CTRL_RE = /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g;
+const CHAT_LONE_SURROGATE_RE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
+const CHAT_SECRET_QUICK_RE = /(?:PRIVATE KEY|Bearer|Basic|eyJ|sk-|sk_|pk_|rk_|gh[pousr]_|github_pat_|xox[abprs]-|AKIA|ASIA|AIza|ya29\.|1\/\/0|:\/\/[^\s@]*:[^\s@]*@|(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|secret[_-]?key|client[_-]?secret|password|passwd|pwd)\s*[:=]|비밀번호|패스워드|암호|시크릿|토큰|키|[\u1100-\u11ff])/i;
+const CHAT_SECRET_PEM_RE = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----|$)/g;
+const CHAT_SECRET_URL_CREDS_RE = /\b([a-z][a-z0-9+.-]{1,20}:\/\/)[^\s/"'<>?#]+:[^\s/"'<>?#]*@/gi;
+const CHAT_SECRET_BEARER_RE = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi;
+const CHAT_SECRET_JWT_RE = /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\b/g;
+const CHAT_SECRET_TOKEN_RE = /\b(?:sk-[A-Za-z0-9_-]{12,}|(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9_-]{10,}|AIza[0-9A-Za-z_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|(?:AKIA|ASIA)[0-9A-Z]{16}|ya29\.[A-Za-z0-9._-]{20,}|1\/\/0[A-Za-z0-9._-]{20,})\b/gi;
+const CHAT_SECRET_KV_RE = /\b(api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|secret[_-]?key|client[_-]?secret|password|passwd|pwd)\s*([:=])\s*(?:"[^"\n]+"|'[^'\n]+'|[^\s,;]+)/gi;
+const CHAT_SECRET_KO_KV_RE = /(?<![0-9.,kKmM만천백억\p{L}])(비밀번호|패스워드|암호|인증\s*토큰|액세스\s*토큰|리프레시\s*토큰|API\s*키|시크릿\s*키|비밀\s*키)\s*([:=])\s*(?:"[^"\n]+"|'[^'\n]+'|[^\s,;]+)/giu;
+
+const isValidChatDateMs = value => typeof value === 'number' && Number.isFinite(value) && Math.abs(value) <= 8.64e15;
+
+function sliceChatUtf16Safe(str, max) {
+  if (typeof str !== 'string' || !str || !(max > 0)) return '';
+  if (str.length <= max) return str;
+  let cut = max;
+  const last = str.charCodeAt(cut - 1);
+  if (last >= 0xd800 && last <= 0xdbff) cut -= 1;
+  return str.slice(0, cut);
+}
+
+function redactChatSecrets(value, placeholder = '[REDACTED]') {
+  if (typeof value !== 'string' || !value || !CHAT_SECRET_QUICK_RE.test(value)) return typeof value === 'string' ? value : '';
+  let out = value
+    .replace(CHAT_SECRET_PEM_RE, placeholder)
+    .replace(CHAT_SECRET_URL_CREDS_RE, `$1${placeholder}@`)
+    .replace(CHAT_SECRET_BEARER_RE, `$1 ${placeholder}`)
+    .replace(CHAT_SECRET_JWT_RE, placeholder)
+    .replace(CHAT_SECRET_TOKEN_RE, placeholder)
+    .replace(CHAT_SECRET_KV_RE, `$1$2${placeholder}`);
+  if (/[\u1100-\u11ff]/.test(out)) {
+    const nfc = out.normalize('NFC');
+    const replaced = nfc.replace(CHAT_SECRET_KO_KV_RE, `$1$2 ${placeholder}`);
+    if (replaced !== nfc) out = replaced;
+  } else {
+    out = out.replace(CHAT_SECRET_KO_KV_RE, `$1$2 ${placeholder}`);
+  }
+  return out;
+}
+
+function ownDraftGet(drafts, key) {
+  if (!drafts || typeof drafts !== 'object' || typeof key !== 'string' || !key) return '';
+  const exact = ownGet(drafts, key);
+  if (typeof exact === 'string') return exact;
+  if (CHAT_FORBIDDEN_DRAFT_KEYS.has(key)) return '';
+  const targetNfc = key.normalize('NFC');
+  for (const candidateKey of Object.keys(drafts)) {
+    if (CHAT_FORBIDDEN_DRAFT_KEYS.has(candidateKey)) continue;
+    if (candidateKey.normalize('NFC') === targetNfc && typeof drafts[candidateKey] === 'string') {
+      return drafts[candidateKey];
+    }
+  }
+  return '';
+}
 export function createChatProtocolState() {
   return { requests: {}, runs: {}, streams: {}, histories: {}, streamGeneration: 0, connection: 'offline', unobservedPreviousRun: false };
 }
@@ -82,14 +138,15 @@ export function resetChatProtocol(state) {
   Object.assign(state, createChatProtocolState(), { unobservedPreviousRun: !!unobserved });
 }
 export function canAdmitChatEvent(state, threads, event) {
-  const request = event?.requestId && ownGet(state.requests, event.requestId);
+  const list = Array.isArray(threads) ? threads.filter(thread => thread && typeof thread === 'object') : [];
+  const request = event?.requestId && ownGet(state?.requests, event.requestId);
   if (request && event.clientThreadId && request.clientThreadId !== event.clientThreadId) return false;
   const post = firstAgentPosts.get(request);
-  if (post && !threads.some(thread => thread.id === request.localThreadId && clientThreadBinding(thread) === request.clientThreadId
+  if (post && !list.some(thread => thread.id === request.localThreadId && clientThreadBinding(thread) === request.clientThreadId
       && thread.engineProfileId === post.slot && (thread.conversationId ? thread.conversationId === event.conversationId
         : thread.persistentPick === post.agent.marker))) return false;
   return !!request
-    || threads.some(thread => thread.conversationId && thread.conversationId === event?.conversationId);
+    || list.some(thread => thread.conversationId && thread.conversationId === event?.conversationId);
 }
 export const clientThreadBinding = thread => thread?.clientBindingId || thread?.id || null;
 export const freshClientThreadBinding = (thread, nonce) => `${thread.id}-binding-${nonce}`;
@@ -128,7 +185,7 @@ export function extractLegacyChatRecords(deskSnapshot) {
       clientThreadId,
       importId: `firefox-pref:egdesk.deskSession.v1:${clientThreadId}`,
       threadSnapshot: copy(thread),
-      draft: typeof chat.threadDrafts?.[clientThreadId] === 'string' ? chat.threadDrafts[clientThreadId] : '',
+      draft: ownDraftGet(chat.threadDrafts, clientThreadId),
       savedAccountKey: chat.codexAccountKey || null,
       savedAt: deskSnapshot.savedAt ?? null,
     });
@@ -364,10 +421,12 @@ export function hydrateLocalChatThread(current, history, options = {}) {
   if (current.localConversationId && history.localConversationId && current.localConversationId !== history.localConversationId) return current;
   const saved = history.threadSnapshot || {};
   const persistedMessages = Array.isArray(history.messages) ? history.messages : saved.messages;
-  const currentMessages = (current.messages || []).map((message, index) =>
-    message.localMessageId || message.localHistory === true || Number.isSafeInteger(message.liveRevision)
-      ? message : { ...message, localMessageId: legacyLocalId('message', clientThreadId,
-        typeof message.id === 'string' && message.id ? message.id : `ordinal-${index}`) });
+  const currentMessages = (Array.isArray(current.messages) ? current.messages : [])
+    .filter(message => message && typeof message === 'object')
+    .map((message, index) =>
+      message.localMessageId || message.localHistory === true || Number.isSafeInteger(message.liveRevision)
+        ? message : { ...message, localMessageId: legacyLocalId('message', clientThreadId,
+          typeof message.id === 'string' && message.id ? message.id : `ordinal-${index}`) });
   const localRuns = mergeLocalChatRuns(current.localRuns, history.runs);
   return {
     ...copy(saved), ...current,
@@ -390,8 +449,9 @@ export function hydrateLocalChatThread(current, history, options = {}) {
 // by run identity, never by the visible/local message ID (Answer ID is the
 // native conversation/run pair).
 export function projectLocalRunRelations(messages, runs) {
-  const projected = (messages || []).map(copy);
-  for (const run of runs || []) {
+  const projected = (Array.isArray(messages) ? messages : []).filter(m => m && typeof m === 'object').map(copy);
+  for (const run of Array.isArray(runs) ? runs : []) {
+    if (!run || typeof run !== 'object') continue;
     const briefing = run.briefing || run.context?.briefings?.at(-1);
     const outputs = publishedOutputs(run.outputs?.length ? run.outputs : run.context?.outputs);
     if (!briefing && !outputs.length) continue;
@@ -433,7 +493,7 @@ function sameLocalRun(a, b) {
   return !!(a.localRunId && a.localRunId === b.localRunId || a.conversationId && a.runId && a.conversationId === b.conversationId && a.runId === b.runId);
 }
 export function mergeLocalChatRuns(current = [], persisted = []) {
-  const runs = (Array.isArray(current) ? current : []).map(copy);
+  const runs = (Array.isArray(current) ? current : []).filter(r => r && typeof r === 'object').map(copy);
   for (const incoming of Array.isArray(persisted) ? persisted : []) {
     if (!incoming?.localRunId && !(incoming?.conversationId && incoming?.runId)) continue;
     const index = runs.findIndex(run => sameLocalRun(run, incoming));
@@ -516,34 +576,36 @@ export function normalizeLocalHistoryPage(page, clientThreadId) {
     runId: run.runId || event.runId || undefined,
     localSeq: event.seq ?? run.localSeq,
     localHistory: true, localThreadId: clientThreadId, localConversationId,
-    pendingApprovals: (run.pendingApprovals || []).map(approval => ({ ...approval, stale: true })),
+    pendingApprovals: (Array.isArray(run.pendingApprovals) ? run.pendingApprovals : [])
+      .filter(approval => approval && typeof approval === 'object')
+      .map(approval => ({ ...approval, stale: true })),
     pendingUserInputs: (Array.isArray(run.pendingUserInputs) ? run.pendingUserInputs : []).map(publicUserInput).filter(Boolean).map(input => ({ ...input, stale: true })),
     subAgents: (Array.isArray(run.subAgents) ? run.subAgents : []).map(publicSubAgent).filter(Boolean).slice(0, MAX_SUB_AGENTS),
   });
-  const events = copy(Array.isArray(page.events) ? page.events : []);
+  const events = copy((Array.isArray(page.events) ? page.events : []).filter(event => event && typeof event === 'object'));
   const eventMessages = [];
   const eventRuns = [];
   for (const event of events) {
-    const storedRun = event.details?.run;
+    const storedRun = event.details?.run && typeof event.details.run === 'object' ? event.details.run : null;
     if (storedRun) Object.assign(storedRun, localRateLimitFields(storedRun, event, page.thread));
     if (event.event === 'run.rateLimit') {
-      const projectedRun = (Array.isArray(page.runs) ? page.runs : []).find(run =>
-        event.localRunId && run.localRunId === event.localRunId || event.runId && run.runId === event.runId);
+      const projectedRun = (Array.isArray(page.runs) ? page.runs : []).find(run => run && (
+        event.localRunId && run.localRunId === event.localRunId || event.runId && run.runId === event.runId));
       const rateLimit = publicRunRateLimit(event.details?.rateLimit, event, storedRun, projectedRun, page.thread);
       event.details = { ...(storedRun ? { run: storedRun } : {}), rateLimit,
         error: quotaErrorForRateLimit(rateLimit, event.details?.error) };
     }
-    if (event.details?.message) {
+    if (event.details?.message && typeof event.details.message === 'object') {
       const item = asMessage(event.details.message, event);
       const index = eventMessages.findIndex(previous => sameLocalMessage(previous, item, true));
       if (index < 0) eventMessages.push(item);
       else eventMessages[index] = { ...eventMessages[index], ...item };
     }
-    if (event.details?.run) eventRuns.push(asRun(event.details.run, event));
+    if (storedRun) eventRuns.push(asRun(storedRun, event));
   }
   const messages = mergeLocalChatMessages(eventMessages,
-    (Array.isArray(page.messages) ? page.messages : []).map(message => asMessage(message)).filter(message => !!message.id), { sameStore: true });
-  const runs = mergeLocalChatRuns((Array.isArray(page.runs) ? page.runs : []).map(run => asRun(run)), eventRuns);
+    (Array.isArray(page.messages) ? page.messages : []).filter(message => message && typeof message === 'object').map(message => asMessage(message)).filter(message => !!message.id), { sameStore: true });
+  const runs = mergeLocalChatRuns((Array.isArray(page.runs) ? page.runs : []).filter(run => run && typeof run === 'object').map(run => asRun(run)), eventRuns);
   const coverage = copy(page.coverage || null);
   const missingCheckpoint = page.projectionTruncated === true && events.some(event => !event.details?.message && !event.details?.run);
   return {
@@ -1132,7 +1194,7 @@ export function normalizeContextResolution(payload) {
   if (typeof payload.resolutionId !== 'string' || !/^[\da-f-]{36}$/i.test(payload.resolutionId)) return null;
   const candidates = [];
   for (const item of Array.isArray(payload.candidates) ? payload.candidates.slice(0, 12) : []) {
-    if (!item || !contextRef(item.ref) || !CONTEXT_KIND_LABEL[item.kind] || candidates.some(entry => entry.ref === item.ref)) continue;
+    if (!item || !contextRef(item.ref) || !ownGet(CONTEXT_KIND_LABEL, item.kind) || candidates.some(entry => entry.ref === item.ref)) continue;
     const candidate = { ref: item.ref, kind: item.kind, score: Number.isFinite(item.score) ? item.score : 0,
       reasons: Array.isArray(item.reasons) ? item.reasons.filter(reason => Object.hasOwn(CONTEXT_REASON_TEXT, reason)) : [],
       // Unknown consent means consent: nothing is attached without a person's own check.
@@ -1140,24 +1202,24 @@ export function normalizeContextResolution(payload) {
     if (item.excludedBy !== undefined && item.excludedBy !== null) candidate.excludedBy = String(item.excludedBy);
     candidates.push(candidate);
   }
-  const board = payload.board && contextRef(payload.board.boardId) && CONTEXT_BOARD_MATCH_TEXT[payload.board.matchedBy]
+  const board = payload.board && contextRef(payload.board.boardId) && ownGet(CONTEXT_BOARD_MATCH_TEXT, payload.board.matchedBy)
     ? { boardId: payload.board.boardId, matchedBy: payload.board.matchedBy } : null;
   return { resolutionId: payload.resolutionId, policy: 'suggest-only',
     resolvedAt: Number.isSafeInteger(payload.resolvedAt) ? payload.resolvedAt : null, board, candidates };
 }
 
 export function contextReasonText(reasons = []) {
-  return (Array.isArray(reasons) ? reasons : []).map(reason => CONTEXT_REASON_TEXT[reason]).filter(Boolean).join(' · ');
+  return (Array.isArray(reasons) ? reasons : []).map(reason => ownGet(CONTEXT_REASON_TEXT, reason)).filter(Boolean).join(' · ');
 }
 
 export function contextBoardText(board, boardTitleFor = () => null) {
-  const match = board && CONTEXT_BOARD_MATCH_TEXT[board.matchedBy];
+  const match = board && ownGet(CONTEXT_BOARD_MATCH_TEXT, board.matchedBy);
   if (!match) return null;
   const title = boardTitleFor(board.boardId);
   return title ? `${match} · ${title}` : match;
 }
 
-const contextExclusionText = code => CONTEXT_EXCLUSION_TEXT[code] || CONTEXT_EXCLUSION_TEXT.default;
+const contextExclusionText = code => ownGet(CONTEXT_EXCLUSION_TEXT, code) || CONTEXT_EXCLUSION_TEXT.default;
 
 // Rows for the suggestion area. Already attached cards and cards no longer on
 // the screen are left out. 'pick' rows can be added together; 'consent' rows
@@ -1217,7 +1279,7 @@ export const CONTEXT_RESOLVER_ERROR_COPY = Object.freeze({
 });
 
 export function contextResolverErrorText(code) {
-  return CONTEXT_RESOLVER_ERROR_COPY[code] || null;
+  return ownGet(CONTEXT_RESOLVER_ERROR_COPY, code) || null;
 }
 
 export const CLAUDE_CONTEXT_SEND_ERROR_COPY = Object.freeze({
@@ -1231,7 +1293,7 @@ export const CLAUDE_CONTEXT_SEND_ERROR_COPY = Object.freeze({
 });
 
 export function claudeContextSendErrorText(code, engineId = 'claude') {
-  const text = CLAUDE_CONTEXT_SEND_ERROR_COPY[code];
+  const text = ownGet(CLAUDE_CONTEXT_SEND_ERROR_COPY, code);
   if (typeof text === 'string') return text;
   const readError = engineId === 'claude' ? claudeContextReadErrorText(code) : null;
   return readError ? `${readError} 전송하지 않았으며 초안과 선택 자료는 유지됩니다.` : null;
@@ -1283,7 +1345,7 @@ export function contextResolverRecordView(resolver, { labelFor = () => null, cap
     const capture = captureList.find(item => (candidate.sourceId && item.sourceId === candidate.sourceId) || item.sourceRef?.viewId === candidate.ref);
     if (capture?.sourceId) covered.add(capture.sourceId);
     rows.push({ ref: candidate.ref, chosen: candidate.chosen === true,
-      label: labelFor(candidate.ref, candidate.kind) || (typeof capture?.label === 'string' && capture.label) || CONTEXT_KIND_LABEL[candidate.kind] || '자료',
+      label: labelFor(candidate.ref, candidate.kind) || (typeof capture?.label === 'string' && capture.label) || ownGet(CONTEXT_KIND_LABEL, candidate.kind) || '자료',
       reasonText: contextReasonText(candidate.reasons) || CONTEXT_REASON_TEXT.explicit,
       scoreText: Number.isFinite(candidate.score) ? `점수 ${candidate.score}` : null });
   }
@@ -3537,8 +3599,10 @@ export function chatEngineChipView(thread, context = {}) {
 
 /** Local clock for a reset, e.g. '오후 3:20'; another day adds '10월 27일 '. */
 export function formatResetClock(at, now = Date.now()) {
-  if (!Number.isFinite(at) || at <= 0) return null;
-  const date = new Date(at), today = new Date(now);
+  if (!isValidChatDateMs(at) || at <= 0) return null;
+  const safeNow = isValidChatDateMs(now) ? now : Date.now();
+  const date = new Date(at), today = new Date(safeNow);
+  if (!Number.isFinite(date.getTime()) || !Number.isFinite(today.getTime())) return null;
   const hours = date.getHours();
   const clock = `${hours < 12 ? '오전' : '오후'} ${hours % 12 || 12}:${String(date.getMinutes()).padStart(2, '0')}`;
   const sameDay = date.getFullYear() === today.getFullYear() && date.getMonth() === today.getMonth() && date.getDate() === today.getDate();
@@ -3674,7 +3738,7 @@ export function bridgeErrorDisplayText(error) {
 /** Run error copy by kind (helper contract: run.error.kind, retryAt); model/unknown keep the reported text. */
 export function runErrorNotice(error, usage = null, now = Date.now()) {
   if (!error) return null;
-  if (typeof error === 'string') return { kind: 'unknown', text: error, action: null };
+  if (typeof error === 'string') return { kind: 'unknown', text: redactChatSecrets(error), action: null };
   const kind = ERROR_KIND_VALUES.includes(error.kind) ? error.kind : 'unknown';
   const readError = error.code === 'ABORTED' && error.origin !== 'claude' ? null : claudeContextReadErrorText(error.code);
   if (readError) return { kind, text: readError, action: null };
@@ -3694,12 +3758,13 @@ export function runErrorNotice(error, usage = null, now = Date.now()) {
   if (kind === 'network') return { kind, text: '연결이 불안정합니다. 다시 시도해 주세요.', action: 'retry' };
   const computerControl = computerControlSendErrorText(error.code);
   if (computerControl) return { kind, text: computerControl, action: null };
-  return { kind, text: bridgeErrorDisplayText(error) || error.message || error.code || '실행 오류', action: null };
+  const safeMessage = typeof error.message === 'string' && error.message ? redactChatSecrets(error.message) : '';
+  return { kind, text: bridgeErrorDisplayText(error) || safeMessage || error.code || '실행 오류', action: null };
 }
 
 /** Compact conversation copy; the original remains available as detail/activity. */
 export function chatOperationalNotice(value, { run = false } = {}) {
-  const detail = typeof value === 'string' ? value : '';
+  const detail = typeof value === 'string' ? redactChatSecrets(value) : '';
   if (!detail.trim()) return null;
   const conciseKorean = detail.length <= 90 && !/[\r\n]/.test(detail) && /[가-힣]/.test(detail);
   if (conciseKorean) return { text: detail, detail: null };
@@ -3910,7 +3975,7 @@ export function forkedThreadFromResult(target, source, result) {
 /** The room a branch came from: same native conversation first, then its local binding. */
 export function findForkSourceThread(threads, forkedFrom) {
   if (!forkedFrom || typeof forkedFrom !== 'object') return null;
-  const rows = Array.isArray(threads) ? threads : [];
+  const rows = (Array.isArray(threads) ? threads : []).filter(thread => thread && typeof thread === 'object');
   const { conversationId, clientThreadId } = forkedFrom;
   return (conversationId && rows.find(thread => thread.conversationId === conversationId || thread.retainedNativeBinding?.conversationId === conversationId))
     || (clientThreadId && rows.find(thread => thread.id === clientThreadId || thread.clientBindingId === clientThreadId
@@ -4068,7 +4133,7 @@ export function publicComputerUse(value) {
   if (!value || typeof value !== 'object') return null;
   return {
     calls: Number.isSafeInteger(value.calls) && value.calls >= 0 ? value.calls : 0,
-    lastAt: Number.isFinite(value.lastAt) && value.lastAt > 0 ? value.lastAt : null,
+    lastAt: isValidChatDateMs(value.lastAt) && value.lastAt > 0 ? value.lastAt : null,
     servers: (Array.isArray(value.servers) ? value.servers : []).filter(name => typeof name === 'string' && name.trim())
       .map(name => name.trim().slice(0, 120)).slice(0, MAX_COMPUTER_SERVERS),
     active: value.active === true,
@@ -4076,7 +4141,9 @@ export function publicComputerUse(value) {
 }
 const isComputerActivity = activity => mcpControlBadge(activity)?.kind === 'computer';
 const clockText = at => {
+  if (!isValidChatDateMs(at)) return '';
   const date = new Date(at);
+  if (!Number.isFinite(date.getTime())) return '';
   return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
 };
 /**
@@ -4339,7 +4406,7 @@ export function taskGateView(gate, { taskNames = {}, folderName = null, now = Da
   }
   let waitingText, doneText;
   if (kind === 'task') {
-    const name = taskNames[gate.taskId] || '앞 작업';
+    const name = ownGet(taskNames, gate.taskId) || '앞 작업';
     waitingText = `${name} 완료 대기`; doneText = `${name} 완료`;
   } else if (kind === 'oauth') {
     const host = originHost(gate.origin);
@@ -4523,9 +4590,12 @@ export function taskBoardView(board, { folderName = null, continuing = null, app
   const entries = taskBoardShown(board).filter(entry => entry.graph.tasks.length);
   const groups = [...entries].sort((a, b) => b.order - a.order).map(entry => {
     const graph = entry.graph;
-    const taskNames = Object.fromEntries(graph.tasks.map((task, index) => [task.taskId, entry.titles?.[task.taskId] || `작업 ${index + 1}`]));
+    const taskNames = {};
+    graph.tasks.forEach((task, index) => {
+      ownSet(taskNames, task.taskId, ownGet(entry.titles, task.taskId) || `작업 ${index + 1}`);
+    });
     const tasks = graph.tasks.map(task => ({
-      taskId: task.taskId, name: taskNames[task.taskId], status: task.status, statusText: lookup(TASK_QUEUE_TEXT, task.queueReason) || taskStatusText(task.status),
+      taskId: task.taskId, name: ownGet(taskNames, task.taskId), status: task.status, statusText: lookup(TASK_QUEUE_TEXT, task.queueReason) || taskStatusText(task.status),
       conditions: task.gates.map(gate => {
         const condition = taskGateView(gate, { taskNames, folderName, now });
         const here = continuing && continuing.graphId === entry.graphId && continuing.taskId === task.taskId && continuing.gateId === gate.gateId
@@ -4842,8 +4912,16 @@ export function browserUserControlNoticeView(notice) {
 // opening here and the rest stays in Chat (the card says so and links back).
 export const RESULT_CARD_TEXT_LIMIT = 20000;
 export const RESULT_CARD_ARTIFACT_LIMIT = 24;
-const resultRef = value => typeof value === 'string' && value.length > 0 && value.length <= 256 && !/[\u0000-\u001f\u007f]/.test(value) ? value : null;
-const resultLine = (value, max) => typeof value === 'string' ? value.replace(/\s+/g, ' ').trim().slice(0, max) : '';
+const resultRef = value => typeof value === 'string' && value.length > 0 && value.length <= 256 && !CHAT_UNSAFE_CTRL_RE.test(value) && !CHAT_LONE_SURROGATE_RE.test(value) ? value : null;
+const resultLine = (value, max) => {
+  if (typeof value !== 'string') return '';
+  const cleaned = value
+    .replace(CHAT_UNSAFE_CTRL_RE, ' ')
+    .replace(CHAT_LONE_SURROGATE_RE, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return sliceChatUtf16Safe(cleaned, max);
+};
 const groupDigits = value => String(value).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
 
 // CHAT-08: Agent-published Canvas results. The bridge keeps the markdown
@@ -4914,8 +4992,9 @@ function resultCardTitle(text, author) {
     if (trimmed.startsWith('```')) { fenced = !fenced; continue; }
     if (fenced || !trimmed) continue;
     const line = trimmed.replace(/^#{1,6}\s+/, '').replace(/^>\s*/, '').replace(/^[-*+]\s+/, '').replace(/^\d+[.)]\s+/, '')
-      .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/[*_`~]/g, '').trim();
-    if (line) return line.length > 60 ? `${line.slice(0, 59)}…` : line;
+      .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/[*_`~]/g, '')
+      .replace(CHAT_UNSAFE_CTRL_RE, ' ').replace(CHAT_LONE_SURROGATE_RE, '').replace(/\s+/g, ' ').trim();
+    if (line) return line.length > 60 ? `${sliceChatUtf16Safe(line, 59)}…` : line;
   }
   return `${author || 'Codex'}의 답변`;
 }
@@ -4958,7 +5037,9 @@ export function restoreResultCardRecord(value) {
   const threadId = resultRef(source.threadId);
   const messageId = resultRef(source.messageId), answerId = resultRef(source.answerId);
   if (!threadId || (!messageId && !answerId)) return null;
-  const text = typeof value.text === 'string' ? value.text.slice(0, RESULT_CARD_TEXT_LIMIT) : '';
+  const text = typeof value.text === 'string'
+    ? sliceChatUtf16Safe(value.text.replace(CHAT_LONE_SURROGATE_RE, ''), RESULT_CARD_TEXT_LIMIT)
+    : '';
   const artifacts = (Array.isArray(value.artifacts) ? value.artifacts : []).filter(usableArtifact).slice(0, RESULT_CARD_ARTIFACT_LIMIT).map(copy);
   if (!text.trim() && !artifacts.length) return null;
   const totalChars = Number.isSafeInteger(value.totalChars) && value.totalChars >= text.length ? value.totalChars : text.length;
@@ -4993,7 +5074,7 @@ export function publishedOutputCardRecord(thread, message, output, markdown, { a
   if (!thread?.id || !published || typeof markdown !== 'string' || !markdown.trim()) return null;
   const name = resultLine(author, 40) || 'Codex';
   return restoreResultCardRecord({
-    version: 1, title: published.title, text: markdown.slice(0, RESULT_CARD_TEXT_LIMIT), totalChars: markdown.length, artifacts: [],
+    version: 1, title: published.title, text: sliceChatUtf16Safe(markdown.replace(CHAT_LONE_SURROGATE_RE, ''), RESULT_CARD_TEXT_LIMIT), totalChars: markdown.length, artifacts: [],
     source: {
       threadId: thread.id, threadTitle: thread.title, conversationId: published.conversationId || message?.conversationId || thread.conversationId || null,
       runId: published.runId || message?.runId || null, answerId: published.answerId || message?.answerId || null,
@@ -5011,7 +5092,7 @@ export function resultCardRecord(thread, message, { author = 'Codex', now = Date
   const full = typeof message.content === 'string' ? message.content : '';
   const name = resultLine(author, 40) || 'Codex';
   return restoreResultCardRecord({
-    version: 1, title: resultCardTitle(full, name), text: full.slice(0, RESULT_CARD_TEXT_LIMIT), totalChars: full.length,
+    version: 1, title: resultCardTitle(full, name), text: sliceChatUtf16Safe(full.replace(CHAT_LONE_SURROGATE_RE, ''), RESULT_CARD_TEXT_LIMIT), totalChars: full.length,
     artifacts: (message.artifacts || []).filter(usableArtifact),
     source: {
       threadId: thread.id, threadTitle: thread.title, conversationId: message.conversationId || thread.conversationId || null,
@@ -5073,7 +5154,7 @@ export function longAnswerView(text, limits = LONG_ANSWER_LIMITS) {
     if (kept.length >= limits.previewLines || used >= limits.previewChars) break;
     const room = limits.previewChars - used;
     if (line.length > room) {
-      const cut = line.slice(0, room);
+      const cut = sliceChatUtf16Safe(line, room);
       const space = cut.lastIndexOf(' ');
       kept.push(`${space > room * 0.6 ? cut.slice(0, space) : cut}…`);
       break;
@@ -5095,12 +5176,57 @@ export function longAnswerView(text, limits = LONG_ANSWER_LIMITS) {
 export const DESK_RECORD_MAX_BYTES = 256 * 1024;
 const DESK_ROOM_IDENTITY_KEYS = new Set(['id', 'type', 'title', 'engineId', 'engineProfileId', 'localConversationId', 'conversationId', 'clientBindingId',
   'bindingAccountKey', 'bindingState', 'retainedNativeBinding', 'projectId', 'project', 'routing', 'createdAt', 'updatedAt', 'model', 'name', 'persistentPick']);
-const utf8Bytes = value => new TextEncoder().encode(JSON.stringify(value)).length;
+const safeRecordClone = (value, seen = new WeakSet()) => {
+  if (value === null || value === undefined || typeof value !== 'object') return value;
+  if (seen.has(value)) return Array.isArray(value) ? [] : {};
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) return value.map(item => safeRecordClone(item, seen));
+    const out = {};
+    for (const key of Object.keys(value)) {
+      let prop;
+      try {
+        prop = value[key];
+      } catch {
+        continue;
+      }
+      ownSet(out, key, safeRecordClone(prop, seen));
+    }
+    return out;
+  } finally {
+    seen.delete(value);
+  }
+};
+const utf8Bytes = value => {
+  try {
+    const json = JSON.stringify(value);
+    return json ? new TextEncoder().encode(json).length : 0;
+  } catch {
+    try {
+      const json = JSON.stringify(safeRecordClone(value));
+      return json ? new TextEncoder().encode(json).length : 0;
+    } catch {
+      return 0;
+    }
+  }
+};
+const ensureSerializableRow = row => {
+  if (!row || typeof row !== 'object') return row;
+  try {
+    JSON.stringify(row);
+    return row;
+  } catch {
+    return safeRecordClone(row);
+  }
+};
 export function compactDeskChatForRecord(snapshot, { bridgeBacked = false, maxBytes = DESK_RECORD_MAX_BYTES } = {}) {
   const threads = snapshot?.chat?.threads;
   if (!Array.isArray(threads)) return snapshot;
-  let rows = threads.map(thread => bridgeBacked && thread?.localConversationId && Array.isArray(thread.messages) && thread.messages.length
-    ? { ...thread, messages: [] } : thread);
+  let rows = threads.map(rawThread => {
+    const thread = ensureSerializableRow(rawThread);
+    return bridgeBacked && thread?.localConversationId && Array.isArray(thread.messages) && thread.messages.length
+      ? { ...thread, messages: [] } : thread;
+  });
   const rest = { ...snapshot, chat: { ...snapshot.chat, threads: [] } };
   const budget = Math.floor(maxBytes * 0.98) - utf8Bytes(rest);
   let total = rows.reduce((sum, row) => sum + utf8Bytes(row) + 1, 0);
@@ -5110,7 +5236,12 @@ export function compactDeskChatForRecord(snapshot, { bridgeBacked = false, maxBy
     const fields = [];
     rows.forEach((row, index) => {
       if (!row || typeof row !== 'object') return;
-      for (const key of Object.keys(row)) if (pick(key)) fields.push({ index, key, gain: key === 'messages' ? utf8Bytes(row[key]) - 2 : utf8Bytes(row[key]) + key.length + 4 });
+      for (const key of Object.keys(row)) {
+        if (!pick(key)) continue;
+        let val;
+        try { val = row[key]; } catch { continue; }
+        fields.push({ index, key, gain: key === 'messages' ? utf8Bytes(val) - 2 : utf8Bytes(val) + key.length + 4 });
+      }
     });
     fields.sort((a, b) => b.gain - a.gain);
     const next = rows.map(row => row && typeof row === 'object' ? { ...row } : row);

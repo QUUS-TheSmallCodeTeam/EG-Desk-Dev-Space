@@ -19,6 +19,62 @@ function safeSurfaceStr(raw) {
   try { return String(raw); } catch { return ''; }
 }
 
+const SURFACE_UNSAFE_CTRL_RE = /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g;
+const SURFACE_MULTILINE_CTRL_RE = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g;
+const SURFACE_LONE_SURROGATE_RE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
+const SURFACE_SECRET_QUICK_RE = /(?:PRIVATE KEY|Bearer|Basic|eyJ|sk-|sk_|pk_|rk_|gh[pousr]_|github_pat_|xox[abprs]-|AKIA|ASIA|AIza|ya29\.|1\/\/0|:\/\/[^\s@]*:[^\s@]*@|(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|secret[_-]?key|client[_-]?secret|password|passwd|pwd)\s*[:=]|비밀번호|패스워드|암호|시크릿|토큰|키|[\u1100-\u11ff])/i;
+const SURFACE_SECRET_PEM_RE = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----|$)/g;
+const SURFACE_SECRET_URL_CREDS_RE = /\b([a-z][a-z0-9+.-]{1,20}:\/\/)[^\s/"'<>?#]+:[^\s/"'<>?#]*@/gi;
+const SURFACE_SECRET_BEARER_RE = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi;
+const SURFACE_SECRET_JWT_RE = /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\b/g;
+const SURFACE_SECRET_TOKEN_RE = /\b(?:sk-[A-Za-z0-9_-]{12,}|(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9_-]{10,}|AIza[0-9A-Za-z_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|(?:AKIA|ASIA)[0-9A-Z]{16}|ya29\.[A-Za-z0-9._-]{20,}|1\/\/0[A-Za-z0-9._-]{20,})\b/gi;
+const SURFACE_SECRET_KV_RE = /\b(api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|secret[_-]?key|client[_-]?secret|password|passwd|pwd)\s*([:=])\s*(?:"[^"\n]+"|'[^'\n]+'|[^\s,;]+)/gi;
+const SURFACE_SECRET_KO_KV_RE = /(?<![0-9.,kKmM만천백억\p{L}])(비밀번호|패스워드|암호|인증\s*토큰|액세스\s*토큰|리프레시\s*토큰|API\s*키|시크릿\s*키|비밀\s*키)\s*([:=])\s*(?:"[^"\n]+"|'[^'\n]+'|[^\s,;]+)/giu;
+const SURFACE_REGEX_META_RE = /[.*+?^${}()|[\]\\]/g;
+
+function ownSurfaceLookup(table, key, fallback = '') {
+  if (typeof key !== 'string' || !key || !table || typeof table !== 'object') return fallback;
+  return Object.hasOwn(table, key) ? table[key] : fallback;
+}
+
+function sliceSurfaceUtf16Safe(str, max) {
+  if (typeof str !== 'string' || !str || !(max > 0)) return '';
+  if (str.length <= max) return str;
+  let cut = max;
+  const last = str.charCodeAt(cut - 1);
+  if (last >= 0xd800 && last <= 0xdbff) cut -= 1;
+  return str.slice(0, cut);
+}
+
+function safeSurfaceIsoDate(ms) {
+  if (typeof ms !== 'number' || !Number.isFinite(ms) || Math.abs(ms) > 8.64e15) return '';
+  try {
+    return new Date(ms).toISOString();
+  } catch {
+    return '';
+  }
+}
+
+function redactSurfaceSecrets(value, placeholder = '[REDACTED]') {
+  const raw = safeSurfaceStr(value);
+  if (!raw || !SURFACE_SECRET_QUICK_RE.test(raw)) return raw;
+  let out = raw
+    .replace(SURFACE_SECRET_PEM_RE, placeholder)
+    .replace(SURFACE_SECRET_URL_CREDS_RE, `$1${placeholder}@`)
+    .replace(SURFACE_SECRET_BEARER_RE, `$1 ${placeholder}`)
+    .replace(SURFACE_SECRET_JWT_RE, placeholder)
+    .replace(SURFACE_SECRET_TOKEN_RE, placeholder)
+    .replace(SURFACE_SECRET_KV_RE, `$1$2${placeholder}`);
+  if (/[\u1100-\u11ff]/.test(out)) {
+    const nfc = out.normalize('NFC');
+    const replaced = nfc.replace(SURFACE_SECRET_KO_KV_RE, `$1$2 ${placeholder}`);
+    if (replaced !== nfc) out = replaced;
+  } else {
+    out = out.replace(SURFACE_SECRET_KO_KV_RE, `$1$2 ${placeholder}`);
+  }
+  return out;
+}
+
 export function fitSurfaceCamera(rect, available, maxZoom = 0.85) {
   const safeMaxZoom = Number.isFinite(maxZoom) && maxZoom > 0 ? maxZoom : 0.85;
   if (
@@ -320,13 +376,15 @@ export function canvasPathBox(points, pad = 6) {
 }
 
 export function normalizeCanvasLabelText(value, max = CANVAS_LABEL_MAX_LENGTH) {
-  return safeSurfaceStr(value)
+  const cleaned = safeSurfaceStr(value)
     .replace(/\r\n?/g, '\n')
     .replace(/ /g, ' ')
+    .replace(SURFACE_MULTILINE_CTRL_RE, '')
+    .replace(SURFACE_LONE_SURROGATE_RE, '')
     .replace(/[ \t]+\n/g, '\n')
     .replace(/\n{3,}/g, '\n\n')
-    .trim()
-    .slice(0, max);
+    .trim();
+  return sliceSurfaceUtf16Safe(cleaned, max);
 }
 
 const LINE_FIELDS = ['x1', 'y1', 'x2', 'y2'];
@@ -379,10 +437,23 @@ export function boardRegionRect(memberRects, { padding = 24, titleHeight = 36, f
     const y = Number.isFinite(fallback?.y) ? fallback.y : 80;
     return { x, y, width: 340, height: titleH + pad * 2 };
   }
-  const x = Math.min(...rects.map(rect => rect.x)) - pad;
-  const y = Math.min(...rects.map(rect => rect.y)) - pad - titleH;
-  const right = Math.max(...rects.map(rect => rect.x + rect.width)) + pad;
-  const bottom = Math.max(...rects.map(rect => rect.y + rect.height)) + pad;
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxRight = -Infinity;
+  let maxBottom = -Infinity;
+  for (let i = 0; i < rects.length; i += 1) {
+    const rect = rects[i];
+    if (rect.x < minX) minX = rect.x;
+    if (rect.y < minY) minY = rect.y;
+    const r = rect.x + rect.width;
+    const b = rect.y + rect.height;
+    if (r > maxRight) maxRight = r;
+    if (b > maxBottom) maxBottom = b;
+  }
+  const x = minX - pad;
+  const y = minY - pad - titleH;
+  const right = maxRight + pad;
+  const bottom = maxBottom + pad;
   return { x, y, width: right - x, height: bottom - y };
 }
 
@@ -726,10 +797,11 @@ export function bridgeConnectionNotice({
 } = {}) {
   const build = bridge && typeof bridge === 'object' ? bridge : {};
   const details = [];
-  if (typeof error === 'string' && error.trim()) details.push(`오류: ${error.trim()}`);
+  if (typeof error === 'string' && error.trim()) details.push(`오류: ${redactSurfaceSecrets(error.trim())}`);
   if (Number.isFinite(latencyMs)) details.push(`응답 시간 ${Math.round(latencyMs)}ms`);
   if (typeof build.buildHash === 'string' && build.buildHash) details.push(`${BRIDGE_PROGRAM_NAME} 빌드 ${build.buildHash.slice(0, 12)}`);
-  if (Number.isFinite(build.startedAt)) details.push(`${BRIDGE_PROGRAM_NAME} 시작 ${new Date(build.startedAt).toISOString()}`);
+  const startedIso = safeSurfaceIsoDate(build.startedAt);
+  if (startedIso) details.push(`${BRIDGE_PROGRAM_NAME} 시작 ${startedIso}`);
   if (connected && build.sourceMismatch === true) {
     return { state: 'mismatch', text: `${BRIDGE_PROGRAM_NAME} 버전이 맞지 않습니다 · 다시 시작 필요`, action: null, details };
   }
@@ -1023,7 +1095,7 @@ export function browserAgentActivityRecord(request) {
 }
 
 function agentClock(ms) {
-  if (!Number.isFinite(ms)) return '';
+  if (typeof ms !== 'number' || !Number.isFinite(ms) || Math.abs(ms) > 8.64e15) return '';
   const date = new Date(ms);
   return [date.getHours(), date.getMinutes(), date.getSeconds()].map(n => String(n).padStart(2, '0')).join(':');
 }
@@ -1032,7 +1104,8 @@ function agentTargetName(entry) {
   const target = entry?.target || (Array.isArray(entry?.before?.interactiveElements)
     ? entry.before.interactiveElements.find(item => item?.ref === ref) : null);
   if (!target) return '';
-  const role = AGENT_ROLE_WORDS[target.role] || AGENT_ROLE_WORDS[AGENT_TAG_ROLES[String(target.tag || '').toLowerCase()]] || '요소';
+  const tagRole = ownSurfaceLookup(AGENT_TAG_ROLES, String(target.tag || '').toLowerCase(), '');
+  const role = ownSurfaceLookup(AGENT_ROLE_WORDS, target.role, '') || ownSurfaceLookup(AGENT_ROLE_WORDS, tagRole, '') || '요소';
   let label = agentShortText(target.label, 24);
   // An older record may still hold what was typed; a name that repeats it is dropped.
   const typed = String(entry?.action?.text ?? entry?.action?.value ?? '');
@@ -1057,20 +1130,20 @@ export function browserAgentTimelineRows(entries = [], { limit = BROWSER_AGENT_T
     else if (type === 'fill' || type === 'type') {
       const length = Number.isSafeInteger(action.textLength) ? action.textLength : [...String(action.text ?? action.value ?? '')].length;
       target = [name, `${length}자`].filter(Boolean).join(' · ');
-    } else if (type === 'press') target = [name, AGENT_KEY_WORDS[action.key] || ''].filter(Boolean).join(' · ');
+    } else if (type === 'press') target = [name, ownSurfaceLookup(AGENT_KEY_WORDS, action.key, '')].filter(Boolean).join(' · ');
     else if (type === 'scroll') {
       target = action.ref && name ? `${name}까지`
-        : `${AGENT_SCROLL_WORDS[action.direction] || ''}${action.amount === 'half' ? ' 반 화면' : ''}`.trim();
+        : `${ownSurfaceLookup(AGENT_SCROLL_WORDS, action.direction, '')}${action.amount === 'half' ? ' 반 화면' : ''}`.trim();
     } else if (type === 'navigate') target = action.host || agentHost(action.url);
-    else if (type === 'wait') target = action.waitFor === 'selector-visible' ? [name, '표시'].filter(Boolean).join(' ') : AGENT_WAIT_WORDS[action.waitFor] || '';
+    else if (type === 'wait') target = action.waitFor === 'selector-visible' ? [name, '표시'].filter(Boolean).join(' ') : ownSurfaceLookup(AGENT_WAIT_WORDS, action.waitFor, '');
     return {
       id: typeof entry?.id === 'string' ? entry.id : `agent-activity-${index}`,
-      iso: Number.isFinite(startedMs) ? new Date(startedMs).toISOString() : '',
+      iso: safeSurfaceIsoDate(startedMs),
       time: formatTime(startedMs),
-      action: AGENT_ACTION_WORDS[type] || '기타',
+      action: ownSurfaceLookup(AGENT_ACTION_WORDS, type, '기타'),
       target,
       outcome,
-      outcomeLabel: AGENT_OUTCOME_WORDS[outcome],
+      outcomeLabel: ownSurfaceLookup(AGENT_OUTCOME_WORDS, outcome, ''),
     };
   });
 }
@@ -1133,17 +1206,6 @@ export function recoverDeskSnapshot(snapshot, restore) {
     && typeof record.type === 'string' && record.type.trim().length > 0
     && !hasCorruptGeom(record),
   );
-  if (snapshot.unreadable || !snapshot.agenda?.id || !Array.isArray(snapshot.cards) || !Array.isArray(snapshot.shapes)
-      || !snapshot.cards.every(validRecord) || !snapshot.shapes.every(validRecord)) {
-    return { restored: false, protected: true, reason: '책상 기록을 읽을 수 없습니다.' };
-  }
-  const seenIds = new Set();
-  for (const record of [...snapshot.cards, ...snapshot.shapes]) {
-    if (seenIds.has(record.id)) {
-      return { restored: false, protected: true, reason: '책상 기록을 읽을 수 없습니다.' };
-    }
-    seenIds.add(record.id);
-  }
   const hasCorruptCamera = cam => {
     if (typeof cam !== 'object' || Array.isArray(cam)) return true;
     const badZoom = cam.zoom !== undefined && cam.zoom !== null && !(Number.isFinite(cam.zoom) && cam.zoom > 0);
@@ -1154,13 +1216,6 @@ export function recoverDeskSnapshot(snapshot, restore) {
     );
     return badZoom || badPan;
   };
-  if (snapshot.camera !== undefined && snapshot.camera !== null && hasCorruptCamera(snapshot.camera)) {
-    return { restored: false, protected: true, reason: '책상 기록을 읽을 수 없습니다.' };
-  }
-  if (snapshot.desk !== undefined && snapshot.desk !== null && hasCorruptCamera(snapshot.desk)) {
-    return { restored: false, protected: true, reason: '책상 기록을 읽을 수 없습니다.' };
-  }
-  const projections = snapshot.boardProjections?.projections;
   const badProjection = projection => !projection || typeof projection !== 'object' || Array.isArray(projection)
     || !projection.id || !projection.boardId || !projection.source?.agenda?.id
     || !projection.idMap || typeof projection.idMap !== 'object' || Array.isArray(projection.idMap)
@@ -1172,19 +1227,43 @@ export function recoverDeskSnapshot(snapshot, restore) {
     || !Array.isArray(projection.members)
     || projection.members.some(member => !member?.viewId || !member.sourceId
       || !member.record || typeof member.record !== 'object' || Array.isArray(member.record));
-  if (snapshot.boardProjections && (!projections || typeof projections !== 'object' || Array.isArray(projections)
-      || Object.values(projections).some(badProjection))) {
-    return { restored: false, protected: true, reason: '책상의 보드 구성 기록을 읽을 수 없습니다.' };
-  }
-  if (snapshot.chat && (!Array.isArray(snapshot.chat.threads)
-      || snapshot.chat.threads.some(thread => !thread?.id || !Array.isArray(thread.messages)))) {
-    return { restored: false, protected: true, reason: '책상의 대화 기록을 읽을 수 없습니다.' };
+  try {
+    if (snapshot.unreadable || !snapshot.agenda?.id || !Array.isArray(snapshot.cards) || !Array.isArray(snapshot.shapes)
+        || !snapshot.cards.every(validRecord) || !snapshot.shapes.every(validRecord)) {
+      return { restored: false, protected: true, reason: '책상 기록을 읽을 수 없습니다.' };
+    }
+    const seenIds = new Set();
+    for (const record of [...snapshot.cards, ...snapshot.shapes]) {
+      if (seenIds.has(record.id)) {
+        return { restored: false, protected: true, reason: '책상 기록을 읽을 수 없습니다.' };
+      }
+      seenIds.add(record.id);
+    }
+    if (snapshot.camera !== undefined && snapshot.camera !== null && hasCorruptCamera(snapshot.camera)) {
+      return { restored: false, protected: true, reason: '책상 기록을 읽을 수 없습니다.' };
+    }
+    if (snapshot.desk !== undefined && snapshot.desk !== null && hasCorruptCamera(snapshot.desk)) {
+      return { restored: false, protected: true, reason: '책상 기록을 읽을 수 없습니다.' };
+    }
+    const projections = snapshot.boardProjections?.projections;
+    if (snapshot.boardProjections && (!projections || typeof projections !== 'object' || Array.isArray(projections)
+        || Object.values(projections).some(badProjection))) {
+      return { restored: false, protected: true, reason: '책상의 보드 구성 기록을 읽을 수 없습니다.' };
+    }
+    if (snapshot.chat && (!Array.isArray(snapshot.chat.threads)
+        || snapshot.chat.threads.some(thread => !thread?.id || !Array.isArray(thread.messages)))) {
+      return { restored: false, protected: true, reason: '책상의 대화 기록을 읽을 수 없습니다.' };
+    }
+  } catch {
+    return { restored: false, protected: true, reason: '책상 기록을 읽을 수 없습니다.' };
   }
   try {
     const restored = restore(snapshot) === true;
     return { restored, protected: !restored, reason: restored ? null : '책상 기록을 모두 복원하지 못했습니다.' };
   } catch (error) {
-    return { restored: false, protected: true, reason: error.message || '책상 복원 중 오류가 발생했습니다.' };
+    const rawMessage = error && typeof error === 'object' && typeof error.message === 'string' ? error.message : '';
+    const safeMessage = rawMessage ? redactSurfaceSecrets(rawMessage) : '';
+    return { restored: false, protected: true, reason: safeMessage || '책상 복원 중 오류가 발생했습니다.' };
   }
 }
 
@@ -1197,7 +1276,10 @@ export function canPersistDeskSession(surface) {
 // project store; this reference never grants a root or supplies a cwd.
 export function boardProjectReference(project) {
   if (!project || typeof project !== 'object' || typeof project.projectId !== 'string' || !project.projectId) return null;
-  return { projectId: project.projectId, title: typeof project.title === 'string' && project.title ? project.title.slice(0, 120) : '프로젝트' };
+  const rawTitle = typeof project.title === 'string'
+    ? project.title.replace(SURFACE_UNSAFE_CTRL_RE, ' ').replace(SURFACE_LONE_SURROGATE_RE, '').replace(/\s+/g, ' ').trim()
+    : '';
+  return { projectId: project.projectId, title: rawTitle ? sliceSurfaceUtf16Safe(rawTitle, 120) : '프로젝트' };
 }
 
 export function planBoardProjection(snapshot, projectionId) {
@@ -1476,7 +1558,11 @@ export function semanticLandmarkLayoutMode({ width, height, level } = {}) {
 }
 
 function landmarkTrimLine(value, maxChars = 90) {
-  const clean = String(value ?? '').replace(/\s+/g, ' ').trim();
+  const clean = safeSurfaceStr(value)
+    .replace(SURFACE_UNSAFE_CTRL_RE, ' ')
+    .replace(SURFACE_LONE_SURROGATE_RE, '')
+    .replace(/\s+/g, ' ')
+    .trim();
   if (!clean) return '';
   const chars = Array.from(clean);
   return chars.length > maxChars ? `${chars.slice(0, maxChars - 1).join('').trimEnd()}\u2026` : clean;
@@ -1713,7 +1799,10 @@ export function extractMemoLandmark(text = '') {
 const TERMINAL_SECRET_ASSIGN_RE = /\b([A-Za-z0-9_]*(?:PASS(?:WORD|WD)?|SECRET|TOKEN|API_?KEY|AUTH)[A-Za-z0-9_]*\s*[=:]\s*)(?:"[^"]*"|'[^']*'|\S+)/gi;
 
 function sanitizeTerminalLine(value, maxChars = 68) {
-  const redacted = String(value ?? '').replace(TERMINAL_SECRET_ASSIGN_RE, '$1***');
+  const redacted = redactSurfaceSecrets(
+    safeSurfaceStr(value).replace(TERMINAL_SECRET_ASSIGN_RE, '$1***'),
+    '***',
+  );
   return landmarkTrimLine(redacted, maxChars);
 }
 
@@ -1898,10 +1987,21 @@ export function buildCardLandmarkModel({
 
 export function landmarkRectOverlapPx(a, b) {
   if (!a || !b) return { x: 0, y: 0, area: 0 };
-  const ax = Number(a.x) || 0, ay = Number(a.y) || 0, aw = Math.max(0, Number(a.width) || 0), ah = Math.max(0, Number(a.height) || 0);
-  const bx = Number(b.x) || 0, by = Number(b.y) || 0, bw = Math.max(0, Number(b.width) || 0), bh = Math.max(0, Number(b.height) || 0);
-  const ox = Math.max(0, Math.min(ax + aw, bx + bw) - Math.max(ax, bx));
-  const oy = Math.max(0, Math.min(ay + ah, by + bh) - Math.max(ay, by));
+  const ax = Number(a.x), ay = Number(a.y), aw = Number(a.width), ah = Number(a.height);
+  const bx = Number(b.x), by = Number(b.y), bw = Number(b.width), bh = Number(b.height);
+  const safeAx = Number.isFinite(ax) ? ax : (a.x == null ? 0 : NaN);
+  const safeAy = Number.isFinite(ay) ? ay : (a.y == null ? 0 : NaN);
+  const safeAw = Number.isFinite(aw) ? Math.max(0, aw) : (a.width == null ? 0 : NaN);
+  const safeAh = Number.isFinite(ah) ? Math.max(0, ah) : (a.height == null ? 0 : NaN);
+  const safeBx = Number.isFinite(bx) ? bx : (b.x == null ? 0 : NaN);
+  const safeBy = Number.isFinite(by) ? by : (b.y == null ? 0 : NaN);
+  const safeBw = Number.isFinite(bw) ? Math.max(0, bw) : (b.width == null ? 0 : NaN);
+  const safeBh = Number.isFinite(bh) ? Math.max(0, bh) : (b.height == null ? 0 : NaN);
+  if (![safeAx, safeAy, safeAw, safeAh, safeBx, safeBy, safeBw, safeBh].every(Number.isFinite)) {
+    return { x: 0, y: 0, area: 0 };
+  }
+  const ox = Math.max(0, Math.min(safeAx + safeAw, safeBx + safeBw) - Math.max(safeAx, safeBx));
+  const oy = Math.max(0, Math.min(safeAy + safeAh, safeBy + safeBh) - Math.max(safeAy, safeBy));
   return { x: ox, y: oy, area: ox * oy };
 }
 
@@ -1987,7 +2087,7 @@ function landmarkSpiralCandidates(origin, index, gap, maxRings = 14) {
 
 export function resolveLandmarkRailClearance(tiles = [], rails = [], { gap = 8 } = {}) {
   const validRails = (Array.isArray(rails) ? rails : []).filter(r => r && r.width > 0 && r.height > 0);
-  const validTiles = (Array.isArray(tiles) ? tiles : []).map(t => ({
+  const validTiles = (Array.isArray(tiles) ? tiles : []).filter(t => t && typeof t === 'object').map(t => ({
     id: t.id,
     x: Number(t.x) || 0,
     y: Number(t.y) || 0,
@@ -2032,6 +2132,7 @@ export function resolveLandmarkMarkerPlacements(markers = [], obstacles = [], { 
   const index = createLandmarkRectIndex(staticObs, perfBoardScale);
   const results = [];
   for (const raw of (Array.isArray(markers) ? markers : [])) {
+    if (!raw || typeof raw !== 'object') continue;
     const m = {
       id: raw.id,
       x: Number(raw.x) || 0,
@@ -2186,7 +2287,8 @@ export function resolveLandmarkBoardLabelPlacements(labels = [], obstacles = [],
   const index = createLandmarkRectIndex(staticObs, perfBoardScale);
   const results = [];
   for (const raw of (Array.isArray(labels) ? labels : [])) {
-    const r = raw?.rect || {};
+    if (!raw || typeof raw !== 'object') continue;
+    const r = raw.rect || {};
     const reg = raw?.region || r;
     const rect = {
       x: Number(r.x) || 0,
@@ -2363,8 +2465,13 @@ function placeNormalizeTopics(list, limit = PLACE_TOPIC_MAX_SUMMARY) {
   for (const raw of Array.isArray(list) ? list : []) {
     const title = placeNormText(typeof raw === 'string' ? raw : (raw?.title || raw?.name || ''));
     if (!title) continue;
-    const slice = typeof raw === 'object' && raw ? (PLACE_OBJECT_ONTOLOGY_COPY.slices[raw.timeSlice] || PLACE_OBJECT_ONTOLOGY_COPY.slices[raw.slice] || placeNormText(raw.label)) : '';
-    const cleanTitle = slice ? title.replace(new RegExp(`\\s*[·・]\\s*${slice}$`), '').trim() || title : title;
+    const slice = typeof raw === 'object' && raw
+      ? (ownSurfaceLookup(PLACE_OBJECT_ONTOLOGY_COPY.slices, raw.timeSlice, '')
+        || ownSurfaceLookup(PLACE_OBJECT_ONTOLOGY_COPY.slices, raw.slice, '')
+        || placeNormText(raw.label))
+      : '';
+    const escapedSlice = slice ? slice.replace(SURFACE_REGEX_META_RE, '\\$&') : '';
+    const cleanTitle = escapedSlice ? title.replace(new RegExp(`\\s*[·・]\\s*${escapedSlice}$`), '').trim() || title : title;
     const key = `${cleanTitle}\u0000${slice}`;
     if (seen.has(key)) continue;
     seen.add(key);
@@ -2704,11 +2811,13 @@ export function buildLightweightPlaceSwitcherModel({
   const topicLookup = boardId => {
     if (!boardId || !placeTopicsByBoard) return [];
     if (typeof placeTopicsByBoard.get === 'function') return placeTopicsByBoard.get(boardId)?.topics || placeTopicsByBoard.get(boardId) || [];
-    if (typeof placeTopicsByBoard === 'object') return placeTopicsByBoard[boardId]?.topics || placeTopicsByBoard[boardId] || [];
+    if (typeof placeTopicsByBoard === 'object' && Object.hasOwn(placeTopicsByBoard, boardId)) {
+      return placeTopicsByBoard[boardId]?.topics || placeTopicsByBoard[boardId] || [];
+    }
     return [];
   };
 
-  const rows = (Array.isArray(entries) ? entries : []).map(entry => {
+  const rows = (Array.isArray(entries) ? entries : []).filter(entry => entry && typeof entry === 'object').map(entry => {
     const place = classifyBoardPlace(entry, { topics: topicLookup(entry.id) });
     const count = Number.isFinite(entry.count) ? Math.max(0, Math.round(entry.count)) : 0;
     const metaParts = [place.kindLabel];
@@ -2957,7 +3066,7 @@ export function resolveFocusQuietBoardLabelPlacements(
   const safeSteps = Number.isInteger(maxSpiralSteps) && maxSpiralSteps > 0 ? maxSpiralSteps : FOCUS_QUIET_BOARD_LABEL_DEFAULTS.maxSpiralSteps;
   const staticObs = (Array.isArray(obstacles) ? obstacles : []).filter(focusQuietRectValid);
   const index = useSpatial ? createRectSpatialGrid(staticObs) : createLinearRectIndex(staticObs);
-  const rawLabels = Array.isArray(labels) ? labels : [];
+  const rawLabels = (Array.isArray(labels) ? labels : []).filter(raw => raw && typeof raw === 'object');
   const labelRegions = rawLabels.map((raw, j) => {
     const r = raw?.rect || {};
     const reg = raw?.region || r;

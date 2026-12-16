@@ -86,10 +86,53 @@ const OPEN_CARD_KIND_LABELS = Object.freeze({
 });
 
 const SPATIAL_CHAT_PROMPT_MAX_CHARS = 1200;
+const SPATIAL_UNSAFE_CTRL_RE = /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g;
+const SPATIAL_LONE_SURROGATE_RE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
+const SPATIAL_URL_SCHEME_RE = /^([a-zA-Z][a-zA-Z0-9+.-]*):/;
+const SPATIAL_HOST_PORT_RE = /^[a-zA-Z0-9.-]+:\d+(?:[/?#]|$)/;
+const SPATIAL_MAX_PERSISTED_BRIEFS = 64;
+const SPATIAL_MAX_AUTO_EDIT_IDS = 128;
+
+function ownLabelLookup(table, key, fallback = '') {
+  if (typeof key !== 'string' || !key) return fallback;
+  return Object.hasOwn(table, key) ? table[key] : fallback;
+}
+
+function safeReadProp(obj, key, fallback = undefined) {
+  if (!obj || (typeof obj !== 'object' && typeof obj !== 'function')) return fallback;
+  try {
+    return obj[key];
+  } catch {
+    return fallback;
+  }
+}
+
+function sliceUtf16Safe(str, max) {
+  if (typeof str !== 'string' || !str || max <= 0) return '';
+  if (str.length <= max) return str;
+  let cut = max;
+  const last = str.charCodeAt(cut - 1);
+  if (last >= 0xd800 && last <= 0xdbff) cut -= 1;
+  return str.slice(0, cut);
+}
+
+function sanitizeSpatialUrl(raw, maxLen = 400) {
+  const cleaned = cleanText(raw, maxLen);
+  if (!cleaned) return '';
+  const compact = cleaned.replace(/\s+/g, '');
+  const m = SPATIAL_URL_SCHEME_RE.exec(compact);
+  if (m) {
+    const scheme = m[1].toLowerCase();
+    if (scheme !== 'http' && scheme !== 'https') {
+      if (!SPATIAL_HOST_PORT_RE.test(compact)) return '';
+    }
+  }
+  return cleaned;
+}
 
 function formatOpenCardKindLabel(card) {
-  const key = cleanText(card?.kind || card?.cardType || card?.type || '', 40).toLowerCase();
-  return OPEN_CARD_KIND_LABELS[key] || '카드';
+  const key = cleanText(safeReadProp(card, 'kind') || safeReadProp(card, 'cardType') || safeReadProp(card, 'type') || '', 40).toLowerCase();
+  return ownLabelLookup(OPEN_CARD_KIND_LABELS, key, '카드');
 }
 
 function redactSensitivePromptText(raw, maxLen = 400, { singleLine = false } = {}) {
@@ -110,9 +153,9 @@ function redactSensitivePromptText(raw, maxLen = 400, { singleLine = false } = {
     text = text.replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
   }
   if (text.length > maxLen) {
-    text = `${text.slice(0, Math.max(1, maxLen - 3)).trimEnd()}...`;
+    text = `${sliceUtf16Safe(text, Math.max(1, maxLen - 3)).trimEnd()}...`;
   }
-  return text;
+  return text.replace(SPATIAL_LONE_SURROGATE_RE, '');
 }
 
 /**
@@ -120,17 +163,19 @@ function redactSensitivePromptText(raw, maxLen = 400, { singleLine = false } = {
  * summarizing a Spatial Brief's title, summary, checklist progress, and ALL user [메모] / [+ 메모] notes.
  */
 export function buildSpatialBriefChatPrompt(brief, options = {}) {
+  const safeOptions = isPlainObject(options) ? options : {};
   const maxChars = Math.max(
     120,
-    Math.min(SPATIAL_CHAT_PROMPT_MAX_CHARS, Math.round(finiteNum(options?.maxChars, SPATIAL_CHAT_PROMPT_MAX_CHARS)))
+    Math.min(SPATIAL_CHAT_PROMPT_MAX_CHARS, Math.round(finiteNum(safeReadProp(safeOptions, 'maxChars'), SPATIAL_CHAT_PROMPT_MAX_CHARS)))
   );
   const src = isPlainObject(brief) ? brief : {};
-  const blocks = Array.isArray(src.blocks) ? src.blocks.filter(isPlainObject) : [];
-  const briefId = cleanText(src.id, 96);
-  const title = redactSensitivePromptText(src.title || 'Visual Brief', 100, { singleLine: true }) || 'Visual Brief';
+  const rawBlocks = safeReadProp(src, 'blocks');
+  const blocks = Array.isArray(rawBlocks) ? rawBlocks.filter(isPlainObject) : [];
+  const briefId = cleanText(safeReadProp(src, 'id'), 96);
+  const title = redactSensitivePromptText(safeReadProp(src, 'title') || 'Visual Brief', 100, { singleLine: true }) || 'Visual Brief';
 
-  const heroBlock = blocks.find(b => b.type === 'hero') || null;
-  const rawSummary = src.summary || src.subtitle || heroBlock?.lead || '';
+  const heroBlock = blocks.find(b => safeReadProp(b, 'type') === 'hero') || null;
+  const rawSummary = safeReadProp(src, 'summary') || safeReadProp(src, 'subtitle') || safeReadProp(heroBlock, 'lead') || '';
   const summary = redactSensitivePromptText(rawSummary, 180, { singleLine: true });
 
   // Collect checklist progress across all checklist blocks (excluding comparison matrix variant)
@@ -176,14 +221,15 @@ export function buildSpatialBriefChatPrompt(brief, options = {}) {
     if (!matchedBlock) return '';
     const rawLbl = matchedBlock.type === 'hero'
       ? (matchedBlock.headline || matchedBlock.title)
-      : (matchedBlock.title || matchedBlock.headline || BLOCK_TYPE_LABELS[matchedBlock.type] || '');
+      : (matchedBlock.title || matchedBlock.headline || ownLabelLookup(BLOCK_TYPE_LABELS, matchedBlock.type, ''));
     return redactSensitivePromptText(rawLbl, 40, { singleLine: true });
   };
 
   // Collect ALL user [메모] annotations + [+ 메모] user-note-* cards without duplication
   const collectedNotes = [];
   const seenNoteSignatures = new Set();
-  const normalizedNotes = Array.isArray(src.userNotes) ? normalizeBriefUserNotes(src.userNotes) : [];
+  const rawUserNotes = safeReadProp(src, 'userNotes');
+  const normalizedNotes = Array.isArray(rawUserNotes) ? normalizeBriefUserNotes(rawUserNotes) : [];
 
   for (const note of normalizedNotes) {
     const text = redactSensitivePromptText(note.text || '', 220, { singleLine: true });
@@ -240,7 +286,7 @@ export function buildSpatialBriefChatPrompt(brief, options = {}) {
     for (let i = 0; i < collectedNotes.length; i++) {
       let item = collectedNotes[i];
       if (item.length > perNoteBudget) {
-        item = `${item.slice(0, Math.max(8, perNoteBudget - 3)).trimEnd()}...`;
+        item = `${sliceUtf16Safe(item, Math.max(8, perNoteBudget - 3)).trimEnd()}...`;
       }
       const lineCost = item.length + 3; // "- " + "\n"
       if (used + lineCost > availableForNotes) {
@@ -258,15 +304,15 @@ export function buildSpatialBriefChatPrompt(brief, options = {}) {
   }
 
   if (prompt.length > maxChars) {
-    prompt = `${prompt.slice(0, Math.max(1, maxChars - 3)).trimEnd()}...`;
+    prompt = `${sliceUtf16Safe(prompt, Math.max(1, maxChars - 3)).trimEnd()}...`;
   }
-  return prompt.replace(/\u2014/g, ' - ');
+  return prompt.replace(/\u2014/g, ' - ').replace(SPATIAL_LONE_SURROGATE_RE, '');
 }
 
 function formatFlowNodeKindLabel(kind) {
   const key = typeof kind === 'string' ? kind.trim().toLowerCase() : '';
   if (!key) return '';
-  return FLOW_NODE_KIND_LABELS[key] || kind;
+  return ownLabelLookup(FLOW_NODE_KIND_LABELS, key, kind);
 }
 
 const COMPACT_COMPANION_TYPES = Object.freeze(['metrics', 'bar-chart', 'callout', 'spotlight']);
@@ -285,7 +331,12 @@ function round1(n) {
 
 function cleanText(v, max = 200) {
   if (typeof v !== 'string') return '';
-  return v.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
+  const cleaned = v
+    .replace(SPATIAL_UNSAFE_CTRL_RE, ' ')
+    .replace(SPATIAL_LONE_SURROGATE_RE, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return sliceUtf16Safe(cleaned, max);
 }
 
 function normalizeRect(raw) {
@@ -313,7 +364,7 @@ function normalizeOpenCanvasCard(raw) {
     kind: cleanText(raw.kind, 40).toLowerCase(),
     cardType: cleanText(raw.cardType ?? raw.type ?? raw.kind, 40).toLowerCase(),
     title: cleanText(raw.title ?? raw.label, 180),
-    url: cleanText(raw.url ?? raw.host, 400),
+    url: sanitizeSpatialUrl(raw.url ?? raw.host, 400),
     subjectId: cleanText(raw.subjectId ?? raw.entityId, 120),
     geometry,
     raw,
@@ -457,17 +508,22 @@ function collectBlockCardRefs(block, matchingSteps = []) {
   const seen = new Set();
   const addRef = raw => {
     if (!isPlainObject(raw)) return;
+    const rawUrlMatch = typeof raw.urlMatch === 'string' ? raw.urlMatch : '';
+    const safeUrlMatch = rawUrlMatch ? sanitizeSpatialUrl(rawUrlMatch, 400) : '';
+    const refObj = rawUrlMatch && safeUrlMatch !== rawUrlMatch
+      ? { ...raw, urlMatch: safeUrlMatch }
+      : raw;
     const sig = [
-      raw.cardId || '',
-      raw.cardType || '',
-      raw.titleMatch || '',
-      raw.urlMatch || '',
-      raw.annotationSetId || '',
-      raw.label || '',
+      refObj.cardId || '',
+      refObj.cardType || '',
+      refObj.titleMatch || '',
+      refObj.urlMatch || '',
+      refObj.annotationSetId || '',
+      refObj.label || '',
     ].join('|');
     if (sig === '|||||' || seen.has(sig)) return;
     seen.add(sig);
-    refs.push(raw);
+    refs.push(refObj);
   };
 
   if (isPlainObject(block)) {
@@ -666,23 +722,33 @@ function assignFlowRanks(flowNodes, flowEdges) {
     inDeg.set(e.to, (inDeg.get(e.to) || 0) + 1);
   }
 
-  // Cycle-safe DFS DAG extraction
+  // Cycle-safe iterative DFS DAG extraction
   const color = new Map(ids.map(id => [id, 0]));
   const dagOut = new Map(ids.map(id => [id, []]));
   const roots = ids.filter(id => (inDeg.get(id) || 0) === 0);
-  const order = [...roots, ...ids.filter(id => !roots.includes(id))];
-  const dfs = id => {
-    color.set(id, 1);
-    for (const next of out.get(id) || []) {
+  const rootSet = new Set(roots);
+  const order = [...roots, ...ids.filter(id => !rootSet.has(id))];
+  for (const startId of order) {
+    if (color.get(startId) !== 0) continue;
+    const stack = [{ id: startId, nextIdx: 0 }];
+    color.set(startId, 1);
+    while (stack.length > 0) {
+      const top = stack[stack.length - 1];
+      const neighbors = out.get(top.id) || [];
+      if (top.nextIdx >= neighbors.length) {
+        color.set(top.id, 2);
+        stack.pop();
+        continue;
+      }
+      const next = neighbors[top.nextIdx++];
       const c = color.get(next);
       if (c === 1) continue;
-      dagOut.get(id).push(next);
-      if (c === 0) dfs(next);
+      dagOut.get(top.id).push(next);
+      if (c === 0) {
+        color.set(next, 1);
+        stack.push({ id: next, nextIdx: 0 });
+      }
     }
-    color.set(id, 2);
-  };
-  for (const id of order) {
-    if (color.get(id) === 0) dfs(id);
   }
 
   const rank = new Map(ids.map(id => [id, 0]));
@@ -706,12 +772,14 @@ function assignFlowRanks(flowNodes, flowEdges) {
 
 function computeFrameFromNodes(brief, nodes, { originX, originY, padTop, padX, padBottom }) {
   const briefId = brief.id || 'brief_spatial';
+  const safeTitle = cleanText(safeReadProp(brief, 'title'), 140) || 'Visual Brief';
+  const safeSubtitle = cleanText(safeReadProp(brief, 'subtitle'), 280);
   if (!nodes.length) {
     return {
       frameId: `sb-frame-${briefId}`,
       briefId,
-      title: brief.title || 'Visual Brief',
-      subtitle: brief.subtitle || '',
+      title: safeTitle,
+      subtitle: safeSubtitle,
       x: Math.round(originX),
       y: Math.round(originY),
       width: 440,
@@ -735,8 +803,8 @@ function computeFrameFromNodes(brief, nodes, { originX, originY, padTop, padX, p
   return {
     frameId: `sb-frame-${briefId}`,
     briefId,
-    title: brief.title || 'Visual Brief',
-    subtitle: brief.subtitle || '',
+    title: safeTitle,
+    subtitle: safeSubtitle,
     x: Math.round(minX - padX),
     y: Math.round(minY - padTop),
     width: Math.round((maxX - minX) + padX * 2),
@@ -756,32 +824,40 @@ function computeFrameFromNodes(brief, nodes, { originX, originY, padTop, padX, p
  *   - `cameraPlan`: Prezi overview + per-node camera targets
  */
 export function projectBriefToSpatialPlan(rawBrief, options = {}) {
-  const checked = validateVisualBrief(rawBrief, { assignId: true });
-  const brief = checked.ok
+  const safeOptions = isPlainObject(options) ? options : {};
+  let checked = { ok: false, brief: null };
+  try {
+    checked = validateVisualBrief(rawBrief, { assignId: true }) || { ok: false, brief: null };
+  } catch {
+    checked = { ok: false, brief: null };
+  }
+  const fallbackBlocks = safeReadProp(rawBrief, 'blocks');
+  const fallbackSteps = safeReadProp(rawBrief, 'steps');
+  const brief = checked.ok && isPlainObject(checked.brief)
     ? checked.brief
     : (isPlainObject(rawBrief)
         ? {
-            id: cleanText(rawBrief.id, 96) || 'brief_spatial',
-            title: cleanText(rawBrief.title, 140) || 'Visual Brief',
-            subtitle: cleanText(rawBrief.subtitle, 280),
-            accent: cleanText(rawBrief.accent, 24) || 'primary',
-            blocks: Array.isArray(rawBrief.blocks) ? rawBrief.blocks.filter(isPlainObject) : [],
-            steps: Array.isArray(rawBrief.steps) ? rawBrief.steps.filter(isPlainObject) : [],
+            id: cleanText(safeReadProp(rawBrief, 'id'), 96) || 'brief_spatial',
+            title: cleanText(safeReadProp(rawBrief, 'title'), 140) || 'Visual Brief',
+            subtitle: cleanText(safeReadProp(rawBrief, 'subtitle'), 280),
+            accent: cleanText(safeReadProp(rawBrief, 'accent'), 24) || 'primary',
+            blocks: Array.isArray(fallbackBlocks) ? fallbackBlocks.filter(isPlainObject) : [],
+            steps: Array.isArray(fallbackSteps) ? fallbackSteps.filter(isPlainObject) : [],
           }
         : { id: 'brief_spatial', title: 'Visual Brief', subtitle: '', accent: 'primary', blocks: [], steps: [] });
 
-  const originX = Math.round(finiteNum(options.originX, SPATIAL_BRIEF_DEFAULTS.originX));
-  const originY = Math.round(finiteNum(options.originY, SPATIAL_BRIEF_DEFAULTS.originY));
-  const padTop = Math.round(finiteNum(options.padTop, SPATIAL_BRIEF_DEFAULTS.padTop));
-  const padX = Math.round(finiteNum(options.padX, SPATIAL_BRIEF_DEFAULTS.padX));
-  const padBottom = Math.round(finiteNum(options.padBottom, SPATIAL_BRIEF_DEFAULTS.padBottom));
-  const gapX = Math.round(finiteNum(options.gapX, SPATIAL_BRIEF_DEFAULTS.gapX));
-  const gapY = Math.round(finiteNum(options.gapY, SPATIAL_BRIEF_DEFAULTS.gapY));
-  const maxRowWidth = Math.round(finiteNum(options.maxRowWidth, SPATIAL_BRIEF_DEFAULTS.maxRowWidth));
-  const maxNodes = Math.max(1, Math.min(SPATIAL_BRIEF_DEFAULTS.maxNodes, Math.round(finiteNum(options.maxNodes, SPATIAL_BRIEF_DEFAULTS.maxNodes))));
-  const allowFlowExpansion = options.expandFlowNodes !== false;
+  const originX = Math.round(finiteNum(safeOptions.originX, SPATIAL_BRIEF_DEFAULTS.originX));
+  const originY = Math.round(finiteNum(safeOptions.originY, SPATIAL_BRIEF_DEFAULTS.originY));
+  const padTop = Math.round(finiteNum(safeOptions.padTop, SPATIAL_BRIEF_DEFAULTS.padTop));
+  const padX = Math.round(finiteNum(safeOptions.padX, SPATIAL_BRIEF_DEFAULTS.padX));
+  const padBottom = Math.round(finiteNum(safeOptions.padBottom, SPATIAL_BRIEF_DEFAULTS.padBottom));
+  const gapX = Math.round(finiteNum(safeOptions.gapX, SPATIAL_BRIEF_DEFAULTS.gapX));
+  const gapY = Math.round(finiteNum(safeOptions.gapY, SPATIAL_BRIEF_DEFAULTS.gapY));
+  const maxRowWidth = Math.round(finiteNum(safeOptions.maxRowWidth, SPATIAL_BRIEF_DEFAULTS.maxRowWidth));
+  const maxNodes = Math.max(1, Math.min(SPATIAL_BRIEF_DEFAULTS.maxNodes, Math.round(finiteNum(safeOptions.maxNodes, SPATIAL_BRIEF_DEFAULTS.maxNodes))));
+  const allowFlowExpansion = safeOptions.expandFlowNodes !== false;
 
-  const openCanvasCards = (Array.isArray(options.openCanvasCards) ? options.openCanvasCards : [])
+  const openCanvasCards = (Array.isArray(safeOptions.openCanvasCards) ? safeOptions.openCanvasCards : [])
     .map(normalizeOpenCanvasCard)
     .filter(Boolean);
 
@@ -916,7 +992,7 @@ export function projectBriefToSpatialPlan(rawBrief, options = {}) {
     const nodeTitle = cleanText(
       block.type === 'hero'
         ? (block.headline || block.title)
-        : (block.title || block.headline || BLOCK_TYPE_LABELS[block.type] || block.type),
+        : (block.title || block.headline || ownLabelLookup(BLOCK_TYPE_LABELS, block.type, '') || block.type),
       140
     ) || `Block ${bIdx + 1}`;
 
@@ -1174,8 +1250,8 @@ export function projectBriefToSpatialPlan(rawBrief, options = {}) {
   const overviewTarget = {
     id: `cam-overview-${briefId}`,
     level: overviewLevel,
-    levelLabel: VISUAL_BRIEF_PREZI_LEVEL_LABELS[overviewLevel] || overviewLevel,
-    title: brief.title || 'Visual Brief',
+    levelLabel: ownLabelLookup(VISUAL_BRIEF_PREZI_LEVEL_LABELS, overviewLevel, overviewLevel),
+    title: frame.title || 'Visual Brief',
     zoomHint: nodes.length >= 6 ? 0.58 : 0.72,
     rect: { x: frame.x, y: frame.y, width: frame.width, height: frame.height },
   };
@@ -1185,7 +1261,7 @@ export function projectBriefToSpatialPlan(rawBrief, options = {}) {
     blockIndex: n.blockIndex,
     blockId: n.blockId,
     level: 'card',
-    levelLabel: VISUAL_BRIEF_PREZI_LEVEL_LABELS.card || '카드',
+    levelLabel: ownLabelLookup(VISUAL_BRIEF_PREZI_LEVEL_LABELS, 'card', '카드'),
     parentRef: n.parentRef || brief.title,
     title: n.title,
     zoomHint: n.zoomHint ?? 1.0,
@@ -1991,7 +2067,15 @@ export function createSpatialBriefController({
   function syncPersistedAttachedCardRefs(briefId, attachedMap) {
     if (!briefId) return;
     if (attachedMap && attachedMap.size > 0) {
+      if (persistedAttachedCardRefsByBrief.has(briefId)) {
+        persistedAttachedCardRefsByBrief.delete(briefId);
+      }
       persistedAttachedCardRefsByBrief.set(briefId, cloneAttachedCardRefsMap(attachedMap));
+      while (persistedAttachedCardRefsByBrief.size > SPATIAL_MAX_PERSISTED_BRIEFS) {
+        const oldestKey = persistedAttachedCardRefsByBrief.keys().next().value;
+        if (oldestKey === undefined) break;
+        persistedAttachedCardRefsByBrief.delete(oldestKey);
+      }
     } else {
       persistedAttachedCardRefsByBrief.delete(briefId);
     }
@@ -2770,10 +2854,15 @@ export function createSpatialBriefController({
   }
 
   function resolveEntryZoomScale(entry) {
-    return Math.max(0.1, finiteNum(
-      typeof entry.options?.getZoom === 'function' ? entry.options.getZoom() : entry.options?.zoom,
-      1
-    ));
+    let rawZoom = entry?.options?.zoom;
+    if (typeof entry?.options?.getZoom === 'function') {
+      try {
+        rawZoom = entry.options.getZoom();
+      } catch {
+        rawZoom = 1;
+      }
+    }
+    return Math.max(0.1, finiteNum(rawZoom, 1));
   }
 
   function resolveEntryNodeByKey(entry, cleanNodeKey) {
@@ -3204,7 +3293,7 @@ export function createSpatialBriefController({
     const isActive = entry.activeNodeIds.has(node.nodeId);
     const typeLabel = (node.blockType === 'checklist' && node.block?.variant === 'matrix')
       ? '비교표'
-      : (BLOCK_TYPE_LABELS[node.blockType] || node.blockType);
+      : (ownLabelLookup(BLOCK_TYPE_LABELS, node.blockType, '') || node.blockType);
 
     const refBtn = createNodeRefButton(node);
 
@@ -3890,6 +3979,9 @@ export function createSpatialBriefController({
     }
     entry.cleanupFns.clear();
     if (entry.tour) {
+      if (entry.tour.keydownHandler && typeof doc.removeEventListener === 'function') {
+        try { doc.removeEventListener('keydown', entry.tour.keydownHandler); } catch {}
+      }
       removeDomNode(entry.tour.hudEl);
       entry.tour = null;
     }
@@ -4103,6 +4195,11 @@ export function createSpatialBriefController({
       const opener = entry.noteOpeners.get(targetAutoEditId);
       if (targetNodeEl && targetNodeEl.isConnected !== false && typeof opener === 'function') {
         autoEditedNodeIds.add(targetAutoEditId);
+        while (autoEditedNodeIds.size > SPATIAL_MAX_AUTO_EDIT_IDS) {
+          const oldest = autoEditedNodeIds.values().next().value;
+          if (oldest === undefined) break;
+          autoEditedNodeIds.delete(oldest);
+        }
         opener();
       }
     }
@@ -4143,6 +4240,11 @@ export function createSpatialBriefController({
     let updatedRes = null;
     if (currentBlocks.length < VISUAL_BRIEF_LIMITS.maxBlocks) {
       pendingAutoEditNodeIds.add(newNodeId);
+      while (pendingAutoEditNodeIds.size > SPATIAL_MAX_AUTO_EDIT_IDS) {
+        const oldest = pendingAutoEditNodeIds.values().next().value;
+        if (oldest === undefined) break;
+        pendingAutoEditNodeIds.delete(oldest);
+      }
       const nextBrief = {
         ...brief,
         blocks: [...currentBlocks, newBlock],
@@ -4267,10 +4369,11 @@ export function createSpatialBriefController({
   }
 
   function expand(brief, options = {}) {
-    const requestedAutoEditNodeId = typeof options?.autoEditNodeId === 'string' && options.autoEditNodeId.trim()
-      ? options.autoEditNodeId.trim()
+    const safeOptions = isPlainObject(options) ? options : {};
+    const requestedAutoEditNodeId = typeof safeOptions.autoEditNodeId === 'string' && safeOptions.autoEditNodeId.trim()
+      ? safeOptions.autoEditNodeId.trim()
       : null;
-    const plan = projectBriefToSpatialPlan(brief, options);
+    const plan = projectBriefToSpatialPlan(brief, safeOptions);
     const existing = entries.get(plan.briefId);
     if (existing) {
       syncPersistedAttachedCardRefs(plan.briefId, existing.attachedCardRefs);
@@ -4278,7 +4381,7 @@ export function createSpatialBriefController({
       entries.delete(plan.briefId);
     }
     const restoredAttached = persistedAttachedCardRefsByBrief.get(plan.briefId) || null;
-    const entry = mountPlan(plan, options, {
+    const entry = mountPlan(plan, safeOptions, {
       autoEditNodeId: requestedAutoEditNodeId,
       attachedCardRefs: restoredAttached,
     });
@@ -4294,17 +4397,18 @@ export function createSpatialBriefController({
   }
 
   function update(brief, options = {}) {
-    const lookupId = cleanText(brief?.id, 96);
+    const safeOptions = isPlainObject(options) ? options : {};
+    const lookupId = cleanText(safeReadProp(brief, 'id'), 96);
     const existing = lookupId ? entries.get(lookupId) : null;
     if (!existing) {
-      return expand(brief, options);
+      return expand(brief, safeOptions);
     }
-    const requestedAutoEditNodeId = typeof options?.autoEditNodeId === 'string' && options.autoEditNodeId.trim()
-      ? options.autoEditNodeId.trim()
+    const requestedAutoEditNodeId = typeof safeOptions.autoEditNodeId === 'string' && safeOptions.autoEditNodeId.trim()
+      ? safeOptions.autoEditNodeId.trim()
       : null;
-    const hasExplicitOriginOverride = (typeof options?.originX === 'number' && Number.isFinite(options.originX))
-      || (typeof options?.originY === 'number' && Number.isFinite(options.originY));
-    const mergedOptions = mergeSpatialOptions(existing.options, options);
+    const hasExplicitOriginOverride = (typeof safeOptions.originX === 'number' && Number.isFinite(safeOptions.originX))
+      || (typeof safeOptions.originY === 'number' && Number.isFinite(safeOptions.originY));
+    const mergedOptions = mergeSpatialOptions(existing.options, safeOptions);
     const plan = projectBriefToSpatialPlan(brief, mergedOptions);
     const preservedDrag = new Map(existing.draggedPositions);
     const preservedNodeZ = new Map(existing.nodeZIndices || []);
@@ -4794,7 +4898,7 @@ export function createSpatialBriefController({
 
     const onTourKeydown = ev => {
       if (!ev || !entry.tour?.active || entry.tour.suspended) return;
-      if (ev.isComposing || ev.keyCode === 229) return;
+      if (ev.isComposing || ev.keyCode === 229 || ev.which === 229) return;
       if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
       if (isEditableElement(ev.target) || isEditableElement(doc?.activeElement)) return;
       const isSpace = ev.key === ' ' || ev.code === 'Space';
@@ -5221,7 +5325,7 @@ export function createSpatialBriefController({
     const nodesByBrief = {};
     const frameBounds = {};
     for (const [id, entry] of entries.entries()) {
-      nodesByBrief[id] = entry.plan.nodes.map(n => ({
+      const nodeSummaries = entry.plan.nodes.map(n => ({
         nodeId: n.nodeId,
         blockIndex: n.blockIndex,
         blockId: n.blockId,
@@ -5234,12 +5338,24 @@ export function createSpatialBriefController({
         active: entry.activeNodeIds.has(n.nodeId),
         userNote: n.userNote || '',
       }));
-      frameBounds[id] = {
+      const boundsSummary = {
         x: entry.plan.frame.x,
         y: entry.plan.frame.y,
         width: entry.plan.frame.width,
         height: entry.plan.frame.height,
       };
+      Object.defineProperty(nodesByBrief, id, {
+        value: nodeSummaries,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+      Object.defineProperty(frameBounds, id, {
+        value: boundsSummary,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
     }
     return {
       expandedBriefIds,

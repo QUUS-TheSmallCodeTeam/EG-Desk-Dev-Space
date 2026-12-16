@@ -191,6 +191,16 @@ function parseNum(value, fallback = 0) {
   return Number.isFinite(n) ? n : fallback;
 }
 
+function isFiniteRectBox(rect, minSize = 0) {
+  if (!rect || typeof rect !== 'object') return false;
+  if (!Number.isFinite(rect.left) || !Number.isFinite(rect.top)) return false;
+  if (!Number.isFinite(rect.width) || !Number.isFinite(rect.height)) return false;
+  if (!(rect.width > minSize) || !(rect.height > minSize)) return false;
+  if (rect.right !== undefined && !Number.isFinite(rect.right)) return false;
+  if (rect.bottom !== undefined && !Number.isFinite(rect.bottom)) return false;
+  return true;
+}
+
 // 임시 이름 (Lane QBAR, Option B): default-off capability predicate (strictly true).
 export function isQuickbarHideAtZoomOneCapEnabled(bridgeState) {
   return bridgeState?.capabilities?.[CARD_CHROME_QUICKBAR_HIDE_AT_1X_CAPABILITY] === true;
@@ -351,11 +361,13 @@ function readViewportRect(viewport, win) {
     try {
       const r = viewport.getBoundingClientRect();
       if (r && Number.isFinite(r.left) && Number.isFinite(r.top)) {
+        const w = Number.isFinite(r.width) && r.width > 0 ? r.width : (Number.isFinite(win?.innerWidth) && win.innerWidth > 0 ? win.innerWidth : 1280);
+        const h = Number.isFinite(r.height) && r.height > 0 ? r.height : (Number.isFinite(win?.innerHeight) && win.innerHeight > 0 ? win.innerHeight : 720);
         return {
           left: r.left,
           top: r.top,
-          width: r.width > 0 ? r.width : (win?.innerWidth || 1280),
-          height: r.height > 0 ? r.height : (win?.innerHeight || 720),
+          width: w,
+          height: h,
         };
       }
     } catch { /* fall through */ }
@@ -377,7 +389,7 @@ export function computeOverlayCardScreenRect(card, viewportRect = { left: 0, top
   if (typeof card.getBoundingClientRect === 'function') {
     try {
       const r = card.getBoundingClientRect();
-      if (r && Number.isFinite(r.left) && Number.isFinite(r.top) && r.width > 0 && r.height > 0) {
+      if (r && Number.isFinite(r.left) && Number.isFinite(r.top) && Number.isFinite(r.width) && Number.isFinite(r.height) && r.width > 0 && r.height > 0) {
         const left = r.left - vpLeft;
         const top = r.top - vpTop;
         return {
@@ -399,7 +411,7 @@ export function computeOverlayCardScreenRect(card, viewportRect = { left: 0, top
       const proxy = card.querySelector('.egd-semantic-proxy');
       if (proxy && typeof proxy.getBoundingClientRect === 'function') {
         const pr = proxy.getBoundingClientRect();
-        if (pr && Number.isFinite(pr.left) && Number.isFinite(pr.top) && pr.width > 0 && pr.height > 0) {
+        if (pr && Number.isFinite(pr.left) && Number.isFinite(pr.top) && Number.isFinite(pr.width) && Number.isFinite(pr.height) && pr.width > 0 && pr.height > 0) {
           const left = pr.left - vpLeft;
           const top = pr.top - vpTop;
           return {
@@ -467,7 +479,7 @@ export function computeScrollRailScreenGeometry(card, viewportRect = { left: 0, 
   bottomSafeMargin = CARD_CHROME_BOTTOM_SAFE_MARGIN_PX,
 } = {}) {
   const rect = screenRect || computeOverlayCardScreenRect(card, viewportRect, camera);
-  if (!rect || rect.width <= 4 || rect.height <= 4) return null;
+  if (!isFiniteRectBox(rect, 4)) return null;
 
   const vpH = parseNum(viewportRect?.height, 0);
   const maxCardHeight = Math.max(1, Math.floor(rect.height + 1e-6));
@@ -509,12 +521,14 @@ export function isCardVisibleEnoughForQuickbar(screenRect, viewportWidth, viewpo
   minVisibleWidth = CARD_CHROME_QUICKBAR_MIN_VISIBLE_WIDTH_PX,
   minVisibleHeight = CARD_CHROME_QUICKBAR_MIN_VISIBLE_HEIGHT_PX,
 } = {}) {
-  if (!screenRect || !(screenRect.width > 0) || !(screenRect.height > 0)) return false;
+  if (!isFiniteRectBox(screenRect, 0)) return false;
   const vpW = parseNum(viewportWidth, 0);
   const vpH = parseNum(viewportHeight, 0);
   if (!(vpW > 0) || !(vpH > 0)) return false;
-  const visW = Math.min(vpW, screenRect.right) - Math.max(0, screenRect.left);
-  const visH = Math.min(vpH, screenRect.bottom) - Math.max(0, screenRect.top);
+  const right = Number.isFinite(screenRect.right) ? screenRect.right : screenRect.left + screenRect.width;
+  const bottom = Number.isFinite(screenRect.bottom) ? screenRect.bottom : screenRect.top + screenRect.height;
+  const visW = Math.min(vpW, right) - Math.max(0, screenRect.left);
+  const visH = Math.min(vpH, bottom) - Math.max(0, screenRect.top);
   const reqW = Math.min(minVisibleWidth, screenRect.width);
   const reqH = Math.min(minVisibleHeight, screenRect.height);
   return visW >= reqW && visH >= reqH;
@@ -536,7 +550,7 @@ export function computeQuickbarPlacement(cardRect, {
   neighborBoxes = null,
   allowHideOnNeighborCollision = false,
 } = {}) {
-  if (!cardRect || cardRect.width <= 0 || cardRect.height <= 0) return null;
+  if (!isFiniteRectBox(cardRect, 0)) return null;
   const vpW = Math.max(1, parseNum(viewportWidth, 1280));
   const vpH = Math.max(1, parseNum(viewportHeight, 720));
   const w = Math.max(40, parseNum(barWidth, CARD_CHROME_QUICKBAR_FALLBACK_WIDTH_PX));
@@ -687,7 +701,7 @@ export function computeOverlayElementOcclusion(target, elementRect, occluders, {
   origin = null,
   computeOcclusion = null,
 } = {}) {
-  if (typeof computeOcclusion !== 'function' || !elementRect || !(elementRect.width > 0) || !(elementRect.height > 0)) {
+  if (typeof computeOcclusion !== 'function' || !isFiniteRectBox(elementRect, 0)) {
     return { region: null, holes: [], clipPath: '', occluded: false };
   }
   const pad = Math.max(0, parseNum(outset, 0));
@@ -1009,12 +1023,14 @@ export function createCardChromeOverlaysController({
     if (typeof node.getBoundingClientRect !== 'function') return null;
     try {
       const r = node.getBoundingClientRect();
-      if (r && r.width > 0 && r.height > 0) {
+      if (r && Number.isFinite(r.left) && Number.isFinite(r.top) && Number.isFinite(r.width) && Number.isFinite(r.height) && r.width > 0 && r.height > 0) {
+        const left = r.left - vpRect.left;
+        const top = r.top - vpRect.top;
         return {
-          left: r.left - vpRect.left,
-          top: r.top - vpRect.top,
-          right: r.right - vpRect.left,
-          bottom: r.bottom - vpRect.top,
+          left,
+          top,
+          right: left + r.width,
+          bottom: top + r.height,
           width: r.width,
           height: r.height,
         };
@@ -2031,6 +2047,7 @@ export function createCardChromeOverlaysController({
   connectDprWatch();
 
   const setEnabled = (next) => {
+    if (destroyed) return false;
     const target = Boolean(next);
     if (target === enabled) return enabled;
     enabled = target;
@@ -2066,10 +2083,14 @@ export function createCardChromeOverlaysController({
     destroyed = true;
     enabled = false;
     frameCoordinator = null;
+    dockRectCache = null;
+    topNoticeRectCache = null;
     lastRailGeometrySnapshot = null; // 임시 이름 (Lane PERFXLATE)
     clearOverlayOccCache(); // 임시 이름 (Lane PERFOCC)
+    clearQuickbarSizeCaches();
     cancelLocalRaf();
     disconnectLayerObserver();
+    layerObserver = null;
     clearRings();
     clearCardObservers();
     hideQuickbar();

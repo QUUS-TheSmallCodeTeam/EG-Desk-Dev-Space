@@ -15,6 +15,25 @@ export const FOCUS_SPLIT_MAX_RATIO = 0.75;
 export const FOCUS_SPLIT_DEFAULT_RATIO = 0.5;
 export const FOCUS_SPLIT_DIVIDER_PX = 8;
 
+const FOCUS_UNSAFE_CTRL_RE = /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]+/g;
+
+function safeFocusText(raw, maxChars = 0) {
+  let s = '';
+  if (typeof raw === 'string') s = raw;
+  else if (raw !== null && raw !== undefined) {
+    try { s = String(raw); } catch { s = ''; }
+  }
+  const clean = s.replace(FOCUS_UNSAFE_CTRL_RE, ' ').replace(/\s+/g, ' ').trim();
+  if (!clean || !(maxChars > 0)) return clean;
+  const chars = Array.from(clean);
+  if (chars.length <= maxChars) return clean;
+  return `${chars.slice(0, Math.max(1, maxChars - 1)).join('').trimEnd()}…`;
+}
+
+function isImeComposingEvent(ev) {
+  return Boolean(ev?.isComposing || ev?.keyCode === 229 || ev?.which === 229);
+}
+
 export const FOCUS_STAGE_TEXT = Object.freeze({
   exitLabel: '집중 보기 종료',
   exitTitle: '집중 보기 종료 (Esc)',
@@ -193,7 +212,11 @@ export function isFocusTitlebarDblClickEligible(target, card) {
     '.egd-desk-window-title-input',
     '.egd-board-rename-input',
   ].join(', ');
-  if (typeof target.closest === 'function' && target.closest(blockedSelector)) return false;
+  try {
+    if (typeof target.closest === 'function' && target.closest(blockedSelector)) return false;
+  } catch {
+    return false;
+  }
   return true;
 }
 
@@ -202,7 +225,7 @@ export function isFocusTitlebarDblClickEligible(target, card) {
  * Returns 'primary' for Alt+1, 'secondary' for Alt+2, 'side-dock' for Alt+3, or null otherwise.
  */
 export function focusSplitPaneKeyTarget(ev) {
-  if (!ev || ev.isComposing || ev.keyCode === 229 || ev.repeat || ev.defaultPrevented) return null;
+  if (!ev || isImeComposingEvent(ev) || ev.repeat || ev.defaultPrevented) return null;
   if (!ev.altKey || ev.ctrlKey || ev.metaKey || ev.shiftKey) return null;
   if (ev.code === 'Digit1' || ev.key === '1') return 'primary';
   if (ev.code === 'Digit2' || ev.key === '2') return 'secondary';
@@ -445,7 +468,7 @@ export function createFocusCardSwitcher({
     'aria-expanded': 'false',
     data: { testid: 'focus-card-switcher' },
     onkeydown: (ev) => {
-      if (open || ev.isComposing || ev.keyCode === 229 || (ev.key !== 'ArrowDown' && ev.key !== 'ArrowUp')) return;
+      if (open || isImeComposingEvent(ev) || (ev.key !== 'ArrowDown' && ev.key !== 'ArrowUp')) return;
       ev.preventDefault();
       ev.stopPropagation();
       openMenu();
@@ -475,7 +498,7 @@ export function createFocusCardSwitcher({
     data: { testid: 'focus-card-switcher-menu' },
     onclick: (ev) => ev.stopPropagation(),
     onkeydown: (ev) => {
-      if (!open || ev.isComposing || ev.keyCode === 229) return;
+      if (!open || isImeComposingEvent(ev)) return;
       if (ev.key === 'Escape') {
         ev.preventDefault();
         ev.stopPropagation();
@@ -514,33 +537,38 @@ export function createFocusCardSwitcher({
   };
 
   function renderItems() {
-    const rawCards = listCards?.();
-    const cards = Array.isArray(rawCards) ? rawCards : [];
+    let rawCards = [];
+    try { rawCards = listCards?.(); } catch { rawCards = []; }
+    const cards = Array.isArray(rawCards) ? rawCards.filter((c) => c && typeof c === 'object') : [];
     renderedEntries = cards;
     if (!cards.length) {
       activeIdx = 0;
       menuEl.replaceChildren(el('div', { class: 'egd-focus-switcher-empty', role: 'note' }, FOCUS_STAGE_TEXT.switcherEmpty));
       return [];
     }
-    const items = cards.map((entry, idx) => el('button', {
-      type: 'button',
-      role: 'menuitem',
-      class: 'egd-focus-switcher-item egd-focus-menu-item',
-      'aria-current': entry.current ? 'true' : 'false',
-      data: { cardId: entry.id, active: 'false', testid: 'focus-card-switcher-item' },
-      onmouseenter: () => {
-        activeIdx = syncFocusMenuActiveItem(items, idx, { focus: false });
+    const items = cards.map((entry, idx) => {
+      const kindLabel = safeFocusText(entry.kindLabel || '');
+      const titleText = safeFocusText(entry.title || entry.id || '');
+      return el('button', {
+        type: 'button',
+        role: 'menuitem',
+        class: 'egd-focus-switcher-item egd-focus-menu-item',
+        'aria-current': entry.current ? 'true' : 'false',
+        data: { cardId: entry.id, active: 'false', testid: 'focus-card-switcher-item' },
+        onmouseenter: () => {
+          activeIdx = syncFocusMenuActiveItem(items, idx, { focus: false });
+        },
+        onfocus: () => {
+          activeIdx = syncFocusMenuActiveItem(items, idx, { focus: false });
+        },
+        onclick: (ev) => {
+          ev.stopPropagation();
+          selectEntryAt(idx);
+        },
       },
-      onfocus: () => {
-        activeIdx = syncFocusMenuActiveItem(items, idx, { focus: false });
-      },
-      onclick: (ev) => {
-        ev.stopPropagation();
-        selectEntryAt(idx);
-      },
-    },
-    entry.kindLabel ? el('span', { class: 'egd-focus-switcher-item-kind' }, entry.kindLabel) : null,
-    el('span', { class: 'egd-focus-switcher-item-title' }, entry.title || entry.id)));
+      kindLabel ? el('span', { class: 'egd-focus-switcher-item-kind' }, kindLabel) : null,
+      el('span', { class: 'egd-focus-switcher-item-title' }, titleText));
+    });
     menuEl.replaceChildren(...items);
     return items;
   }
@@ -576,8 +604,8 @@ export function createFocusCardSwitcher({
   function sync({ visible = false, currentTitle = '', sideDockOffsetPx = 0, leftOffsetPx = 0 } = {}) {
     if (disposed) return;
     buttonEl.hidden = !visible;
-    const text = String(currentTitle || '').trim();
-    const shortTitle = text.length > 22 ? `${text.slice(0, 21).trimEnd()}…` : (text || FOCUS_STAGE_TEXT.switcherLabel);
+    const text = safeFocusText(currentTitle || '');
+    const shortTitle = text ? safeFocusText(text, 22) : FOCUS_STAGE_TEXT.switcherLabel;
     labelEl.textContent = shortTitle;
     buttonEl.setAttribute('title', text ? `${text} (${FOCUS_STAGE_TEXT.switcherTitle})` : FOCUS_STAGE_TEXT.switcherTitle);
     const offset = Number.isFinite(sideDockOffsetPx) ? Math.max(0, Math.round(sideDockOffsetPx)) : 0;
@@ -600,6 +628,7 @@ export function createFocusCardSwitcher({
     if (disposed) return;
     disposed = true;
     close({ restoreFocus: false });
+    renderedEntries = [];
     buttonEl.remove?.();
     menuEl.remove?.();
   }
@@ -651,7 +680,7 @@ export function createFocusSplitControls({
     'aria-expanded': 'false',
     data: { testid: 'focus-split-toggle' },
     onkeydown: (ev) => {
-      if (splitActive || menuOpen || ev.isComposing || ev.keyCode === 229 || (ev.key !== 'ArrowDown' && ev.key !== 'ArrowUp')) return;
+      if (splitActive || menuOpen || isImeComposingEvent(ev) || (ev.key !== 'ArrowDown' && ev.key !== 'ArrowUp')) return;
       ev.preventDefault();
       ev.stopPropagation();
       openMenu();
@@ -699,7 +728,7 @@ export function createFocusSplitControls({
     data: { testid: 'focus-split-menu' },
     onclick: (ev) => ev.stopPropagation(),
     onkeydown: (ev) => {
-      if (!menuOpen || ev.isComposing || ev.keyCode === 229) return;
+      if (!menuOpen || isImeComposingEvent(ev)) return;
       if (ev.key === 'Escape') {
         ev.preventDefault();
         ev.stopPropagation();
@@ -731,7 +760,7 @@ export function createFocusSplitControls({
   });
 
   const onDragMove = (ev) => {
-    if (!dragState) return;
+    if (!dragState || !Number.isFinite(ev?.clientX)) return;
     const span = Math.max(320, safeSpan.width - FOCUS_SPLIT_DIVIDER_PX);
     const next = clampFocusSplitRatio((ev.clientX - safeSpan.left) / span);
     if (next === ratio) return;
@@ -778,7 +807,7 @@ export function createFocusSplitControls({
       try { onRatioChange(ratio); } catch {}
     },
     onkeydown: (ev) => {
-      if (!splitActive || ev.isComposing || ev.keyCode === 229 || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(ev.key)) return;
+      if (!splitActive || isImeComposingEvent(ev) || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(ev.key)) return;
       ev.preventDefault();
       ev.stopPropagation();
       const step = ev.shiftKey ? 0.1 : 0.04;
@@ -799,33 +828,39 @@ export function createFocusSplitControls({
 
   function openMenu() {
     if (disposed || buttonEl.hidden || splitActive) return false;
-    const rawCandidates = listCandidates?.();
-    const candidates = Array.isArray(rawCandidates) ? rawCandidates : [];
+    let rawCandidates = [];
+    try { rawCandidates = listCandidates?.(); } catch { rawCandidates = []; }
+    const candidates = Array.isArray(rawCandidates) ? rawCandidates.filter((c) => c && typeof c === 'object') : [];
     renderedCandidates = candidates;
     let items = [];
     if (!candidates.length) {
       splitMenuIdx = 0;
       menuEl.replaceChildren(el('div', { class: 'egd-focus-switcher-empty', role: 'note' }, FOCUS_STAGE_TEXT.splitEmpty));
     } else {
-      items = candidates.map((entry, idx) => el('button', {
-        type: 'button',
-        role: 'menuitem',
-        class: 'egd-focus-switcher-item egd-focus-menu-item',
-        title: entry.tooltip || entry.title || entry.id,
-        data: { cardId: entry.id, active: 'false', testid: 'focus-split-item' },
-        onmouseenter: () => {
-          splitMenuIdx = syncFocusMenuActiveItem(items, idx, { focus: false });
+      items = candidates.map((entry, idx) => {
+        const tooltipText = safeFocusText(entry.tooltip || entry.title || entry.id || '');
+        const kindLabel = safeFocusText(entry.kindLabel || '');
+        const titleText = safeFocusText(entry.title || entry.id || '');
+        return el('button', {
+          type: 'button',
+          role: 'menuitem',
+          class: 'egd-focus-switcher-item egd-focus-menu-item',
+          title: tooltipText,
+          data: { cardId: entry.id, active: 'false', testid: 'focus-split-item' },
+          onmouseenter: () => {
+            splitMenuIdx = syncFocusMenuActiveItem(items, idx, { focus: false });
+          },
+          onfocus: () => {
+            splitMenuIdx = syncFocusMenuActiveItem(items, idx, { focus: false });
+          },
+          onclick: (ev) => {
+            ev.stopPropagation();
+            pickCandidateAt(idx);
+          },
         },
-        onfocus: () => {
-          splitMenuIdx = syncFocusMenuActiveItem(items, idx, { focus: false });
-        },
-        onclick: (ev) => {
-          ev.stopPropagation();
-          pickCandidateAt(idx);
-        },
-      },
-      entry.kindLabel ? el('span', { class: 'egd-focus-switcher-item-kind' }, entry.kindLabel) : null,
-      el('span', { class: 'egd-focus-switcher-item-title' }, entry.title || entry.id)));
+        kindLabel ? el('span', { class: 'egd-focus-switcher-item-kind' }, kindLabel) : null,
+        el('span', { class: 'egd-focus-switcher-item-title' }, titleText));
+      });
       menuEl.replaceChildren(...items);
     }
     menuOpen = true;
@@ -864,7 +899,14 @@ export function createFocusSplitControls({
     if (disposed) return;
     splitActive = Boolean(visible && isSplit);
     ratio = clampFocusSplitRatio(splitRatio);
-    if (safeRect) safeSpan = { left: Number(safeRect.left) || 0, width: Number(safeRect.width) || 1280 };
+    if (safeRect && typeof safeRect === 'object') {
+      const sLeft = Number(safeRect.left);
+      const sWidth = Number(safeRect.width);
+      safeSpan = {
+        left: Number.isFinite(sLeft) ? sLeft : 0,
+        width: Number.isFinite(sWidth) && sWidth > 0 ? sWidth : 1280,
+      };
+    }
 
     buttonEl.hidden = !visible;
     buttonEl.textContent = splitActive ? FOCUS_STAGE_TEXT.splitCloseLabel : FOCUS_STAGE_TEXT.splitOpenLabel;
@@ -887,8 +929,15 @@ export function createFocusSplitControls({
     swapBtnEl.hidden = !splitActive;
     if (swapBtnEl.style) swapBtnEl.style.right = inCapsule ? '' : `calc(532px + ${offset}px)`;
 
-    dividerEl.hidden = !(splitActive && dividerRect);
-    if (splitActive && dividerRect && dividerEl.style) {
+    const validDividerRect = Boolean(
+      dividerRect && typeof dividerRect === 'object'
+      && Number.isFinite(dividerRect.left)
+      && Number.isFinite(dividerRect.top)
+      && Number.isFinite(dividerRect.width) && dividerRect.width >= 0
+      && Number.isFinite(dividerRect.height) && dividerRect.height > 0,
+    );
+    dividerEl.hidden = !(splitActive && validDividerRect);
+    if (splitActive && validDividerRect && dividerEl.style) {
       dividerEl.style.left = `${Math.round(dividerRect.left)}px`;
       dividerEl.style.top = `${Math.round(dividerRect.top)}px`;
       dividerEl.style.width = `${Math.round(dividerRect.width)}px`;
@@ -904,6 +953,7 @@ export function createFocusSplitControls({
     disposed = true;
     stopDrag();
     closeMenu({ restoreFocus: false });
+    renderedCandidates = [];
     buttonEl.remove?.();
     swapBtnEl.remove?.();
     menuEl.remove?.();

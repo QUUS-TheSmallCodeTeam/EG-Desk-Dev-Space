@@ -19,6 +19,26 @@
 // Firefox's system scope has no bare setTimeout; fall back to the shared system timer (EGDeskSystemTimer).
 import { setSystemTimeout } from './EGDeskSystemTimer.sys.mjs';
 
+function cancelSystemTimeoutHandle(id) {
+  if (!id) return;
+  try {
+    if (typeof globalThis?.clearTimeout === 'function') {
+      globalThis.clearTimeout(id);
+      return;
+    }
+  } catch {}
+  try {
+    const timer = globalThis?.ChromeUtils?.importESModule?.('resource://gre/modules/Timer.sys.mjs');
+    if (typeof timer?.clearTimeout === 'function') timer.clearTimeout(id);
+  } catch {}
+}
+
+const RAIL_UNSAFE_CTRL_RE = /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]+/g;
+const finiteRailNum = (val, fallback = 0) => {
+  const n = Number(val);
+  return Number.isFinite(n) ? n : fallback;
+};
+
 export const SCROLL_OVERFLOW_EPSILON = 4;
 export const RAIL_MIN_THUMB_PX = 24;
 export const RAIL_OFFSET_X = 8;
@@ -60,31 +80,37 @@ export function projectRailScreenGeometryFromWorld(
   const wt = Number(worldRect.top);
   const ww = Number(worldRect.width);
   const wh = Number(worldRect.height);
-  if (!Number.isFinite(wl) || !Number.isFinite(wt) || !(ww > 4) || !(wh > 4)) return null;
-  const zoom = Math.max(0.01, Number(camera?.zoom) || 1);
-  const panX = Number.isFinite(Number(camera?.pan?.x)) ? Number(camera.pan.x) : 0;
-  const panY = Number.isFinite(Number(camera?.pan?.y)) ? Number(camera.pan.y) : 0;
-  const ox = Number.isFinite(Number(worldRect.originOffsetX)) ? Number(worldRect.originOffsetX) : 0;
-  const oy = Number.isFinite(Number(worldRect.originOffsetY)) ? Number(worldRect.originOffsetY) : 0;
+  if (!Number.isFinite(wl) || !Number.isFinite(wt) || !Number.isFinite(ww) || !Number.isFinite(wh) || !(ww > 4) || !(wh > 4)) return null;
+  const rawZoom = Number(camera?.zoom);
+  const zoom = Number.isFinite(rawZoom) && rawZoom > 0 ? Math.max(0.01, rawZoom) : 1;
+  const panX = finiteRailNum(camera?.pan?.x, 0);
+  const panY = finiteRailNum(camera?.pan?.y, 0);
+  const ox = finiteRailNum(worldRect.originOffsetX, 0);
+  const oy = finiteRailNum(worldRect.originOffsetY, 0);
+  const safeOffsetX = finiteRailNum(offsetX, RAIL_OFFSET_X);
+  const safeMinHeight = Math.max(1, finiteRailNum(minHeight, RAIL_SCREEN_MIN_HEIGHT_PX));
+  const safeTopSafeY = finiteRailNum(topSafeY, RAIL_SCREEN_TOPBAR_SAFE_Y_PX);
+  const safeBottomMargin = finiteRailNum(bottomSafeMargin, RAIL_SCREEN_BOTTOM_SAFE_MARGIN_PX);
+  const safeWidth = Math.max(1, finiteRailNum(width, RAIL_SCREEN_WIDTH_PX));
   const rectLeft = ox + panX + wl * zoom;
   const rectTop = oy + panY + wt * zoom;
   const rectWidth = ww * zoom;
   const rectHeight = wh * zoom;
-  if (!(rectWidth > 4) || !(rectHeight > 4)) return null;
+  if (!Number.isFinite(rectLeft) || !Number.isFinite(rectTop) || !Number.isFinite(rectWidth) || !Number.isFinite(rectHeight) || !(rectWidth > 4) || !(rectHeight > 4)) return null;
   const rectRight = rectLeft + rectWidth;
   const rectBottom = rectTop + rectHeight;
 
-  const vpH = Number.isFinite(Number(viewportSize?.height)) ? Number(viewportSize.height) : 0;
+  const vpH = finiteRailNum(viewportSize?.height, 0);
   const maxCardHeight = Math.max(1, Math.floor(rectHeight + 1e-6));
-  const effectiveMinHeight = Math.min(minHeight, maxCardHeight);
+  const effectiveMinHeight = Math.min(safeMinHeight, maxCardHeight);
   let top = Math.round(rectTop);
   let height = Math.min(Math.round(rectHeight), maxCardHeight);
   if (vpH > 0) {
-    const safeBottom = Math.max(topSafeY + effectiveMinHeight, vpH - bottomSafeMargin);
-    const visTop = Math.max(topSafeY, rectTop);
+    const safeBottom = Math.max(safeTopSafeY + effectiveMinHeight, vpH - safeBottomMargin);
+    const visTop = Math.max(safeTopSafeY, rectTop);
     const visBottom = Math.min(safeBottom, rectBottom);
     const visHeight = visBottom - visTop;
-    if ((rectTop < topSafeY || rectBottom > safeBottom) && visHeight >= effectiveMinHeight) {
+    if ((rectTop < safeTopSafeY || rectBottom > safeBottom) && visHeight >= effectiveMinHeight) {
       top = Math.round(visTop);
       height = Math.min(Math.round(visHeight), maxCardHeight);
     }
@@ -97,10 +123,10 @@ export function projectRailScreenGeometryFromWorld(
     ? Math.max(40050, Number(worldRect.zIndex))
     : 40050;
   return {
-    left: Math.ceil(rectRight + offsetX - 1e-6),
+    left: Math.ceil(rectRight + safeOffsetX - 1e-6),
     top,
     height,
-    width,
+    width: safeWidth,
     zIndex,
   };
 }
@@ -144,17 +170,18 @@ export function computeRailThumbMetrics({
   trackHeight = 0,
   minThumbPx = RAIL_MIN_THUMB_PX,
 } = {}) {
-  const safeClient = Math.max(0, Number(clientHeight) || 0);
-  const safeScroll = Math.max(safeClient, Number(scrollHeight) || 0);
+  const safeClient = Math.max(0, finiteRailNum(clientHeight, 0));
+  const safeScroll = Math.max(safeClient, finiteRailNum(scrollHeight, 0));
   const maxScroll = Math.max(0, safeScroll - safeClient);
   const scrollable = maxScroll > SCROLL_OVERFLOW_EPSILON;
-  const ratio = scrollable ? clampScrollRatio((Number(scrollTop) || 0) / maxScroll) : 0;
-  const safeTrack = Math.max(0, Number(trackHeight) || 0);
+  const ratio = scrollable ? clampScrollRatio(finiteRailNum(scrollTop, 0) / maxScroll) : 0;
+  const safeTrack = Math.max(0, finiteRailNum(trackHeight, 0));
+  const safeMinThumb = Math.max(1, finiteRailNum(minThumbPx, RAIL_MIN_THUMB_PX));
   if (!scrollable || safeTrack <= 0) {
     return { scrollable: false, maxScroll: 0, ratio: 0, thumbHeight: 0, thumbTop: 0 };
   }
   const visibleFraction = safeScroll > 0 ? Math.min(1, safeClient / safeScroll) : 1;
-  const thumbHeight = Math.min(safeTrack, Math.max(minThumbPx, Math.round(safeTrack * visibleFraction)));
+  const thumbHeight = Math.min(safeTrack, Math.max(safeMinThumb, Math.round(safeTrack * visibleFraction)));
   const maxThumbTop = Math.max(0, safeTrack - thumbHeight);
   const thumbTop = Math.round(ratio * maxThumbTop);
   return { scrollable: true, maxScroll, ratio, thumbHeight, thumbTop };
@@ -210,9 +237,11 @@ export function computeRailWorldGeometry(card) {
   if (!card) return null;
   const left = parseFloat(card.style?.left);
   const top = parseFloat(card.style?.top);
-  const width = card.offsetWidth || parseFloat(card.style?.width) || 0;
-  const height = card.offsetHeight || parseFloat(card.style?.height) || 0;
-  if (!Number.isFinite(left) || !Number.isFinite(top) || width <= 20 || height <= 80) return null;
+  const rawW = Number(card.offsetWidth);
+  const rawH = Number(card.offsetHeight);
+  const width = (Number.isFinite(rawW) && rawW > 0) ? rawW : (parseFloat(card.style?.width) || 0);
+  const height = (Number.isFinite(rawH) && rawH > 0) ? rawH : (parseFloat(card.style?.height) || 0);
+  if (!Number.isFinite(left) || !Number.isFinite(top) || !Number.isFinite(width) || !Number.isFinite(height) || width <= 20 || height <= 80) return null;
   const railHeight = Math.max(80, Math.round(height - RAIL_TOP_INSET - RAIL_BOTTOM_INSET));
   return {
     left: Math.round(left + width + RAIL_OFFSET_X),
@@ -286,8 +315,12 @@ export function createDeskCardScrollRailController({
   const readCardAccessibleTitle = (card) => {
     if (!card) return '';
     const titleNode = card.querySelector?.('.egd-chat-card-title, .egd-card-page-title, .egd-memo-title, .egd-widget-card-title, .egd-card-title, .egd-ontology-title');
-    const raw = (titleNode?.textContent || card.getAttribute?.('aria-label') || card.getAttribute?.('title') || '').replace(/\s+/g, ' ').trim();
-    return raw.length > 48 ? `${raw.slice(0, 47).trimEnd()}…` : raw;
+    const raw = String(titleNode?.textContent || card.getAttribute?.('aria-label') || card.getAttribute?.('title') || '')
+      .replace(RAIL_UNSAFE_CTRL_RE, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const chars = Array.from(raw);
+    return chars.length > 48 ? `${chars.slice(0, 47).join('').trimEnd()}…` : raw;
   };
 
   const syncTrackAccessibility = (card, scroller) => {
@@ -333,8 +366,10 @@ export function createDeskCardScrollRailController({
   let dragTrackTravel = 1;
   let pollTimer = 0;
   let rafId = 0;
+  let rafUsesSystemTimer = false;
   let disposed = false; // 임시 이름 (Lane R4LOWFIX, R4-L7)
   let wheelActiveTimer = 0;
+  let wheelTimerUsesSystem = false;
   let browserWheelInFlight = false;
   let pendingBrowserWheelDelta = 0;
   const posCache = {}; // 임시 이름: Lane PERF dirty-check cache for rail style writes
@@ -355,12 +390,18 @@ export function createDeskCardScrollRailController({
   let lastObservedScrollerSize = null; // 임시 이름 (Lane PERFRAIL)
   let observedCardBoxSig = ''; // 임시 이름 (Lane PERFRAIL)
   let cameraSettleTimer = 0; // 임시 이름 (Lane PERFRAIL): 휠/활주 완전 정착 대기 타이머
+  let settleTimerUsesSystem = false;
 
   const clearCameraSettleTimer = () => {
-    if (cameraSettleTimer && typeof window?.clearTimeout === 'function') {
-      try { window.clearTimeout(cameraSettleTimer); } catch {}
+    if (cameraSettleTimer) {
+      if (settleTimerUsesSystem) {
+        try { cancelSystemTimeoutHandle(cameraSettleTimer); } catch {}
+      } else if (typeof window?.clearTimeout === 'function') {
+        try { window.clearTimeout(cameraSettleTimer); } catch {}
+      }
     }
     cameraSettleTimer = 0;
+    settleTimerUsesSystem = false;
   };
 
   const readCardBoxSig = (card) => {
@@ -439,7 +480,9 @@ export function createDeskCardScrollRailController({
 
   const isCameraOverlayMutationTarget = (node, card) => {
     let cur = node;
-    while (cur && cur !== card) {
+    let depth = 0;
+    while (cur && cur !== card && depth < 256) {
+      depth += 1;
       const cl = cur.classList;
       if (
         cl?.contains?.('egd-zoom-out-controls')
@@ -691,8 +734,10 @@ export function createDeskCardScrollRailController({
 
   const findScrollableAncestorInCard = (card, target) => {
     let cur = target;
+    let depth = 0;
     const getStyle = window?.getComputedStyle?.bind(window);
-    while (cur && cur !== card) {
+    while (cur && cur !== card && depth < 256) {
+      depth += 1;
       const ch = Number(cur.clientHeight) || 0;
       const sh = Number(cur.scrollHeight) || 0;
       if (ch > 0 && (sh - ch) > SCROLL_OVERFLOW_EPSILON) {
@@ -795,6 +840,7 @@ export function createDeskCardScrollRailController({
 
   // 임시 이름: reparent rail between Layer 2 chrome slot (when ON) and Layer 1 canvas (when OFF).
   const ensureRailHost = () => {
+    if (disposed) return null;
     let chromeHost = null;
     if (typeof getChromeHost === 'function') {
       try { chromeHost = getChromeHost() || null; } catch { chromeHost = null; }
@@ -943,7 +989,7 @@ export function createDeskCardScrollRailController({
           }
         }
       }
-      if (!screenGeom) {
+      if (!screenGeom || !Number.isFinite(Number(screenGeom.left)) || !Number.isFinite(Number(screenGeom.top)) || !Number.isFinite(Number(screenGeom.height)) || !(Number(screenGeom.height) > 0)) {
         hide();
         return false;
       }
@@ -998,7 +1044,8 @@ export function createDeskCardScrollRailController({
       hide();
       return false;
     }
-    const zoom = Math.max(0.25, Number(state?.zoom || state?.zoomTarget || 1));
+    const rawStateZoom = Number(state?.zoom || state?.zoomTarget || 1);
+    const zoom = Math.max(0.25, Number.isFinite(rawStateZoom) && rawStateZoom > 0 ? rawStateZoom : 1);
     const counterScale = zoom < 0.85 ? Math.min(1.4, 0.85 / zoom) : 1;
     // Compensate vertical counterScale around left-center origin so scaled rail
     // matches the card's exact top and bottom edges 1:1 at every zoom level.
@@ -1211,13 +1258,20 @@ export function createDeskCardScrollRailController({
       hide();
     }
     if (rafId) return;
-    const schedule = typeof window?.requestAnimationFrame === 'function'
-      ? window.requestAnimationFrame.bind(window)
-      : (fn) => setSystemTimeout(fn, 0);
-    rafId = schedule(() => {
-      rafId = 0;
-      syncNow();
-    });
+    if (typeof window?.requestAnimationFrame === 'function') {
+      rafUsesSystemTimer = false;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = 0;
+        syncNow();
+      });
+    } else {
+      rafUsesSystemTimer = true;
+      rafId = setSystemTimeout(() => {
+        rafId = 0;
+        rafUsesSystemTimer = false;
+        syncNow();
+      }, 0);
+    }
   }
 
   function startBrowserPoll() {
@@ -1240,13 +1294,23 @@ export function createDeskCardScrollRailController({
   }
 
   function pulseWheelActive() {
+    if (disposed) return;
     rail.dataset.wheelActive = '1';
-    if (wheelActiveTimer && typeof window?.clearTimeout === 'function') {
-      window.clearTimeout(wheelActiveTimer);
+    if (wheelActiveTimer) {
+      if (wheelTimerUsesSystem) {
+        try { cancelSystemTimeoutHandle(wheelActiveTimer); } catch {}
+      } else if (typeof window?.clearTimeout === 'function') {
+        try { window.clearTimeout(wheelActiveTimer); } catch {}
+      }
+      wheelActiveTimer = 0;
+      wheelTimerUsesSystem = false;
     }
-    const setT = typeof window?.setTimeout === 'function' ? window.setTimeout.bind(window) : setSystemTimeout;
+    const useWin = typeof window?.setTimeout === 'function';
+    wheelTimerUsesSystem = !useWin;
+    const setT = useWin ? window.setTimeout.bind(window) : setSystemTimeout;
     wheelActiveTimer = setT(() => {
       wheelActiveTimer = 0;
+      wheelTimerUsesSystem = false;
       delete rail.dataset.wheelActive;
     }, 240);
   }
@@ -1372,7 +1436,7 @@ export function createDeskCardScrollRailController({
   thumb.addEventListener('pointercancel', endDrag);
 
   track.addEventListener('keydown', (ev) => {
-    if (ev.isComposing || ev.keyCode === 229) return;
+    if (ev.isComposing || ev.keyCode === 229 || ev.which === 229) return;
     const page = Math.max(80, Math.round((lastMetrics.clientHeight || 360) * RAIL_STEP_RATIO));
     if (ev.key === 'ArrowUp') { ev.preventDefault(); driveScroll('by', -64); }
     else if (ev.key === 'ArrowDown') { ev.preventDefault(); driveScroll('by', 64); }
@@ -1408,9 +1472,12 @@ export function createDeskCardScrollRailController({
       if (stillMoving) {
         // 휠 세션이나 rAF 활주가 아직 남아 있으면 완전 정착 뒤 1회만 다시 잰다.
         clearCameraSettleTimer();
-        const setT = typeof window?.setTimeout === 'function' ? window.setTimeout.bind(window) : setSystemTimeout;
+        const useWin = typeof window?.setTimeout === 'function';
+        settleTimerUsesSystem = !useWin;
+        const setT = useWin ? window.setTimeout.bind(window) : setSystemTimeout;
         cameraSettleTimer = setT(() => {
           cameraSettleTimer = 0;
+          settleTimerUsesSystem = false;
           onCameraSettled();
         }, 160);
         return;
@@ -1466,6 +1533,7 @@ export function createDeskCardScrollRailController({
       if (!disposed && boundCard) scheduleSync();
     },
     syncGeometry: (precomputedScreenGeom) => {
+      if (disposed) return;
       ensureRailHost();
       if (translatePositionEnabled) {
         if (precomputedScreenGeom && precomputedScreenGeom.cardId) {
@@ -1500,29 +1568,45 @@ export function createDeskCardScrollRailController({
       boundCard = null;
       cachedMetricsCard = null;
       cachedMetricsValid = false;
+      cachedWorldGeom = null;
+      cachedScreenAnchor = null;
       lastPrecomputedGeom = null;
       return true;
     },
     dispose: () => {
       disposed = true;
+      dragging = false;
+      pendingBrowserWheelDelta = 0;
+      boundCard = null;
       clearCameraSettleTimer();
       lastPrecomputedGeom = null; // 임시 이름 (Lane PERFXLATE)
       cachedWorldGeom = null; // 임시 이름 (Lane PERFRAIL)
       cachedScreenAnchor = null; // 임시 이름 (Lane PERFRAIL)
       cachedMetricsCard = null; // 임시 이름 (Lane PERFRAIL)
       cachedMetricsValid = false; // 임시 이름 (Lane PERFRAIL)
-      if (rafId && typeof window?.cancelAnimationFrame === 'function') {
-        try { window.cancelAnimationFrame(rafId); } catch {}
+      if (rafId) {
+        if (rafUsesSystemTimer) {
+          try { cancelSystemTimeoutHandle(rafId); } catch {}
+        } else if (typeof window?.cancelAnimationFrame === 'function') {
+          try { window.cancelAnimationFrame(rafId); } catch {}
+        }
         rafId = 0;
+        rafUsesSystemTimer = false;
       }
-      if (wheelActiveTimer && typeof window?.clearTimeout === 'function') {
-        try { window.clearTimeout(wheelActiveTimer); } catch {}
+      if (wheelActiveTimer) {
+        if (wheelTimerUsesSystem) {
+          try { cancelSystemTimeoutHandle(wheelActiveTimer); } catch {}
+        } else if (typeof window?.clearTimeout === 'function') {
+          try { window.clearTimeout(wheelActiveTimer); } catch {}
+        }
         wheelActiveTimer = 0;
+        wheelTimerUsesSystem = false;
       }
       stopBrowserPoll();
       detachCardObserver();
       detachScrollerListener();
       try { lookObserver?.disconnect(); } catch {}
+      lookObserver = null;
       try { rail.remove(); } catch {}
     },
   };
