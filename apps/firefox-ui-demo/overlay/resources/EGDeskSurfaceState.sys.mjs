@@ -443,7 +443,7 @@ export const CANVAS_VIEW_SIZES = Object.freeze({
   file: viewSize(720, 640),
   chat: viewSize(420, 600, 320, 420),
   terminal: viewSize(800, 400),
-  settings: viewSize(600, 600),
+  settings: viewSize(600, 600, 420, 320),
   // The map fills the view up to its former 1760×900 cap.
   ontology: viewSize(1760, 900, 680, 440),
   'input-evidence': viewSize(640, 480),

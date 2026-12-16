@@ -10110,7 +10110,14 @@
       surface: { mode: state.surface.mode, browserCardId: state.surface.browserCardId,
         initialBrowserFocus: !!state.surface.initialBrowserFocus,
         recoveryBackupKey: state.surface.recoveryBackupKey || null, recoveryAcknowledged: !!state.surface.recoveryAcknowledged },
-      boardProjections: cloneJson(state.boards),
+      boardProjections: (() => {
+        const cloned = cloneJson(state.boards);
+        if (cloned && typeof cloned === 'object') {
+          if (Object.hasOwn(cloned, '_saveSeq')) delete cloned._saveSeq;
+          if (Object.hasOwn(cloned, '_restoreOffsets')) delete cloned._restoreOffsets;
+        }
+        return cloned;
+      })(),
       ...(state.entityFrames?.serialize
         ? { entityFrames: cloneJson(state.entityFrames.serialize()) }
         : (state._unloadEntityFramesSnapshot ? { entityFrames: cloneJson(state._unloadEntityFramesSnapshot) } : {})),
@@ -11762,7 +11769,11 @@
   // A conflict never overwrites the stored head; the person chooses what happens next.
   async function syncBoardToStore(boardId, snapshot, title) {
     // Claim before awaiting: another save (including one without a draw prior) can start meanwhile.
-    const seqMap = typeof state !== 'undefined' && state?.boards ? (state.boards._saveSeq || (state.boards._saveSeq = new Map())) : null;
+    const seqMap = typeof state !== 'undefined' && state?.boards
+      ? (state.boards._saveSeq instanceof Map
+        ? state.boards._saveSeq
+        : Object.defineProperty(state.boards, '_saveSeq', { value: new Map(), writable: true, configurable: true, enumerable: false })._saveSeq)
+      : null;
     const saveSeq = seqMap && boardId ? ((seqMap.get(boardId) || 0) + 1) : 0;
     if (seqMap && boardId) seqMap.set(boardId, saveSeq);
     let pending;
@@ -11814,10 +11825,14 @@
     const activeProjection = state.boards.projections[state.boards.activeProjectionId];
     if (!writeAgendaStoreAndSync(store, { activeProjection })) return false;
     if (typeof state !== 'undefined' && state?.boards && boardId) {
-      const seqMap = state.boards._saveSeq || (state.boards._saveSeq = new Map());
+      const seqMap = state.boards._saveSeq instanceof Map
+        ? state.boards._saveSeq
+        : Object.defineProperty(state.boards, '_saveSeq', { value: new Map(), writable: true, configurable: true, enumerable: false })._saveSeq;
       seqMap.set(boardId, (seqMap.get(boardId) || 0) + 1);
     }
     const projection = Object.values(state.boards.projections).find(item => item.boardId === boardId);
+    const priorOffset = projection?.offset && Number.isFinite(projection.offset.x) && Number.isFinite(projection.offset.y)
+      ? { x: projection.offset.x, y: projection.offset.y } : null;
     // A reply can arrive between projection deletion and the reopen microtask.
     // Only join an actual pending restore; a closed Board must stay closed.
     const closing = projection ? completeAgendaClose({ projectionId: projection.id, restoring: true })
@@ -11826,9 +11841,10 @@
     const pending = boardRestoreByClose.get(closing);
     if (pending) {
       if (reveal.order > pending.reveal.order) pending.reveal = reveal;
+      if (!pending.priorOffset && priorOffset) pending.priorOffset = priorOffset;
       return pending.result;
     }
-    const restore = { reveal };
+    const restore = { reveal, priorOffset };
     restore.result = closing.then(closed => {
       if (!closed) return false;
       const view = currentBoardRestoreView();
@@ -11839,7 +11855,18 @@
       // a newer successful activation. A direct Board/room switch always wins.
       const preserveSelection = activation !== view.activation || (!focus && order < activation.order);
       const rebind = boardCloseActiveRevision.get(projection) === (state.boardSelectionRevision || 0);
-      const opened = switchAgenda(boardId, { focus, preserveSelection, rebind });
+      const restoreOffsets = restore.priorOffset && typeof state !== 'undefined' && state?.boards
+        ? (state.boards._restoreOffsets instanceof Map
+          ? state.boards._restoreOffsets
+          : Object.defineProperty(state.boards, '_restoreOffsets', { value: new Map(), writable: true, configurable: true, enumerable: false })._restoreOffsets)
+        : null;
+      if (restoreOffsets) restoreOffsets.set(boardId, restore.priorOffset);
+      let opened;
+      try {
+        opened = switchAgenda(boardId, { focus, preserveSelection, rebind });
+      } finally {
+        if (restoreOffsets && restoreOffsets.get(boardId) === restore.priorOffset) restoreOffsets.delete(boardId);
+      }
       if (opened && !preserveSelection) {
         // Another restore can still be waiting on its store reply or its own close.
         // Only this synchronous reselection and reveal belong to the same view.
@@ -11980,7 +12007,7 @@
     if (typeof closeJointPanelIfOpen === 'function') closeJointPanelIfOpen();
     Object.assign(boardHistory, { boardId, title: boardTitleFor(boardId), rows: [], page: null, selected: null, record: null,
       confirming: false, busy: false, loading: false, message: '버전 기록을 불러오는 중입니다…', failed: false });
-    const panel = el('section', { id: 'egd-board-history', class: 'egd-store-panel', role: 'dialog', 'aria-label': `${boardHistory.title} 버전 기록`, data: { testid: 'board-history', boardId } });
+    const panel = el('section', { id: 'egd-board-history', class: 'egd-store-panel', role: 'dialog', 'aria-modal': 'true', 'aria-label': `${boardHistory.title} 버전 기록`, data: { testid: 'board-history', boardId } });
     panel.addEventListener('keydown', (ev) => {
       if (ev.isComposing || ev.keyCode === 229 || ev.key !== 'Escape') return;
       ev.preventDefault();
@@ -11988,6 +12015,35 @@
       if (boardHistory.busy) return;
       if (boardHistory.confirming) { boardHistory.confirming = false; renderBoardHistoryPanel('revert'); return; }
       closeBoardHistoryPanel({ restoreFocus: true });
+    });
+    panel.addEventListener('keydown', (ev) => {
+      if (ev.isComposing || ev.keyCode === 229) return;
+      if (ev.key === 'Tab' && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+        const focusables = [...(panel.querySelectorAll?.(
+          'button:not([disabled]), input:not([disabled]):not([type="hidden"]), textarea:not([disabled]), select:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])',
+        ) || [])].filter((node) => {
+          if (!node || node.hidden || node.disabled || node.closest?.('[hidden], [inert]')) return false;
+          if (typeof getComputedStyle === 'function') {
+            try { const cs = getComputedStyle(node); if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) return false; } catch {}
+          }
+          if (typeof node.getBoundingClientRect === 'function') {
+            try { const r = node.getBoundingClientRect(); if (r && r.width === 0 && r.height === 0) return false; } catch {}
+          }
+          return true;
+        });
+        if (focusables.length > 0) {
+          const first = focusables[0];
+          const last = focusables[focusables.length - 1];
+          const cur = document.activeElement;
+          if (ev.shiftKey) {
+            if (cur === first || !panel.contains?.(cur)) { ev.preventDefault(); ev.stopPropagation(); last.focus?.({ preventScroll: true }); }
+          } else if (cur === last || !panel.contains?.(cur)) {
+            ev.preventDefault(); ev.stopPropagation(); first.focus?.({ preventScroll: true });
+          }
+        } else {
+          ev.preventDefault(); ev.stopPropagation();
+        }
+      }
     });
     document.documentElement.appendChild(panel);
     renderBoardHistoryPanel('close');
@@ -12303,13 +12359,20 @@
       const saved = SurfaceState.boardRegionRect(savedRects, {
         fallback: { x: 0, y: 0 },
       });
-      const spot = SurfaceState.placeCanvasView({ size: saved, safe: safeViewportWorldRect(), occupied, gap: 24 });
-      projection.offset = { x: spot.x - saved.x, y: spot.y - saved.y };
-      // Round i (L64): a drawn Board opens at its saved place (inside its parent when that is open), not at the closest empty spot.
-      if (projection.source?.agenda?.region && !projection.jointAccess) {
-        const drawn = BoardDraw.drawnOpenOffset({ region: projection.source.agenda.region, occupied,
-          parentOffset: Object.values(state.boards.projections).find(p => p.boardId === projection.source.agenda.parentBoardId)?.offset || null });
-        if (drawn) projection.offset = drawn;
+      const restoreOffsets = typeof state !== 'undefined' && state?.boards?._restoreOffsets instanceof Map ? state.boards._restoreOffsets : null;
+      const preservedOffset = restoreOffsets?.get(snapshot.agenda.id) || null;
+      if (preservedOffset && !projection.jointAccess && !projection.source?.agenda?.region
+        && Number.isFinite(preservedOffset.x) && Number.isFinite(preservedOffset.y)) {
+        projection.offset = { x: preservedOffset.x, y: preservedOffset.y };
+      } else {
+        const spot = SurfaceState.placeCanvasView({ size: saved, safe: safeViewportWorldRect(), occupied, gap: 24 });
+        projection.offset = { x: spot.x - saved.x, y: spot.y - saved.y };
+        // Round i (L64): a drawn Board opens at its saved place (inside its parent when that is open), not at the closest empty spot.
+        if (projection.source?.agenda?.region && !projection.jointAccess) {
+          const drawn = BoardDraw.drawnOpenOffset({ region: projection.source.agenda.region, occupied,
+            parentOffset: Object.values(state.boards.projections).find(p => p.boardId === projection.source.agenda.parentBoardId)?.offset || null });
+          if (drawn) projection.offset = drawn;
+        }
       }
       if (projection.jointAccess && options.offset && [options.offset.x,options.offset.y].every(Number.isFinite)) projection.offset={...options.offset};
       state.boards.projections[projection.id] = projection;
@@ -12603,6 +12666,10 @@
         state.boards = snapshot.boardProjections
           ? (restoredIds.size ? cloneJson(snapshot.boardProjections) : snapshot.boardProjections)
           : { projections: {}, activeProjectionId: null };
+        if (state.boards && typeof state.boards === 'object') {
+          if (Object.hasOwn(state.boards, '_saveSeq') && !(state.boards._saveSeq instanceof Map)) delete state.boards._saveSeq;
+          if (Object.hasOwn(state.boards, '_restoreOffsets') && !(state.boards._restoreOffsets instanceof Map)) delete state.boards._restoreOffsets;
+        }
         for (const projection of Object.values(state.boards.projections)) remapRestoredProjectionIds(projection, restoredIds);
       }
       else {
@@ -13049,7 +13116,9 @@
     if (snapshot?.agenda) store.agendas[agendaId] = { ...snapshot, agenda: { ...snapshot.agenda, title }, savedAt: Date.now() };
     if (!writeAgendaStoreAndSync(store)) return false;
     if (typeof state !== 'undefined' && state?.boards && agendaId) {
-      const seqMap = state.boards._saveSeq || (state.boards._saveSeq = new Map());
+      const seqMap = state.boards._saveSeq instanceof Map
+        ? state.boards._saveSeq
+        : Object.defineProperty(state.boards, '_saveSeq', { value: new Map(), writable: true, configurable: true, enumerable: false })._saveSeq;
       seqMap.set(agendaId, (seqMap.get(agendaId) || 0) + 1);
     }
     if (agendaId === state.agenda.activeAgendaId) state.agenda.activeTitle = title;
@@ -50821,7 +50890,11 @@
     const safeX = Number.isFinite(placement.x) ? placement.x : 120;
     const safeY = Number.isFinite(placement.y) ? placement.y : 80;
     const safeW = Number.isFinite(placement.width) && placement.width > 0 ? placement.width : 520;
-    const safeH = Number.isFinite(placement.height) && placement.height > 0 ? placement.height : 560;
+    const rawH = Number.isFinite(placement.height) && placement.height > 0 ? placement.height : 560;
+    const initialSafeRect = typeof safeViewportRect === 'function' ? safeViewportRect() : null;
+    const safeH = initialSafeRect && Number.isFinite(initialSafeRect.height) && initialSafeRect.height > 0
+      ? Math.max(320, Math.min(rawH, Math.floor(initialSafeRect.height) - 2))
+      : rawH;
     const card = el('div', {
       id,
       class: 'egd-canvas-card egd-settings-card',
@@ -53031,7 +53104,13 @@
         tabs.appendChild(el('button', {
           class: 'egd-settings-tab' + (isCurrent ? ' egd-settings-tab-active' : ''), role: 'tab',
           'aria-selected': String(isCurrent), tabindex: isCurrent ? '0' : '-1', data: { testid: `settings-tab-${t.id}` },
-          onclick: () => { activeTab = t.id; profileTransfer.sync(); renderTabs(); t.render(); },
+          onclick: () => {
+            activeTab = t.id;
+            profileTransfer.sync();
+            renderTabs();
+            t.render();
+            tabs.querySelector?.(`[data-testid="settings-tab-${t.id}"]`)?.focus?.({ preventScroll: true });
+          },
           onkeydown: (ev) => {
             if (ev.isComposing || ev.keyCode === 229 || ev.ctrlKey || ev.metaKey || ev.altKey) return;
             let nextIdx = -1;
@@ -64010,7 +64089,46 @@
     }
     let redrawn = true;
     if (result?.desk) redrawn = reloaded?.state ? await redrawDeskFromState(reloaded.state) : false;
-    if (Array.isArray(result?.chats) && result.chats.length) void state.codexBridge?.loadLocalHistory?.([], { force: true });
+    const importedChats = Array.isArray(result?.chats) && result.chats.length > 0;
+    if (importedChats) {
+      try { await state.codexBridge?.loadLocalHistory?.([], { force: true }); } catch {}
+    }
+    const importedDrafts = reloaded?.state?.chat?.threadDrafts;
+    if (importedDrafts && typeof importedDrafts === 'object' && state?.codex) {
+      const nextDrafts = { ...(state.codex.threadDrafts || {}) };
+      for (const [tid, text] of Object.entries(importedDrafts)) {
+        if (typeof tid !== 'string' || !tid || tid === '__proto__' || tid === 'constructor' || tid === 'prototype') continue;
+        if (typeof text === 'string' && text.length > 0) nextDrafts[tid] = text;
+      }
+      state.codex.threadDrafts = nextDrafts;
+      if (state.codex.activeThreadId && Object.hasOwn(nextDrafts, state.codex.activeThreadId)) {
+        state.codex.draft = nextDrafts[state.codex.activeThreadId];
+      }
+    }
+    if (redrawn && typeof document !== 'undefined' && typeof document.querySelectorAll === 'function') {
+      if (importedChats) {
+        const missingChatCards = Array.from(document.querySelectorAll('.egd-board-missing'))
+          .filter(card => card?._savedBoardMember?.type === 'chat');
+        for (const card of missingChatCards) {
+          card.querySelector?.('[data-testid="board-member-retry"]')?.click?.();
+        }
+        if (missingChatCards.length > 0) {
+          if (typeof syncRestoredMemoReferences === 'function') {
+            syncRestoredMemoReferences(Array.from(document.querySelectorAll('.egd-memo-card')));
+          }
+          try { state.canvasConnectors?.syncAll?.(); } catch {}
+          try { state.cardChromeLayer?.syncNow?.(); } catch {}
+        }
+      }
+      const activeTid = state?.codex?.activeThreadId;
+      const hydratedDraft = activeTid && state?.codex?.threadDrafts && Object.hasOwn(state.codex.threadDrafts, activeTid)
+        ? state.codex.threadDrafts[activeTid] : null;
+      if (typeof hydratedDraft === 'string' && hydratedDraft.length > 0) {
+        for (const input of Array.from(document.querySelectorAll('.egd-chat-card .egd-codex-input'))) {
+          if (typeof input.value === 'string' && !input.value) input.value = hydratedDraft;
+        }
+      }
+    }
     if (Array.isArray(result?.profiles) && result.profiles.some(item => item?.status === 'imported')) void state.codexBridge?.loadProfiles?.();
     syncViewportAgendaRail();
     return { redrawn };
