@@ -42263,6 +42263,201 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   color: var(--egd-on-surface);
 }
 /* -- Wave 8 AgentFollow, Board-Menu Hover Stability & Narrow Board-Chip Fixes END -- */
+/* -- Wave 9 Collab, Attachments, Activity Panel, Stacked Modals & Design-Bar Clearance Fixes BEGIN -- */
+/* 임시 이름(승인 대기): Wave 9 Live Gecko Fixes (W9-D2 multi-agent member row wrap & 0px horizontal overflow,
+   W9-D4 #egd-codex-activity-panel compact approval spacing keeping action buttons above fold at 1440x900,
+   W9-D5 #egd-portable-dialog modal z-index hierarchy aligned with EscapeLayerStack,
+   W9-D6 attachment chip x hit target >= 20x20px + bounded 6-chip tray height protecting composer & messages,
+   W9-D10 #egd-canvas-design-bar card-clearance avoidance at narrow viewports). */
+/* [W9-D2] Constrain non-empty multi-agent member rows inside Chat card width: chips wrap cleanly on the left while [초대] stays pinned on the right (0px horizontal overflow, never bleeding into messages at 400px). */
+:root.egd-design-virtual .egd-chat-card:not(.egd-card-collapsed) .egd-codex-thread-active-head {
+  flex-shrink: 0;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  overflow: visible;
+}
+:root.egd-design-virtual[data-egd-chat-header-single-line="1"] .egd-chat-card:not(.egd-card-collapsed):not(:has(> .egd-chat-card-head > .egd-board-suggest)) .egd-codex-thread-active-head > .egd-codex-thread-members-row:not(:has(> .egd-codex-thread-members:empty)),
+:root.egd-design-virtual .egd-chat-card:not(.egd-card-collapsed) .egd-codex-thread-active-head > .egd-codex-thread-members-row:not(:has(> .egd-codex-thread-members:empty)) {
+  flex: 1 1 100%;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  margin-inline: 0;
+  flex-wrap: nowrap;
+  align-items: flex-start;
+  column-gap: 6px;
+}
+:root.egd-design-virtual .egd-chat-card:not(.egd-card-collapsed) .egd-codex-thread-active-head > .egd-codex-thread-members-row:not(:has(> .egd-codex-thread-members:empty)) > .egd-codex-thread-members {
+  flex: 1 1 0;
+  flex-wrap: wrap;
+  min-width: 0;
+  max-width: 100%;
+  margin: 0;
+  padding: 2px 0;
+  gap: 4px;
+  overflow: visible;
+}
+:root.egd-design-virtual .egd-chat-card:not(.egd-card-collapsed) .egd-codex-thread-active-head > .egd-codex-thread-members-row:not(:has(> .egd-codex-thread-members:empty)) > .egd-codex-thread-members-action {
+  flex: 0 0 auto;
+  align-self: flex-start;
+  margin-top: 2px;
+}
+:root.egd-design-virtual .egd-chat-card:not(.egd-card-collapsed) .egd-codex-thread-active-head > .egd-codex-thread-members-row > .egd-codex-thread-members > .egd-codex-thread-member {
+  max-width: 100%;
+  min-width: 0;
+}
+/* [W9-D4] Compact #egd-codex-activity-panel approval vertical rhythm so approval buttons stay above the fold at 1440x900 (preserving pre max-height: 220px). */
+:root.egd-design-virtual #egd-codex-activity-panel .egd-codex-activity-body {
+  padding: 10px 16px 14px;
+}
+:root.egd-design-virtual #egd-codex-activity-panel .egd-codex-activity-body > p[role="status"] {
+  margin: 0 0 8px;
+  font-size: 12px;
+  line-height: 1.4;
+}
+:root.egd-design-virtual #egd-codex-activity-panel .egd-codex-activity-body > h4 {
+  margin: 6px 0 4px;
+  font-size: 13px;
+  line-height: 1.35;
+}
+:root.egd-design-virtual #egd-codex-activity-panel .egd-codex-approval-pending {
+  margin: 8px 0;
+  padding: 10px 12px;
+  gap: 6px;
+}
+:root.egd-design-virtual #egd-codex-activity-panel .egd-codex-approval-pending > p {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.4;
+}
+:root.egd-design-virtual #egd-codex-activity-panel .egd-codex-approval-pending > pre {
+  padding: 7px 9px;
+  line-height: 1.45;
+}
+:root.egd-design-virtual #egd-codex-activity-panel .egd-codex-approval-pending > button[data-testid="chat-approval-choice"] {
+  min-height: 30px;
+  padding: 4px 10px;
+  line-height: 1.35;
+}
+/* [W9-D5] Align modal dialog z-index (100120) strictly above standing .egd-store-panel panels (100115) and below menus (100125) to match EscapeLayerStack rank. */
+:root.egd-design-virtual #egd-portable-dialog,
+:root.egd-design-virtual .egd-store-panel[aria-modal="true"] {
+  z-index: 100120;
+}
+/* [W9-D6] Attachment chip remove x hit target >= 20x20px (keeping flex-basis 18px contract) + bounded chip tray height protecting 6-line composer & message log. */
+:root.egd-design-virtual .egd-codex-footer .egd-chat-input-chip > button.egd-chat-chip-remove {
+  width: 20px;
+  height: 20px;
+  min-width: 20px;
+  min-height: 20px;
+}
+:root.egd-design-virtual .egd-codex-footer .egd-chat-input-chip > button.egd-chat-project-remove {
+  min-width: 20px;
+  min-height: 20px;
+}
+:root.egd-design-virtual .egd-codex-footer .egd-codex-input-row > .egd-chat-input-tray,
+:root.egd-design-virtual.egd-chat-first-composer[data-egd-chat-first-composer="on"] .egd-codex-chat-shell .egd-codex-footer .egd-codex-input-row[data-egd-composer-revealed="true"] > .egd-chat-input-tray {
+  max-height: 52px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  align-content: flex-start;
+  padding-bottom: 0;
+  gap: 4px;
+}
+:root.egd-design-virtual #egd-canvas-layer > .egd-chat-card:has(.egd-chat-input-chip[data-testid="chat-attachment"]) .egd-codex-messages {
+  padding-top: 8px;
+  padding-bottom: 8px;
+}
+:root.egd-design-virtual #egd-canvas-layer > .egd-chat-card:has(.egd-chat-input-chip[data-testid="chat-attachment"]) .egd-codex-thread-active-head {
+  min-height: 36px;
+  padding: 3px 10px;
+  gap: 4px;
+}
+:root.egd-design-virtual #egd-canvas-layer > .egd-chat-card:has(.egd-chat-input-chip[data-testid="chat-attachment"]) .egd-codex-thread-active-head > .egd-codex-thread-members-row > .egd-codex-thread-members > .egd-codex-thread-member {
+  height: 22px;
+  min-height: 22px;
+}
+:root.egd-design-virtual #egd-canvas-layer > .egd-chat-card:has(.egd-chat-input-chip[data-testid="chat-attachment"]) .egd-codex-conversation-pane > [data-testid="chat-run-status"] {
+  min-height: 24px;
+  padding-top: 2px;
+  padding-bottom: 2px;
+}
+:root.egd-design-virtual #egd-canvas-layer > .egd-chat-card:has(.egd-chat-input-chip[data-testid="chat-attachment"]) .egd-codex-notices {
+  padding-bottom: 2px;
+}
+:root.egd-design-virtual #egd-canvas-layer > .egd-chat-card:has(.egd-chat-input-chip[data-testid="chat-attachment"]) .egd-codex-notices > .egd-codex-notices-label {
+  padding: 1px 10px;
+  line-height: 1.3;
+}
+:root.egd-design-virtual #egd-canvas-layer > .egd-chat-card:has(.egd-chat-input-chip[data-testid="chat-attachment"]) .egd-codex-footer {
+  padding: 4px 10px 6px;
+}
+:root.egd-design-virtual #egd-canvas-layer > .egd-chat-card:has(.egd-chat-input-chip[data-testid="chat-attachment"]) .egd-codex-footer .egd-codex-input-row {
+  padding: 6px 10px;
+  gap: 4px;
+}
+:root.egd-design-virtual .egd-codex-footer .egd-board-chat-route {
+  margin: 0 0 2px;
+  padding: 1px 2px;
+  gap: 1px;
+  line-height: 1.3;
+}
+:root.egd-design-virtual .egd-codex-footer .egd-board-chat-route .egd-board-chat-correction {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.3;
+}
+:root.egd-design-virtual .egd-codex-notices > .egd-codex-error[data-testid="chat-binding-held"] {
+  margin: 2px 10px 3px;
+  padding: 4px 8px;
+  line-height: 1.3;
+}
+/* [W9-D10] #egd-canvas-design-bar card-clearance avoidance modes (omits display so all existing display:none yield rules remain authoritative). */
+:root.egd-design-virtual #egd-canvas-design-bar[data-egd-avoid="top-row"] {
+  top: 60px;
+  bottom: auto;
+  right: 14px;
+  transform: none;
+  flex-direction: row;
+  align-items: center;
+}
+:root.egd-design-virtual #egd-canvas-design-bar[data-egd-avoid="bottom-row"] {
+  top: auto;
+  bottom: 14px;
+  right: 14px;
+  transform: none;
+  flex-direction: row;
+  align-items: center;
+}
+:root.egd-design-virtual #egd-canvas-design-bar[data-egd-avoid="top-right"] {
+  top: 60px;
+  bottom: auto;
+  right: 14px;
+  transform: none;
+  flex-direction: column;
+}
+:root.egd-design-virtual #egd-canvas-design-bar[data-egd-avoid="bottom-right"] {
+  top: auto;
+  bottom: 86px;
+  right: 14px;
+  transform: none;
+  flex-direction: column;
+}
+:root.egd-design-virtual #egd-canvas-design-bar[data-egd-avoid="top-row"] #egd-canvas-widget-menu {
+  top: calc(100% + 8px);
+  bottom: auto;
+  right: 0;
+  left: auto;
+}
+:root.egd-design-virtual #egd-canvas-design-bar[data-egd-avoid="bottom-row"] #egd-canvas-widget-menu {
+  bottom: calc(100% + 8px);
+  top: auto;
+  right: 0;
+  left: auto;
+}
+/* -- Wave 9 Collab, Attachments, Activity Panel, Stacked Modals & Design-Bar Clearance Fixes END -- */
 /* EGD-DESIGN-V9-VISQAFIX-END */
 
 /* ==== EGD-DESIGN-VIRTUAL-END ==== */

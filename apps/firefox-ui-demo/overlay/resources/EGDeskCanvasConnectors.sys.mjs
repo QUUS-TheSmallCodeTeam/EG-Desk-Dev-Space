@@ -705,7 +705,10 @@ export function resolveConnectorPillClearOfObstacles(pillPlacement, geom, {
     if (!fallbackClear) fallbackClear = cand;
   }
 
-  // W5-07: Narrow-gap (<64px) perpendicular / outer-arc label placement fallback when B(t) has no card-free point.
+  // W5-07 / W9-D7: Narrow-gap (<64px) perpendicular / outer-arc label placement fallback when B(t) has no card-free point.
+  // Once placed outside the narrow corridor, widen maxWidthPx so Korean labels are not crushed to 1 syllable,
+  // measure distance from the true gap midpoint with a slight preference for bottom over top-chrome-bar clutter,
+  // and tag outerEscaped/outerSide so syncAll routes the SVG bridge curve cleanly through the pill center (0px detachment).
   if (allowOuterEscape && isNarrowGap && (!fallbackClear || endpointOverlapArea(boxOf(fallbackClear)) > 0)) {
     const gapMidX = ((geom.from?.x ?? pillPlacement.x) + (geom.to?.x ?? pillPlacement.x)) * 0.5;
     const gapMidY = ((geom.from?.y ?? pillPlacement.y) + (geom.to?.y ?? pillPlacement.y)) * 0.5;
@@ -713,20 +716,21 @@ export function resolveConnectorPillClearOfObstacles(pillPlacement, geom, {
     const uMaxX = Math.max(normFrom.x + normFrom.width, normTo.x + normTo.width);
     const uMinY = Math.min(normFrom.y, normTo.y);
     const uMaxY = Math.max(normFrom.y + normFrom.height, normTo.y + normTo.height);
-    const probeCenter = boxOf({ ...pillPlacement, x: gapMidX, y: gapMidY, tight: false, placement: 'center' });
+    const outerMaxWidthPx = Math.max(finiteOr(pillPlacement.maxWidthPx, 0), 180);
+    const probeCenter = boxOf({ ...pillPlacement, x: gapMidX, y: gapMidY, tight: false, placement: 'center', maxWidthPx: outerMaxWidthPx });
     const hw = probeCenter.halfWidth;
     const hh = probeCenter.halfHeight;
-    const pad = 8 / safeZoom;
+    const pad = 10 / safeZoom;
     const chromeTopPad = 36 / safeZoom;
     const outerPoints = [
-      { x: gapMidX, y: uMaxY + hh + pad },
-      { x: gapMidX, y: uMinY - hh - pad },
-      { x: gapMidX, y: uMinY - chromeTopPad - hh - pad },
-      { x: uMaxX + hw + pad, y: gapMidY },
-      { x: uMinX - hw - pad, y: gapMidY },
+      { x: gapMidX, y: uMaxY + hh + pad, side: 'bottom', penalty: 0 },
+      { x: gapMidX, y: uMinY - hh - pad, side: 'top', penalty: 24 / safeZoom },
+      { x: gapMidX, y: uMinY - chromeTopPad - hh - pad, side: 'top', penalty: 36 / safeZoom },
+      { x: uMaxX + hw + pad, y: gapMidY, side: 'right', penalty: 0 },
+      { x: uMinX - hw - pad, y: gapMidY, side: 'left', penalty: 0 },
     ];
     let bestOuter = null;
-    let bestDist = Infinity;
+    let bestScore = Infinity;
     for (const pt of outerPoints) {
       const cand = {
         ...pillPlacement,
@@ -734,15 +738,18 @@ export function resolveConnectorPillClearOfObstacles(pillPlacement, geom, {
         y: round1(pt.y),
         tight: false,
         placement: 'center',
+        maxWidthPx: outerMaxWidthPx,
+        outerEscaped: true,
+        outerSide: pt.side,
       };
       const box = boxOf(cand);
       const clean = endpoints.every(r => measurePillRectOverlap(box, r, endPad).area === 0)
         && obstacles.every(r => measurePillRectOverlap(box, r, obsPad).area === 0)
         && otherCards.every(r => measurePillRectOverlap(box, r, 0).area === 0);
       if (!clean) continue;
-      const dist = Math.hypot(pt.x - pillPlacement.x, pt.y - pillPlacement.y);
-      if (dist < bestDist) {
-        bestDist = dist;
+      const score = Math.hypot(pt.x - gapMidX, pt.y - gapMidY) + pt.penalty;
+      if (score < bestScore) {
+        bestScore = score;
         bestOuter = cand;
       }
     }
@@ -750,6 +757,64 @@ export function resolveConnectorPillClearOfObstacles(pillPlacement, geom, {
   }
 
   return fallbackClear || pillPlacement;
+}
+
+export function buildNarrowGapOuterBridgeGeom(geom, resolvedPlacement, fromRect, toRect) {
+  if (!geom || !resolvedPlacement?.outerEscaped) return geom;
+  const normFrom = readRawTargetRect(fromRect);
+  const normTo = readRawTargetRect(toRect);
+  if (!normFrom || !normTo) return geom;
+  const mx = finiteOr(resolvedPlacement.x, NaN);
+  const my = finiteOr(resolvedPlacement.y, NaN);
+  if (!Number.isFinite(mx) || !Number.isFinite(my)) return geom;
+  const side = resolvedPlacement.outerSide || 'bottom';
+  if (side === 'bottom' || side === 'top') {
+    const fromCx = normFrom.x + normFrom.width * 0.5;
+    const toCx = normTo.x + normTo.width * 0.5;
+    const fromInset = Math.min(36, Math.max(16, normFrom.width * 0.12));
+    const toInset = Math.min(36, Math.max(16, normTo.width * 0.12));
+    const x0 = fromCx <= toCx ? (normFrom.x + normFrom.width - fromInset) : (normFrom.x + fromInset);
+    const x3 = fromCx <= toCx ? (normTo.x + toInset) : (normTo.x + normTo.width - toInset);
+    const y0 = side === 'bottom' ? (normFrom.y + normFrom.height) : normFrom.y;
+    const y3 = side === 'bottom' ? (normTo.y + normTo.height) : normTo.y;
+    const shiftX = (mx - (x0 + x3) * 0.5) / 0.75;
+    const c1x = x0 + shiftX;
+    const c2x = x3 + shiftX;
+    const cy = (my - 0.125 * (y0 + y3)) / 0.75;
+    return {
+      ...geom,
+      d: `M ${round1(x0)} ${round1(y0)} C ${round1(c1x)} ${round1(cy)}, ${round1(c2x)} ${round1(cy)}, ${round1(x3)} ${round1(y3)}`,
+      from: { ...geom.from, side, x: round1(x0), y: round1(y0) },
+      to: { ...geom.to, side, x: round1(x3), y: round1(y3) },
+      midpoint: { x: round1(mx), y: round1(my) },
+      angleDeg: round1(Math.atan2(y3 - cy, x3 - c2x) * (180 / Math.PI)),
+      startAngleDeg: round1(Math.atan2(y0 - cy, x0 - c1x) * (180 / Math.PI)),
+    };
+  }
+  if (side === 'right' || side === 'left') {
+    const fromCy = normFrom.y + normFrom.height * 0.5;
+    const toCy = normTo.y + normTo.height * 0.5;
+    const fromInset = Math.min(36, Math.max(16, normFrom.height * 0.12));
+    const toInset = Math.min(36, Math.max(16, normTo.height * 0.12));
+    const y0 = fromCy <= toCy ? (normFrom.y + normFrom.height - fromInset) : (normFrom.y + fromInset);
+    const y3 = fromCy <= toCy ? (normTo.y + toInset) : (normTo.y + normTo.height - toInset);
+    const x0 = side === 'right' ? (normFrom.x + normFrom.width) : normFrom.x;
+    const x3 = side === 'right' ? (normTo.x + normTo.width) : normTo.x;
+    const shiftY = (my - (y0 + y3) * 0.5) / 0.75;
+    const c1y = y0 + shiftY;
+    const c2y = y3 + shiftY;
+    const cx = (mx - 0.125 * (x0 + x3)) / 0.75;
+    return {
+      ...geom,
+      d: `M ${round1(x0)} ${round1(y0)} C ${round1(cx)} ${round1(c1y)}, ${round1(cx)} ${round1(c2y)}, ${round1(x3)} ${round1(y3)}`,
+      from: { ...geom.from, side, x: round1(x0), y: round1(y0) },
+      to: { ...geom.to, side, x: round1(x3), y: round1(y3) },
+      midpoint: { x: round1(mx), y: round1(my) },
+      angleDeg: round1(Math.atan2(y3 - c2y, x3 - cx) * (180 / Math.PI)),
+      startAngleDeg: round1(Math.atan2(y0 - c1y, x0 - cx) * (180 / Math.PI)),
+    };
+  }
+  return geom;
 }
 
 export function isConnectorPillOccluded(pillBox, connector, targets = [], {
@@ -1723,6 +1788,16 @@ export function createCanvasConnectorController({
         extraObstacleRects: layer2Obstacles,
         zoom: currentZoom,
       });
+      if (resolvedPlacement?.outerEscaped && !fromExcluded && !toExcluded) {
+        const bridgedGeom = buildNarrowGapOuterBridgeGeom(geom, resolvedPlacement, fromRect, toRect);
+        if (bridgedGeom && bridgedGeom !== geom) {
+          entry.geom = bridgedGeom;
+          minX = Math.min(minX, bridgedGeom.from.x - 120, bridgedGeom.to.x - 120, bridgedGeom.midpoint.x - 120);
+          minY = Math.min(minY, bridgedGeom.from.y - 120, bridgedGeom.to.y - 120, bridgedGeom.midpoint.y - 120);
+          maxX = Math.max(maxX, bridgedGeom.from.x + 120, bridgedGeom.to.x + 120, bridgedGeom.midpoint.x + 120);
+          maxY = Math.max(maxY, bridgedGeom.from.y + 120, bridgedGeom.to.y + 120, bridgedGeom.midpoint.y + 120);
+        }
+      }
       entry.pillPlacement = pillPlacement;
       entry.resolvedPlacement = resolvedPlacement;
       entry.occluded = occluded;

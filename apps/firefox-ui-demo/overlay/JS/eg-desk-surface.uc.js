@@ -6366,8 +6366,19 @@
     activityPanelComposing = false;
     activityPanelDeferred = false;
     if (!panel) {
+      const opener = typeof document !== 'undefined' ? document.activeElement : null;
+      if (state?.codex && opener && opener !== document.body && opener !== document.documentElement && typeof opener.focus === 'function') {
+        state.codex._activityPanelOpener = opener;
+      }
       panel = el('section', { id: 'egd-codex-activity-panel', role: 'region', 'aria-label': '활동 기록', data: { testid: 'chat-activity-panel' } });
       panel.addEventListener('mousedown', ev => ev.stopPropagation());
+      panel.addEventListener('keydown', ev => {
+        if (ev.isComposing || ev.keyCode === 229 || ev.which === 229 || ev.repeat || ev.key !== 'Escape') return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (typeof closeCodexActivityPanel === 'function') closeCodexActivityPanel({ restoreFocus: true });
+        else { state.codex.activityThreadId = null; activityPanelComposing = false; activityPanelDeferred = false; replaceCodexActivityDetails(); panel.remove(); }
+      });
       panel.addEventListener('compositionstart', () => { activityPanelComposing = true; });
       panel.addEventListener('compositionend', () => {
         activityPanelComposing = false;
@@ -6415,8 +6426,10 @@
       || codexRuns(thread).some(run => run.truncated || run.historyComplete === false);
     if (partialHistory) rows.push(el('p', { role: 'status', data: { testid: 'chat-history-status', complete: 'false' } }, '일부 기록만 표시됩니다. 이전 활동이나 메시지가 빠져 있을 수 있습니다.'));
     if (state.codex.chatProtocol.unobservedPreviousRun) rows.push(el('p', { role: 'status', data: { testid: 'chat-account-reset-status' } }, '이전 Codex 연결의 실행 종료는 확인되지 않았습니다. 로그아웃은 중지 확인이 아닙니다. 이전 계정에 다시 연결해 상태를 확인하세요.'));
+    let lastEmptyRunHeading = null;
     for (const run of codexRuns(thread)) {
       const runData = { conversationId: run.conversationId || '', runId: run.runId || '' };
+      const runHeadIndex = rows.length;
       rows.push(el('h4', { data: runData }, codexRunLabel(run)));
       // AGENT-05: [현재 작업 화면] under a busy run's head while the Card it works on is open
       // (absent where this block runs alone, as in tests). Drawing it moves nothing; pressing it does.
@@ -6571,6 +6584,13 @@
         if (!(rateLimit && run.error.kind === 'quota')) rows.push(el('p', { class: 'egd-codex-error' }, ChatState.runErrorNotice(run.error,
           [thread.engineId, run.engineId, run.engine?.id, run.error?.origin, run.rateLimit?.engineId].includes('claude') ? null : state.codex.authStatus?.usage).text));
       }
+      const hasRunBody = rows.length > runHeadIndex + 1;
+      const runLabel = hasRunBody ? null : codexRunLabel(run);
+      if (!hasRunBody && !run.runId && lastEmptyRunHeading === runLabel) {
+        rows.splice(runHeadIndex, 1);
+      } else {
+        lastEmptyRunHeading = hasRunBody ? null : runLabel;
+      }
     }
     if (!rows.length) rows.push(el('p', {}, '기록된 활동이 없습니다.'));
     const body = el('div', { class: 'egd-codex-activity-body' }, ...rows);
@@ -6583,7 +6603,8 @@
       'aria-label': '활동 상태 다시 확인', onclick: () => state.codexBridge.refreshConversation(thread.id),
     }, '새로고침'), el('button', {
       'aria-label': '활동 기록 닫기', onclick: () => {
-        state.codex.activityThreadId = null; activityPanelComposing = false; activityPanelDeferred = false; replaceCodexActivityDetails(); panel.remove();
+        if (typeof closeCodexActivityPanel === 'function') closeCodexActivityPanel({ restoreFocus: true });
+        else { state.codex.activityThreadId = null; activityPanelComposing = false; activityPanelDeferred = false; replaceCodexActivityDetails(); panel.remove(); }
       },
     }, '닫기')), body);
     detailsView.restoreScroll();
@@ -6613,6 +6634,38 @@
         node.focus({ preventScroll: true });
       }
     }
+  }
+
+  function closeCodexActivityPanel({ restoreFocus = false } = {}) {
+    const panel = typeof document !== 'undefined' ? document.getElementById('egd-codex-activity-panel') : null;
+    const hadState = Boolean(state?.codex?.activityThreadId || panel);
+    const opener = state?.codex?._activityPanelOpener || null;
+    if (state?.codex) {
+      state.codex.activityThreadId = null;
+      state.codex.activityFocus = null;
+      state.codex._activityPanelOpener = null;
+    }
+    activityPanelComposing = false;
+    activityPanelDeferred = false;
+    if (typeof replaceCodexActivityDetails === 'function') {
+      try { replaceCodexActivityDetails(); } catch {}
+    }
+    panel?.remove?.();
+    if (!restoreFocus || !hadState || typeof document === 'undefined') return hadState;
+    const canFocus = (node) => Boolean(
+      node?.isConnected && !node.hidden && !node.disabled
+      && node !== document.body && node !== document.documentElement
+      && !node.closest?.('[hidden], [inert]') && typeof node.focus === 'function'
+      && (typeof getComputedStyle !== 'function' || (() => {
+        try { const cs = getComputedStyle(node); return !cs || (cs.display !== 'none' && cs.visibility !== 'hidden'); } catch { return true; }
+      })()),
+    );
+    const fallbackChat = document.querySelector?.('.egd-chat-card [data-testid="chat-activity-toggle"], .egd-chat-card [data-testid="chat-agent-working-activity"], .egd-chat-card [data-testid="chat-composer"]') || null;
+    const target = [opener, fallbackChat].find(canFocus);
+    if (target) {
+      try { target.focus({ preventScroll: true }); } catch { try { target.focus(); } catch {} }
+    }
+    return hadState;
   }
 
   const ZOOM_MIN = 0.01;
@@ -10668,6 +10721,9 @@
       if (state.spatialStoryline?.isRegistered?.() && state.spatialStorylineBoardId !== projection.boardId) {
         try { state.spatialStoryline.stop({ reason: 'board-switch', keepHud: false }); } catch {}
       }
+      if (prevProjection?.boardId && prevProjection.boardId !== projection.boardId && typeof clearSpatialBriefsForBoard === 'function') {
+        try { clearSpatialBriefsForBoard(prevProjection.boardId); } catch {}
+      }
     }
     if(typeof jointDesk!=='undefined'&&jointDesk)jointDesk.structure.leave(projection);
     bindActiveBoardProjection(projection);
@@ -12816,6 +12872,14 @@
     if (state.spatialStoryline?.isRegistered?.() && state.spatialStorylineBoardId === projection.boardId) {
       try { state.spatialStoryline.stop({ reason: 'board-close', keepHud: false }); } catch {}
     }
+    if (typeof clearSpatialBriefsForBoard === 'function') {
+      try { clearSpatialBriefsForBoard(projection.boardId); } catch {}
+    } else if (typeof spatialBriefControllerInstance !== 'undefined' && spatialBriefControllerInstance) {
+      try { spatialBriefControllerInstance.clear?.(); } catch {}
+    }
+    if (typeof closeCodexActivityPanel === 'function') {
+      try { closeCodexActivityPanel({ restoreFocus: false }); } catch {}
+    }
     // The user may have switched while a member was closing. Capture the
     // live projection here, before deleting it or syncing the stored ID.
     const activeProjection = state.boards.projections[state.boards.activeProjectionId];
@@ -13573,11 +13637,30 @@
 
   function railSearchFileRoots() {
     const home = railSearchDirsvcPath('Home');
+    let envHome = '';
+    try { envHome = String(servicesRef().env?.get?.('HOME') || '').trim(); } catch {}
+    const isolatedHome = Boolean(envHome && home && envHome !== home);
+    const effectiveHome = isolatedHome ? envHome : (home || envHome || null);
+    let projectPath = null;
+    try {
+      const envRoots = String(servicesRef().env?.get?.('EGDESK_CONTEXT_ROOTS') || '').trim();
+      if (envRoots) {
+        projectPath = envRoots.split(envRoots.includes(':') ? ':' : ',').map(part => part.trim()).find(Boolean) || null;
+      }
+    } catch {}
+    if (!projectPath) {
+      try {
+        for (const card of document.querySelectorAll?.('.egd-file-card') || []) {
+          const rootPath = card._fileRecord?.root?.path || card._fileRecord?.project?.rootPath || null;
+          if (typeof rootPath === 'string' && rootPath.trim()) { projectPath = rootPath.trim(); break; }
+        }
+      } catch {}
+    }
     const candidates = [
-      { label: '프로젝트', path: home ? `${home}/Projects/EG-Desk-Dev-Space` : null, depth: 4 },
-      { label: '데스크톱', path: railSearchDirsvcPath('Desk') || (home ? `${home}/Desktop` : null), depth: 2 },
-      { label: '문서', path: railSearchDirsvcPath('Docs') || (home ? `${home}/Documents` : null), depth: 2 },
-      { label: '다운로드', path: railSearchDirsvcPath('DfltDwnld') || (home ? `${home}/Downloads` : null), depth: 2 },
+      { label: '프로젝트', path: projectPath, depth: 4 },
+      { label: '데스크톱', path: (!isolatedHome && railSearchDirsvcPath('Desk')) || (effectiveHome ? `${effectiveHome}/Desktop` : null), depth: 2 },
+      { label: '문서', path: (!isolatedHome && railSearchDirsvcPath('Docs')) || (effectiveHome ? `${effectiveHome}/Documents` : null), depth: 2 },
+      { label: '다운로드', path: (!isolatedHome && railSearchDirsvcPath('DfltDwnld')) || (effectiveHome ? `${effectiveHome}/Downloads` : null), depth: 2 },
     ];
     const seen = new Set();
     return candidates.filter((root) => {
@@ -14154,6 +14237,9 @@
     if (except !== 'board-history' && typeof closeBoardHistoryPanel === 'function' && document.getElementById('egd-board-history')) {
       try { closeBoardHistoryPanel({ restoreFocus: false }); } catch {}
     }
+    if (except !== 'portable-dialog' && typeof closePortableDialog === 'function' && document.getElementById('egd-portable-dialog') && !portableFlowRef?.snapshot?.()?.busy) {
+      try { closePortableDialog({ restoreFocus: false }); } catch {}
+    }
     if (except !== 'codex-thread-menu' && state.codex?.threadMenu) {
       try { state.codexBridge?.closeThreadMenu?.(); } catch {}
     }
@@ -14418,7 +14504,7 @@
         if (ev.target?.closest?.('#egd-unified-debug-drawer, #egd-agenda-switcher, #egd-board-history, #egd-ontology-quick-add-modal, .egd-vbrief-more-menu, .egd-ontology-human-more-menu')) return;
         ev.preventDefault();
         ev.stopPropagation();
-        closeRailSearchPanel({ restoreFocus: true });
+        closeRailSearchPanel({ restoreFocus: true, clearQuery: true });
       };
       panel._resizeHandler = () => updateRailSearchPanelPlacement(panel);
       // Esc from a scope chip or a row closes the panel and returns to the field.
@@ -15585,6 +15671,7 @@
     if (typeof deskPhysicsOnSelectionChange === 'function') deskPhysicsOnSelectionChange(); // EGDESK_DESK_OBJECT_PHYSICS (default off)
     if (typeof ambientChromeOnSelectionChange === 'function') ambientChromeOnSelectionChange(); // EGDESK_AMBIENT_DESK_CHROME (default off)
     if (typeof placeOntologyScheduleRefLines === 'function') placeOntologyScheduleRefLines(); // EGDESK_PLACE_OBJECT_ONTOLOGY (default off)
+    try { state.canvasDesignBar?.syncClearance?.(); } catch {}
   }
 
   function setSelectedEntities(entities, activeEntity = null) {
@@ -15623,6 +15710,7 @@
     if (typeof deskPhysicsOnSelectionChange === 'function') deskPhysicsOnSelectionChange(); // EGDESK_DESK_OBJECT_PHYSICS (default off)
     if (typeof ambientChromeOnSelectionChange === 'function') ambientChromeOnSelectionChange(); // EGDESK_AMBIENT_DESK_CHROME (default off)
     if (typeof placeOntologyScheduleRefLines === 'function') placeOntologyScheduleRefLines(); // EGDESK_PLACE_OBJECT_ONTOLOGY (default off)
+    try { state.canvasDesignBar?.syncClearance?.(); } catch {}
   }
 
   function viewportToCanvasPoint(clientX, clientY) {
@@ -16966,6 +17054,17 @@
       isOpen: () => !!byId('egd-joint-panel'), contains: within('#egd-joint-panel'),
       dismiss: () => forwardEscape(byId('egd-joint-panel')),
     });
+    registerEscapeLayer({
+      id: 'codex-activity-panel', kind: 'panel',
+      isOpen: () => !!byId('egd-codex-activity-panel'), contains: within('#egd-codex-activity-panel'),
+      dismiss: () => {
+        if (typeof closeCodexActivityPanel === 'function') closeCodexActivityPanel({ restoreFocus: true });
+        else {
+          if (state.codex) state.codex.activityThreadId = null;
+          byId('egd-codex-activity-panel')?.remove?.();
+        }
+      },
+    });
     // [다시 연결] on a memo waits for a window press; Escape cancels it.
     registerEscapeLayer({
       id: 'memo-relink', kind: 'popover',
@@ -16997,6 +17096,9 @@
       // Leave IME cancellation to the input method, including the reveal and focus fallbacks.
       if (ev.isComposing === true || ev.keyCode === 229 || ev.which === 229) return;
       const target = ev.target;
+      // W9-D4: When focus is inside #egd-codex-activity-panel, let its own Escape handler close the
+      // focused drawer first instead of a background top-bar #egd-attention-notice popover stealing Esc.
+      if (phase === 'capture' && escapeLayers.top()?.id === 'attention-notice' && target?.closest?.('#egd-codex-activity-panel')) return;
       const zone = zoneOf(target);
       const topKind = escapeLayers.top()?.kind ?? null;
       const routeZone = (topKind === 'selection' && typeof canvasEscSelectionZone === 'function')
@@ -17072,6 +17174,7 @@
     node.setAttribute('aria-label', notice.label);
     node.style.top = `${SurfaceAttention.attentionNoticeTop(document.getElementById('egd-desk-rail')?.getBoundingClientRect())}px`;
     node.dataset.count = String(notice.count);
+    if (typeof positionAttentionNoticeClearOfChrome === 'function') positionAttentionNoticeClearOfChrome(node);
   }
   function dismissAttentionNotice() {
     attentionModel = SurfaceAttention.dismissAttention();
@@ -17103,6 +17206,116 @@
   registerEscapeLayer({ id: 'attention-notice', kind: 'popover',
     isOpen: () => !!SurfaceAttention.attentionNotice(attentionModel), contains: target => !!target?.closest?.('#egd-attention-notice'),
     dismiss: () => dismissAttentionNotice() });
+
+  // W9-D8: Keep #egd-attention-notice clear of visible Layer-2 card chrome bars and the activity drawer
+  // without altering SurfaceAttention.attentionNoticeTop's default rail-based anchor when unobstructed.
+  function positionAttentionNoticeClearOfChrome(node) {
+    if (!node || !node.isConnected || typeof window === 'undefined') return;
+    const vw = window.innerWidth || 0;
+    const vh = window.innerHeight || 0;
+    if (vw <= 0 || vh <= 0) return;
+    const rail = document.getElementById('egd-desk-rail');
+    const railRect = rail?.getBoundingClientRect?.() || null;
+    const baseTop = SurfaceAttention.attentionNoticeTop(railRect);
+    node.style.top = `${baseTop}px`;
+    node.style.left = '50%';
+    node.style.right = '';
+    node.style.transform = 'translateX(-50%)';
+    const nr = node.getBoundingClientRect?.();
+    const nw = (nr && nr.width > 10 ? nr.width : node.offsetWidth) || 220;
+    const nh = (nr && nr.height > 10 ? nr.height : node.offsetHeight) || 30;
+    const isVisRect = (el) => {
+      if (!el || el.hidden || !el.isConnected) return false;
+      const r = el.getBoundingClientRect?.();
+      if (!r || r.width < 2 || r.height < 2) return false;
+      if (typeof getComputedStyle === 'function') {
+        try {
+          const cs = getComputedStyle(el);
+          if (cs && (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) === 0)) return false;
+        } catch {}
+      }
+      return { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
+    };
+    const overlap = (a, b) => {
+      const ix = Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left));
+      const iy = Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
+      return ix * iy;
+    };
+    const chromeObstacles = [];
+    for (const bar of document.querySelectorAll?.('#egd-card-chrome-layer .egd-card-chrome-bar') || []) {
+      const r = isVisRect(bar);
+      if (r) chromeObstacles.push(r);
+    }
+    const panelRect = isVisRect(document.getElementById('egd-codex-activity-panel'));
+    if (panelRect) chromeObstacles.push(panelRect);
+    const defaultRect = { left: (vw - nw) / 2, top: baseTop, right: (vw + nw) / 2, bottom: baseTop + nh };
+    const defaultHit = chromeObstacles.reduce((sum, r) => sum + overlap(defaultRect, r), 0);
+    if (defaultHit === 0) return;
+
+    const railObstacles = [];
+    if (rail) {
+      for (const child of rail.children || []) {
+        const r = isVisRect(child);
+        if (r) railObstacles.push(r);
+      }
+    }
+    const dockRect = isVisRect(document.getElementById('egd-dock'));
+    const cardObstacles = [...chromeObstacles];
+    for (const card of document.querySelectorAll?.('#egd-canvas-layer > .egd-canvas-card:not(.egd-card-collapsed)') || []) {
+      const r = isVisRect(card);
+      if (r) cardObstacles.push(r);
+    }
+    if (dockRect) cardObstacles.push(dockRect);
+
+    const candidates = [];
+    // 1. Inside top rail clear gaps (e.g., between center search bar and right/left rail controls)
+    if (railRect && railRect.height >= nh + 6) {
+      const railTop = Math.max(4, Math.round(railRect.top + (railRect.height - nh) / 2));
+      const sortedRail = [...railObstacles].sort((a, b) => a.left - b.left);
+      const railGaps = [];
+      let cursor = railRect.left + 12;
+      for (const r of sortedRail) {
+        if (r.left - cursor >= nw + 16) railGaps.push({ x: Math.round((cursor + r.left - nw) / 2), top: railTop, inRail: true });
+        cursor = Math.max(cursor, r.right + 8);
+      }
+      if (railRect.right - 12 - cursor >= nw + 16) {
+        railGaps.push({ x: Math.round((cursor + railRect.right - 12 - nw) / 2), top: railTop, inRail: true });
+      }
+      // Prefer the gap closest to viewport center
+      railGaps.sort((a, b) => Math.abs(a.x + nw / 2 - vw / 2) - Math.abs(b.x + nw / 2 - vw / 2));
+      for (const g of railGaps) candidates.push(g);
+    }
+    // 2. Bottom-center just above #egd-dock
+    const dockTop = dockRect ? dockRect.top : (vh - 76);
+    const aboveDockTop = Math.max(baseTop, Math.round(dockTop - nh - 12));
+    candidates.push({ x: Math.round((vw - nw) / 2), top: aboveDockTop, inRail: false });
+    // 3. Horizontal scan along baseTop clear of chrome bars
+    for (const frac of [0.5, 0.25, 0.75, 0.15, 0.85]) {
+      const x = Math.round(Math.max(16, Math.min(vw - nw - 16, vw * frac - nw / 2)));
+      candidates.push({ x, top: baseTop, inRail: false });
+    }
+
+    let best = null;
+    let bestScore = Infinity;
+    for (const cand of candidates) {
+      const box = { left: cand.x, top: cand.top, right: cand.x + nw, bottom: cand.top + nh };
+      if (box.left < 8 || box.right > vw - 8 || box.top < 4 || box.bottom > vh - 8) continue;
+      const obs = cand.inRail ? [...railObstacles, ...chromeObstacles] : chromeObstacles;
+      const chromeArea = obs.reduce((sum, r) => sum + overlap(box, r), 0);
+      const cardArea = cand.inRail ? 0 : cardObstacles.reduce((sum, r) => sum + overlap(box, r), 0);
+      const score = chromeArea * 1000 + cardArea;
+      if (score < bestScore) {
+        bestScore = score;
+        best = cand;
+        if (score === 0) break;
+      }
+    }
+    if (best) {
+      node.style.top = `${best.top}px`;
+      node.style.left = `${best.x}px`;
+      node.style.transform = 'none';
+    }
+  }
 
   function viewportWorldRect() {
     const zoom = Math.max(0.001, state.zoomTarget || state.zoom || 1);
@@ -19499,17 +19712,133 @@
         }
       }
     };
+    const syncDesignBarClearance = () => {
+      if (!bar.isConnected || bar.hidden) return;
+      const vw = window.innerWidth || 0;
+      const vh = window.innerHeight || 0;
+      if (vw <= 0 || vh <= 0) return;
+      if (typeof getComputedStyle === 'function') {
+        try {
+          const cs = getComputedStyle(bar);
+          if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) return;
+        } catch {}
+      }
+      const isBoxVis = (el) => {
+        if (!el || el.hidden || !el.isConnected) return null;
+        const r = el.getBoundingClientRect?.();
+        if (!r || r.width < 2 || r.height < 2) return null;
+        if (typeof getComputedStyle === 'function') {
+          try {
+            const cs = getComputedStyle(el);
+            if (cs && (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) === 0)) return null;
+          } catch {}
+        }
+        return { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
+      };
+      const overlap = (a, b) => {
+        const ix = Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left));
+        const iy = Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
+        return ix * iy;
+      };
+      const obstacles = [];
+      for (const card of document.querySelectorAll?.('#egd-canvas-layer > .egd-canvas-card:not(.egd-card-collapsed, .egd-side-dock-card)') || []) {
+        const r = isBoxVis(card);
+        if (r) obstacles.push(r);
+      }
+      for (const cb of document.querySelectorAll?.('#egd-card-chrome-layer .egd-card-chrome-bar') || []) {
+        const r = isBoxVis(cb);
+        if (r) obstacles.push(r);
+      }
+      const vertW = 60;
+      const vertH = 196;
+      const rowW = 264;
+      const rowH = 40;
+      const rightPad = 14;
+      const defaultBox = {
+        left: vw - rightPad - vertW,
+        right: vw - rightPad,
+        top: Math.round((vh - vertH) / 2),
+        bottom: Math.round((vh + vertH) / 2),
+      };
+      const defaultHit = obstacles.reduce((sum, r) => sum + overlap(defaultBox, r), 0);
+      if (defaultHit === 0) {
+        delete bar.dataset.egdAvoid;
+        bar.setAttribute('aria-orientation', 'vertical');
+        return;
+      }
+      const dockRect = isBoxVis(document.getElementById('egd-dock'));
+      const candidates = [
+        { mode: 'top-row', orient: 'horizontal', box: { left: vw - rightPad - rowW, right: vw - rightPad, top: 60, bottom: 60 + rowH } },
+        { mode: 'bottom-row', orient: 'horizontal', box: { left: vw - rightPad - rowW, right: vw - rightPad, top: vh - 14 - rowH, bottom: vh - 14 } },
+        { mode: 'top-right', orient: 'vertical', box: { left: vw - rightPad - vertW, right: vw - rightPad, top: 60, bottom: 60 + vertH } },
+        { mode: 'bottom-right', orient: 'vertical', box: { left: vw - rightPad - vertW, right: vw - rightPad, top: vh - 86 - vertH, bottom: vh - 86 } },
+      ];
+      let best = null;
+      let bestScore = defaultHit;
+      for (const cand of candidates) {
+        let score = obstacles.reduce((sum, r) => sum + overlap(cand.box, r), 0);
+        if (dockRect) score += overlap(cand.box, dockRect) * 2;
+        if (score < bestScore) {
+          bestScore = score;
+          best = cand;
+          if (score === 0) break;
+        }
+      }
+      if (best) {
+        bar.dataset.egdAvoid = best.mode;
+        bar.setAttribute('aria-orientation', best.orient);
+      } else {
+        delete bar.dataset.egdAvoid;
+        bar.setAttribute('aria-orientation', 'vertical');
+      }
+    };
+    let designBarClearanceRaf = 0;
+    const scheduleDesignBarClearance = () => {
+      if (designBarClearanceRaf) return;
+      if (typeof window.requestAnimationFrame === 'function') {
+        designBarClearanceRaf = window.requestAnimationFrame(() => {
+          designBarClearanceRaf = 0;
+          syncDesignBarClearance();
+        });
+      } else {
+        syncDesignBarClearance();
+      }
+    };
+    const onDesignBarLayoutEvent = () => {
+      scheduleDesignBarClearance();
+      const att = document.getElementById('egd-attention-notice');
+      if (att && typeof positionAttentionNoticeClearOfChrome === 'function') {
+        try { positionAttentionNoticeClearOfChrome(att); } catch {}
+      }
+    };
+    let designBarResizeObs = null;
+    if (typeof ResizeObserver === 'function' && document.documentElement) {
+      try {
+        designBarResizeObs = new ResizeObserver(onDesignBarLayoutEvent);
+        designBarResizeObs.observe(document.documentElement);
+      } catch { designBarResizeObs = null; }
+    }
     window.addEventListener('keydown', onDesignBarKeyDown, true);
+    window.addEventListener('pointerup', onDesignBarLayoutEvent, true);
 
     state.canvasDesignBar = {
       element: bar,
       sync: syncBarState,
+      syncClearance: syncDesignBarClearance,
       closeWidgetMenu,
       dispose: () => {
         closeWidgetMenu();
+        if (designBarClearanceRaf) {
+          try { window.cancelAnimationFrame?.(designBarClearanceRaf); } catch {}
+          designBarClearanceRaf = 0;
+        }
+        try { designBarResizeObs?.disconnect?.(); } catch {}
+        designBarResizeObs = null;
         try { window.removeEventListener('keydown', onDesignBarKeyDown, true); } catch {}
+        try { window.removeEventListener('pointerup', onDesignBarLayoutEvent, true); } catch {}
       },
     };
+    scheduleDesignBarClearance();
     return bar;
   }
 
@@ -34246,6 +34575,15 @@
         })(),
       } : null;
       // Until this draw sets its own intent, the carried state stays pending (a draw that stops half way must not leave a fresh log at 0 with nothing to restore it).
+      if (messageState?.threadId) {
+        const mem = (body._egdThreadScrollMemory ||= new Map());
+        mem.delete(messageState.threadId);
+        mem.set(messageState.threadId, messageState);
+        if (mem.size > 64) {
+          const oldest = mem.keys().next().value;
+          if (oldest !== undefined) mem.delete(oldest);
+        }
+      }
       pendingMessageScroll = messageState ? { element: null, orphan: true, state: messageState } : null;
       composerObserver?.disconnect();
       composerObserver = null;
@@ -36679,10 +37017,16 @@
       if (typeof chatFirstComposerEnhance === 'function' && footer && activeThread) chatFirstComposerEnhance({ body, footer, thread: activeThread, codex, bridge: codexBridge }); // EGDESK_CHAT_FIRST_COMPOSER (default off)
       const msgEl = body.querySelector(".egd-codex-messages");
       if (msgEl) {
-        const sentNewMessage = msgEl.dataset.lastUserMessageId !== messageState?.lastUserMessageId;
+        const savedRoomScroll = messageState?.threadId !== activeThread?.id && activeThread?.id
+          ? (body._egdThreadScrollMemory?.get?.(activeThread.id) || null)
+          : null;
+        const priorThreadScroll = savedRoomScroll || messageState;
+        const sentNewMessage = msgEl.dataset.lastUserMessageId !== priorThreadScroll?.lastUserMessageId;
         // u5: a request for 대표님 arrived or was answered in this room: the log goes to the newest message (the request's card is at its foot), wherever it had been left
         const askReveal = typeof askRevealThreadId !== 'undefined' && askRevealThreadId !== null && askRevealThreadId === activeThread?.id;
-        const preserveAnchor = messageState?.threadId === activeThread?.id && !messageState.atBottom && !sentNewMessage && !askReveal;
+        const preserveAnchor = savedRoomScroll
+          ? !savedRoomScroll.atBottom && !sentNewMessage && !askReveal
+          : messageState?.threadId === activeThread?.id && !messageState.atBottom && !sentNewMessage && !askReveal;
         // A43: reading further up when an answer arrives shows '새 메시지' at the
         // foot of the log. Pressing it, or scrolling down to the newest message,
         // clears it; at the bottom the log keeps following by itself.
@@ -36709,8 +37053,8 @@
             lastUserMessageId: msgEl.dataset.lastUserMessageId,
             lastAnswerId: msgEl.dataset.lastAnswerId,
             atBottom: !preserveAnchor,
-            top: preserveAnchor ? messageState.top : 0,
-            anchor: preserveAnchor ? messageState.anchor : null,
+            top: preserveAnchor ? priorThreadScroll.top : 0,
+            anchor: preserveAnchor ? priorThreadScroll.anchor : null,
           },
         };
         // The intended viewport, put on the log now: the rAF below and a gesture before it share this.
@@ -36742,6 +37086,25 @@
             if (!msgEl.isConnected) return;
             const distance = (Number(msgEl.scrollHeight) || 0) - (Number(msgEl.scrollTop) || 0) - (Number(msgEl.clientHeight) || 0);
             jumpDock.hidden = !!newMessageNotice || distance <= 160;
+            if (pendingMessageScroll?.element !== msgEl && msgEl.dataset.threadId) {
+              const topRect = msgEl.getBoundingClientRect();
+              const row = Array.from(msgEl.querySelectorAll('[data-testid="chat-message"]'))
+                .find(item => item.getBoundingClientRect().bottom > topRect.top);
+              const mem = (body._egdThreadScrollMemory ||= new Map());
+              mem.delete(msgEl.dataset.threadId);
+              mem.set(msgEl.dataset.threadId, {
+                threadId: msgEl.dataset.threadId,
+                lastUserMessageId: msgEl.dataset.lastUserMessageId,
+                lastAnswerId: msgEl.dataset.lastAnswerId,
+                top: msgEl.scrollTop,
+                atBottom: ChatHistoryView.atLogBottom(msgEl),
+                anchor: row ? { id: row.dataset.messageId, offset: row.getBoundingClientRect().top - topRect.top } : null,
+              });
+              if (mem.size > 64) {
+                const oldest = mem.keys().next().value;
+                if (oldest !== undefined) mem.delete(oldest);
+              }
+            }
           };
           msgEl.appendChild(jumpDock);
           msgEl.addEventListener('scroll', syncJumpBottom, { passive: true });
@@ -41753,6 +42116,14 @@
         state.codex.engineMenu = null;
         state.codex.messageMenu = null;
         state.codex.agentPeek = null;
+        if (state.codex.activityThreadId && state.codex.activityThreadId !== threadId) {
+          if (typeof closeCodexActivityPanel === 'function') closeCodexActivityPanel({ restoreFocus: false });
+          else {
+            state.codex.activityThreadId = null;
+            state.codex.activityFocus = null;
+            try { document.getElementById?.('egd-codex-activity-panel')?.remove?.(); } catch {}
+          }
+        }
         const openConversation = options.openConversation !== false;
         if (openConversation) {
           state.codex.hudView = 'conversation';
@@ -41778,6 +42149,14 @@
         state.codex.engineMenu = null;
         state.codex.messageMenu = null;
         state.codex.agentPeek = null;
+        if (state.codex.activityThreadId) {
+          if (typeof closeCodexActivityPanel === 'function') closeCodexActivityPanel({ restoreFocus: false });
+          else {
+            state.codex.activityThreadId = null;
+            state.codex.activityFocus = null;
+            try { document.getElementById?.('egd-codex-activity-panel')?.remove?.(); } catch {}
+          }
+        }
         emit();
       },
       toggleThreadPin(threadId) {
@@ -44809,6 +45188,7 @@
   let spatialBriefLayerEl = null;
   let spatialBriefEmptyHintObserver = null;
   let spatialBriefControllerInstance = null;
+  const spatialBriefBoardByBriefId = new Map();
   let syncingSpatialChecklist = false;
   const SPATIAL_HTML_NS = 'http://www.w3.org/1999/xhtml';
 
@@ -45639,6 +46019,7 @@
     }
     const { originX, originY } = computeSpatialBriefOrigin(openCanvasCards, brief);
     const expanded = ctrl.expand(brief, { originX, originY, openCanvasCards, getZoom });
+    if (brief?.id && typeof spatialBriefBoardByBriefId !== 'undefined') spatialBriefBoardByBriefId.set(brief.id, state.agenda?.activeAgendaId || null);
     if (typeof syncEmptyCanvasHint === 'function') syncEmptyCanvasHint();
     if (expanded?.plan?.frame) {
       glideCameraWithPreziArc(expanded.plan.frame, { paddingPx: 72, maxZoom: 0.95 });
@@ -45652,9 +46033,45 @@
       spatialCardEdgeRefreshRaf = 0;
     }
     try { preziArcPlayerInstance?.cancel?.(); } catch {}
+    if (briefId && typeof spatialBriefBoardByBriefId !== 'undefined') spatialBriefBoardByBriefId.delete(briefId);
     const collapsed = spatialBriefControllerInstance?.collapse?.(briefId) || { collapsed: false, briefId: briefId || null };
     if (typeof syncEmptyCanvasHint === 'function') syncEmptyCanvasHint();
     return collapsed;
+  }
+
+  function clearSpatialBriefsForBoard(boardId = null, { clearAll = false } = {}) {
+    if (spatialCardEdgeRefreshRaf) {
+      try { window.cancelAnimationFrame?.(spatialCardEdgeRefreshRaf); } catch {}
+      spatialCardEdgeRefreshRaf = 0;
+    }
+    try { preziArcPlayerInstance?.cancel?.(); } catch {}
+    const ctrl = typeof spatialBriefControllerInstance !== 'undefined' ? spatialBriefControllerInstance : null;
+    if (!ctrl) {
+      spatialBriefBoardByBriefId.clear();
+      return { collapsedIds: [] };
+    }
+    const expandedIds = Array.isArray(ctrl.getState?.()?.expandedBriefIds)
+      ? [...ctrl.getState().expandedBriefIds]
+      : [];
+    const targetIds = clearAll || !boardId
+      ? expandedIds
+      : expandedIds.filter((id) => {
+          const owner = spatialBriefBoardByBriefId.get(id);
+          return owner === boardId || owner == null;
+        });
+    if (clearAll || !boardId || (expandedIds.length > 0 && targetIds.length === expandedIds.length)) {
+      spatialBriefBoardByBriefId.clear();
+      const res = typeof ctrl.clear === 'function' ? ctrl.clear() : { collapsedIds: targetIds.map(id => { ctrl.collapse?.(id); return id; }) };
+      if (typeof syncEmptyCanvasHint === 'function') syncEmptyCanvasHint();
+      return res;
+    }
+    const collapsedIds = [];
+    for (const id of targetIds) {
+      spatialBriefBoardByBriefId.delete(id);
+      try { ctrl.collapse?.(id); collapsedIds.push(id); } catch {}
+    }
+    if (typeof syncEmptyCanvasHint === 'function') syncEmptyCanvasHint();
+    return { collapsedIds };
   }
 
   function highlightSpatialBriefNode(briefId, blockIndex) {
@@ -60281,7 +60698,14 @@
           closeCard: (card) => (typeof closeCanvasCard === 'function' ? closeCanvasCard(card) : null),
           isCardFullscreen: (card) => (typeof isCardFullscreen === 'function' ? isCardFullscreen(card) : false),
           onRailHostChange: () => { try { state.cardScrollRail?.syncGeometry?.(); state.cardScrollRail?.sync?.(); } catch {} },
-          onSyncGeometry: (precomputedGeom) => { try { state.cardScrollRail?.syncGeometry?.(precomputedGeom); } catch {} },
+          onSyncGeometry: (precomputedGeom) => {
+            try { state.cardScrollRail?.syncGeometry?.(precomputedGeom); } catch {}
+            try { state.canvasDesignBar?.syncClearance?.(); } catch {}
+            try {
+              const att = document.getElementById('egd-attention-notice');
+              if (att && typeof positionAttentionNoticeClearOfChrome === 'function') positionAttentionNoticeClearOfChrome(att);
+            } catch {}
+          },
           initialEnabled: Boolean(state.cardChromeLayer?.isEnabled?.()), // Lane P1F-d (임시 이름, R2-H2): the layer's real state (capability && look)
           initialHideQuickbarAtZoomOne: typeof quickbarHideAtZoomOneCapEnabled !== 'undefined' ? quickbarHideAtZoomOneCapEnabled : false, // 임시 이름 (Lane QBAR): EGDESK_QUICKBAR_HIDE_AT_1X
           initialHideQuickbarWhenChromeBar: typeof quickbarHideWhenChromeBarCapEnabled !== 'undefined' ? quickbarHideWhenChromeBarCapEnabled : false, // 임시 이름 (Lane QBARN2): EGDESK_QUICKBAR_HIDE_WHEN_CHROME_BAR
@@ -62102,7 +62526,27 @@
       placementDialog = null;
       dialog.remove();
       dialog._revert?.();
-      if (restoreFocus && dialog._returnTo?.isConnected) dialog._returnTo.focus?.();
+      if (restoreFocus && dialog._returnTo?.isConnected) {
+        let target = dialog._returnTo;
+        const hiddenOrZero = (() => {
+          if (target.hidden || target.closest?.('[hidden], [inert]')) return true;
+          try {
+            const cs = typeof getComputedStyle === 'function' ? getComputedStyle(target) : null;
+            if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) return true;
+            const r = target.getBoundingClientRect?.();
+            if (r && r.width === 0 && r.height === 0) return true;
+          } catch {}
+          return false;
+        })();
+        if (hiddenOrZero) {
+          const card = target.closest?.('.egd-canvas-card');
+          const chromeGrip = card?.id
+            ? document.querySelector?.(`#egd-card-chrome-layer .egd-card-chrome-item[data-card-id="${card.id}"] .egd-card-chrome-bar > .egd-card-chrome-grip`)
+            : null;
+          if (chromeGrip?.isConnected) target = chromeGrip;
+        }
+        try { target.focus?.({ preventScroll: true }); } catch { try { target.focus?.(); } catch {} }
+      }
     };
     const openPlacementDialog = (card, mode) => {
       closePlacementDialog();
@@ -62305,13 +62749,58 @@
       });
       const onOutside = ev => { if (!menu.contains(ev.target)) closePlacementMenu(); };
       window.addEventListener('mousedown', onOutside, true);
-      menu._returnTo = target?.querySelector(HEADER_SELECTOR) || viewport;
+      const isReturnVisible = (node) => {
+        if (!node || !node.isConnected || node.hidden || node.disabled) return false;
+        if (node.closest?.('[hidden], [inert]')) return false;
+        if (typeof getComputedStyle === 'function') {
+          try {
+            const cs = getComputedStyle(node);
+            if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) return false;
+          } catch {}
+        }
+        if (typeof node.getBoundingClientRect === 'function') {
+          try {
+            const r = node.getBoundingClientRect();
+            if (r && r.width === 0 && r.height === 0) return false;
+          } catch {}
+        }
+        return typeof node.focus === 'function';
+      };
+      const chromeItem = target?.id
+        ? (document.querySelector?.(`#egd-card-chrome-layer .egd-card-chrome-item[data-card-id="${target.id}"]`) || null)
+        : null;
+      const chromeReturn = chromeItem
+        ? [
+            chromeItem.querySelector?.('.egd-card-chrome-bar > .egd-card-chrome-grip'),
+            chromeItem.querySelector?.('.egd-card-chrome-bar button:not([disabled])'),
+            chromeItem.querySelector?.('.egd-card-chrome-bar'),
+          ].find(isReturnVisible)
+        : null;
+      const headerReturn = target?.querySelector?.(HEADER_SELECTOR) || null;
+      menu._returnTo = chromeReturn || (isReturnVisible(headerReturn) ? headerReturn : null) || (isReturnVisible(target) ? target : null) || viewport;
       menu._dispose = () => window.removeEventListener('mousedown', onOutside, true);
       document.documentElement.appendChild(menu);
       placementMenu = menu;
       enabled()[0]?.focus();
       return menu;
     };
+    window.addEventListener('contextmenu', ev => {
+      const chromeBar = ev.target?.closest?.('.egd-card-chrome-bar');
+      if (!chromeBar) return;
+      if (ev.target?.closest?.('input, textarea, select, [contenteditable="true"]')) return;
+      const item = chromeBar.closest?.('.egd-card-chrome-item[data-card-id]');
+      const cardId = item?.dataset?.cardId || item?.getAttribute?.('data-card-id');
+      const card = cardId ? document.getElementById?.(cardId) : null;
+      if (!card || !card.id || !card.classList?.contains?.('egd-canvas-card') || !card.isConnected || isCardFullscreen(card)) return;
+      if (preservedSelection?.includes(card)) {
+        for (const node of preservedSelection) if (node.isConnected) node.classList.add('egd-entity-selected');
+      }
+      preservedSelection = null;
+      selectGroupMembers(card);
+      ev.preventDefault();
+      ev.stopPropagation();
+      openPlacementMenu(ev.clientX, ev.clientY, card);
+    });
     viewport.addEventListener('contextmenu', ev => {
       const card = cardOf(ev.target);
       if (card) {
@@ -63071,11 +63560,12 @@
     return portableFlow().openImport({ exportsList: portableSupportState.exportsList });
   }
 
-  function closePortableDialog() {
+  function closePortableDialog({ restoreFocus = true } = {}) {
     if (portableFlowRef?.snapshot().busy) return;
     portableFlowRef?.close();
     const opener = portableOpener;
     portableOpener = null;
+    if (!restoreFocus) return;
     const canFocus = (node) => Boolean(
       node?.isConnected && !node.hidden && !node.disabled
       && node !== document.body && node !== document.documentElement
