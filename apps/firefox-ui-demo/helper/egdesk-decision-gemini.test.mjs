@@ -28,7 +28,7 @@ test('provider defaults to openai and gemini needs the explicit switch', () => {
   const open = createDecisionClient({ getApiKey: () => KEY })
   assert.equal(open.provider, 'openai'); assert.equal(open.endpoint, DECISION_PROVIDERS.openai.endpoint); assert.equal(open.model, 'gpt-6-luna')
   const g = createDecisionClient({ provider: 'gemini', getApiKey: () => KEY })
-  assert.equal(g.endpoint, 'https://generativelanguage.googleapis.com/v1beta/decisions'); assert.equal(g.model, 'gemini-decision-1')
+  assert.equal(g.endpoint, 'https://generativelanguage.googleapis.com/v1beta/decisions'); assert.equal(g.model, 'gemini-decision-2')
   assert.throws(() => createDecisionClient({ provider: 'x', getApiKey: () => KEY }), TypeError)
 })
 
@@ -39,7 +39,7 @@ test('request translation: header, endpoint, noul/choice/score, messages flatten
   const { url, init, body } = seen[0]
   assert.equal(url, 'https://generativelanguage.googleapis.com/v1beta/decisions')
   assert.equal(init.headers['x-goog-api-key'], KEY); assert.equal(init.headers.authorization, undefined)
-  assert.equal(body.model, 'gemini-decision-1'); assert.equal(body.prompt_cache_key, undefined); assert.equal(body.safety_identifier, undefined)
+  assert.equal(body.model, 'gemini-decision-2'); assert.equal(body.prompt_cache_key, undefined); assert.equal(body.safety_identifier, undefined)
   assert.deepEqual(body.questions.is_ready, { type: 'noul', instructions: 'Is it ready?' })
   assert.deepEqual(body.questions.pick_radio, { type: 'choice', instructions: 'Which radio?', criteria: { Small: 'Small size', Medium: '', Large: '' } })
   assert.deepEqual(body.questions.sev, { type: 'score', instructions: 'How severe?', criteria: ['low', 'mid: some', 'high'] })
@@ -72,8 +72,38 @@ test('responses become the same normalized answers the callers already read', as
   assert.deepEqual(out.answers.pick_radio.probabilities.map(r => r.value), ['Medium', 'Small', 'Large'])
   assert.equal(out.answers.sev.type, 'score'); assert.equal(out.answers.sev.score, 1.12)
   assert.deepEqual(out.answers.sev.probabilities.map(r => [r.value, r.label]), [[1, 'mid'], [2, 'high'], [0, 'low']])
-  assert.equal(out.usage.inputTokens, 321); assert.equal(out.usage.outputTokens, 0); assert.equal(out.model, 'gemini-decision-1')
+  assert.equal(out.usage.inputTokens, 321); assert.equal(out.usage.outputTokens, 0); assert.equal(out.model, 'gemini-decision-2')
   assert.equal(budget.snapshot().inputTokens, 321)
+})
+
+test('gemini-decision-2 supports full [0, 1] noul probability bounds and preserves explicit model overrides', async () => {
+  const qs = [
+    { type: 'predicate', name: 'zero_p', instructions: 'Definitely false?' },
+    { type: 'predicate', name: 'low_p', instructions: 'Very unlikely?' },
+    { type: 'predicate', name: 'high_p', instructions: 'Very likely?' },
+    { type: 'predicate', name: 'one_p', instructions: 'Definitely true?' },
+  ]
+  const { client, seen } = make(() => json(200, {
+    answers: {
+      zero_p: { type: 'noul', noul: 0, confidence: 1 },
+      low_p: { type: 'noul', noul: 0.004, confidence: 0.996 },
+      high_p: { type: 'noul', noul: 0.997, confidence: 0.997 },
+      one_p: { type: 'noul', noul: 1, confidence: 1 },
+    },
+    usage: usage(42),
+  }))
+  const out = await client.decide({ input: 'boundary check', questions: qs })
+  assert.equal(seen[0].body.model, 'gemini-decision-2')
+  assert.equal(out.model, 'gemini-decision-2')
+  assert.equal(out.answers.zero_p.probability, 0)
+  assert.equal(out.answers.low_p.probability, 0.004)
+  assert.equal(out.answers.high_p.probability, 0.997)
+  assert.equal(out.answers.one_p.probability, 1)
+
+  const override = make(() => json(200, { answers: { zero_p: { type: 'noul', noul: 0.5, confidence: 0.5 } }, usage: usage(5) }), { model: 'gemini-decision-1' })
+  const outOverride = await override.client.decide({ input: 'override check', questions: [qs[0]] })
+  assert.equal(override.seen[0].body.model, 'gemini-decision-1')
+  assert.equal(outOverride.model, 'gemini-decision-1')
 })
 
 test('missing, wrong-type and unknown-choice answers are unknown, never a value', async () => {
