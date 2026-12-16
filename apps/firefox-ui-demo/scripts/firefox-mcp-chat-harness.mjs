@@ -6,10 +6,9 @@ import { createPrivateQaTempDirectory, isOwnedAndPrivate } from './egdesk-qa-pla
 
 // Fixed, already-cached executable: no npx, install, or package resolution.
 // Main starts and stops Firefox and the bridge separately.
-export const CACHED_MCP_ENTRY = process.env.EGDESK_QA_MCP_ENTRY || (process.platform === 'darwin'
-  ? '/Users/minsoocha/.npm/_npx/96bbc051a9e217ad/node_modules/@mozilla/firefox-devtools-mcp-moz/dist.moz/index.js' : null);
-export const CACHED_GECKODRIVER = process.env.EGDESK_QA_GECKODRIVER || (process.platform === 'darwin'
-  ? '/Users/minsoocha/.cache/selenium/geckodriver/mac-arm64/0.37.0/geckodriver' : null);
+// Explicit canonical paths must be provided via EGDESK_QA_MCP_ENTRY / EGDESK_QA_GECKODRIVER.
+export const CACHED_MCP_ENTRY = process.env.EGDESK_QA_MCP_ENTRY || null;
+export const CACHED_GECKODRIVER = process.env.EGDESK_QA_GECKODRIVER || null;
 export const QA_MARIONETTE_PORT = 2829;
 export const QA_NATIVE_INPUT_MAX_DELTA = 8192;
 
@@ -113,7 +112,8 @@ export function createQaEvidenceDirectory() {
 }
 
 export function assertQaEvidenceDirectory(directory) {
-  if (typeof directory !== 'string' || !path.isAbsolute(directory)) {
+  if (typeof directory !== 'string' || !path.isAbsolute(directory) || /[\r\n\0]/.test(directory)
+      || (directory.length > 1 && /[\\/]$/.test(directory))) {
     throw new Error('QA evidence directory must be absolute');
   }
   const info = fs.lstatSync(directory);
@@ -174,8 +174,17 @@ function inspectQaScreenshotFile(target) {
   if (!info.isFile() || info.isSymbolicLink() || !isOwnedAndPrivate(target, info) ||
       fs.realpathSync.native(target) !== target) throw new Error('Screenshot is not a canonical owned file');
   const header = Buffer.alloc(33);
-  const descriptor = fs.openSync(target, 'r');
+  const readFlags = typeof fs.constants?.O_RDONLY === 'number'
+    ? (fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0))
+    : 'r';
+  const descriptor = fs.openSync(target, readFlags);
   try {
+    if (typeof fs.fstatSync === 'function') {
+      const opened = fs.fstatSync(descriptor);
+      if (!opened.isFile() || opened.dev !== info.dev || opened.ino !== info.ino) {
+        throw new Error('Screenshot changed before inspection');
+      }
+    }
     if (fs.readSync(descriptor, header, 0, header.length, 0) !== header.length) {
       throw new Error(`Screenshot is not a PNG with an IHDR: ${target}`);
     }
@@ -268,7 +277,18 @@ function headlessChromeSnapshotSource(deadlineMs) {
 }
 
 const MAX_MCP_BUFFER_BYTES = 32 * 1024 * 1024;
-const MCP_STRIPPED_ENV = /^(?:OPENAI_|ANTHROPIC_|CLAUDE_|CODEX_|AWS_|GITHUB_TOKEN$|GH_TOKEN$|EGDESK_QA_TOKEN$|.*(?:_API_KEY|_SECRET|_TOKEN|_PASSWORD)$)/i;
+const MCP_STRIPPED_ENV = /^(?:OPENAI_|ANTHROPIC_|CLAUDE_|CODEX_|GEMINI_|AWS_|AZURE_|GCP_|GOOGLE_API_KEY$|GOOGLE_APPLICATION_CREDENTIALS$|GITHUB_TOKEN$|GH_TOKEN$|EGDESK_QA_TOKEN$)|(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|COOKIE|_AUTH$|^AUTH_)/i;
+const REDACT_TOKEN_RE = /\b(?:sk-[A-Za-z0-9_-]{12,}|AIza[0-9A-Za-z_-]{20,}|ghp_[A-Za-z0-9]{20,}|Bearer\s+\S{12,})\b/g;
+
+function redactQaText(text, secrets = []) {
+  let out = String(text ?? '');
+  for (const secret of secrets) {
+    if (typeof secret === 'string' && secret.length >= 8 && out.includes(secret)) {
+      out = out.split(secret).join('[REDACTED]');
+    }
+  }
+  return out.replace(REDACT_TOKEN_RE, '[REDACTED]');
+}
 
 function pathExistsNoFollow(target) {
   try { fs.lstatSync(target); return true; }
@@ -329,6 +349,9 @@ export async function waitUntil(read, accept, { timeoutMs = 15000, intervalMs = 
 export class FirefoxMcpChatHarness {
   #profile;
   #port;
+  #mcpEntry;
+  #geckodriver;
+  #secretValues = [];
   #proc = null;
   #buffer = '';
   #stderr = '';
@@ -342,18 +365,25 @@ export class FirefoxMcpChatHarness {
   constructor({ profile, marionettePort = resolveQaMarionettePort() }) {
     this.#profile = assertQaProfile(profile);
     this.#port = resolveQaMarionettePort(marionettePort);
-    for (const [file, label] of [[CACHED_MCP_ENTRY, 'EGDESK_QA_MCP_ENTRY'],
-      [CACHED_GECKODRIVER, 'EGDESK_QA_GECKODRIVER']]) {
-      if (typeof file !== 'string' || !path.isAbsolute(file) || /[\r\n]/.test(file)
-          || !fs.lstatSync(file).isFile() || fs.lstatSync(file).isSymbolicLink()
-          || fs.realpathSync.native(file) !== file) {
+    const mcpEntry = process.env.EGDESK_QA_MCP_ENTRY || CACHED_MCP_ENTRY;
+    const geckodriver = process.env.EGDESK_QA_GECKODRIVER || CACHED_GECKODRIVER;
+    for (const [file, label] of [[mcpEntry, 'EGDESK_QA_MCP_ENTRY'],
+      [geckodriver, 'EGDESK_QA_GECKODRIVER']]) {
+      if (typeof file !== 'string' || !path.isAbsolute(file) || /[\r\n\0]/.test(file)
+          || (file.length > 1 && /[\\/]$/.test(file)) || path.resolve(file) !== file) {
+        throw new Error(`${label} must name an explicit canonical installed file; automatic downloads are disabled`);
+      }
+      const info = fs.lstatSync(file);
+      if (!info.isFile() || info.isSymbolicLink() || fs.realpathSync.native(file) !== file) {
         throw new Error(`${label} must name an explicit canonical installed file; automatic downloads are disabled`);
       }
     }
-    if (path.basename(CACHED_GECKODRIVER) !== (process.platform === 'win32' ? 'geckodriver.exe' : 'geckodriver')) {
+    if (path.basename(geckodriver) !== (process.platform === 'win32' ? 'geckodriver.exe' : 'geckodriver')) {
       throw new Error('Installed geckodriver has an unexpected executable name');
     }
-    fs.accessSync(CACHED_GECKODRIVER, fs.constants.X_OK);
+    fs.accessSync(geckodriver, fs.constants.X_OK);
+    this.#mcpEntry = mcpEntry;
+    this.#geckodriver = geckodriver;
     this.#evidenceDir = createQaEvidenceDirectory();
   }
 
@@ -368,22 +398,30 @@ export class FirefoxMcpChatHarness {
     assertQaProfile(this.#profile);
     assertQaEvidenceDirectory(this.#evidenceDir);
     const childEnv = {};
+    const strippedSecrets = [];
     for (const [key, value] of Object.entries(process.env)) {
-      if (!MCP_STRIPPED_ENV.test(key)) childEnv[key] = value;
+      if (MCP_STRIPPED_ENV.test(key)) {
+        if (typeof value === 'string' && value.trim().length >= 8) strippedSecrets.push(value.trim());
+      } else {
+        childEnv[key] = value;
+      }
     }
+    this.#secretValues = strippedSecrets;
     const pathKeys = Object.keys(childEnv).filter(key => key.toUpperCase() === 'PATH');
     const inheritedPath = childEnv[pathKeys[0]] || '';
     for (const key of pathKeys) delete childEnv[key];
-    childEnv.PATH = `${path.dirname(CACHED_GECKODRIVER)}${path.delimiter}${inheritedPath}`;
+    childEnv.PATH = `${path.dirname(this.#geckodriver)}${path.delimiter}${inheritedPath}`;
     this.#proc = spawn(process.execPath, [
-      CACHED_MCP_ENTRY, '--connectExisting', '--marionettePort', String(this.#port),
+      this.#mcpEntry, '--connectExisting', '--marionettePort', String(this.#port),
       '--enablePrivilegedContext', '--enableScript',
     ], { cwd: this.#evidenceDir, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
       // The cached MCP otherwise downloads geckodriver when discovery fails.
       env: childEnv,
     });
     this.#proc.stdout.on('data', (chunk) => this.#handleOutput(chunk));
-    this.#proc.stderr.on('data', (chunk) => { this.#stderr = (this.#stderr + chunk).slice(-8000); });
+    this.#proc.stderr.on('data', (chunk) => {
+      this.#stderr = redactQaText(this.#stderr + chunk, this.#secretValues).slice(-8000);
+    });
     this.#proc.on('error', (error) => this.#rejectPending(error));
     this.#proc.stdin.on('error', (error) => this.#rejectPending(error));
     this.#proc.on('exit', (code, signal) => this.#rejectPending(new Error(`MCP exited ${code ?? signal}`)));
