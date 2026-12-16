@@ -8,18 +8,72 @@ import { boardMemberState } from './EGDeskBoardThread.sys.mjs';
 
 export const BASE_AGENT_NAME = 'Codex';
 const SELF_NAME = '나';
+const MAX_THREAD_MEMBERS = 200;
 const ROLE_LABELS = Object.freeze({ owner: '소유자', admin: '관리자', member: '멤버' });
+const FORBIDDEN_MEMBER_NAMES = new Set(['__proto__', 'constructor', 'prototype']);
+const UNSAFE_TEXT_RE = /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069\u200e\u200f\u061c]/g;
 
-const text = value => (typeof value === 'string' ? value.trim() : '');
-const namesOf = thread => Array.from(new Set((Array.isArray(thread?.participants) ? thread.participants : []).filter(name => text(name))));
-const own = (object, key) => !!object && typeof object === 'object' && Object.prototype.hasOwnProperty.call(object, key);
+const isPlainObject = value => !!value && typeof value === 'object' && !Array.isArray(value);
+const text = (value, maxLen = 120) => (typeof value === 'string'
+  ? value.toWellFormed().normalize('NFC').replace(UNSAFE_TEXT_RE, '').trim().slice(0, maxLen).toWellFormed().trim()
+  : '');
+const safeInviteName = value => {
+  const cleaned = text(value);
+  return cleaned && !FORBIDDEN_MEMBER_NAMES.has(cleaned) ? cleaned : '';
+};
+const own = (object, key) => isPlainObject(object) && Object.prototype.hasOwnProperty.call(object, key);
+const lookupOwn = (object, name) => {
+  if (!isPlainObject(object)) return undefined;
+  if (own(object, name)) return object[name];
+  for (const key of Object.keys(object)) {
+    if (text(key) === name) return object[key];
+  }
+  return undefined;
+};
+const namesOf = thread => {
+  const out = [];
+  const seen = new Set();
+  for (const raw of Array.isArray(thread?.participants) ? thread.participants : []) {
+    const name = text(raw);
+    if (!name || seen.has(name)) continue;
+    seen.add(name);
+    out.push(name);
+    if (out.length >= MAX_THREAD_MEMBERS) break;
+  }
+  return out;
+};
+const cleanRoles = (rawRoles, activeNames, extraName = null, extraRole = null) => {
+  const roles = {};
+  const allowed = new Set(activeNames);
+  if (isPlainObject(rawRoles)) {
+    for (const [rawKey, rawVal] of Object.entries(rawRoles)) {
+      const key = text(rawKey);
+      if (!key || !allowed.has(key) || !own(ROLE_LABELS, rawVal)) continue;
+      Object.defineProperty(roles, key, { value: rawVal, enumerable: true, writable: true, configurable: true });
+    }
+  }
+  if (extraName && own(ROLE_LABELS, extraRole)) {
+    Object.defineProperty(roles, extraName, { value: extraRole, enumerable: true, writable: true, configurable: true });
+  }
+  return roles;
+};
 
 /** The Agent links of the members still in the room: { name: { profileId, avatar } }. */
 export function memberAgentLinks(thread) {
-  const saved = thread?.participantAgents && typeof thread.participantAgents === 'object' && !Array.isArray(thread.participantAgents) ? thread.participantAgents : {};
+  const saved = isPlainObject(thread?.participantAgents) ? thread.participantAgents : {};
   const links = {};
   for (const name of namesOf(thread)) {
-    if (!own(saved, name) || !saved[name] || typeof saved[name] !== 'object') continue;
+    if (!own(saved, name) || !saved[name] || typeof saved[name] !== 'object') {
+      const entry = lookupOwn(saved, name);
+      if (!entry || typeof entry !== 'object') continue;
+      Object.defineProperty(links, name, {
+        value: { profileId: isProfileId(entry.profileId) ? entry.profileId : null, avatar: displayProfileAvatar(entry.avatar) },
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+      continue;
+    }
     Object.defineProperty(links, name, {
       value: { profileId: isProfileId(saved[name].profileId) ? saved[name].profileId : null, avatar: displayProfileAvatar(saved[name].avatar) },
       enumerable: true,
@@ -36,7 +90,9 @@ export function memberAgentLinks(thread) {
  * earlier name-only member holding that name). `note` says why the list is
  * short; 'Agent 만들기' is always offered.
  */
-export function inviteMenuView(thread, { profiles = [], catalogStatus = 'ready', selfName = SELF_NAME } = {}) {
+export function inviteMenuView(thread, options = {}) {
+  const { profiles = [], catalogStatus = 'ready', selfName = SELF_NAME } = isPlainObject(options) ? options : {};
+  const self = text(selfName) || SELF_NAME;
   const base = { choices: [], note: null, createLabel: 'Agent 만들기' };
   if (thread?.type !== 'group') return base;
   const names = new Set(namesOf(thread));
@@ -44,14 +100,17 @@ export function inviteMenuView(thread, { profiles = [], catalogStatus = 'ready',
   const joined = new Set(Object.values(links).map(link => link.profileId).filter(Boolean));
   const saved = catalogStatus === 'ready' ? (Array.isArray(profiles) ? profiles : []).filter(profileRunnable) : [];
   const choices = [];
-  if (!names.has(BASE_AGENT_NAME) && BASE_AGENT_NAME !== selfName) {
+  if (names.size < MAX_THREAD_MEMBERS && !names.has(BASE_AGENT_NAME) && BASE_AGENT_NAME !== self) {
     choices.push({ key: 'codex', profileId: null, name: BASE_AGENT_NAME, role: '기본 Codex', avatar: null });
   }
-  for (const profile of saved) {
-    const name = text(profile.name);
-    if (!name || name === selfName || name === BASE_AGENT_NAME || !isProfileId(profile.id)) continue;
-    if (joined.has(profile.id) || names.has(name) || choices.some(choice => choice.name === name)) continue;
-    choices.push({ key: `agent:${profile.id}`, profileId: profile.id, name, role: text(profile.role), avatar: displayProfileAvatar(profile.avatar) });
+  if (names.size < MAX_THREAD_MEMBERS) {
+    for (const profile of saved) {
+      const name = safeInviteName(profile?.name);
+      if (!name || name === self || name === BASE_AGENT_NAME || !isProfileId(profile?.id)) continue;
+      if (joined.has(profile.id) || names.has(name) || choices.some(choice => choice.name === name)) continue;
+      choices.push({ key: `agent:${profile.id}`, profileId: profile.id, name, role: text(profile.role), avatar: displayProfileAvatar(profile.avatar) });
+      if (choices.length >= MAX_THREAD_MEMBERS) break;
+    }
   }
   const note = catalogStatus === 'loading' || catalogStatus === 'idle' ? 'Agent 목록을 불러오는 중입니다.'
     : catalogStatus !== 'ready' ? 'Agent 목록을 불러오지 못했습니다.'
@@ -61,30 +120,43 @@ export function inviteMenuView(thread, { profiles = [], catalogStatus = 'ready',
 }
 
 /** Thread fields after inviting `choice` (from inviteMenuView), or null when nothing changes. */
-export function invitedThreadFields(thread, choice, { selfName = SELF_NAME } = {}) {
-  if (thread?.type !== 'group' || !choice || typeof choice !== 'object') return null;
-  const name = text(choice.name);
+export function invitedThreadFields(thread, choice, options = {}) {
+  const { selfName = SELF_NAME } = isPlainObject(options) ? options : {};
+  const self = text(selfName) || SELF_NAME;
+  if (thread?.type !== 'group' || !isPlainObject(choice)) return null;
+  const name = safeInviteName(choice.name);
   const profileId = choice.profileId === null || choice.profileId === undefined ? null : choice.profileId;
-  if (!name || name === selfName || (profileId !== null && !isProfileId(profileId))) return null;
+  if (!name || name === self || (profileId !== null && !isProfileId(profileId))) return null;
   if (profileId === null && name !== BASE_AGENT_NAME) return null;
   const names = namesOf(thread);
+  if (names.length >= MAX_THREAD_MEMBERS) return null;
   const links = memberAgentLinks(thread);
   if (names.includes(name) || (profileId && Object.values(links).some(link => link.profileId === profileId))) return null;
+  const participants = [...names, name];
+  const participantAgents = { ...links };
+  Object.defineProperty(participantAgents, name, {
+    value: { profileId, avatar: displayProfileAvatar(choice.avatar) },
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
   return {
-    participants: [...names, name],
-    participantRoles: { ...(thread.participantRoles || {}), [name]: 'member' },
-    participantAgents: { ...links, [name]: { profileId, avatar: displayProfileAvatar(choice.avatar) } },
+    participants,
+    participantRoles: cleanRoles(thread.participantRoles, participants, name, 'member'),
+    participantAgents,
   };
 }
 
 /** Thread fields after `name` leaves, or null when it cannot (the person, a stranger, or the last two). */
-export function removedThreadFields(thread, name, { selfName = SELF_NAME } = {}) {
-  if (thread?.type !== 'group' || !text(name) || name === selfName) return null;
+export function removedThreadFields(thread, rawName, options = {}) {
+  const { selfName = SELF_NAME } = isPlainObject(options) ? options : {};
+  const self = text(selfName) || SELF_NAME;
+  const name = text(rawName);
+  if (thread?.type !== 'group' || !name || name === self) return null;
   const names = namesOf(thread);
   if (!names.includes(name) || names.length - 1 < 2) return null;
   const participants = names.filter(member => member !== name);
-  const participantRoles = { ...(thread.participantRoles || {}) };
-  delete participantRoles[name];
+  const participantRoles = cleanRoles(thread.participantRoles, participants);
   const participantAgents = memberAgentLinks({ ...thread, participants });
   return { participants, participantRoles, participantAgents };
 }
@@ -118,21 +190,25 @@ function memberStatus(runs, labels, { roomAgentName, connected }) {
  * it (thread.boardRoutes: '차례 대기' when deferred, '막힘' when refused), else
  * the last run it spoke as. `more` counts the members past `limit`.
  */
-export function memberChipViews(thread, { profiles = [], runs = [], roomAgentName = BASE_AGENT_NAME, connected = true, selfName = SELF_NAME, limit = 4 } = {}) {
+export function memberChipViews(thread, options = {}) {
+  const { profiles = [], runs = [], roomAgentName = BASE_AGENT_NAME, connected = true, selfName = SELF_NAME, limit = 4 } =
+    isPlainObject(options) ? options : {};
+  const selfNameClean = text(selfName) || SELF_NAME;
   if (thread?.type !== 'group') return { chips: [], more: 0 };
   const names = namesOf(thread);
   const max = limit === Number.POSITIVE_INFINITY ? names.length : (Number.isInteger(limit) && limit >= 0 ? limit : 4);
   const links = memberAgentLinks(thread);
   const catalog = Array.isArray(profiles) ? profiles : [];
+  const routes = isPlainObject(thread.boardRoutes) ? thread.boardRoutes : {};
   const chips = names.slice(0, max).map((name) => {
-    const self = name === selfName;
+    const self = name === selfNameClean;
     const link = own(links, name) ? links[name] : null;
     const profile = link?.profileId ? catalog.find(row => row?.id === link.profileId) || null : null;
     const label = text(profile?.name) || name;
-    const given = own(thread.participantRoles, name) ? thread.participantRoles[name] : undefined;
-    const role = own(ROLE_LABELS, given) ? given : self ? 'owner' : 'member';
+    const given = lookupOwn(thread.participantRoles, name);
+    const role = own(ROLE_LABELS, given) && (self || given !== 'owner') ? given : self ? 'owner' : 'member';
     const boardStatus = self || !link?.profileId ? null : boardMemberState(link.profileId, {
-      runs, routes: thread.boardRoutes || {}, connectedRunView: run => agentWorkingView(run, { connected }) });
+      runs, routes, connectedRunView: run => agentWorkingView(run, { connected }) });
     const status = self ? null : boardStatus || memberStatus(runs, label === name ? [name] : [name, label], { roomAgentName: text(roomAgentName) || BASE_AGENT_NAME, connected });
     const manageable = !self;
     return {
@@ -152,8 +228,9 @@ export function memberChipViews(thread, { profiles = [], runs = [], roomAgentNam
  * many more, and one line naming who is working, waiting, blocked or done.
  * The full chips, roles and '초대' stay in the Chat window's member row.
  */
-export function hudMemberRowView(thread, { limit = 5, ...options } = {}) {
-  const selfName = options.selfName || SELF_NAME;
+export function hudMemberRowView(thread, rawOptions = {}) {
+  const { limit = 5, ...options } = isPlainObject(rawOptions) ? rawOptions : {};
+  const selfName = text(options.selfName) || SELF_NAME;
   const { chips } = memberChipViews(thread, { ...options, selfName, limit: Number.POSITIVE_INFINITY });
   const agents = chips.filter(chip => !chip.self);
   if (!agents.length) return null;

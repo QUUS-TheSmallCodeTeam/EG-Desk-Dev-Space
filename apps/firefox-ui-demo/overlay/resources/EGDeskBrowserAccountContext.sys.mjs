@@ -11,6 +11,36 @@ export const BROWSER_ENVIRONMENT_NOTE = '분리 환경 이름입니다. 사이�
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SITE_KEY = /^(?=.{1,253}$)[a-z0-9.\-[\]:]+$/;
+const HOST_LABEL_SITE = /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/;
+
+function isValidSiteKey(site) {
+  if (typeof site !== 'string' || !SITE_KEY.test(site)) return false;
+  if (site.startsWith('[')) {
+    if (!site.endsWith(']')) return false;
+    try {
+      const parsed = new URL(`http://${site}`);
+      return parsed.hostname.startsWith('[') && !parsed.port;
+    } catch {
+      return false;
+    }
+  }
+  return HOST_LABEL_SITE.test(site);
+}
+
+function setOwnSite(sites, site, entry) {
+  Object.defineProperty(sites, site, { value: entry, enumerable: true, writable: true, configurable: true });
+}
+
+function isPlainObject(value) {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+function toKeyLookup(usableKeys) {
+  if (Object.prototype.toString.call(usableKeys) === '[object Set]' || Array.isArray(usableKeys)) {
+    return new Set(usableKeys);
+  }
+  return typeof usableKeys?.has === 'function' ? usableKeys : new Set();
+}
 
 function validUserContextId(value) {
   return Number.isSafeInteger(value) && value >= 0 && value < 0xffffffff;
@@ -18,7 +48,10 @@ function validUserContextId(value) {
 
 function cleanName(value, fallback) {
   const name = typeof value === 'string'
-    ? value.replace(/[\u0000-\u001f\u007f\u2028\u2029]/g, ' ').trim().slice(0, 100) : '';
+    ? value.toWellFormed()
+      .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069\u200e\u200f\u061c]/g, ' ')
+      .trim().slice(0, 100).toWellFormed().trim()
+    : '';
   return name || fallback;
 }
 
@@ -33,15 +66,16 @@ export function siteKeyForUrl(url, baseDomain = null) {
   try { parsed = new URL(url); } catch { return null; }
   if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password) return null;
   const host = parsed.hostname.toLowerCase().replace(/\.$/, '');
-  if (!host) return null;
+  if (!host || !isValidSiteKey(host)) return null;
   let site = host;
   if (typeof baseDomain === 'function') {
     try {
       const base = baseDomain(host);
-      if (typeof base === 'string' && base && (host === base || host.endsWith(`.${base}`))) site = base.toLowerCase();
+      const lower = typeof base === 'string' ? base.toLowerCase() : '';
+      if (lower && isValidSiteKey(lower) && (host === lower || host.endsWith(`.${lower}`))) site = lower;
     } catch { /* IP address or a host without a public suffix keeps its host */ }
   }
-  return SITE_KEY.test(site) ? site : null;
+  return isValidSiteKey(site) ? site : null;
 }
 
 function validContextRef(value) {
@@ -57,7 +91,8 @@ function validContextRef(value) {
  * 'ask'. A map from another profile scope is dropped as a whole, because a
  * browserIdentityKey only means something in the profile that minted it.
  */
-export function normalizeSiteDefaults(raw, { profileScopeId } = {}) {
+export function normalizeSiteDefaults(raw, options = {}) {
+  const { profileScopeId } = isPlainObject(options) ? options : {};
   const scope = UUID.test(profileScopeId || '') ? profileScopeId.toLowerCase() : null;
   const empty = { version: 1, profileScopeId: scope, sites: {} };
   let value = raw;
@@ -65,23 +100,32 @@ export function normalizeSiteDefaults(raw, { profileScopeId } = {}) {
     if (!value || value.length > 256 * 1024) return empty;
     try { value = JSON.parse(value); } catch { return empty; }
   }
-  if (!scope || !value || typeof value !== 'object' || Array.isArray(value) || value.version !== 1 ||
+  if (!scope || !isPlainObject(value) || value.version !== 1 ||
       String(value.profileScopeId || '').toLowerCase() !== scope ||
-      !value.sites || typeof value.sites !== 'object' || Array.isArray(value.sites)) return empty;
+      !isPlainObject(value.sites)) return empty;
   const sites = {};
   for (const [site, entry] of Object.entries(value.sites)) {
     if (Object.keys(sites).length >= MAX_SITE_DEFAULTS) break;
-    if (!SITE_KEY.test(site) || entry?.mode !== 'always') continue;
+    if (!isValidSiteKey(site) || entry?.mode !== 'always') continue;
     const context = validContextRef(entry.context);
-    if (context) sites[site] = { mode: 'always', context };
+    if (context) setOwnSite(sites, site, { mode: 'always', context });
   }
   return { version: 1, profileScopeId: scope, sites };
 }
 
 /** Return a new store with the choice for one site; 'ask' removes the entry. */
 export function setSiteDefault(store, siteKey, choice) {
-  if (!store?.profileScopeId || !SITE_KEY.test(siteKey || '')) throw new TypeError('A valid site and store are required');
-  const sites = { ...store.sites };
+  if (typeof store?.profileScopeId !== 'string' || !store.profileScopeId || !isValidSiteKey(siteKey)) {
+    throw new TypeError('A valid site and store are required');
+  }
+  const sites = {};
+  if (isPlainObject(store.sites)) {
+    for (const [site, entry] of Object.entries(store.sites)) {
+      if (!isValidSiteKey(site) || entry?.mode !== 'always') continue;
+      const ctx = validContextRef(entry.context);
+      if (ctx) setOwnSite(sites, site, { mode: 'always', context: ctx });
+    }
+  }
   if (choice?.mode === 'ask') delete sites[siteKey];
   else if (choice?.mode === 'always') {
     const context = validContextRef(choice.context);
@@ -89,21 +133,26 @@ export function setSiteDefault(store, siteKey, choice) {
     if (!Object.hasOwn(sites, siteKey) && Object.keys(sites).length >= MAX_SITE_DEFAULTS) {
       throw new RangeError('Too many remembered sites');
     }
-    sites[siteKey] = { mode: 'always', context };
+    setOwnSite(sites, siteKey, { mode: 'always', context });
   } else throw new TypeError('Unknown site default mode');
   return { version: 1, profileScopeId: store.profileScopeId, sites };
 }
 
 /** Drop entries that point to a context which no longer exists. */
 export function pruneSiteDefaults(store, usableKeys) {
-  const keys = Object.prototype.toString.call(usableKeys) === '[object Set]' || Array.isArray(usableKeys)
-    ? new Set(usableKeys)
-    : (typeof usableKeys?.has === 'function' ? usableKeys : new Set());
+  const keys = toKeyLookup(usableKeys);
   const sites = {};
-  for (const [site, entry] of Object.entries(store?.sites || {})) {
-    if (entry?.context?.kind === 'default' || keys.has(entry?.context?.browserIdentityKey)) sites[site] = entry;
+  if (isPlainObject(store?.sites)) {
+    for (const [site, entry] of Object.entries(store.sites)) {
+      if (!isValidSiteKey(site) || entry?.mode !== 'always') continue;
+      const context = validContextRef(entry.context);
+      if (!context) continue;
+      if (context.kind === 'default' || keys.has(context.browserIdentityKey)) {
+        setOwnSite(sites, site, { mode: 'always', context });
+      }
+    }
   }
-  return { version: 1, profileScopeId: store?.profileScopeId ?? null, sites };
+  return { version: 1, profileScopeId: typeof store?.profileScopeId === 'string' ? store.profileScopeId : null, sites };
 }
 
 /**
@@ -111,25 +160,28 @@ export function pruneSiteDefaults(store, usableKeys) {
  * context, switchable on the card). A remembered container that is gone is
  * reported, never silently swapped for a different container.
  */
-export function resolveSiteDefault(store, url, { baseDomain = null, usableKeys = new Set() } = {}) {
+export function resolveSiteDefault(store, url, options = {}) {
+  const { baseDomain = null, usableKeys = new Set() } = isPlainObject(options) ? options : {};
   const site = siteKeyForUrl(url, baseDomain);
   const storeSites = store?.sites;
-  const entry = site && storeSites && typeof storeSites === 'object' && Object.hasOwn(storeSites, site)
+  const entry = site && isPlainObject(storeSites) && Object.hasOwn(storeSites, site)
     ? storeSites[site] : null;
-  if (!entry || !entry.context) return { mode: 'ask', site };
-  if (entry.context.kind === 'default') return { mode: 'always', site, context: { kind: 'default' } };
-  if (!usableKeys?.has?.(entry.context.browserIdentityKey)) {
+  const context = entry?.mode === 'always' ? validContextRef(entry.context) : null;
+  if (!context) return { mode: 'ask', site };
+  if (context.kind === 'default') return { mode: 'always', site, context: { kind: 'default' } };
+  const keys = toKeyLookup(usableKeys);
+  if (!keys.has(context.browserIdentityKey)) {
     return { mode: 'ask', site, reason: 'context-unavailable' };
   }
-  return { mode: 'always', site, context: { ...entry.context } };
+  return { mode: 'always', site, context: { kind: 'container', browserIdentityKey: context.browserIdentityKey } };
 }
 
 /**
  * Picker rows for one card. `contexts` are what the card may switch to:
  * [{kind:'default'} | {kind:'container', userContextId, browserIdentityKey?, name}].
  */
-export function accountPickerModel({ currentUserContextId = 0, contexts = [], url = '', baseDomain = null,
-  store = null } = {}) {
+export function accountPickerModel(options = {}) {
+  const { currentUserContextId = 0, contexts = [], url = '', baseDomain = null, store = null } = isPlainObject(options) ? options : {};
   const rows = [{ id: 'context:0', kind: 'default', userContextId: 0, label: DEFAULT_CONTEXT_LABEL,
     browserIdentityKey: null }];
   const seen = new Set([0]);
@@ -144,9 +196,11 @@ export function accountPickerModel({ currentUserContextId = 0, contexts = [], ur
   const current = rows.find(row => row.userContextId === currentUserContextId) || null;
   const site = siteKeyForUrl(url, baseDomain);
   const storeSites = store?.sites;
-  const entry = site && storeSites && typeof storeSites === 'object' && Object.hasOwn(storeSites, site)
+  const rawEntry = site && isPlainObject(storeSites) && Object.hasOwn(storeSites, site)
     ? storeSites[site] : null;
-  const remembered = entry?.context
+  const entryContext = rawEntry?.mode === 'always' ? validContextRef(rawEntry.context) : null;
+  const entry = entryContext ? { mode: 'always', context: entryContext } : null;
+  const remembered = entry
     ? rows.find(row => entry.context.kind === 'default' ? row.kind === 'default'
       : row.browserIdentityKey === entry.context.browserIdentityKey) || null
     : null;
@@ -172,7 +226,8 @@ export function accountPickerModel({ currentUserContextId = 0, contexts = [], ur
  * Decide how a switch proceeds. The card is reopened in place (same frame,
  * same Board membership, current URL). An unknown or entered form asks first.
  */
-export function planAccountSwitch({ currentUserContextId, targetUserContextId, url, formState } = {}) {
+export function planAccountSwitch(options = {}) {
+  const { currentUserContextId, targetUserContextId, url, formState } = isPlainObject(options) ? options : {};
   if (!validUserContextId(targetUserContextId) || !validUserContextId(currentUserContextId)) {
     return { action: 'blocked', reason: 'invalid-context' };
   }

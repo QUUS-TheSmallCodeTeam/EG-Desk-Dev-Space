@@ -3,24 +3,38 @@
 import { extractErrorCode, extractErrorText } from './EGDeskErrorText.sys.mjs';
 export { extractErrorCode, extractErrorText };
 
-const string = value => typeof value === 'string' && value ? value : null;
-const copy = value => value == null ? value : JSON.parse(JSON.stringify(value));
+const MAX_ID_CHARS = 512;
+const MAX_NAME_CHARS = 255;
+const PATH_TRAVERSAL_RE = /(?:^|[\\/])\.\.(?:$|[\\/])/;
+const CTRL_RE = /[\u0000-\u001f\u007f-\u009f]/;
+const NAME_UNSAFE_RE = /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069\u200e\u200f\u061c]/g;
+
+const safeId = (value, maxLen = MAX_ID_CHARS) => (
+  typeof value === 'string' && value.length > 0 && value.length <= maxLen && !CTRL_RE.test(value) && !PATH_TRAVERSAL_RE.test(value)
+    ? value : null
+);
+const cleanName = value => (typeof value === 'string'
+  ? value.toWellFormed().normalize('NFC').replace(NAME_UNSAFE_RE, '').trim().slice(0, MAX_NAME_CHARS).toWellFormed().trim()
+  : '');
+const copy = value => {
+  if (value == null) return value;
+  try { return JSON.parse(JSON.stringify(value)); } catch { return null; }
+};
 // 임시 이름 (TLOBJ3 / R4-L9): 파일 서비스 기본 실패 코드 건너뛰기 옵션.
 const FILE_ERROR_TEXT_OPTIONS = Object.freeze({ ignoreErrorCodes: Object.freeze(['FILE_REQUEST_FAILED']) });
 
 export function fileCardRecord(root, view = {}, project = null) {
   const safeView = view && typeof view === 'object' ? view : {};
-  const projectId = string(project?.projectId), boardId = string(project?.boardId);
-  const projectRef = projectId && boardId && [projectId, boardId].every(id => id.length <= 512 && !id.includes('\0'))
-    ? { projectId, boardId } : null;
-  const rootId = string(root?.rootId), directoryId = string(root?.directoryId);
+  const projectId = safeId(project?.projectId), boardId = safeId(project?.boardId);
+  const projectRef = projectId && boardId ? { projectId, boardId } : null;
+  const rootId = safeId(root?.rootId), directoryId = safeId(root?.directoryId);
   return {
     version: 1,
-    root: rootId && directoryId ? { rootId, directoryId, name: string(root.name) || '연결된 폴더' } : null,
-    fileId: string(safeView.fileId), draftId: string(safeView.draftId),
+    root: rootId && directoryId ? { rootId, directoryId, name: cleanName(root.name) || '연결된 폴더' } : null,
+    fileId: safeId(safeView.fileId), draftId: safeId(safeView.draftId),
     sourceRevision: copy(safeView.sourceRevision || null),
-    bufferRevision: Number.isInteger(safeView.bufferRevision) ? safeView.bufferRevision : null,
-    savedRevision: Number.isInteger(safeView.savedRevision) ? safeView.savedRevision : null,
+    bufferRevision: Number.isSafeInteger(safeView.bufferRevision) && safeView.bufferRevision >= 0 ? safeView.bufferRevision : null,
+    savedRevision: Number.isSafeInteger(safeView.savedRevision) && safeView.savedRevision >= 0 ? safeView.savedRevision : null,
     // Scroll can be restored, never caret, selection or input activation.
     scrollTop: Number.isFinite(safeView.scrollTop) ? Math.max(0, safeView.scrollTop) : 0,
     // This is an association reference, not filesystem or execution authority.
@@ -29,43 +43,54 @@ export function fileCardRecord(root, view = {}, project = null) {
 }
 
 export async function restoreFileCard(view, record = {}) {
+  const safeView = view && typeof view === 'object' ? view : null;
   const safeRecord = record && typeof record === 'object' ? record : {};
   const result = { rootRestored: false, draftRestored: false, fileRestored: false, errors: [] };
-  if (string(safeRecord.root?.rootId) && string(safeRecord.root?.directoryId)) {
-    try { await view.openRoot(copy(safeRecord.root)); result.rootRestored = true; }
-    catch (error) { result.errors.push({ scope: 'root', message: extractErrorText(error, FILE_ERROR_TEXT_OPTIONS), code: typeof error?.code === 'string' ? error.code : undefined }); }
+  if (!safeView) return result;
+  const rootId = safeId(safeRecord.root?.rootId);
+  const directoryId = safeId(safeRecord.root?.directoryId);
+  if (rootId && directoryId && typeof safeView.openRoot === 'function') {
+    const rootName = cleanName(safeRecord.root?.name);
+    const cleanRoot = rootName ? { rootId, directoryId, name: rootName } : { rootId, directoryId };
+    try { await safeView.openRoot(cleanRoot); result.rootRestored = true; }
+    catch (error) { result.errors.push({ scope: 'root', message: extractErrorText(error, FILE_ERROR_TEXT_OPTIONS), code: extractErrorCode(error) || undefined }); }
   }
   // A persistent managed draft can remain readable when its old source handle
   // has expired. The factory revalidates the draft/file binding itself.
-  if (string(safeRecord.draftId)) {
-    try { await view.restoreDraft({ draftId: safeRecord.draftId }); result.draftRestored = true; }
-    catch (error) { result.errors.push({ scope: 'draft', message: extractErrorText(error, FILE_ERROR_TEXT_OPTIONS), code: typeof error?.code === 'string' ? error.code : undefined }); }
-  } else if (string(safeRecord.fileId) && result.rootRestored) {
-    try { await view.openFile(safeRecord.fileId, null, { focus: false }); result.fileRestored = true; }
-    catch (error) { result.errors.push({ scope: 'file', message: extractErrorText(error, FILE_ERROR_TEXT_OPTIONS), code: typeof error?.code === 'string' ? error.code : undefined }); }
+  const draftId = safeId(safeRecord.draftId);
+  const fileId = safeId(safeRecord.fileId);
+  if (draftId && typeof safeView.restoreDraft === 'function') {
+    try { await safeView.restoreDraft({ draftId }); result.draftRestored = true; }
+    catch (error) { result.errors.push({ scope: 'draft', message: extractErrorText(error, FILE_ERROR_TEXT_OPTIONS), code: extractErrorCode(error) || undefined }); }
+  } else if (fileId && result.rootRestored && typeof safeView.openFile === 'function') {
+    try { await safeView.openFile(fileId, null, { focus: false }); result.fileRestored = true; }
+    catch (error) { result.errors.push({ scope: 'file', message: extractErrorText(error, FILE_ERROR_TEXT_OPTIONS), code: extractErrorCode(error) || undefined }); }
   }
   return result;
 }
 
-export function createFileCloseGate({ dispose, onState = () => {} }) {
+export function createFileCloseGate(options = {}) {
+  const { dispose, onState = () => {} } = options && typeof options === 'object' ? options : {};
+  if (typeof dispose !== 'function') throw new TypeError('File close gate requires a dispose callback');
+  const notify = state => { try { if (typeof onState === 'function') onState(state); } catch {} };
   let pending = null, closed = false;
   return {
     requestClose() {
       if (closed) return Promise.resolve(true);
       if (pending) return pending;
-      onState({ status: 'closing', message: '편집 내용을 기록하고 있습니다…' });
+      notify({ status: 'closing', message: '편집 내용을 기록하고 있습니다…' });
       pending = Promise.resolve().then(async () => {
         try {
           if (await dispose() !== true) {
-            onState({ status: 'blocked', message: '파일 카드를 닫지 못했습니다. 입력·저장 상태를 확인한 뒤 다시 닫아 주세요.' });
+            notify({ status: 'blocked', message: '파일 카드를 닫지 못했습니다. 입력·저장 상태를 확인한 뒤 다시 닫아 주세요.' });
             return false;
           }
           closed = true;
-          onState({ status: 'closed', message: '' });
+          notify({ status: 'closed', message: '' });
           return true;
         } catch (error) {
           const detail = extractErrorText(error, FILE_ERROR_TEXT_OPTIONS);
-          onState({ status: 'blocked', message: detail ? `파일 카드를 유지했습니다: ${detail}` : '파일 카드를 유지했습니다.' });
+          notify({ status: 'blocked', message: detail ? `파일 카드를 유지했습니다: ${detail}` : '파일 카드를 유지했습니다.' });
           return false;
         } finally { pending = null; }
       });

@@ -15,17 +15,31 @@ import { planBoardProjection } from './EGDeskSurfaceState.sys.mjs';
 
 export const NO_OPEN_BOARD_LABEL = '열린 보드가 없습니다';
 
+const isPlainObject = value => !!value && typeof value === 'object' && !Array.isArray(value);
+const cleanText = (value, maxLen = 200) => (typeof value === 'string'
+  ? value.toWellFormed().normalize('NFC')
+    .replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069\u200e\u200f\u061c]/g, '')
+    .trim().slice(0, maxLen).toWellFormed().trim()
+  : '');
+const cleanId = value => {
+  if (typeof value !== 'string' || value.length > 256 || /[\u0000-\u001f\u007f-\u009f]/.test(value)) return '';
+  return value.trim();
+};
 const projectionList = projections => Array.isArray(projections)
   ? projections.filter(item => item?.id != null)
-  : projections && typeof projections === 'object' ? Object.values(projections).filter(item => item?.id != null) : [];
-const titleOf = projection => typeof projection?.title === 'string' && projection.title.trim() ? projection.title.trim() : '보드';
-const copy = value => value == null ? value : JSON.parse(JSON.stringify(value));
+  : isPlainObject(projections) ? Object.values(projections).filter(item => item?.id != null) : [];
+const titleOf = projection => cleanText(projection?.title) || '보드';
+const copy = value => {
+  if (value == null) return value;
+  try { return JSON.parse(JSON.stringify(value)); } catch { return null; }
+};
 
 // Rows of the View bar's Board menu. The current Board's '빼기' comes first,
 // then every other open Board as '넣기' (D-V1: joining one leaves the other).
 // Other Boards are ordered: the active Board, then the most recently selected,
 // then by title.
-export function membershipMenuItems({ projections, ownerId = null, activeId = null, recentIds = [] } = {}) {
+export function membershipMenuItems(options = {}) {
+  const { projections, ownerId = null, activeId = null, recentIds = [] } = isPlainObject(options) ? options : {};
   const list = projectionList(projections);
   const owner = ownerId != null ? list.find(item => item.id === ownerId) || null : null;
   const recent = Array.isArray(recentIds) ? recentIds : [];
@@ -46,11 +60,14 @@ export function membershipMenuItems({ projections, ownerId = null, activeId = nu
   return { items, empty: items.length ? null : NO_OPEN_BOARD_LABEL };
 }
 
-export function suggestionCopy({ action = 'add', title = '보드', fromTitle = null } = {}) {
+export function suggestionCopy(options = {}) {
+  const { action = 'add', title = '보드', fromTitle = null } = isPlainObject(options) ? options : {};
+  const safeTitle = cleanText(title) || '보드';
+  const safeFrom = cleanText(fromTitle) || '보드';
   if (action === 'move') {
-    return { message: `'${fromTitle || '보드'}'에서 '${title}'(으)로 옮길까요?`, accept: '옮기기', decline: '아니요' };
+    return { message: `'${safeFrom}'에서 '${safeTitle}'(으)로 옮길까요?`, accept: '옮기기', decline: '아니요' };
   }
-  return { message: `'${title}'에 넣을까요?`, accept: '넣기', decline: '아니요' };
+  return { message: `'${safeTitle}'에 넣을까요?`, accept: '넣기', decline: '아니요' };
 }
 
 // The chip to show when a View is opened inside, or dropped into, a Board
@@ -58,7 +75,8 @@ export function suggestionCopy({ action = 'add', title = '보드', fromTitle = n
 // a Board is being restored: restored Views keep their recorded membership and
 // get no chip. `regions` are [{ id, rect }] in world px; `projections` the
 // live Board projections.
-export function membershipSuggestion({ viewRect, point = null, regions = [], projections = {}, ownerId = null, quiet = false } = {}) {
+export function membershipSuggestion(options = {}) {
+  const { viewRect, point = null, regions = [], projections = {}, ownerId = null, quiet = false } = isPlainObject(options) ? options : {};
   if (quiet) return null;
   const hit = regionDropSuggestion({ viewRect, point, regions, ownerId });
   if (!hit) return null;
@@ -76,7 +94,11 @@ export function membershipSuggestion({ viewRect, point = null, regions = [], pro
 // projection that changed, so the screen can assign them in place. Menus, Board
 // regions and restore code hold the same projection objects, which is why they
 // are never replaced.
-export function planMembershipChange(projections, { action = 'add', projectionId = null, viewId = null, kind = 'card', record = null } = {}) {
+export function planMembershipChange(projections, options = {}) {
+  const { action = 'add', projectionId = null, viewId = null, kind = 'card', record = null } = isPlainObject(options) ? options : {};
+  const empty = { changed: false, from: null, to: null, member: null, patches: [] };
+  if (action !== 'add' && action !== 'move' && action !== 'remove') return empty;
+  if (typeof viewId === 'string' && !cleanId(viewId)) return empty;
   const before = new Map(projectionList(projections).map(item => [item.id, item]));
   const result = action === 'remove'
     ? removeProjectionMember(projections, { viewId, projectionId })
@@ -94,10 +116,15 @@ export function planMembershipChange(projections, { action = 'add', projectionId
 // and each member keeps its View id as its source id, so the Views are bound
 // where they are and the next save maps them 1:1. Nothing opens anew.
 export function inPlaceBoardProjection(snapshot, projectionId) {
-  const projection = planBoardProjection(snapshot, projectionId);
+  const rawBindings = Array.isArray(snapshot?.agenda?.contextBindings) ? copy(snapshot.agenda.contextBindings) : [];
+  const safeBindings = Array.isArray(rawBindings) ? rawBindings : [];
+  const safeSnapshot = isPlainObject(snapshot) && isPlainObject(snapshot.agenda)
+    ? { ...snapshot, agenda: { ...snapshot.agenda, contextBindings: safeBindings } }
+    : snapshot;
+  const projection = planBoardProjection(safeSnapshot, projectionId);
   projection.idMap = Object.fromEntries(Object.keys(projection.idMap || {}).map(id => [id, id]));
   for (const member of projection.members) member.viewId = member.sourceId;
-  projection.bindings = copy(snapshot?.agenda?.contextBindings || []);
+  projection.bindings = safeBindings;
   projection.offset = { x: 0, y: 0 };
   projection.dirty = false;
   return projection;
@@ -106,10 +133,10 @@ export function inPlaceBoardProjection(snapshot, projectionId) {
 // Flag EGDESK_BOARD_MEMBERSHIP_BY_TALK (bridge capability boardMembershipByTalk, default off): in a DM the person's words may put the focused card or the
 // conversation's own chat card into an open Board, take it out, or take that back. The bridge asks the decision model once per finished turn; this is
 // the screen's part as pure rules: which cards and Boards are offered, and which menu action an answer means. Nothing here changes a Board on its own (D-V2).
-export const membershipTalkEnabled = bridgeState => bridgeState?.capabilities?.boardMembershipByTalk === true;
-const talkText = value => (typeof value === 'string' && value.trim() ? value.trim() : '');
+export const membershipTalkEnabled = bridgeState => { try { return bridgeState?.capabilities?.boardMembershipByTalk === true; } catch { return false; } };
+const talkText = value => cleanText(value, 256);
 /** A Board's key in talk requests and receipts: its saved Board id (holds over a restart), else its projection id. */
-export const membershipTalkBoardKey = projection => talkText(projection?.boardId) || talkText(projection?.id) || null;
+export const membershipTalkBoardKey = projection => cleanId(projection?.boardId) || cleanId(projection?.id) || null;
 const talkBoards = projections => projectionList(projections).filter(item => !item.jointAccess && membershipTalkBoardKey(item));
 
 /**
@@ -118,41 +145,56 @@ const talkBoards = projections => projectionList(projections).filter(item => !it
  * cards: only the focused card and the conversation's own chat card (one entry when they are the same card), each with its name for the receipt.
  * boards: the open Boards the View bar menu offers. membership: { viewId: boardKey|null } of every eligible view (a fact check for taking back).
  */
-export function membershipTalkFacts({ projections, views = [], focusedId = null, selfId = null } = {}) {
+export function membershipTalkFacts(options = {}) {
+  const { projections, views = [], focusedId = null, selfId = null } = isPlainObject(options) ? options : {};
   const open = talkBoards(projections);
   const keyOf = projectionId => { const owner = projectionId != null ? open.find(item => item.id === projectionId) : null; return owner ? membershipTalkBoardKey(owner) : null; };
   const boards = open.map(item => ({ id: membershipTalkBoardKey(item), title: titleOf(item) }));
   const cards = [];
   const membership = {};
+  const cleanFocused = cleanId(focusedId);
+  const cleanSelf = cleanId(selfId);
   for (const view of Array.isArray(views) ? views : []) {
-    if (!talkText(view?.id) || view.eligible !== true || Object.hasOwn(membership, view.id)) continue;
+    const viewId = cleanId(view?.id);
+    if (!viewId || view.eligible !== true || Object.hasOwn(membership, viewId)) continue;
     const boardId = keyOf(view.projectionId);
-    Object.defineProperty(membership, view.id, { value: boardId, enumerable: true, writable: true, configurable: true });
-    const focused = view.id === focusedId;
-    const self = view.id === selfId;
-    if ((focused || self) && talkText(view.title)) cards.push({ id: view.id, kind: talkText(view.kind) || 'card', focused, self, boardId, title: talkText(view.title) });
+    Object.defineProperty(membership, viewId, { value: boardId, enumerable: true, writable: true, configurable: true });
+    const focused = !!cleanFocused && viewId === cleanFocused;
+    const self = !!cleanSelf && viewId === cleanSelf;
+    const title = talkText(view.title);
+    if ((focused || self) && title) cards.push({ id: viewId, kind: talkText(view.kind) || 'card', focused, self, boardId, title });
   }
   return { cards, boards, membership };
 }
 
 /** The request for a finished turn of a DM: the person's message and the facts above; null when there is nothing to ask (a Board Thread, an unfinished turn, nothing that could change). */
-export function membershipTalkRequest({ run, thread, dm = false, clientThreadId, facts } = {}) {
-  if (!run || run.status !== 'completed' || !run.runId || dm !== true || !talkText(clientThreadId) || !facts || typeof facts !== 'object') return null;
-  const messages = Array.isArray(thread?.messages) ? thread.messages : [];
-  const user = messages.filter(m => m?.role === 'user').at(-1);
-  const message = String(user?.text ?? user?.content ?? '').trim();
-  if (!message || message.length > 4000) return null;
-  const boards = Array.isArray(facts.boards) ? facts.boards : [];
-  const cards = Array.isArray(facts.cards) ? facts.cards : [];
-  const membership = facts.membership && typeof facts.membership === 'object' ? facts.membership : {};
-  if (!boards.length && !Object.values(membership).some(Boolean)) return null;
-  return { message, clientThreadId, cards, boards, membership, turn: { ...(run.conversationId ? { conversationId: run.conversationId } : {}), runId: run.runId, ...(run.answerId ? { answerId: run.answerId } : {}) } };
+export function membershipTalkRequest(options = {}) {
+  try {
+    const { run, thread, dm = false, clientThreadId, facts } = isPlainObject(options) ? options : {};
+    const safeClientThreadId = cleanId(clientThreadId);
+    if (!run || run.status !== 'completed' || !cleanId(String(run.runId ?? '')) || dm !== true || !safeClientThreadId || !isPlainObject(facts)) return null;
+    const messages = Array.isArray(thread?.messages) ? thread.messages : [];
+    const user = messages.filter(m => m?.role === 'user').at(-1);
+    const rawMsg = user?.text ?? user?.content ?? '';
+    const message = typeof rawMsg === 'string' ? rawMsg.toWellFormed().trim() : '';
+    if (!message || message.length > 4000) return null;
+    const boards = Array.isArray(facts.boards) ? facts.boards : [];
+    const cards = Array.isArray(facts.cards) ? facts.cards : [];
+    const membership = isPlainObject(facts.membership) ? facts.membership : {};
+    if (!boards.length && !Object.values(membership).some(Boolean)) return null;
+    return { message, clientThreadId: safeClientThreadId, cards, boards, membership, turn: { ...(run.conversationId ? { conversationId: run.conversationId } : {}), runId: run.runId, ...(run.answerId ? { answerId: run.answerId } : {}) } };
+  } catch {
+    return null;
+  }
 }
 
 /** What a bridge answer means on this screen: { action: 'add', viewId, projectionId } or { action: 'remove', viewId }, or null when the Board is not open any more. */
 export function membershipTalkTarget(result, projections) {
-  if (!talkText(result?.cardId)) return null;
-  if (result.boardId === null) return { action: 'remove', viewId: result.cardId };
-  const target = talkBoards(projections).find(item => membershipTalkBoardKey(item) === result.boardId);
-  return target ? { action: 'add', viewId: result.cardId, projectionId: target.id } : null;
+  const cardId = cleanId(result?.cardId);
+  if (!cardId) return null;
+  if (result.boardId === null) return { action: 'remove', viewId: cardId };
+  const boardId = cleanId(result.boardId);
+  if (!boardId) return null;
+  const target = talkBoards(projections).find(item => membershipTalkBoardKey(item) === boardId);
+  return target ? { action: 'add', viewId: cardId, projectionId: target.id } : null;
 }
