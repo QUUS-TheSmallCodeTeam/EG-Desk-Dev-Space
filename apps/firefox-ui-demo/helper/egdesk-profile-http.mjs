@@ -89,8 +89,9 @@ export async function handleProfileHttp(req, url, { store, readJson = readJsonBo
       if (found && req.method === method) { match = found; action = name; break }
     }
     if (!action) throw httpError('PROFILE_ROUTE_NOT_FOUND', 'Unknown profile endpoint', 404)
-    const body = Object.hasOwn(BODY_LIMITS, action) ? await readJson(req, { maxBytes: BODY_LIMITS[action] }) : null
+    if (Object.hasOwn(BODY_LIMITS, action)) query(url, [])
     if (typeof ensureAuth === 'function') await ensureAuth()
+    const body = Object.hasOwn(BODY_LIMITS, action) ? await readJson(req, { maxBytes: BODY_LIMITS[action] }) : null
     // Resolve after every await so an owner switch never writes to the old store.
     const profiles = typeof store === 'function' ? store() : store
     if (!profiles) throw httpError('PROFILE_STORE_UNAVAILABLE', 'Local profile storage is unavailable', 503)

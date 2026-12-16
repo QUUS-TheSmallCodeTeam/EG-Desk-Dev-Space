@@ -23,7 +23,10 @@ function jsonEqual(a, b, seen = new WeakSet(), depth = 0) {
   try {
     if (Array.isArray(a) || Array.isArray(b)) {
       if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false
-      for (let i = 0; i < a.length; i++) if (!jsonEqual(a[i], b[i], seen, depth + 1)) return false
+      for (let i = 0; i < a.length; i++) {
+        if (!Object.hasOwn(a, i) || !Object.hasOwn(b, i)) return false
+        if (!jsonEqual(a[i], b[i], seen, depth + 1)) return false
+      }
       return true
     }
     const keysA = Object.keys(a), keysB = Object.keys(b)
@@ -37,7 +40,7 @@ const safeJson = v => { try { return JSON.stringify(v) } catch { return String(v
 
 function check(schema, value, at, defs, errors, depth = 0, ancestors = new WeakSet()) {
   if (schema === true || schema === undefined) return
-  if (schema === false) return void errors.push(`${at}: not allowed`)
+  if (schema === false || schema === null || typeof schema !== 'object') return void errors.push(`${at}: not allowed`)
   if (depth > 60) return void errors.push(`${at}: schema too deep`)
   if (value && typeof value === 'object' && ancestors.has(value)) return void errors.push(`${at}: circular reference`)
   if (schema.$ref) {
@@ -62,9 +65,14 @@ function check(schema, value, at, defs, errors, depth = 0, ancestors = new WeakS
     if (schema.minimum !== undefined && value < schema.minimum) errors.push(`${at}: below ${schema.minimum}`)
     if (schema.maximum !== undefined && value > schema.maximum) errors.push(`${at}: above ${schema.maximum}`)
   }
-  if (Array.isArray(value) && schema.items) {
+  if (Array.isArray(value) && schema.items !== undefined) {
     ancestors.add(value)
-    try { value.forEach((item, i) => check(schema.items, item, `${at}[${i}]`, defs, errors, depth + 1, ancestors)) }
+    try {
+      for (let i = 0; i < value.length; i++) {
+        if (!Object.hasOwn(value, i)) { errors.push(`${at}[${i}]: sparse array hole`); continue }
+        check(schema.items, value[i], `${at}[${i}]`, defs, errors, depth + 1, ancestors)
+      }
+    }
     finally { ancestors.delete(value) }
   }
   if (value && typeof value === 'object' && !Array.isArray(value)) {

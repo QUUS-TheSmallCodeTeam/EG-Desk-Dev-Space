@@ -72,6 +72,8 @@ const digest = value => createHash('sha256').update(value).digest('hex')
 const plain = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value)
   && [Object.prototype, null].includes(Object.getPrototypeOf(value))
 
+const UNSAFE_KEYS = new Set(['__proto__'])
+
 /** JSON text of a public object, or a coded failure; nothing is written on failure. */
 function jsonText(value, { name, invalid, privateCode, maxBytes, tooLarge }) {
   if (!plain(value)) fail(invalid, `${name} must be a JSON object`)
@@ -83,6 +85,7 @@ function jsonText(value, { name, invalid, privateCode, maxBytes, tooLarge }) {
     ancestors.add(part)
     if (Array.isArray(part)) for (const item of part) visit(item, depth + 1)
     else for (const [key, child] of Object.entries(part)) {
+      if (UNSAFE_KEYS.has(key)) fail(invalid, `${name} contains an unsafe key: ${key}`)
       // Same private-field gate as the chat store: such keys never reach disk.
       if (PRIVATE_KEYS.has(key.toLowerCase().replace(/[_-]/g, ''))) fail(privateCode, `${name} contains a private field: ${key}`)
       visit(child, depth + 1)
@@ -90,9 +93,13 @@ function jsonText(value, { name, invalid, privateCode, maxBytes, tooLarge }) {
     ancestors.delete(part)
   }
   visit(value, 0)
-  const json = JSON.stringify(value)
+  const json = JSON.stringify(value, (_k, v) => (typeof v === 'string' && !v.isWellFormed() ? v.toWellFormed() : v))
+  if (typeof json !== 'string') fail(invalid, `${name} must be finite JSON data`)
   if (Buffer.byteLength(json) > maxBytes) fail(tooLarge, `${name} exceeds ${maxBytes} bytes; nothing was written`, 413)
-  return json
+  // Re-verify the serialized JSON so non-enumerable toJSON() or mutating getters cannot bypass PRIVATE_KEYS or depth limits.
+  const verified = JSON.parse(json)
+  visit(verified, 0)
+  return { json, value: verified }
 }
 function canonical(value) {
   if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`
@@ -112,10 +119,10 @@ export function contentHash(value) {
 }
 function payload(value, kind) {
   const desk = kind === 'desk'
-  const json = jsonText(value, desk
+  const { json, value: verified } = jsonText(value, desk
     ? { name: 'Desk state', invalid: 'INVALID_DESK_STATE', privateCode: 'PRIVATE_DESK_PAYLOAD', maxBytes: MAX_DESK_STATE_BYTES, tooLarge: 'DESK_STATE_TOO_LARGE' }
     : { name: 'Board body', invalid: 'INVALID_BOARD_BODY', privateCode: 'PRIVATE_BOARD_PAYLOAD', maxBytes: MAX_BOARD_BODY_BYTES, tooLarge: 'BOARD_BODY_TOO_LARGE' })
-  return { json, hash: contentHash(value), bytes: Buffer.byteLength(json), value }
+  return { json, hash: contentHash(verified), bytes: Buffer.byteLength(json), value: verified }
 }
 /**
  * CTX-02 / RT-07: what a Desk generation keeps on disk. Each non-empty
@@ -126,7 +133,8 @@ function payload(value, kind) {
  */
 function deskPayload(value) {
   const base = payload(value, 'desk')
-  const threads = plain(value.chat) && Array.isArray(value.chat.threads) ? value.chat.threads : null
+  const verified = base.value
+  const threads = plain(verified.chat) && Array.isArray(verified.chat.threads) ? verified.chat.threads : null
   const refs = [], blobs = new Map()
   const stripped = threads ? threads.map((thread, index) => {
     if (!plain(thread) || !Array.isArray(thread.messages) || !thread.messages.length) return thread
@@ -139,7 +147,7 @@ function deskPayload(value) {
     return { ...thread, messages: null }
   }) : null
   if (!refs.length) return { ...base, storedJson: base.json, refsJson: null, blobs, storedBytes: base.bytes }
-  const storedJson = JSON.stringify({ ...value, chat: { ...value.chat, threads: stripped } })
+  const storedJson = JSON.stringify({ ...verified, chat: { ...verified.chat, threads: stripped } })
   const refsJson = JSON.stringify(refs)
   return { ...base, storedJson, refsJson, blobs, storedBytes: Buffer.byteLength(storedJson) + Buffer.byteLength(refsJson) }
 }
@@ -156,7 +164,7 @@ export function boardId(value) {
 }
 function title(value) {
   if (typeof value !== 'string') fail('INVALID_BOARD_TITLE', 'Board title must be text')
-  const text = value.normalize('NFC').trim()
+  const text = value.toWellFormed().normalize('NFC').trim()
   const length = Array.from(text).length
   if (!length || length > MAX_TITLE_CHARS || SINGLE_LINE_BAD.test(text)) fail('INVALID_BOARD_TITLE', `Board title must be a single line of 1–${MAX_TITLE_CHARS} characters`)
   return text
@@ -254,8 +262,8 @@ export function boardSearchText(body) {
   return { cards: capped(cards, BOARD_SEARCH_LIMITS.cardsChars), notes: capped(notes, BOARD_SEARCH_LIMITS.notesChars) }
 }
 function searchTerms(query) {
-  if (typeof query !== 'string') fail('INVALID_BOARD_QUERY', 'q (search text) is required')
-  const text = query.normalize('NFC').replace(/\s+/g, ' ').trim()
+  if (typeof query !== 'string' || query.includes('\0')) fail('INVALID_BOARD_QUERY', 'q (search text) is required')
+  const text = query.toWellFormed().normalize('NFC').replace(/\s+/g, ' ').trim()
   if (!text || Array.from(text).length > BOARD_SEARCH_LIMITS.queryChars) fail('INVALID_BOARD_QUERY', `Search text must be 1–${BOARD_SEARCH_LIMITS.queryChars} characters`)
   const terms = [...new Set(text.split(' '))]
   if (terms.length > BOARD_SEARCH_LIMITS.terms) fail('INVALID_BOARD_QUERY', `Search text may hold at most ${BOARD_SEARCH_LIMITS.terms} words`)
@@ -573,7 +581,8 @@ function initialize(db, filename) {
  * machine's offset at open). now, retention and autosaveMergeMs (0 turns the
  * autosave window off) exist for tests.
  */
-export function openDeskStore({ dataDir, ownerScope, now = Date.now, utcOffsetMinutes = -new Date().getTimezoneOffset(), retention, autosaveMergeMs = DESK_AUTOSAVE_MERGE_MS } = {}) {
+export function openDeskStore(options = {}) {
+  const { dataDir, ownerScope, now = Date.now, utcOffsetMinutes = -new Date().getTimezoneOffset(), retention, autosaveMergeMs = DESK_AUTOSAVE_MERGE_MS } = options && typeof options === 'object' ? options : {}
   if (typeof dataDir !== 'string' || !dataDir || dataDir.includes('\0') || !path.isAbsolute(dataDir) || typeof ownerScope !== 'string' || !ownerScope.trim() || ownerScope.length > 512 || ownerScope.includes('\0')) fail('INVALID_STORE_SCOPE', 'Absolute dataDir and local owner scope are required')
   if (typeof now !== 'function' || !Number.isSafeInteger(utcOffsetMinutes) || Math.abs(utcOffsetMinutes) > 24 * 60) fail('INVALID_STORE_OPTIONS', 'Invalid clock options')
   if (!Number.isSafeInteger(autosaveMergeMs) || autosaveMergeMs < 0 || autosaveMergeMs > DAY_MS) fail('INVALID_STORE_OPTIONS', 'autosaveMergeMs must be 0–86400000')
@@ -1186,12 +1195,14 @@ export function openDeskStore({ dataDir, ownerScope, now = Date.now, utcOffsetMi
       const key = boardId(id)
       return normalizeTopics(q.placeTopics.get(`place_topics:${key}`)?.value ?? null)
     },
-    recordPlaceTopics(id, picks, { turnId, at = now() } = {}) {
+    recordPlaceTopics(id, picks, options = {}) {
+      const { turnId, at } = options && typeof options === 'object' ? options : {}
       ensureOpen()
+      const ts = at === undefined ? clock() : (Number.isSafeInteger(at) && at >= 0 ? at : clock())
       return tx(() => {
         const key = requireBoard(id).board_id
         const name = `place_topics:${key}`
-        const next = mergeTopics(normalizeTopics(q.placeTopics.get(name)?.value ?? null), picks, { turnId, at, limit: PLACE_TOPIC_LIMIT })
+        const next = mergeTopics(normalizeTopics(q.placeTopics.get(name)?.value ?? null), picks, { turnId, at: ts, limit: PLACE_TOPIC_LIMIT })
         q.putPlaceTopics.run(name, JSON.stringify({ topics: next }))
         return next
       })

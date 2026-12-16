@@ -87,6 +87,8 @@ function safeSlice(text, limit) {
   }
   return text.slice(0, end)
 }
+const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+
 function publicJson(value, name = 'public record', maxBytes = MAX_RECORD_BYTES) {
   const seen = new Set()
   function visit(part, depth) {
@@ -98,6 +100,7 @@ function publicJson(value, name = 'public record', maxBytes = MAX_RECORD_BYTES) 
       for (const item of part) visit(item, depth + 1)
     } else {
       for (const [key, child] of Object.entries(part)) {
+        if (UNSAFE_KEYS.has(key)) fail('INVALID_CHAT_RECORD', `${name} contains an unsafe key: ${key}`)
         if (PRIVATE_KEYS.has(key.toLowerCase().replace(/[_-]/g, ''))) fail('PRIVATE_CHAT_PAYLOAD', `${name} contains a private field: ${key}`)
         visit(child, depth + 1)
       }
@@ -157,7 +160,7 @@ function thread(row, session = { stateless: false, forkedFrom: null }) {
 function memberLabel(value) {
   if (value === undefined || value === null) return null
   if (typeof value !== 'string') fail('INVALID_CHAT_RECORD', 'Member label must be text')
-  const text = value.normalize('NFC').trim()
+  const text = value.toWellFormed().normalize('NFC').trim()
   if (!text || Array.from(text).length > MEMBER_LABEL_CHARS || LINE_BAD.test(text)) fail('INVALID_CHAT_RECORD', `Member label must be a single line of 1–${MEMBER_LABEL_CHARS} characters`)
   return text
 }
@@ -413,7 +416,10 @@ function scrubBackups(filename, clientThreadId, localConversationId) {
     const backup = `${filename}.v${version}.bak`
     let info
     try { info = lstatSync(backup) } catch { continue }
-    if (!info.isFile() || info.isSymbolicLink() || info.nlink !== 1 || !isOwnedAndPrivate(backup, info, 0o077)) { out.push({ version, scrubbed: false, reason: 'not_private' }); continue }
+    if (!info.isFile() || info.isSymbolicLink() || info.nlink !== 1 || !isOwnedAndPrivate(backup, info, 0o077)
+      || !['-wal', '-shm', '-journal'].every(suffix => isPrivateSqliteFile(`${backup}${suffix}`, { ephemeral: true }))) {
+      out.push({ version, scrubbed: false, reason: 'not_private' }); continue
+    }
     let copy
     try {
       copy = new DatabaseSync(backup)
@@ -509,7 +515,8 @@ function initialize(db, filename) {
 }
 
 /** Synchronous local-only event store. The caller admits public records before writing. */
-export function openChatStore({ dataDir, ownerScope } = {}) {
+export function openChatStore(options = {}) {
+  const { dataDir, ownerScope } = options && typeof options === 'object' ? options : {}
   if (typeof dataDir !== 'string' || !dataDir || !path.isAbsolute(dataDir) || dataDir.includes('\0') || typeof ownerScope !== 'string' || !ownerScope.trim() || ownerScope.length > 512 || ownerScope.includes('\0')) fail('INVALID_STORE_SCOPE', 'Absolute dataDir and local desktop/profile ownerScope are required')
   const targetDir = path.resolve(dataDir)
   if (hasSymlinkAncestorSync(targetDir)) fail('INVALID_STORE_SCOPE', 'Chat directory must be private and not a symlink')
@@ -693,6 +700,9 @@ export function openChatStore({ dataDir, ownerScope } = {}) {
     if (input.conversationId !== undefined) {
       const nativeId = identifier(input.conversationId, 'conversationId')
       if (row.conversation_id && row.conversation_id !== nativeId) fail('NATIVE_MAPPING_CONFLICT', 'Local conversation already has a different native thread', 409)
+      if (q.native.all(nativeId).some(owner => owner.local_conversation_id !== localId)) {
+        fail('NATIVE_MAPPING_CONFLICT', 'Native thread already belongs to another local conversation', 409)
+      }
       db.prepare('UPDATE threads SET conversation_id=? WHERE local_conversation_id=?').run(nativeId, localId)
     }
     for (const [localKey, nativeKey, table] of [['localRunId', 'runId', 'native_runs'], ['localMessageId', 'messageId', 'native_messages']]) {

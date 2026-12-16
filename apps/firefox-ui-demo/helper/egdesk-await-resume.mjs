@@ -22,12 +22,13 @@ import { publicText } from './codex-chat-values.mjs'
  */
 
 const toText = value => (typeof value === 'string' ? value : (typeof value === 'number' || typeof value === 'boolean') ? String(value) : '')
-const stripControls = value => toText(value).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, ' ')
+const wellFormed = value => (typeof value === 'string' && !value.isWellFormed() ? value.toWellFormed() : value)
+const stripControls = value => wellFormed(toText(value)).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, ' ')
 const escapeXml = value => stripControls(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 const escapeAttr = value => escapeXml(value).replace(/[\r\n]/g, ' ').replace(/"/g, '&quot;')
 // Long free text keeps its length: CDATA, with any "]]>" split across sections.
 const cdata = value => `<![CDATA[${stripControls(value).replace(/]]>/g, ']]]]><![CDATA[>')}]]>`
-const clean = (value, limit) => publicText(toText(value), limit).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, ' ')
+const clean = (value, limit) => wellFormed(publicText(wellFormed(toText(value)), limit)).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, ' ')
 const cleanInline = (value, limit) => clean(value, limit).replace(/[\r\n]+/g, ' ')
 
 const BY = Object.freeze({
@@ -97,7 +98,7 @@ function answerList(answers) {
   const out = []
   for (const answer of answers) {
     if (out.length >= 8) break
-    if (!answer || typeof answer !== 'object' || typeof answer.gateId !== 'string' || !answer.gateId || seen.has(answer.gateId)) continue
+    if (!answer || typeof answer !== 'object' || typeof answer.gateId !== 'string' || !answer.gateId.trim() || seen.has(answer.gateId)) continue
     const valid = (answer.kind === 'choice' && typeof answer.choice === 'string' && answer.choice.length > 0)
       || (answer.kind === 'text' && typeof answer.text === 'string')
     if (!valid) continue

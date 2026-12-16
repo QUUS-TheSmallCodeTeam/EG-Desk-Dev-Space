@@ -144,7 +144,7 @@ function mergeWindow(prev, next, now) {
 // update for another bucket (e.g. a model-specific allowance) changes nothing.
 export function applyRateLimitsUpdate(prev, notification, now = Date.now()) {
   const snapshot = snapshotOf(notification?.params ?? notification)
-  if (!snapshot || !isMainBucket(snapshot)) return prev || null
+  if (!snapshot || !isMainBucket(snapshot)) return plainObject(prev)
   const at = observedNow(now)
   const base = plainObject(prev) || { primary: null, secondary: null, reachedType: null, usageAllowed: null }
   return {
@@ -193,7 +193,7 @@ export function usageDisplay(limits, now = Date.now()) {
       : shown.usedPercent >= USAGE_WARN_PERCENT ? 'warn' : 'ok'
   const resetsAt = shown && (!reached || reached === 'rate_limit_reached') ? publicEpochMs(shown.resetsAt) : null
   const resetPassed = resetsAt !== null && resetsAt <= at
-  const observedAt = Number.isFinite(limits.observedAt) ? limits.observedAt : 0
+  const observedAt = typeof limits.observedAt === 'number' && Number.isFinite(limits.observedAt) && limits.observedAt > 0 && limits.observedAt <= MAX_EPOCH_MS ? limits.observedAt : 0
   return {
     level,
     percentLabel: level === 'limit' ? '한도 도달' : shown ? `${Math.floor(shown.usedPercent)}% 사용` : null,

@@ -66,6 +66,12 @@ export function strictReadAdmission(text, shape, capacity, usage = {}, attachmen
 
 export function partitionText(text, ranges, maxChars = 12000, { maxInputTokens = Infinity, estimate = estimateTokens, shape = {} } = {}) {
   if (!Number.isSafeInteger(maxChars) || maxChars < 2 || !(maxInputTokens > 0)) throw chatError('ENGINE_CONTEXT_CONFIGURATION_ERROR', 'Reader cannot fit a valid source unit', 409)
+  if (typeof text !== 'string' || !Array.isArray(ranges)) throw chatError('ENGINE_CONTEXT_CONFIGURATION_ERROR', 'Reader source text and ranges must be valid', 409)
+  for (const range of ranges) {
+    if (!range || typeof range !== 'object' || !Number.isSafeInteger(range.startOffset) || !Number.isSafeInteger(range.endOffset) || range.startOffset < 0 || range.endOffset < range.startOffset || range.endOffset > text.length) {
+      throw chatError('ENGINE_CONTEXT_CONFIGURATION_ERROR', 'Reader range offsets are out of bounds', 409)
+    }
+  }
   const parts = []
   for (const range of ranges) {
     let start = range.startOffset
@@ -157,9 +163,17 @@ const CURSOR_STAGE = 'reader-cursor'
 const cursorNode = node => ({ summary: node.summary, structure: node.structure, selectedSpans: node.selectedSpans, omittedSpanCount: node.omittedSpanCount || 0 })
 
 export class SmartReadEngine {
-  constructor({ store, reader, getReader, maxPartitionsPerCall = 4, partitionChars = 12000, now = Date.now, instanceId = randomUUID() }) {
+  constructor({ store, reader, getReader, maxPartitionsPerCall = 4, partitionChars = 12000, now = Date.now, instanceId = randomUUID() } = {}) {
     Object.assign(this, { store, reader, getReader, maxPartitionsPerCall, partitionChars, now, instanceId })
     this.sessions = new Map()
+  }
+
+  safeNow() {
+    try {
+      const ts = typeof this.now === 'function' ? this.now() : Date.now()
+      if (Number.isSafeInteger(ts) && ts >= 0) return ts
+    } catch {}
+    return Date.now()
   }
 
   async checkpoint(ownerKey, session, run) {
@@ -168,7 +182,7 @@ export class SmartReadEngine {
       readerSessionId: session.id, engineId: session.engineId, engineProfileId: session.authority?.engineProfileId || null,
       conversationId: session.conversationId, clientThreadId: run.clientThreadId || null, sourceId: session.sourceId, sourceHash: session.hash,
       signature: session.signature, parts: session.parts, next: session.next, completed: session.completed, native: session.native,
-      levels: session.levels.map(level => (level || []).map(cursorNode)), revision: session.revision, packetId: session.packetId, createdAt: this.now() })
+      levels: session.levels.map(level => (level || []).map(cursorNode)), revision: session.revision, packetId: session.packetId, createdAt: this.safeNow() })
   }
 
   async restoreSession({ ownerKey, readerSessionId, engineId, authority, scopeKey, run, sourceId, manifest, text }) {
@@ -206,9 +220,13 @@ export class SmartReadEngine {
         throw chatError('READER_CURSOR_INVALID', 'A completed Reader fragment no longer matches the pinned source; start a new read', 409)
       }
     }
+    const validLevelNode = node => Boolean(node && typeof node === 'object' && !Array.isArray(node) && typeof node.summary === 'string' && Array.isArray(node.selectedSpans))
+    if (cursor.levels !== undefined && (!Array.isArray(cursor.levels) || cursor.levels.some(level => level != null && (!Array.isArray(level) || !level.every(validLevelNode))))) {
+      throw chatError('READER_CURSOR_INVALID', 'The saved Reader progress levels are inconsistent; start a new read of this source', 409)
+    }
     if (this.sessions.has(readerSessionId)) return this.sessions.get(readerSessionId)
     const session = { id: readerSessionId, ownerKey, authority, engineId, scopeKey, conversationId: run.conversationId, sourceId, hash: manifest.hash,
-      revision: cursor.revision || 0, packetId: cursor.packetId || null, signature: cursor.signature, parts: cursor.parts, next: cursor.next,
+      revision: Number.isSafeInteger(cursor.revision) && cursor.revision >= 0 ? cursor.revision : 0, packetId: cursor.packetId || null, signature: cursor.signature, parts: cursor.parts, next: cursor.next,
       completed: cursor.completed, native: Array.isArray(cursor.native) ? cursor.native : [], levels: Array.isArray(cursor.levels) ? cursor.levels : [],
       checkpoint: cursor.seq, restoredFrom: cursor.id }
     if (this.sessions.size >= 32) throw chatError('READER_SESSION_LIMIT', 'Reader session limit reached', 429)
@@ -321,7 +339,7 @@ export class SmartReadEngine {
           return merge([left, right])
         }
         const merged = await invoke(assigned)
-        const recordId = await this.store.putRecord(ownerKey, 'readers', { stage: 'reading-integration', readerSessionId: session.id, sourceId, sourceHash: manifest.hash, inputPayload: merged.inputPayload, result: merged, createdAt: this.now() })
+        const recordId = await this.store.putRecord(ownerKey, 'readers', { stage: 'reading-integration', readerSessionId: session.id, sourceId, sourceHash: manifest.hash, inputPayload: merged.inputPayload, result: merged, createdAt: this.safeNow() })
         assertActive()
         session.native.push({ threadId: merged.nativeThreadId, turnId: merged.nativeTurnId, purpose: 'reading-integration', recordId })
         // Only original-source quotations remain citations. Derived summaries
@@ -352,10 +370,10 @@ export class SmartReadEngine {
           const assigned = { ...base, text: text.slice(part.startOffset, part.endOffset), range: part }
           const result = await invoke(assigned)
           for (const span of result.selectedSpans) span.spanId = hashContent(JSON.stringify([sourceId, manifest.hash, span.startOffset, span.endOffset, span.quote]))
-          const recordId = await this.store.putRecord(ownerKey, 'readers', { stage: 'source-fragment', readerSessionId: session.id, sourceId, sourceHash: manifest.hash, inputPayload: result.inputPayload, range: part, result, createdAt: this.now() })
+          const recordId = await this.store.putRecord(ownerKey, 'readers', { stage: 'source-fragment', readerSessionId: session.id, sourceId, sourceHash: manifest.hash, inputPayload: result.inputPayload, range: part, result, createdAt: this.safeNow() })
           assertActive()
           session.native.push({ threadId: result.nativeThreadId, turnId: result.nativeTurnId, purpose: 'source-fragment', recordId })
-          session.completed.push({ ...part, completedAt: this.now(), recordId })
+          session.completed.push({ ...part, completedAt: this.safeNow(), recordId })
           session.next++
           await addNode(result)
           await this.checkpoint(ownerKey, session, run)
@@ -411,7 +429,7 @@ export class SmartReadEngine {
         if (engineId === 'claude' && !reader) readerUnsupported()
         throw chatError('PACKET_ADMISSION_REQUIRED', 'Structured packet exceeds remaining context; no clipped packet was delivered', 409)
       }
-      const record = { packet, deliveryText, deliveryHash: hashContent(deliveryText), binding: { conversationId: run.conversationId, runId: run.runId, answerId: run.answerId }, preparedAt: this.now(), estimatedTokens: deliveredTokens }
+      const record = { packet, deliveryText, deliveryHash: hashContent(deliveryText), binding: { conversationId: run.conversationId, runId: run.runId, answerId: run.answerId }, preparedAt: this.safeNow(), estimatedTokens: deliveredTokens }
       // Admission is not a read receipt or delivery: persist nothing on preflight.
       if (prepareOnly) return record
       await this.store.putRecord(ownerKey, 'packets', record, packetId)

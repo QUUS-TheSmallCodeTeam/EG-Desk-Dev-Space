@@ -128,8 +128,8 @@ export function createCodexProfileAppServers({ resolveHome, env = process.env, c
           if (!current(client)) return
           if (message.method === 'account/updated') {
             // A changed CLI login must never inherit a previous identity's
-            // in-flight threads. Reconnect on explicit refresh or new send.
-            if (client.auth?.isLoggedIn) close(client)
+            // in-flight threads or publish stale auth from an in-flight refresh.
+            if (client.auth?.isLoggedIn || client.check) close(client)
             return
           }
           const error = message.method === 'error' && message.params?.willRetry !== true ? message.params?.error
@@ -142,8 +142,8 @@ export function createCodexProfileAppServers({ resolveHome, env = process.env, c
             client.nativeRequests.delete(nativeId)
             client.pending.delete(opaque)
             client.answered.delete(nativeId)
-            onNotification(id, { ...message, params: { ...message.params, requestId: opaque } })
-          } else onNotification(id, message)
+            try { onNotification(id, { ...message, params: { ...message.params, requestId: opaque } }) } catch {}
+          } else { try { onNotification(id, message) } catch {} }
         },
         onRequest: message => {
           if (!current(client) || client.nativeRequests.has(message.id)) return
@@ -156,7 +156,7 @@ export function createCodexProfileAppServers({ resolveHome, env = process.env, c
           const opaque = `codex-profile:${++sequence}`
           client.pending.set(opaque, message.id)
           client.nativeRequests.set(message.id, opaque)
-          onServerRequest(id, { ...message, id: opaque })
+          try { onServerRequest(id, { ...message, id: opaque }) } catch {}
         },
       })
       clients.set(id, client)
@@ -172,8 +172,15 @@ export function createCodexProfileAppServers({ resolveHome, env = process.env, c
       const stdoutDecoder = new StringDecoder('utf8')
       child.stdout.on('data', chunk => {
         if (!current(client)) return
-        buffer += typeof chunk === 'string' ? chunk
+        const piece = typeof chunk === 'string' ? chunk
           : (Buffer.isBuffer(chunk) || chunk instanceof Uint8Array ? stdoutDecoder.write(chunk) : String(chunk))
+        const firstNl = piece.indexOf('\n')
+        if ((firstNl === -1 && buffer.length + piece.length > RPC_LINE_LIMIT) || (firstNl !== -1 && buffer.length + firstNl > RPC_LINE_LIMIT)) {
+          buffer = ''
+          close(client)
+          return
+        }
+        buffer += piece
         let newline
         while ((newline = buffer.indexOf('\n')) !== -1) {
           if (newline > RPC_LINE_LIMIT) { buffer = ''; close(client); return }
@@ -183,7 +190,7 @@ export function createCodexProfileAppServers({ resolveHome, env = process.env, c
           // caller's error but does not expose its structured wire data. Match
           // outstanding client requests; unsolicited errors are not evidence.
           let authRejected = false
-          if (line.includes('"error"')) {
+          if (line.includes('"error"') || line.includes('\\u')) {
             let message
             try { message = JSON.parse(line) } catch {}
             authRejected = typeof message?.method !== 'string' && rpc.pending.has(message?.id) && isAuthRejection(message?.error)

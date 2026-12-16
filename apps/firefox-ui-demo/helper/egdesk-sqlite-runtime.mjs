@@ -59,18 +59,21 @@ function isSqliteBusyError(error) {
 // concurrent DELETE -> WAL lock upgrade when multiple OS processes cold-open
 // the same database simultaneously. Check the current mode first (read-only)
 // and retry transient SQLITE_BUSY/SQLITE_LOCKED errors with jittered backoff.
-export function enableSqliteWalMode(db, { maxAttempts = 25, baseDelayMs = 8 } = {}) {
-  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+export function enableSqliteWalMode(db, options = {}) {
+  const { maxAttempts = 25, baseDelayMs = 8 } = options && typeof options === 'object' ? options : {};
+  const attempts = Number.isSafeInteger(maxAttempts) && maxAttempts >= 1 ? Math.min(maxAttempts, 200) : 25;
+  const base = Number.isFinite(baseDelayMs) && baseDelayMs >= 0 ? Math.min(baseDelayMs, 500) : 8;
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
     try {
       const current = String(db.prepare('PRAGMA journal_mode').get()?.journal_mode ?? '').toLowerCase();
       if (current === 'wal') return 'wal';
       const next = String(db.prepare('PRAGMA journal_mode=WAL').get()?.journal_mode ?? '').toLowerCase();
       if (next === 'wal') return 'wal';
     } catch (error) {
-      if (!isSqliteBusyError(error) || attempt === maxAttempts - 1) throw error;
+      if (!isSqliteBusyError(error) || attempt === attempts - 1) throw error;
     }
-    if (attempt < maxAttempts - 1) {
-      const delay = Math.min(80, baseDelayMs * (attempt + 1)) + Math.floor(Math.random() * 6);
+    if (attempt < attempts - 1) {
+      const delay = Math.min(80, base * (attempt + 1)) + Math.floor(Math.random() * 6);
       Atomics.wait(WAL_RETRY_BUFFER, 0, 0, delay);
     }
   }
