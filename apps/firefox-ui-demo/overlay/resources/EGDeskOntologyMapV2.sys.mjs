@@ -6814,31 +6814,205 @@ export function resolveOntologyGraphLabelY(node) {
   return r + offset;
 }
 
+const VISUAL_GRAPH_LAYOUT_CACHE = new WeakMap();
+const VISUAL_GRAPH_CACHE_MAX_PER_GRAPH = 8;
+
+function fnv1aHashStep(h, value) {
+  const s = String(value ?? '');
+  let out = h >>> 0;
+  for (let i = 0; i < s.length; i += 1) {
+    out ^= s.charCodeAt(i);
+    out = Math.imul(out, 16777619) >>> 0;
+  }
+  out ^= 0x1f;
+  return Math.imul(out, 16777619) >>> 0;
+}
+
+function visualGraphInputStamp(g) {
+  if (!g || typeof g !== 'object') return '0';
+  const nodes = Array.isArray(g.nodes) ? g.nodes : [];
+  const edges = Array.isArray(g.edges) ? g.edges : [];
+  const snaps = Array.isArray(g.snapshots) ? g.snapshots : [];
+  const occs = Array.isArray(g.occurrences) ? g.occurrences : [];
+  const refs = Array.isArray(g.referenceEdges) ? g.referenceEdges : [];
+  const logs = Array.isArray(g.changeLog) ? g.changeLog : (Array.isArray(g.logs) ? g.logs : []);
+  let h = 2166136261;
+  h = fnv1aHashStep(h, nodes.length);
+  h = fnv1aHashStep(h, edges.length);
+  h = fnv1aHashStep(h, snaps.length);
+  h = fnv1aHashStep(h, occs.length);
+  h = fnv1aHashStep(h, refs.length);
+  h = fnv1aHashStep(h, logs.length);
+  if (g.factSplit === true) h = fnv1aHashStep(h, 'fs1');
+  if (g.updatedAt) h = fnv1aHashStep(h, g.updatedAt);
+  for (let i = 0; i < nodes.length; i += 1) {
+    const n = nodes[i];
+    if (!n || typeof n !== 'object') continue;
+    h = fnv1aHashStep(h, n.id);
+    h = fnv1aHashStep(h, n.type);
+    h = fnv1aHashStep(h, n.label);
+    if (n.value !== undefined) h = fnv1aHashStep(h, n.value);
+    if (n.displayFact !== undefined) h = fnv1aHashStep(h, n.displayFact);
+    if (n.prohibited) h = fnv1aHashStep(h, 'P1');
+    if (n.supersededBy) h = fnv1aHashStep(h, n.supersededBy);
+    if (n.resetsAt || n.resets_at) h = fnv1aHashStep(h, n.resetsAt || n.resets_at);
+    if (n.remainingPct !== undefined) h = fnv1aHashStep(h, n.remainingPct);
+    if (n.summary) h = fnv1aHashStep(h, n.summary);
+  }
+  for (let i = 0; i < edges.length; i += 1) {
+    const e = edges[i];
+    if (!e || typeof e !== 'object') continue;
+    h = fnv1aHashStep(h, e.source);
+    h = fnv1aHashStep(h, e.target);
+    h = fnv1aHashStep(h, e.relation);
+  }
+  return `${nodes.length}:${edges.length}:${snaps.length}:${occs.length}:${refs.length}:${h.toString(36)}`;
+}
+
+function estimateVisualGraphLabelPx(text, fontSize) {
+  const s = str(text);
+  let total = 0;
+  for (let i = 0; i < s.length; i += 1) {
+    const code = s.charCodeAt(i);
+    if ((code >= 0x1100 && code <= 0x11FF) || (code >= 0x3000 && code <= 0x9FFF) || (code >= 0xAC00 && code <= 0xD7AF)) {
+      total += fontSize * 1.02;
+    } else if ((code >= 65 && code <= 90) || (code >= 48 && code <= 57) || code === 37) {
+      total += fontSize * 0.78;
+    } else {
+      total += fontSize * 0.62;
+    }
+  }
+  return total;
+}
+
 /**
  * buildOntologyVisualGraphModel(graph, options?)
  * Pure Obsidian-style constellation view-model builder for the interactive SVG graph.
  * Strictly respects P4/P15 prohibition filtering and strips internal keys/UUIDs.
  * No DOM, no timers, no mutation of the input graph.
  */
-export function buildOntologyVisualGraphModel(graph, {
-  hvm = null,
-  resourceGraph = null,
-  nowMs = Date.now(),
-  focusedSubjectId = null,
-  selectedNodeId = null,
-  query = '',
-  width = 920,
-  height = 400,
-  nodeOffsets = null,
-  maxSatellites = 6,
-} = {}) {
+export function buildOntologyVisualGraphModel(graph, options = {}) {
+  const {
+    hvm = null,
+    resourceGraph = null,
+    nowMs,
+    focusedSubjectId = null,
+    selectedNodeId = null,
+    query = '',
+    width = 920,
+    height = 400,
+    nodeOffsets = null,
+    maxSatellites = 6,
+  } = options || {};
   const A = ONTOLOGY_AGENCY_TEXT;
   const W = Math.max(420, Number.isFinite(Number(width)) ? Number(width) : 920);
   const H = Math.max(240, Number.isFinite(Number(height)) ? Number(height) : 400);
-  const now = Number.isFinite(nowMs) ? nowMs : Date.now();
+  const hasExplicitNow = Number.isFinite(nowMs);
+  const now = hasExplicitNow ? nowMs : Date.now();
   const qClean = str(query);
   const qTokens = searchTokens(qClean);
   const searchActive = qTokens.length > 0;
+  const satLimit = Math.max(0, Math.min(12, Number(maxSatellites) || 6));
+
+  // Read-only WeakMap layout cache keyed by structural stamp + layout inputs (never mutates graph).
+  let cacheBucket = null;
+  let cacheKey = null;
+  let defaultCacheKey = null;
+  let cachedLayout = null;
+  if (graph && typeof graph === 'object') {
+    const rawArr = Array.isArray(graph.nodes) ? graph.nodes : [];
+    const resArr = Array.isArray(resourceGraph?.nodes) ? resourceGraph.nodes : [];
+    let hasLiveResCandidate = false;
+    for (let i = 0; i < resArr.length; i += 1) {
+      if (resArr[i] && isEphemeralResourceNode(resArr[i])) { hasLiveResCandidate = true; break; }
+    }
+    if (!hasLiveResCandidate) {
+      for (let i = 0; i < rawArr.length; i += 1) {
+        if (rawArr[i] && isEphemeralResourceNode(rawArr[i])) { hasLiveResCandidate = true; break; }
+      }
+    }
+    const gStamp = visualGraphInputStamp(graph);
+    const rStamp = resourceGraph && typeof resourceGraph === 'object' ? visualGraphInputStamp(resourceGraph) : '0';
+    const nowKey = hasLiveResCandidate ? (hasExplicitNow ? String(now) : String(Math.floor(now / 15000))) : '0';
+    const useProvidedHvm = !searchActive && hvm && Array.isArray(hvm.topics);
+    const effectiveFocusId = focusedSubjectId || (useProvidedHvm ? (hvm.focusedTopic?.id || '') : '');
+    const baseKeyPrefix = `${gStamp}|${rStamp}|${effectiveFocusId}|${W}x${H}|${satLimit}|${nowKey}|`;
+    let topicsKey = 'default';
+    if (useProvidedHvm) {
+      let th = 2166136261;
+      for (let i = 0; i < hvm.topics.length; i += 1) {
+        const t = hvm.topics[i];
+        th = fnv1aHashStep(th, t?.id);
+        th = fnv1aHashStep(th, t?.activeFactCount || 0);
+        th = fnv1aHashStep(th, t?.conflictCount || 0);
+        th = fnv1aHashStep(th, t?.label || '');
+      }
+      th = fnv1aHashStep(th, hvm.focusedTopic?.id || '');
+      th = fnv1aHashStep(th, hvm.factSplitEnabled === true ? 'fs1' : 'fs0');
+      const fSlices = Array.isArray(hvm.focusedTopic?.slices) ? hvm.focusedTopic.slices : [];
+      let hashedEntries = 0;
+      for (let si = 0; si < fSlices.length && hashedEntries < 16; si += 1) {
+        const ents = Array.isArray(fSlices[si]?.entries) ? fSlices[si].entries : [];
+        th = fnv1aHashStep(th, fSlices[si]?.slice || '');
+        for (let ei = 0; ei < ents.length && hashedEntries < 16; ei += 1) {
+          const e = ents[ei];
+          th = fnv1aHashStep(th, e?.id || '');
+          th = fnv1aHashStep(th, e?.title || '');
+          th = fnv1aHashStep(th, e?.bodyText || '');
+          th = fnv1aHashStep(th, e?.superseded ? 's1' : 's0');
+          hashedEntries += 1;
+        }
+      }
+      topicsKey = `h:${hvm.topics.length}:${th.toString(36)}`;
+    }
+    cacheKey = `${baseKeyPrefix}${topicsKey}`;
+    const isDefaultFocusedHub = Boolean(
+      useProvidedHvm
+      && (focusedSubjectId || (hvm.focusedTopic?.id || '') === (hvm.topics[0]?.id || '')),
+    );
+    const isUnfilteredHvm = Boolean(
+      useProvidedHvm
+      && isDefaultFocusedHub
+      && !hvm.query
+      && (!hvm.activeFilter || hvm.activeFilter === 'all')
+      && (!hvm.activeSliceFilter || hvm.activeSliceFilter === 'all')
+      && hvm.hideSuperseded !== true
+      && graph.factSplit !== true
+      && !hvm.isEmpty,
+    );
+    if (isUnfilteredHvm) {
+      defaultCacheKey = `${gStamp}|${rStamp}|${focusedSubjectId || ''}|${W}x${H}|${satLimit}|${nowKey}|default`;
+    }
+    cacheBucket = VISUAL_GRAPH_LAYOUT_CACHE.get(graph);
+    if (cacheBucket) {
+      cachedLayout = cacheBucket.get(cacheKey) || (defaultCacheKey ? cacheBucket.get(defaultCacheKey) : null) || null;
+    }
+  }
+
+  let nodes;
+  let nodeById;
+  let allEdges;
+  let viewBox;
+  let fitScale;
+  let contentBounds;
+  let searchCorpusBySubject;
+  let focusedId;
+  let subjectCount;
+  let liveResourceCount;
+
+  if (cachedLayout) {
+    nodes = cachedLayout.baseNodes.map((bn) => ({ ...bn }));
+    nodeById = new Map();
+    for (let i = 0; i < nodes.length; i += 1) nodeById.set(nodes[i].id, nodes[i]);
+    allEdges = cachedLayout.allEdges;
+    viewBox = cachedLayout.viewBox;
+    fitScale = cachedLayout.fitScale;
+    contentBounds = cachedLayout.contentBounds;
+    searchCorpusBySubject = cachedLayout.searchCorpusBySubject;
+    focusedId = cachedLayout.focusedId;
+    subjectCount = cachedLayout.subjectCount;
+    liveResourceCount = cachedLayout.liveResourceCount;
+  } else {
   const prohibited = collectProhibitedRecords(graph);
   const safeGraph = (prohibited.ids.size > 0 || prohibited.hasProhibited === true)
     ? filterProhibitedGraph(graph, prohibited.ids)
@@ -6902,7 +7076,7 @@ export function buildOntologyVisualGraphModel(graph, {
   for (const o of rawOccurrences) if (o.refId) occByRef.set(o.refId, o);
 
   const topicIds = new Set(topics.map((t) => t.id));
-  const focusedId = (focusedSubjectId && topicIds.has(focusedSubjectId))
+  focusedId = (focusedSubjectId && topicIds.has(focusedSubjectId))
     ? focusedSubjectId
     : (humanModel?.focusedTopic?.id && topicIds.has(humanModel.focusedTopic.id)
       ? humanModel.focusedTopic.id
@@ -6943,7 +7117,7 @@ export function buildOntologyVisualGraphModel(graph, {
     if (n.about && n.about !== n.subjectId) addTopicRawNode(n.about, n);
   }
   const topicLayerMap = new Map();
-  const searchCorpusBySubject = new Map();
+  searchCorpusBySubject = new Map();
   for (const t of topics) {
     const raw = rawNodeById.get(t.id);
     let phys = 0;
@@ -7104,7 +7278,6 @@ export function buildOntologyVisualGraphModel(graph, {
   }
 
   // Pre-collect focused subject's satellite candidates so dense hubs reserve clean radial space
-  const satLimit = Math.max(0, Math.min(12, Number(maxSatellites) || 6));
   const satCandidates = [];
   if (focusedId && focusedTopicObj && focusedTopicObj.id === focusedId && satLimit > 0) {
     const seenSatLabels = new Set();
@@ -7265,8 +7438,8 @@ export function buildOntologyVisualGraphModel(graph, {
   }
 
   // Build subject hub node records (base positions first; drag offsets apply after repulsion & viewBox fit)
-  const nodes = [];
-  const nodeById = new Map();
+  nodes = [];
+  nodeById = new Map();
   for (const t of orderedTopics) {
     const basePos = hubPositions.get(t.id) || { x: cx, y: cy };
     const x = basePos.x;
@@ -7300,22 +7473,7 @@ export function buildOntologyVisualGraphModel(graph, {
     nodeById.set(rec.id, rec);
   }
 
-  const estimateLabelPx = (text, fontSize) => {
-    const s = str(text);
-    let total = 0;
-    for (let i = 0; i < s.length; i += 1) {
-      const ch = s[i];
-      const code = s.charCodeAt(i);
-      if ((code >= 0x1100 && code <= 0x11FF) || (code >= 0x3000 && code <= 0x9FFF) || (code >= 0xAC00 && code <= 0xD7AF)) {
-        total += fontSize * 1.02;
-      } else if (/[A-Z0-9%]/.test(ch)) {
-        total += fontSize * 0.78;
-      } else {
-        total += fontSize * 0.62;
-      }
-    }
-    return total;
-  };
+  const estimateLabelPx = estimateVisualGraphLabelPx;
 
   // Helper to compute outward radial satellite label placement from hub center
   const computeRadialSatLabel = (ux, uy, r) => {
@@ -7339,46 +7497,87 @@ export function buildOntologyVisualGraphModel(graph, {
   const focusedHub = focusedId ? (nodeById.get(focusedId) || null) : null;
   if (focusedHub && satCandidates.length > 0) {
     const M = ONTOLOGY_GRAPH_LAYOUT_METRICS;
-    const neighborHubs = nodes.filter((n) => n.kind === 'subject' && n.id !== focusedHub.id);
+    // Precompute neighbor & focused hub label geometry once (eliminates thousands of redundant label width scans)
+    const neighborHubs = nodes
+      .filter((n) => n.kind === 'subject' && n.id !== focusedHub.id)
+      .map((other) => {
+        const oLblW = Math.ceil(estimateLabelPx(other.shortLabel, M.subjectFontSize) + 18);
+        const oLy = other.y + other.radius + M.subjectLabelOffset;
+        return {
+          x: other.x,
+          y: other.y,
+          radius: other.radius,
+          dupWeight: (other.id === focusedHub.mergePeer?.id || other.mergePeer?.id === focusedHub.id) ? 2.6 : 1.0,
+          oMinX: other.x - oLblW * 0.5 - 6,
+          oMaxX: other.x + oLblW * 0.5 + 6,
+          oMinY: oLy - M.subjectFontSize - 6,
+          oMaxY: oLy + 9,
+          haloR: other.radius + 16,
+        };
+      });
+    const fLblW = Math.ceil(estimateLabelPx(focusedHub.shortLabel, M.subjectFontSize) + 18);
+    const fLy = focusedHub.y + focusedHub.radius + M.subjectLabelOffset;
+    const fMinX = focusedHub.x - fLblW * 0.5 - 6;
+    const fMaxX = focusedHub.x + fLblW * 0.5 + 6;
+    const fMinY = fLy - M.subjectFontSize - 6;
+    const fMaxY = fLy + 9;
+    const satShortWidths = satCandidates.map((sat) => Math.ceil(estimateLabelPx(clipVisualGraphLabel(sat.label, 14), M.defaultFontSize) + 18));
     const incidentEdges = [];
     for (const e of subjectEdges) {
       if (e.source !== focusedHub.id && e.target !== focusedHub.id) continue;
       const otherId = e.source === focusedHub.id ? e.target : e.source;
       const other = nodeById.get(otherId);
-      if (other) incidentEdges.push({ other, kind: e.kind });
+      if (other) {
+        const abx = other.x - focusedHub.x;
+        const aby = other.y - focusedHub.y;
+        incidentEdges.push({
+          ax: focusedHub.x,
+          ay: focusedHub.y,
+          abx,
+          aby,
+          lenSq: abx * abx + aby * aby,
+          edgeWeight: e.kind === 'duplicate' ? 4.5 : 1.5,
+        });
+      }
     }
 
-    const pointToSegmentDist = (px, py, ax, ay, bx, by) => {
-      const abx = bx - ax;
-      const aby = by - ay;
-      const lenSq = abx * abx + aby * aby;
-      if (lenSq < 1e-6) return Math.hypot(px - ax, py - ay);
+    const pointToSegDistSq = (px, py, ax, ay, abx, aby, lenSq) => {
+      if (lenSq < 1e-6) {
+        const dx = px - ax;
+        const dy = py - ay;
+        return dx * dx + dy * dy;
+      }
       const t = Math.max(0, Math.min(1, ((px - ax) * abx + (py - ay) * aby) / lenSq));
-      return Math.hypot(px - (ax + t * abx), py - (ay + t * aby));
+      const dx = px - (ax + t * abx);
+      const dy = py - (ay + t * aby);
+      return dx * dx + dy * dy;
     };
 
     const rectToCirclePenalty = (minX, minY, maxX, maxY, cx0, cy0, radius) => {
       const nearX = Math.max(minX, Math.min(cx0, maxX));
       const nearY = Math.max(minY, Math.min(cy0, maxY));
-      const d = Math.hypot(cx0 - nearX, cy0 - nearY);
-      return d < radius ? (radius - d) * (radius - d) : 0;
+      const dx = cx0 - nearX;
+      const dy = cy0 - nearY;
+      const d2 = dx * dx + dy * dy;
+      if (d2 >= radius * radius) return 0;
+      const d = Math.sqrt(d2);
+      return (radius - d) * (radius - d);
     };
 
     const rectToRectOverlapArea = (aMinX, aMinY, aMaxX, aMaxY, bMinX, bMinY, bMaxX, bMaxY) => {
       const ox = Math.min(aMaxX, bMaxX) - Math.max(aMinX, bMinX);
+      if (ox <= 0) return 0;
       const oy = Math.min(aMaxY, bMaxY) - Math.max(aMinY, bMinY);
-      return ox > 0 && oy > 0 ? ox * oy : 0;
+      return oy > 0 ? ox * oy : 0;
     };
 
-    const scoreSatPlacement = (angle, ringOrbit, sat, r, placedSats = []) => {
+    const scoreSatPlacement = (angle, ringOrbit, lblW, r, placedSats = []) => {
       const ux = Math.cos(angle);
       const uy = Math.sin(angle);
       const orbitY = ringOrbit * (satCount >= 5 ? 0.86 : 0.82);
       const sx = focusedHub.x + ux * ringOrbit;
       const sy = focusedHub.y + uy * orbitY;
       const { labelAnchor, labelDx, labelDy } = computeRadialSatLabel(ux, uy, r);
-      const shortLbl = clipVisualGraphLabel(sat.label, 14);
-      const lblW = Math.ceil(estimateLabelPx(shortLbl, M.defaultFontSize) + 18);
       const bgX = labelAnchor === 'start'
         ? Math.round(labelDx - 7)
         : (labelAnchor === 'end' ? Math.round(labelDx - lblW + 7) : Math.round(labelDx - lblW / 2));
@@ -7388,77 +7587,77 @@ export function buildOntologyVisualGraphModel(graph, {
       const lMaxX = lMinX + lblW;
       const lMinY = sy + bgTop;
       const lMaxY = lMinY + lblH;
+      const lMinXp = lMinX - 6;
+      const lMaxXp = lMaxX + 6;
+      const lMinYp = lMinY - 4;
+      const lMaxYp = lMaxY + 4;
       const lMidX = (lMinX + lMaxX) * 0.5;
       const lMidY = (lMinY + lMaxY) * 0.5;
 
       let penalty = 0;
-      for (const other of neighborHubs) {
-        const dupWeight = (other.id === focusedHub.mergePeer?.id || other.mergePeer?.id === focusedHub.id) ? 2.6 : 1.0;
-        const circleDist = Math.hypot(sx - other.x, sy - other.y);
+      for (let i = 0; i < neighborHubs.length; i += 1) {
+        const other = neighborHubs[i];
+        const dupWeight = other.dupWeight;
+        const cdx = sx - other.x;
+        const cdy = sy - other.y;
         const safeCircleGap = other.radius + r + 48;
-        if (circleDist < safeCircleGap) {
-          penalty += (safeCircleGap - circleDist) * (safeCircleGap - circleDist) * 2.5 * dupWeight;
+        const cd2 = cdx * cdx + cdy * cdy;
+        if (cd2 < safeCircleGap * safeCircleGap) {
+          const diff = safeCircleGap - Math.sqrt(cd2);
+          penalty += diff * diff * 2.5 * dupWeight;
         }
         // Repel satellite label box from neighboring subject circle + halo
-        penalty += rectToCirclePenalty(lMinX - 6, lMinY - 4, lMaxX + 6, lMaxY + 4, other.x, other.y, other.radius + 16) * 5.0 * dupWeight;
+        penalty += rectToCirclePenalty(lMinXp, lMinYp, lMaxXp, lMaxYp, other.x, other.y, other.haloR) * 5.0 * dupWeight;
         // Repel satellite label box from neighboring subject's own label box (exact SVG pill bounds)
-        const oLblW = Math.ceil(estimateLabelPx(other.shortLabel, M.subjectFontSize) + 18);
-        const oLy = other.y + other.radius + M.subjectLabelOffset;
-        const oMinY = oLy - M.subjectFontSize - 2;
-        const oMaxY = oLy + 5;
-        const oOverlap = rectToRectOverlapArea(
-          lMinX - 6, lMinY - 4, lMaxX + 6, lMaxY + 4,
-          other.x - oLblW * 0.5 - 6, oMinY - 4, other.x + oLblW * 0.5 + 6, oMaxY + 4,
-        );
+        const oOverlap = rectToRectOverlapArea(lMinXp, lMinYp, lMaxXp, lMaxYp, other.oMinX, other.oMinY, other.oMaxX, other.oMaxY);
         if (oOverlap > 0) penalty += (12000 + oOverlap * 12) * dupWeight;
       }
 
       // Repel satellite label box from focused hub's own label box
-      {
-        const fLblW = Math.ceil(estimateLabelPx(focusedHub.shortLabel, M.subjectFontSize) + 18);
-        const fLy = focusedHub.y + focusedHub.radius + M.subjectLabelOffset;
-        const fOverlap = rectToRectOverlapArea(
-          lMinX - 6, lMinY - 4, lMaxX + 6, lMaxY + 4,
-          focusedHub.x - fLblW * 0.5 - 6, fLy - M.subjectFontSize - 6, focusedHub.x + fLblW * 0.5 + 6, fLy + 9,
-        );
-        if (fOverlap > 0) penalty += 14000 + fOverlap * 14;
-      }
+      const fOverlap = rectToRectOverlapArea(lMinXp, lMinYp, lMaxXp, lMaxYp, fMinX, fMinY, fMaxX, fMaxY);
+      if (fOverlap > 0) penalty += 14000 + fOverlap * 14;
 
       // Repel satellite circle & label box from already-chosen satellites
-      for (const prev of placedSats) {
-        const satDist = Math.hypot(sx - prev.x, sy - prev.y);
+      for (let i = 0; i < placedSats.length; i += 1) {
+        const prev = placedSats[i];
+        const sdx = sx - prev.x;
+        const sdy = sy - prev.y;
         const minSatDist = r + prev.r + 30;
-        if (satDist < minSatDist) {
-          penalty += (minSatDist - satDist) * (minSatDist - satDist) * 4.0;
+        const sd2 = sdx * sdx + sdy * sdy;
+        if (sd2 < minSatDist * minSatDist) {
+          const diff = minSatDist - Math.sqrt(sd2);
+          penalty += diff * diff * 4.0;
         }
-        const sOverlap = rectToRectOverlapArea(
-          lMinX - 6, lMinY - 4, lMaxX + 6, lMaxY + 4,
-          prev.lMinX - 6, prev.lMinY - 4, prev.lMaxX + 6, prev.lMaxY + 4,
-        );
+        const sOverlap = rectToRectOverlapArea(lMinXp, lMinYp, lMaxXp, lMaxYp, prev.lMinX - 6, prev.lMinY - 4, prev.lMaxX + 6, prev.lMaxY + 4);
         if (sOverlap > 0) penalty += 14000 + sOverlap * 14;
       }
 
-      for (const edgeInfo of incidentEdges) {
-        const edgeWeight = edgeInfo.kind === 'duplicate' ? 4.5 : 1.5;
-        const ax = focusedHub.x;
-        const ay = focusedHub.y;
-        const bx = edgeInfo.other.x;
-        const by = edgeInfo.other.y;
-        const satEdgeDist = pointToSegmentDist(sx, sy, ax, ay, bx, by);
-        if (satEdgeDist < r + 24) {
-          penalty += (r + 24 - satEdgeDist) * (r + 24 - satEdgeDist) * 3.0 * edgeWeight;
+      const satEdgeThresh = r + 24;
+      const satEdgeThreshSq = satEdgeThresh * satEdgeThresh;
+      for (let i = 0; i < incidentEdges.length; i += 1) {
+        const edgeInfo = incidentEdges[i];
+        const edgeWeight = edgeInfo.edgeWeight;
+        const { ax, ay, abx, aby, lenSq } = edgeInfo;
+        const dSq0 = pointToSegDistSq(sx, sy, ax, ay, abx, aby, lenSq);
+        if (dSq0 < satEdgeThreshSq) {
+          const diff = satEdgeThresh - Math.sqrt(dSq0);
+          penalty += diff * diff * 3.0 * edgeWeight;
         }
         // Check left, center, and right sample points of the satellite label against the edge segment
-        const samples = [
-          [lMinX, lMidY],
-          [lMidX, lMidY],
-          [lMaxX, lMidY],
-        ];
-        for (const [px, py] of samples) {
-          const d = pointToSegmentDist(px, py, ax, ay, bx, by);
-          if (d < 22) {
-            penalty += (22 - d) * (22 - d) * 3.2 * edgeWeight;
-          }
+        const dSqL = pointToSegDistSq(lMinX, lMidY, ax, ay, abx, aby, lenSq);
+        if (dSqL < 484) {
+          const diff = 22 - Math.sqrt(dSqL);
+          penalty += diff * diff * 3.2 * edgeWeight;
+        }
+        const dSqM = pointToSegDistSq(lMidX, lMidY, ax, ay, abx, aby, lenSq);
+        if (dSqM < 484) {
+          const diff = 22 - Math.sqrt(dSqM);
+          penalty += diff * diff * 3.2 * edgeWeight;
+        }
+        const dSqR = pointToSegDistSq(lMaxX, lMidY, ax, ay, abx, aby, lenSq);
+        if (dSqR < 484) {
+          const diff = 22 - Math.sqrt(dSqR);
+          penalty += diff * diff * 3.2 * edgeWeight;
         }
       }
 
@@ -7485,8 +7684,9 @@ export function buildOntologyVisualGraphModel(graph, {
           const isOuterRing = (idx % 2 === 1);
           const ringOrbit = isOuterRing ? outerSatOrbit : innerSatOrbit;
           const r = sat.kind === 'part' ? 9 : 8;
-          const res = scoreSatPlacement(angle, ringOrbit, sat, r, placed);
+          const res = scoreSatPlacement(angle, ringOrbit, satShortWidths[idx], r, placed);
           total += res.penalty;
+          if (total >= bestScore) break;
           placed.push({ x: res.sx, y: res.sy, r, lMinX: res.lMinX, lMaxX: res.lMaxX, lMinY: res.lMinY, lMaxY: res.lMaxY });
         }
         if (total < bestScore) {
@@ -7510,6 +7710,7 @@ export function buildOntologyVisualGraphModel(graph, {
       for (let idx = 0; idx < satCandidates.length; idx += 1) {
         const sat = satCandidates[idx];
         const r = sat.kind === 'part' ? 9 : 8;
+        const satLblW = satShortWidths[idx];
         let bestAngle = (-Math.PI * 0.85) + (2 * Math.PI * idx) / Math.max(1, satCount);
         let bestOrbit = singleOrbit;
         let bestScore = Infinity;
@@ -7527,7 +7728,8 @@ export function buildOntologyVisualGraphModel(graph, {
                 sepPenalty += 12000 + deficit * deficit * 6000;
               }
             }
-            const res = scoreSatPlacement(cand, candOrbit, sat, r, placed);
+            if (sepPenalty + orbitCost >= bestScore) continue;
+            const res = scoreSatPlacement(cand, candOrbit, satLblW, r, placed);
             const score = res.penalty + sepPenalty + orbitCost;
             if (score < bestScore) {
               bestScore = score;
@@ -7756,9 +7958,8 @@ export function buildOntologyVisualGraphModel(graph, {
 
   const M = ONTOLOGY_GRAPH_LAYOUT_METRICS;
 
-  // Matches rendered SVG label background rect geometry in EGDeskSurfaceOntology.mjs
-  // (primary + optional sublabel width + 18px pill padding, exact anchor offsets and vertical bounds).
-  const computeNodeLabelBox = (n) => {
+  // Precompute invariant label pill width/fontSize/sublabel metadata once per node (eliminates repeated char scans).
+  const nodeLabelMeta = nodes.map((n) => {
     const fontSize = n.kind === 'subject'
       ? M.subjectFontSize
       : (n.isLiveResource ? M.liveResourceFontSize : M.defaultFontSize);
@@ -7766,6 +7967,17 @@ export function buildOntologyVisualGraphModel(graph, {
     const primaryW = estimateLabelPx(n.shortLabel, fontSize);
     const subW = hasSub ? estimateLabelPx(n.subLabel, M.subLabelFontSize) : 0;
     const bgW = Math.ceil(Math.max(primaryW, subW) + 18);
+    return { fontSize, hasSub, bgW };
+  });
+  const nodeMetaByRef = new Map();
+  for (let i = 0; i < nodes.length; i += 1) nodeMetaByRef.set(nodes[i], nodeLabelMeta[i]);
+
+  // Matches rendered SVG label background rect geometry in EGDeskSurfaceOntology.mjs
+  // (primary + optional sublabel width + 18px pill padding, exact anchor offsets and vertical bounds).
+  const computeNodeLabelBox = (n, meta = nodeMetaByRef.get(n)) => {
+    const fontSize = meta ? meta.fontSize : (n.kind === 'subject' ? M.subjectFontSize : (n.isLiveResource ? M.liveResourceFontSize : M.defaultFontSize));
+    const hasSub = meta ? meta.hasSub : Boolean(n.isLiveResource && n.subLabel);
+    const bgW = meta ? meta.bgW : Math.ceil(Math.max(estimateLabelPx(n.shortLabel, fontSize), hasSub ? estimateLabelPx(n.subLabel, M.subLabelFontSize) : 0) + 18);
     const lx = Number.isFinite(n.labelDx) ? n.labelDx : 0;
     const ly = resolveOntologyGraphLabelY(n);
     const anchor = n.labelAnchor || 'middle';
@@ -7785,7 +7997,8 @@ export function buildOntologyVisualGraphModel(graph, {
 
   const refreshSatelliteLabels = () => {
     if (!focusedHub) return;
-    for (const n of nodes) {
+    for (let i = 0; i < nodes.length; i += 1) {
+      const n = nodes[i];
       if (n.kind !== 'fact' && n.kind !== 'part') continue;
       const vx = n.x - focusedHub.x;
       const vy = n.y - focusedHub.y;
@@ -7808,6 +8021,32 @@ export function buildOntologyVisualGraphModel(graph, {
     const LABEL_GAP_Y = 8;
     const DOT_LABEL_PAD = 10;
     const MAX_LABEL_STEP = 26;
+    const labelBoxes = new Array(nodes.length);
+    for (let i = 0; i < nodes.length; i += 1) {
+      labelBoxes[i] = { minX: 0, maxX: 0, minY: 0, maxY: 0 };
+    }
+
+    const fillLabelBoxes = () => {
+      for (let i = 0; i < nodes.length; i += 1) {
+        const n = nodes[i];
+        const meta = nodeLabelMeta[i];
+        const lx = Number.isFinite(n.labelDx) ? n.labelDx : 0;
+        const ly = resolveOntologyGraphLabelY(n);
+        const anchor = n.labelAnchor || 'middle';
+        const bgW = meta.bgW;
+        const bgX = anchor === 'start'
+          ? Math.round(lx - 7)
+          : (anchor === 'end' ? Math.round(lx - bgW + 7) : Math.round(lx - bgW / 2));
+        const bgTop = Math.round(ly - meta.fontSize - 2);
+        const bgBottom = meta.hasSub ? Math.ceil(ly + M.subLabelLineGap + 7) : Math.ceil(ly + 5);
+        const bgH = Math.max(16, bgBottom - bgTop);
+        const box = labelBoxes[i];
+        box.minX = n.x + bgX;
+        box.maxX = box.minX + bgW;
+        box.minY = n.y + bgTop;
+        box.maxY = box.minY + bgH;
+      }
+    };
 
     const pairWeights = (a, b) => {
       if (a.isFocused) return [0, 1];
@@ -7819,7 +8058,8 @@ export function buildOntologyVisualGraphModel(graph, {
       return [0.5, 0.5];
     };
 
-    for (let iter = 0; iter < 64; iter += 1) {
+    const maxRepulsionIters = nodes.length > 16 ? 160 : 64;
+    for (let iter = 0; iter < maxRepulsionIters; iter += 1) {
       let maxPush = 0;
       for (let i = 0; i < nodes.length; i += 1) {
         const a = nodes[i];
@@ -7827,14 +8067,18 @@ export function buildOntologyVisualGraphModel(graph, {
           const b = nodes[j];
           const dx = b.x - a.x;
           const dy = b.y - a.y;
-          const dist = Math.hypot(dx, dy);
           const baseGap = (a.kind === 'subject' && b.kind === 'subject')
             ? 36
             : ((a.isLiveResource || b.isLiveResource) ? 34 : 26);
           const minDist = a.radius + b.radius + baseGap;
-          const [wa, wb] = pairWeights(a, b);
-
-          if (dist < minDist) {
+          const d2 = dx * dx + dy * dy;
+          let wa = 0.5;
+          let wb = 0.5;
+          let weightsReady = false;
+          if (d2 < minDist * minDist) {
+            [wa, wb] = pairWeights(a, b);
+            weightsReady = true;
+            const dist = Math.sqrt(d2);
             let ux = 0;
             let uy = 0;
             if (dist < 0.001) {
@@ -7858,6 +8102,7 @@ export function buildOntologyVisualGraphModel(graph, {
             const vGap = b.y - a.y;
             const minVGap = a.radius + b.radius + 53;
             if (vGap >= -4 && vGap < minVGap) {
+              if (!weightsReady) { [wa, wb] = pairWeights(a, b); weightsReady = true; }
               const vPush = (minVGap - vGap) + 0.5;
               a.y -= vPush * wa;
               b.y += vPush * wb;
@@ -7867,6 +8112,7 @@ export function buildOntologyVisualGraphModel(graph, {
             const vGap = a.y - b.y;
             const minVGap = a.radius + b.radius + 53;
             if (vGap >= -4 && vGap < minVGap) {
+              if (!weightsReady) { [wa, wb] = pairWeights(a, b); weightsReady = true; }
               const vPush = (minVGap - vGap) + 0.5;
               b.y -= vPush * wb;
               a.y += vPush * wa;
@@ -7878,24 +8124,30 @@ export function buildOntologyVisualGraphModel(graph, {
 
       // Sync outward radial satellite labels before checking label AABB & label-dot collisions
       refreshSatelliteLabels();
+      fillLabelBoxes();
 
-      const labelBoxes = nodes.map(computeNodeLabelBox);
       for (let i = 0; i < nodes.length; i += 1) {
         const a = nodes[i];
         const la = labelBoxes[i];
-        const laMidX = (la.minX + la.maxX) * 0.5;
-        const laMidY = (la.minY + la.maxY) * 0.5;
+        const dotAR = a.radius + DOT_LABEL_PAD;
         for (let j = i + 1; j < nodes.length; j += 1) {
           const b = nodes[j];
           const lb = labelBoxes[j];
-          const lbMidX = (lb.minX + lb.maxX) * 0.5;
-          const lbMidY = (lb.minY + lb.maxY) * 0.5;
-          const [wa, wb] = pairWeights(a, b);
+          const dotBR = b.radius + DOT_LABEL_PAD;
 
           // 1) Label AABB vs Label AABB separation
           const lOx = Math.min(la.maxX, lb.maxX) - Math.max(la.minX, lb.minX) + LABEL_GAP_X;
-          const lOy = Math.min(la.maxY, lb.maxY) - Math.max(la.minY, lb.minY) + LABEL_GAP_Y;
+          const lOy = lOx > 0 ? (Math.min(la.maxY, lb.maxY) - Math.max(la.minY, lb.minY) + LABEL_GAP_Y) : 0;
+          let wa = 0.5;
+          let wb = 0.5;
+          let weightsReady = false;
           if (lOx > 0 && lOy > 0) {
+            [wa, wb] = pairWeights(a, b);
+            weightsReady = true;
+            const laMidX = (la.minX + la.maxX) * 0.5;
+            const laMidY = (la.minY + la.maxY) * 0.5;
+            const lbMidX = (lb.minX + lb.maxX) * 0.5;
+            const lbMidY = (lb.minY + lb.maxY) * 0.5;
             if (lOy * 1.55 <= lOx) {
               const step = Math.min(MAX_LABEL_STEP, lOy * 0.65 + 0.5);
               const dir = Math.abs(lbMidY - laMidY) > 0.5
@@ -7924,15 +8176,15 @@ export function buildOntologyVisualGraphModel(graph, {
           }
 
           // 2) Label AABB of A vs Node dot of B
-          const dotBR = b.radius + DOT_LABEL_PAD;
           const abOx = Math.min(la.maxX, b.x + dotBR) - Math.max(la.minX, b.x - dotBR);
-          const abOy = Math.min(la.maxY, b.y + dotBR) - Math.max(la.minY, b.y - dotBR);
+          const abOy = abOx > 0 ? (Math.min(la.maxY, b.y + dotBR) - Math.max(la.minY, b.y - dotBR)) : 0;
           if (abOx > 0 && abOy > 0) {
+            if (!weightsReady) { [wa, wb] = pairWeights(a, b); weightsReady = true; }
             const curLaMidX = (la.minX + la.maxX) * 0.5;
             const curLaMidY = (la.minY + la.maxY) * 0.5;
             if (abOy * 1.4 <= abOx) {
               const step = Math.min(MAX_LABEL_STEP, abOy * 0.7 + 0.5);
-              const dir = b.y < curLaMidY ? -1 : 1;
+              const dir = curLaMidY >= a.y ? (b.y >= a.y ? 1 : -1) : (b.y < curLaMidY ? -1 : 1);
               a.y -= dir * step * wa;
               b.y += dir * step * wb;
               la.minY -= dir * step * wa;
@@ -7954,15 +8206,15 @@ export function buildOntologyVisualGraphModel(graph, {
           }
 
           // 3) Label AABB of B vs Node dot of A
-          const dotAR = a.radius + DOT_LABEL_PAD;
           const baOx = Math.min(lb.maxX, a.x + dotAR) - Math.max(lb.minX, a.x - dotAR);
-          const baOy = Math.min(lb.maxY, a.y + dotAR) - Math.max(lb.minY, a.y - dotAR);
+          const baOy = baOx > 0 ? (Math.min(lb.maxY, a.y + dotAR) - Math.max(lb.minY, a.y - dotAR)) : 0;
           if (baOx > 0 && baOy > 0) {
+            if (!weightsReady) { [wa, wb] = pairWeights(a, b); weightsReady = true; }
             const curLbMidX = (lb.minX + lb.maxX) * 0.5;
             const curLbMidY = (lb.minY + lb.maxY) * 0.5;
             if (baOy * 1.4 <= baOx) {
               const step = Math.min(MAX_LABEL_STEP, baOy * 0.7 + 0.5);
-              const dir = a.y < curLbMidY ? -1 : 1;
+              const dir = curLbMidY >= b.y ? (a.y >= b.y ? 1 : -1) : (a.y < curLbMidY ? -1 : 1);
               b.y -= dir * step * wb;
               a.y += dir * step * wa;
               lb.minY -= dir * step * wb;
@@ -7994,49 +8246,66 @@ export function buildOntologyVisualGraphModel(graph, {
   // W5-03: Post-repulsion satellite pill bounding-box collision avoidance against ALL visible subject,
   // live-resource, and sibling satellite labels + circles so dense hubs never occlude adjacent labels.
   if (focusedHub && nodes.length > 1) {
-    const satNodes = nodes.filter((n) => n.kind === 'fact' || n.kind === 'part');
-    if (satNodes.length > 0) {
+    const satEntries = [];
+    for (let i = 0; i < nodes.length; i += 1) {
+      const n = nodes[i];
+      if (n.kind === 'fact' || n.kind === 'part') satEntries.push({ node: n, index: i, meta: nodeLabelMeta[i] });
+    }
+    if (satEntries.length > 0) {
       const SAT_PAD_X = 6;
       const SAT_PAD_Y = 4;
-      const overlapRect = (a, b, padX = SAT_PAD_X, padY = SAT_PAD_Y) => {
-        const ox = Math.min(a.maxX, b.maxX) - Math.max(a.minX, b.minX) + padX;
-        const oy = Math.min(a.maxY, b.maxY) - Math.max(a.minY, b.minY) + padY;
-        return ox > 0 && oy > 0 ? ox * oy : 0;
-      };
-      const evalSatCandidate = (sat, cx0, cy0, labelCfg, otherBoxes) => {
+      const evalSatCandidate = (sat, satMeta, cx0, cy0, labelCfg, otherBoxes, cutoff = Infinity) => {
         const vx = cx0 - focusedHub.x;
         const vy = cy0 - focusedHub.y;
         const dot = vx * labelCfg.labelDx + vy * labelCfg.labelDy;
         if (!(dot > 0)) return Infinity;
         if (labelCfg.labelAnchor === 'start' && !(labelCfg.labelDx > 0)) return Infinity;
         if (labelCfg.labelAnchor === 'end' && !(labelCfg.labelDx < 0)) return Infinity;
-        const probe = {
-          ...sat,
-          x: cx0,
-          y: cy0,
-          labelAnchor: labelCfg.labelAnchor,
-          labelDx: labelCfg.labelDx,
-          labelDy: labelCfg.labelDy,
-        };
-        const lb = computeNodeLabelBox(probe);
+        const bgW = satMeta.bgW;
+        const lx = labelCfg.labelDx;
+        const ly = labelCfg.labelDy;
+        const anchor = labelCfg.labelAnchor || 'middle';
+        const bgX = anchor === 'start'
+          ? Math.round(lx - 7)
+          : (anchor === 'end' ? Math.round(lx - bgW + 7) : Math.round(lx - bgW / 2));
+        const bgTop = Math.round(ly - satMeta.fontSize - 2);
+        const bgH = Math.max(16, Math.ceil(ly + 5) - bgTop);
+        const lbMinX = cx0 + bgX;
+        const lbMaxX = lbMinX + bgW;
+        const lbMinY = cy0 + bgTop;
+        const lbMaxY = lbMinY + bgH;
+
         let penalty = 0;
-        for (const item of otherBoxes) {
-          if (item.node === sat) continue;
+        for (let i = 0; i < otherBoxes.length; i += 1) {
+          const item = otherBoxes[i];
           const o = item.node;
-          const dist = Math.hypot(cx0 - o.x, cy0 - o.y);
+          if (o === sat) continue;
+          const dx = cx0 - o.x;
+          const dy = cy0 - o.y;
           const minDist = sat.radius + o.radius + (o.isFocused ? 42 : 28);
-          if (dist < minDist) {
-            penalty += 6000 + (minDist - dist) * (minDist - dist) * 10;
+          const d2 = dx * dx + dy * dy;
+          if (d2 < minDist * minDist) {
+            const diff = minDist - Math.sqrt(d2);
+            penalty += 6000 + diff * diff * 10;
+            if (penalty >= cutoff) return penalty;
           }
-          const lblHit = overlapRect(lb, item.box, SAT_PAD_X, SAT_PAD_Y);
-          if (lblHit > 0) {
-            penalty += 25000 + lblHit * 20;
+          const ob = item.box;
+          const ox = Math.min(lbMaxX, ob.maxX) - Math.max(lbMinX, ob.minX) + SAT_PAD_X;
+          if (ox > 0) {
+            const oy = Math.min(lbMaxY, ob.maxY) - Math.max(lbMinY, ob.minY) + SAT_PAD_Y;
+            if (oy > 0) {
+              penalty += 25000 + ox * oy * 20;
+              if (penalty >= cutoff) return penalty;
+            }
           }
           const dotR = o.radius + 10;
-          const dotBox = { minX: o.x - dotR, maxX: o.x + dotR, minY: o.y - dotR, maxY: o.y + dotR };
-          const dotHit = overlapRect(lb, dotBox, 2, 2);
-          if (dotHit > 0) {
-            penalty += 18000 + dotHit * 15;
+          const dox = Math.min(lbMaxX, o.x + dotR) - Math.max(lbMinX, o.x - dotR) + 2;
+          if (dox > 0) {
+            const doy = Math.min(lbMaxY, o.y + dotR) - Math.max(lbMinY, o.y - dotR) + 2;
+            if (doy > 0) {
+              penalty += 18000 + dox * doy * 15;
+              if (penalty >= cutoff) return penalty;
+            }
           }
         }
         return penalty;
@@ -8054,12 +8323,13 @@ export function buildOntologyVisualGraphModel(graph, {
         return list;
       };
 
+      const otherBoxes = nodes.map((n, idx) => ({ node: n, box: computeNodeLabelBox(n, nodeLabelMeta[idx]) }));
       for (let pass = 0; pass < 2; pass += 1) {
         let movedAny = false;
-        for (const sat of satNodes) {
-          const otherBoxes = nodes.map((n) => ({ node: n, box: computeNodeLabelBox(n) }));
+        for (let si = 0; si < satEntries.length; si += 1) {
+          const { node: sat, index: satIdx, meta: satMeta } = satEntries[si];
           const curCfg = { labelAnchor: sat.labelAnchor, labelDx: sat.labelDx, labelDy: sat.labelDy };
-          const curPenalty = evalSatCandidate(sat, sat.x, sat.y, curCfg, otherBoxes);
+          const curPenalty = evalSatCandidate(sat, satMeta, sat.x, sat.y, curCfg, otherBoxes, Infinity);
           if (curPenalty === 0) continue;
 
           const curVx = sat.x - focusedHub.x;
@@ -8078,7 +8348,7 @@ export function buildOntologyVisualGraphModel(graph, {
           const curUx = curVx / curDist;
           const curUy = curVy / curDist;
           for (const cfg of labelVariantsFor(curUx, curUy, sat.radius)) {
-            const p = evalSatCandidate(sat, sat.x, sat.y, cfg, otherBoxes);
+            const p = evalSatCandidate(sat, satMeta, sat.x, sat.y, cfg, otherBoxes, best.score - 2);
             if (p + 2 < best.score) {
               best = { x: sat.x, y: sat.y, cfg, score: p + 2 };
             }
@@ -8098,8 +8368,9 @@ export function buildOntologyVisualGraphModel(graph, {
                 const cx0 = focusedHub.x + ux * candDist;
                 const cy0 = focusedHub.y + uy * candDist;
                 const driftCost = Math.hypot(cx0 - sat.x, cy0 - sat.y) * 0.45 + oi * 24;
+                if (driftCost >= best.score) continue;
                 for (const cfg of labelVariantsFor(ux, uy, sat.radius)) {
-                  const p = evalSatCandidate(sat, cx0, cy0, cfg, otherBoxes);
+                  const p = evalSatCandidate(sat, satMeta, cx0, cy0, cfg, otherBoxes, best.score - driftCost);
                   if (!Number.isFinite(p)) continue;
                   const total = p + driftCost;
                   if (total < best.score) {
@@ -8120,6 +8391,7 @@ export function buildOntologyVisualGraphModel(graph, {
             sat.labelAnchor = best.cfg.labelAnchor;
             sat.labelDx = best.cfg.labelDx;
             sat.labelDy = best.cfg.labelDy;
+            otherBoxes[satIdx].box = computeNodeLabelBox(sat, satMeta);
             movedAny = true;
           }
         }
@@ -8133,14 +8405,14 @@ export function buildOntologyVisualGraphModel(graph, {
   let rawMaxX = -Infinity;
   let rawMinY = Infinity;
   let rawMaxY = -Infinity;
-  for (const n of nodes) {
+  for (let i = 0; i < nodes.length; i += 1) {
+    const n = nodes[i];
+    const meta = nodeLabelMeta[i];
     const hr = n.radius + M.haloMargin;
-    const fontSize = n.kind === 'subject'
-      ? M.subjectFontSize
-      : (n.isLiveResource ? M.liveResourceFontSize : M.defaultFontSize);
-    const lb = computeNodeLabelBox(n);
+    const fontSize = meta.fontSize;
+    const lb = computeNodeLabelBox(n, meta);
     const ly = resolveOntologyGraphLabelY(n);
-    const labelBottomPad = (n.isLiveResource && n.subLabel)
+    const labelBottomPad = meta.hasSub
       ? M.subLabelBottomPad
       : Math.ceil(fontSize * 0.72);
     const nMinX = Math.min(n.x - hr, lb.minX);
@@ -8164,8 +8436,8 @@ export function buildOntologyVisualGraphModel(graph, {
   const fitMaxX = rawMaxX + vbPadX;
   const fitMinY = rawMinY - padTop;
   const fitMaxY = rawMaxY + padBottom;
-  let viewBox = { x: 0, y: 0, width: W, height: H };
-  let fitScale = 1;
+  viewBox = { x: 0, y: 0, width: W, height: H };
+  fitScale = 1;
   if (fitMinX < 0 || fitMaxX > W || fitMinY < 0 || fitMaxY > H) {
     const spanW = Math.max(W, fitMaxX - fitMinX);
     const spanH = Math.max(H, fitMaxY - fitMinY);
@@ -8181,12 +8453,46 @@ export function buildOntologyVisualGraphModel(graph, {
       height: vbH,
     };
   }
-  const contentBounds = {
+  contentBounds = {
     minX: Math.round(rawMinX * 10) / 10,
     minY: Math.round(rawMinY * 10) / 10,
     maxX: Math.round(rawMaxX * 10) / 10,
     maxY: Math.round(rawMaxY * 10) / 10,
   };
+  allEdges = [...subjectEdges, ...satelliteEdges, ...resourceEdges];
+  subjectCount = orderedTopics.length;
+  liveResourceCount = liveResourceNodes.length;
+
+  if (graph && typeof graph === 'object' && cacheKey) {
+    if (!cacheBucket) {
+      cacheBucket = new Map();
+      VISUAL_GRAPH_LAYOUT_CACHE.set(graph, cacheBucket);
+    }
+    const baseSnapshot = {
+      baseNodes: nodes.map((n) => ({ ...n })),
+      allEdges,
+      viewBox,
+      fitScale,
+      contentBounds,
+      searchCorpusBySubject,
+      focusedId,
+      subjectCount,
+      liveResourceCount,
+    };
+    if (cacheBucket.size >= VISUAL_GRAPH_CACHE_MAX_PER_GRAPH) {
+      const oldestKey = cacheBucket.keys().next().value;
+      if (oldestKey !== undefined) cacheBucket.delete(oldestKey);
+    }
+    cacheBucket.set(cacheKey, baseSnapshot);
+    if (defaultCacheKey && defaultCacheKey !== cacheKey) {
+      if (cacheBucket.size >= VISUAL_GRAPH_CACHE_MAX_PER_GRAPH) {
+        const oldestKey = cacheBucket.keys().next().value;
+        if (oldestKey !== undefined) cacheBucket.delete(oldestKey);
+      }
+      cacheBucket.set(defaultCacheKey, baseSnapshot);
+    }
+  }
+  } // end cache miss layout block
 
   // Apply explicit user drag offsets after deterministic layout and auto-fit bounds
   for (const n of nodes) {
@@ -8196,8 +8502,6 @@ export function buildOntologyVisualGraphModel(graph, {
       n.y += off.dy;
     }
   }
-
-  const allEdges = [...subjectEdges, ...satelliteEdges, ...resourceEdges];
 
   // Live Obsidian-style search highlight across all constellation nodes
   const searchMatchSet = new Set();
@@ -8293,9 +8597,9 @@ export function buildOntologyVisualGraphModel(graph, {
     focusedSubjectId: focusedId,
     highlightedNodeIds: [...highlightedNodeSet],
     highlightedEdgeIds: [...highlightedEdgeSet],
-    subjectCount: orderedTopics.length,
+    subjectCount,
     edgeCount: decoratedEdges.length,
-    liveResourceCount: liveResourceNodes.length,
+    liveResourceCount,
     searchQuery: qClean,
     searchActive,
     searchMatchNodeIds,
