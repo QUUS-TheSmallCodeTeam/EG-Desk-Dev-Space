@@ -3,50 +3,119 @@ import { recoverDeskSnapshot, remapMemberReferences } from './EGDeskSurfaceState
 
 const isPlainObject = value => !!value && typeof value === 'object' && !Array.isArray(value);
 const cloneJson = value => (value == null ? value : JSON.parse(JSON.stringify(value)));
+const RECOVERY_FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const RECOVERY_UNSAFE_CTRL_RE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069\u200e\u200f\u061c]/g;
+const RECOVERY_LONE_SURROGATE_RE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
+const RECOVERY_SECRET_QUICK_RE = /(?:PRIVATE KEY|Bearer|Basic|Cookie|Set-Cookie|eyJ|sk-|sk_|pk_|rk_|gh[pousr]_|github_pat_|xox[abprs]-|AKIA|ASIA|AIza|ya29\.|1\/\/0|:\/\/[^\s@]*:[^\s@]*@|(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|secret[_-]?key|client[_-]?secret|password|passwd|pwd)\s*[:=]|비밀번호|패스워드|암호|시크릿|토큰|키|[\u1100-\u11ff])/i;
+const RECOVERY_SECRET_PEM_RE = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----|$)/g;
+const RECOVERY_SECRET_URL_CREDS_RE = /\b([a-z][a-z0-9+.-]{1,20}:\/\/)[^\s/"'<>?#]+:[^\s/"'<>?#]*@/gi;
+const RECOVERY_SECRET_BEARER_RE = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi;
+const RECOVERY_SECRET_COOKIE_RE = /\b((?:set-)?cookie)\s*([:=])\s*(?:"[^"\n]+"|'[^'\n]+'|[^\s,;]+(?:;\s*(?:[A-Za-z0-9_.-]+(?:=[^\s,;]*)?))*)/gi;
+const RECOVERY_SECRET_JWT_RE = /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\b/g;
+const RECOVERY_SECRET_TOKEN_RE = /\b(?:sk-[A-Za-z0-9_-]{12,}|(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9_-]{10,}|AIza[0-9A-Za-z_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|(?:AKIA|ASIA)[0-9A-Z]{16}|ya29\.[A-Za-z0-9._-]{20,}|1\/\/0[A-Za-z0-9._-]{20,})\b/gi;
+const RECOVERY_SECRET_KV_RE = /\b(api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|secret[_-]?key|client[_-]?secret|password|passwd|pwd)\s*([:=])\s*(?:"[^"\n]+"|'[^'\n]+'|[^\s,;]+)/gi;
+const RECOVERY_SECRET_KO_KV_RE = /(?<![0-9.,kKmM만천백억\p{L}])(비밀번호|패스워드|암호|인증\s*토큰|액세스\s*토큰|리프레시\s*토큰|API\s*키|시크릿\s*키|비밀\s*키)\s*([:=])\s*(?:"[^"\n]+"|'[^'\n]+'|[^\s,;]+)/giu;
+
+function safeRecoveryStr(value) {
+  if (value === null || value === undefined || typeof value === 'symbol') return '';
+  if (typeof value === 'string') return value;
+  try { return String(value); } catch { return ''; }
+}
+
+function redactRecoverySecrets(value, placeholder = '[REDACTED]') {
+  if (typeof value !== 'string' || !value || !RECOVERY_SECRET_QUICK_RE.test(value)) return typeof value === 'string' ? value : '';
+  let out = value
+    .replace(RECOVERY_SECRET_PEM_RE, placeholder)
+    .replace(RECOVERY_SECRET_URL_CREDS_RE, `$1${placeholder}@`)
+    .replace(RECOVERY_SECRET_BEARER_RE, `$1 ${placeholder}`)
+    .replace(RECOVERY_SECRET_COOKIE_RE, `$1$2 ${placeholder}`)
+    .replace(RECOVERY_SECRET_JWT_RE, placeholder)
+    .replace(RECOVERY_SECRET_TOKEN_RE, placeholder)
+    .replace(RECOVERY_SECRET_KV_RE, `$1$2${placeholder}`);
+  if (/[\u1100-\u11ff]/.test(out)) {
+    const nfc = out.normalize('NFC');
+    const replaced = nfc.replace(RECOVERY_SECRET_KO_KV_RE, `$1$2 ${placeholder}`);
+    if (replaced !== nfc) out = replaced;
+  } else {
+    out = out.replace(RECOVERY_SECRET_KO_KV_RE, `$1$2 ${placeholder}`);
+  }
+  return out;
+}
+
+function sanitizeRecoveryText(value) {
+  if (typeof value !== 'string' || !value) return '';
+  return redactRecoverySecrets(value.replace(RECOVERY_UNSAFE_CTRL_RE, '').replace(RECOVERY_LONE_SURROGATE_RE, '')).trim();
+}
+
+function safeInverseIdMap(idMap) {
+  if (!isPlainObject(idMap)) return null;
+  const inv = Object.create(null);
+  for (const [src, view] of Object.entries(idMap)) {
+    if (typeof view === 'string' && view && !RECOVERY_FORBIDDEN_KEYS.has(view) && !RECOVERY_FORBIDDEN_KEYS.has(src)) {
+      inv[view] = src;
+    }
+  }
+  return inv;
+}
 
 export const DESK_COMPACT_VERSION = 1;
 
 export function isCompactedDeskSnapshot(snapshot) {
-  return isPlainObject(snapshot) && Object.hasOwn(snapshot, '_deskCompact');
+  try {
+    return isPlainObject(snapshot) && Object.hasOwn(snapshot, '_deskCompact');
+  } catch { return false; }
 }
 
 export function reconstructCompactedMemberRecord(live, projection, member, inverseIdMap = null) {
-  const rebuilt = cloneJson(live);
+  if (!isPlainObject(live) || !isPlainObject(member)) return null;
+  let rebuilt;
+  try { rebuilt = cloneJson(live); } catch { return null; }
   rebuilt.id = member.sourceId;
   if (isPlainObject(rebuilt.geometry)) {
     const ox = Number.isFinite(projection?.offset?.x) ? projection.offset.x : 0;
     const oy = Number.isFinite(projection?.offset?.y) ? projection.offset.y : 0;
     if (Number.isFinite(rebuilt.geometry.x)) {
       const nx = rebuilt.geometry.x - ox;
-      rebuilt.geometry.x = nx === 0 ? 0 : nx;
+      if (Number.isFinite(nx)) rebuilt.geometry.x = nx === 0 ? 0 : nx;
     }
     if (Number.isFinite(rebuilt.geometry.y)) {
       const ny = rebuilt.geometry.y - oy;
-      rebuilt.geometry.y = ny === 0 ? 0 : ny;
+      if (Number.isFinite(ny)) rebuilt.geometry.y = ny === 0 ? 0 : ny;
     }
   }
   if (rebuilt.type === 'memo' && Object.hasOwn(rebuilt, 'runtimeState') && isPlainObject(projection?.idMap)) {
-    const inverse = inverseIdMap || Object.fromEntries(Object.entries(projection.idMap).map(([src, view]) => [view, src]));
-    rebuilt.runtimeState = remapMemberReferences(rebuilt.runtimeState, inverse);
+    const inverse = inverseIdMap || safeInverseIdMap(projection.idMap);
+    if (inverse) rebuilt.runtimeState = remapMemberReferences(rebuilt.runtimeState, inverse);
   }
   return rebuilt;
 }
 
 export function hydrateCompactedDeskSnapshot(snapshot) {
-  if (!isCompactedDeskSnapshot(snapshot)) return snapshot;
-  const compact = snapshot._deskCompact;
-  if (!isPlainObject(compact) || compact.v !== DESK_COMPACT_VERSION || !isPlainObject(compact.projections)) {
-    return { unreadable: true, compactError: 'UNSUPPORTED_COMPACT_VERSION' };
+  let hasCompact = false;
+  let compact;
+  try {
+    hasCompact = isPlainObject(snapshot) && Object.hasOwn(snapshot, '_deskCompact');
+    if (!hasCompact) return snapshot;
+    compact = snapshot._deskCompact;
+  } catch {
+    return { unreadable: true, compactError: 'INVALID_COMPACT_SPEC' };
   }
-  for (const key of Object.keys(compact)) {
-    if (key !== 'v' && key !== 'projections') {
-      return { unreadable: true, compactError: 'INVALID_COMPACT_SPEC' };
+  try {
+    if (!isPlainObject(compact) || compact.v !== DESK_COMPACT_VERSION || !isPlainObject(compact.projections)) {
+      return { unreadable: true, compactError: 'UNSUPPORTED_COMPACT_VERSION' };
     }
+    for (const key of Object.keys(compact)) {
+      if (key !== 'v' && key !== 'projections') {
+        return { unreadable: true, compactError: 'INVALID_COMPACT_SPEC' };
+      }
+    }
+  } catch {
+    return { unreadable: true, compactError: 'INVALID_COMPACT_SPEC' };
   }
   let hydrated;
   try { hydrated = cloneJson(snapshot); }
   catch { return { unreadable: true, compactError: 'INVALID_COMPACT_SPEC' }; }
-  const compactEntries = Object.entries(compact.projections);
+  const compactEntries = Object.entries(hydrated._deskCompact.projections);
   const projections = hydrated.boardProjections?.projections;
   if (compactEntries.length > 0 && !isPlainObject(projections)) {
     return { unreadable: true, compactError: 'COMPACT_PROJECTION_MISSING' };
@@ -77,12 +146,14 @@ export function hydrateCompactedDeskSnapshot(snapshot) {
     }
     if (!Object.hasOwn(meta, 'members')) continue;
     if (!isPlainObject(meta.members)) return { unreadable: true, compactError: 'INVALID_COMPACT_SPEC' };
-    const inverseIdMap = isPlainObject(projection.idMap)
-      ? Object.fromEntries(Object.entries(projection.idMap).map(([src, view]) => [view, src]))
-      : null;
+    const inverseIdMap = safeInverseIdMap(projection.idMap);
     for (const [idxStr, spec] of Object.entries(meta.members)) {
       if (!/^(0|[1-9]\d*)$/.test(idxStr)) return { unreadable: true, compactError: 'INVALID_COMPACT_SPEC' };
-      const member = projection.members[Number(idxStr)];
+      const idx = Number(idxStr);
+      if (!Number.isSafeInteger(idx) || idx >= projection.members.length) {
+        return { unreadable: true, compactError: 'COMPACT_LIVE_MISSING' };
+      }
+      const member = projection.members[idx];
       const live = isPlainObject(member)
         ? (member.kind === 'shape' ? liveShapesById : liveCardsById).get(member.viewId)
         : null;
@@ -90,6 +161,7 @@ export function hydrateCompactedDeskSnapshot(snapshot) {
         return { unreadable: true, compactError: 'COMPACT_LIVE_MISSING' };
       }
       const rebuilt = reconstructCompactedMemberRecord(live, projection, member, inverseIdMap);
+      if (!rebuilt) return { unreadable: true, compactError: 'INVALID_COMPACT_SPEC' };
       if (spec === 'live') {
         member.record = rebuilt;
       } else if (isPlainObject(spec) && Object.hasOwn(spec, 'g') && Object.keys(spec).length === 1 && (spec.g === null || isPlainObject(spec.g))) {
@@ -135,7 +207,11 @@ export function createDeskRecoveryStore({ read, write, listKeys, prefix = 'egdes
       return typeof record?.raw === 'string' ? { ...record, key } : null;
     } catch { return null; }
   };
-  const list = () => listKeys(prefix).map(get).filter(Boolean).sort((a, b) => (Number.isFinite(b.savedAt) ? b.savedAt : 0) - (Number.isFinite(a.savedAt) ? a.savedAt : 0));
+  const list = () => {
+    let keys = [];
+    try { const rawKeys = listKeys(prefix); keys = Array.isArray(rawKeys) ? rawKeys : []; } catch { keys = []; }
+    return keys.map(get).filter(Boolean).sort((a, b) => (Number.isFinite(b.savedAt) ? b.savedAt : 0) - (Number.isFinite(a.savedAt) ? a.savedAt : 0));
+  };
   const preserve = (raw, reason) => {
     if (typeof raw !== 'string') throw new Error('복구 원본을 읽지 못했습니다.');
     const existing = list().find(record => record.raw === raw);
@@ -145,6 +221,7 @@ export function createDeskRecoveryStore({ read, write, listKeys, prefix = 'egdes
     let attempt = 0;
     while (read(key) != null) {
       attempt += 1;
+      if (attempt >= 64) throw new Error('복구 원본의 별도 저장을 확인하지 못했습니다.');
       const nextId = attempt < 8 ? makeId() : `${baseId}-${attempt}`;
       key = nextId === baseId ? `${prefix}${baseId}-${attempt}` : `${prefix}${nextId}`;
     }
@@ -164,7 +241,9 @@ export function createDeskRecoveryStore({ read, write, listKeys, prefix = 'egdes
       const backup = preserve(raw, result.reason);
       return { ...result, backupKey: backup.key, recoveryProtected: false };
     } catch (error) {
-      return { ...result, backupKey: null, recoveryProtected: true, reason: error.message };
+      let msg = '';
+      try { msg = typeof error?.message === 'string' && error.message ? error.message : safeRecoveryStr(error); } catch { msg = ''; }
+      return { ...result, backupKey: null, recoveryProtected: true, reason: sanitizeRecoveryText(msg) || '복구 원본의 별도 저장을 확인하지 못했습니다.' };
     }
   };
   return { get, list, preserve, recover };
@@ -227,7 +306,7 @@ export function deskStoreAvailable(bridgeState) {
 export function storeSafeCopy(value) {
   if (value === undefined || value === null) return null;
   return JSON.parse(JSON.stringify(value, (key, part) => (
-    key && PRIVATE_KEY_SET.has(String(key).toLowerCase().replace(/[_-]/g, '')) ? undefined : part)));
+    key && (key === '__proto__' || PRIVATE_KEY_SET.has(String(key).toLowerCase().replace(/[_-]/g, ''))) ? undefined : part)));
 }
 
 /** Only what the Desk drawing depends on: panning, the Board label and Chat text are left out. */
@@ -265,11 +344,16 @@ export function deskImportBody({ rawDesk = null, agendaStore = null } = {}) {
   const accepted = entries
     .filter(([boardId, body]) => DESK_STORE_BOARD_ID.test(boardId) && isPlainObject(body))
     .map(([boardId, body]) => {
-      const entryMeta = Object.hasOwn(meta, boardId) ? meta[boardId] : null;
-      const rawOrder = Number(entryMeta?.updatedAt || body.savedAt || 0);
-      return { boardId, title: entryMeta?.title, body: storeSafeCopy(body), order: Number.isFinite(rawOrder) ? rawOrder : 0 };
+      try {
+        const entryMeta = Object.hasOwn(meta, boardId) ? meta[boardId] : null;
+        const rawOrder = Number(entryMeta?.updatedAt || body.savedAt || 0);
+        const safeBody = storeSafeCopy(body);
+        const serialized = JSON.stringify(safeBody);
+        if (textBytes(serialized) > DESK_STORE_LIMITS.boardBodyBytes) return null;
+        return { boardId, title: entryMeta?.title, body: safeBody, order: Number.isFinite(rawOrder) ? rawOrder : 0 };
+      } catch { return null; }
     })
-    .filter(board => textBytes(JSON.stringify(board.body)) <= DESK_STORE_LIMITS.boardBodyBytes)
+    .filter(Boolean)
     .sort((a, b) => b.order - a.order)
     .slice(0, DESK_STORE_LIMITS.boards);
   const boards = accepted.map(({ boardId, title, body }) => (typeof title === 'string' ? { boardId, title, body } : { boardId, body }));
@@ -352,7 +436,7 @@ export function deskStatePreview(state) {
   const cards = Array.isArray(state?.cards) ? state.cards : [];
   const shapes = Array.isArray(state?.shapes) ? state.shapes : [];
   const boards = [...new Set(Object.values(isPlainObject(state?.boardProjections?.projections) ? state.boardProjections.projections : {})
-    .map(projection => (typeof projection?.title === 'string' ? projection.title.trim() : '')).filter(Boolean))];
+    .map(projection => sanitizeRecoveryText(projection?.title)).filter(Boolean))];
   return { cardCount: cards.length, shapeCount: shapes.length, kinds: cardKindsText(cards), boards,
     boardsText: boards.length ? `보드 ${boards.join(', ')}` : '열린 보드 없음' };
 }
@@ -373,7 +457,7 @@ export function boardRevisionRows(page, { formatTime = deskStoreTime } = {}) {
 export function boardBodyPreview(body) {
   const cards = Array.isArray(body?.cards) ? body.cards : [];
   const shapes = Array.isArray(body?.shapes) ? body.shapes : [];
-  const title = typeof body?.agenda?.title === 'string' && body.agenda.title.trim() ? body.agenda.title.trim() : '보드';
+  const title = sanitizeRecoveryText(body?.agenda?.title) || '보드';
   return { title, cardCount: cards.length, shapeCount: shapes.length, kinds: cardKindsText(cards) };
 }
 
@@ -381,7 +465,7 @@ function storeTitle(value) {
   if (typeof value !== 'string') return undefined;
   const text = value.normalize('NFC').trim();
   const length = Array.from(text).length;
-  return length && length <= 80 && !/[\u0000-\u001f\u007f\u2028\u2029]/.test(text) ? text : undefined;
+  return length && length <= 80 && !RECOVERY_UNSAFE_CTRL_RE.test(text) && !RECOVERY_LONE_SURROGATE_RE.test(text) ? text : undefined;
 }
 
 export const DESK_STORE_NOTICES = Object.freeze({
@@ -426,9 +510,12 @@ export function createDeskStoreSync({ request, readRawDesk = () => null, readAge
   };
   const notice = (key, message) => {
     if (noticed.has(key)) return;
+    if (noticed.size >= 128) noticed.delete(noticed.values().next().value);
     noticed.add(key);
     try { onNotice(message); } catch { /* Same. */ }
   };
+  const safeReadRawDesk = () => { try { return readRawDesk(); } catch { return null; } };
+  const safeReadAgendaStore = () => { try { return readAgendaStore(); } catch { return null; } };
   const call = async (method, path, body, options = {}) => {
     try {
       const response = await request(method, path, body, options);
@@ -461,12 +548,12 @@ export function createDeskStoreSync({ request, readRawDesk = () => null, readAge
     if (!ok(current)) return fallback(current);
     // EGD-DESK-AUTOSAVE-413-NOTICE-BEGIN
     if (notice413Enabled && current.body?.generation == null && current.body?.lastImport == null) {
-      const checked = deskImportBody({ rawDesk: readRawDesk(), agendaStore: readAgendaStore(), reportOversizedDesk: true });
+      const checked = deskImportBody({ rawDesk: safeReadRawDesk(), agendaStore: safeReadAgendaStore(), reportOversizedDesk: true });
       if (checked?.deskTooLarge) notice('desk-too-large', DESK_STORE_NOTICES.deskTooLarge);
     }
     // EGD-DESK-AUTOSAVE-413-NOTICE-END
     if (current.body?.generation == null && current.body?.lastImport == null) {
-      const prepared = deskImportBody({ rawDesk: readRawDesk(), agendaStore: readAgendaStore() });
+      const prepared = deskImportBody({ rawDesk: safeReadRawDesk(), agendaStore: safeReadAgendaStore() });
       if (prepared) {
         const imported = await call('POST', '/v1/desk/import', prepared.body, { timeoutMs: importTimeoutMs });
         if (owner !== connection) return { ready: false, mode: owner.closed };
@@ -477,7 +564,8 @@ export function createDeskStoreSync({ request, readRawDesk = () => null, readAge
           notice('import-failed', DESK_STORE_NOTICES.importFailed);
           return { ready: false, mode: 'import-failed' };
         }
-        status.imported = { desk: imported.body?.desk?.status || null, boards: (imported.body?.boards || []).map(board => board.status) };
+        const importedBoards = Array.isArray(imported.body?.boards) ? imported.body.boards : [];
+        status.imported = { desk: imported.body?.desk?.status || null, boards: importedBoards.map(board => board?.status ?? null) };
         if (prepared.skippedBoards > 0) notice('import-skipped', DESK_STORE_NOTICES.importSkipped(prepared.skippedBoards));
         current = await call('GET', '/v1/desk/current');
         if (owner !== connection) return { ready: false, mode: owner.closed };
@@ -488,8 +576,8 @@ export function createDeskStoreSync({ request, readRawDesk = () => null, readAge
     if (owner !== connection) return { ready: false, mode: owner.closed };
     if (!ok(boards)) return fallback(boards);
     heads.clear();
-    for (const board of boards.body?.boards || []) {
-      if (DESK_STORE_BOARD_ID.test(board?.boardId)) rememberHead(owner, board.boardId, board.headRevision);
+    for (const board of Array.isArray(boards.body?.boards) ? boards.body.boards : []) {
+      if (typeof board?.boardId === 'string' && DESK_STORE_BOARD_ID.test(board.boardId)) rememberHead(owner, board.boardId, board.headRevision);
     }
     lastLayout = null;
     // EGD-DESK-AUTOSAVE-413-NOTICE-BEGIN
@@ -647,6 +735,7 @@ export function createDeskStoreSync({ request, readRawDesk = () => null, readAge
   /** Publish an earlier generation as a new one (reason restore) and return the Desk to draw. */
   async function restoreGeneration(id) {
     if (!ready()) return { unavailable: true };
+    if (!Number.isSafeInteger(id) || id < 1) return { missing: true };
     const owner = connection;
     const response = await call('POST', '/v1/desk/restore', { generation: id, parentGeneration: status.generation });
     if (response.status === 404) return { missing: true };
@@ -718,12 +807,14 @@ export function createDeskStoreSync({ request, readRawDesk = () => null, readAge
   /** After a conflict the person chose to keep theirs: a new version on top of the latest head. */
   async function saveBoardAsNewVersion(boardId, body, { title, headRevision } = {}) {
     if (!ready()) return notReady();
+    if (typeof boardId !== 'string' || !DESK_STORE_BOARD_ID.test(boardId)) return { stored: 'prefs', skipped: 'board-id' };
     try { return await putBoard(boardId, body, title, Number.isSafeInteger(headRevision) ? headRevision : (heads.get(boardId) ?? null)); }
     catch { return { stored: 'prefs', error: 'BOARD_BODY_UNREADABLE' }; }
   }
 
   async function latestBoard(boardId) {
     if (!ready()) return { unavailable: true };
+    if (typeof boardId !== 'string' || !DESK_STORE_BOARD_ID.test(boardId)) return { missing: true };
     const response = await call('GET', `/v1/boards/${encodeURIComponent(boardId)}`);
     if (response.status === 404) return { missing: true };
     if (!ok(response)) return { error: codeOf(response) };
@@ -735,6 +826,7 @@ export function createDeskStoreSync({ request, readRawDesk = () => null, readAge
   // Round j (L70, flag EGDESK_PLACE_TOPICS): the topics recorded for a Board. The route does not exist while the flag is off (404 → no topics).
   async function placeTopics(boardId) {
     if (!ready()) return { unavailable: true, topics: [] };
+    if (typeof boardId !== 'string' || !DESK_STORE_BOARD_ID.test(boardId)) return { error: 'INVALID_BOARD_ID', topics: [] };
     const response = await call('GET', `/v1/boards/${encodeURIComponent(boardId)}/place-topics`);
     if (!ok(response)) return { error: codeOf(response), topics: [] };
     return { topics: Array.isArray(response.body?.topics) ? response.body.topics : [] };
@@ -742,6 +834,7 @@ export function createDeskStoreSync({ request, readRawDesk = () => null, readAge
 
   async function boardRevisions(boardId, { before } = {}) {
     if (!ready()) return { unavailable: true, rows: [] };
+    if (typeof boardId !== 'string' || !DESK_STORE_BOARD_ID.test(boardId)) return { missing: true, rows: [], revisions: [], headRevision: null };
     const owner = connection;
     const query = `limit=50${Number.isSafeInteger(before) ? `&before=${before}` : ''}`;
     const response = await call('GET', `/v1/boards/${encodeURIComponent(boardId)}/revisions?${query}`);
@@ -753,7 +846,7 @@ export function createDeskStoreSync({ request, readRawDesk = () => null, readAge
 
   async function boardRevision(boardId, revision) {
     if (!ready()) return { unavailable: true };
-    if (!Number.isSafeInteger(revision) || revision < 1) return { missing: true };
+    if (typeof boardId !== 'string' || !DESK_STORE_BOARD_ID.test(boardId) || !Number.isSafeInteger(revision) || revision < 1) return { missing: true };
     const response = await call('GET', `/v1/boards/${encodeURIComponent(boardId)}/revisions/${revision}`);
     if (response.status === 404) return { missing: true };
     if (!ok(response)) return { error: codeOf(response) };
@@ -763,6 +856,7 @@ export function createDeskStoreSync({ request, readRawDesk = () => null, readAge
   /** Publish an earlier version as a new version; the head moves forward, never back. */
   async function revertBoard(boardId, revision) {
     if (!ready()) return { unavailable: true };
+    if (typeof boardId !== 'string' || !DESK_STORE_BOARD_ID.test(boardId) || !Number.isSafeInteger(revision) || revision < 1) return { missing: true };
     const owner = connection;
     const expected = heads.get(boardId);
     const response = await call('POST', `/v1/boards/${encodeURIComponent(boardId)}/revert`,
@@ -806,8 +900,8 @@ export function createDeskStoreSync({ request, readRawDesk = () => null, readAge
     if (owner !== connection) return { unavailable: true };
     const boards = await call('GET', '/v1/boards');
     if (!ok(boards)) return { error: codeOf(boards), state };
-    for (const board of boards.body?.boards || []) {
-      if (DESK_STORE_BOARD_ID.test(board?.boardId)) rememberHead(owner, board.boardId, board.headRevision);
+    for (const board of Array.isArray(boards.body?.boards) ? boards.body.boards : []) {
+      if (typeof board?.boardId === 'string' && DESK_STORE_BOARD_ID.test(board.boardId)) rememberHead(owner, board.boardId, board.headRevision);
     }
     return { reloaded: true, state, generation: owner === connection ? status.generation : generation };
   }

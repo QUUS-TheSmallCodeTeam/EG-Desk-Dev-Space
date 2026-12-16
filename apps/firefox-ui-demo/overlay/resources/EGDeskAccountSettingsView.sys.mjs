@@ -11,9 +11,70 @@ import { ANTIGRAVITY_UI_TEXT, BRIDGE_PROGRAM_NAME, COMMON_STATUS_COPY, LOGIN_CRE
 export { ANTIGRAVITY_UI_TEXT };
 
 const EMAIL = /^[^\s@]+@[^\s@]+$/;
+const ACCOUNT_UNSAFE_CTRL_RE = /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069\u200e\u200f\u061c]/g;
+const ACCOUNT_LONE_SURROGATE_RE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
+const ACCOUNT_FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const ACCOUNT_SECRET_QUICK_RE = /(?:PRIVATE KEY|Bearer|Basic|Cookie|Set-Cookie|eyJ|sk-|sk_|pk_|rk_|gh[pousr]_|github_pat_|xox[abprs]-|AKIA|ASIA|AIza|ya29\.|1\/\/0|:\/\/[^\s@]*:[^\s@]*@|(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|secret[_-]?key|client[_-]?secret|password|passwd|pwd)\s*[:=]|비밀번호|패스워드|암호|시크릿|토큰|키|[\u1100-\u11ff])/i;
+const ACCOUNT_SECRET_PEM_RE = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----|$)/g;
+const ACCOUNT_SECRET_URL_CREDS_RE = /\b([a-z][a-z0-9+.-]{1,20}:\/\/)[^\s/"'<>?#]+:[^\s/"'<>?#]*@/gi;
+const ACCOUNT_SECRET_BEARER_RE = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi;
+const ACCOUNT_SECRET_COOKIE_RE = /\b((?:set-)?cookie)\s*([:=])\s*(?:"[^"\n]+"|'[^'\n]+'|[^\s,;]+(?:;\s*(?:[A-Za-z0-9_.-]+(?:=[^\s,;]*)?))*)/gi;
+const ACCOUNT_SECRET_JWT_RE = /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\b/g;
+const ACCOUNT_SECRET_TOKEN_RE = /\b(?:sk-[A-Za-z0-9_-]{12,}|(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9_-]{10,}|AIza[0-9A-Za-z_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|(?:AKIA|ASIA)[0-9A-Z]{16}|ya29\.[A-Za-z0-9._-]{20,}|1\/\/0[A-Za-z0-9._-]{20,})\b/gi;
+const ACCOUNT_SECRET_KV_RE = /\b(api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|secret[_-]?key|client[_-]?secret|password|passwd|pwd)\s*([:=])\s*(?:"[^"\n]+"|'[^'\n]+'|[^\s,;]+)/gi;
+const ACCOUNT_SECRET_KO_KV_RE = /(?<![0-9.,kKmM만천백억\p{L}])(비밀번호|패스워드|암호|인증\s*토큰|액세스\s*토큰|리프레시\s*토큰|API\s*키|시크릿\s*키|비밀\s*키)\s*([:=])\s*(?:"[^"\n]+"|'[^'\n]+'|[^\s,;]+)/giu;
+
+const safeStr = value => {
+  if (value === null || value === undefined || typeof value === 'symbol') return '';
+  if (typeof value === 'string') return value;
+  try { return String(value); } catch { return ''; }
+};
+
+function sliceAccountUtf16Safe(str, max) {
+  if (typeof str !== 'string' || !str || !(max > 0)) return '';
+  if (str.length <= max) return str;
+  let cut = max;
+  const last = str.charCodeAt(cut - 1);
+  if (last >= 0xd800 && last <= 0xdbff) cut -= 1;
+  return str.slice(0, cut);
+}
+
+function redactAccountSecrets(value, placeholder = '[REDACTED]') {
+  if (typeof value !== 'string' || !value || !ACCOUNT_SECRET_QUICK_RE.test(value)) return typeof value === 'string' ? value : '';
+  let out = value
+    .replace(ACCOUNT_SECRET_PEM_RE, placeholder)
+    .replace(ACCOUNT_SECRET_URL_CREDS_RE, `$1${placeholder}@`)
+    .replace(ACCOUNT_SECRET_BEARER_RE, `$1 ${placeholder}`)
+    .replace(ACCOUNT_SECRET_COOKIE_RE, `$1$2 ${placeholder}`)
+    .replace(ACCOUNT_SECRET_JWT_RE, placeholder)
+    .replace(ACCOUNT_SECRET_TOKEN_RE, placeholder)
+    .replace(ACCOUNT_SECRET_KV_RE, `$1$2${placeholder}`);
+  if (/[\u1100-\u11ff]/.test(out)) {
+    const nfc = out.normalize('NFC');
+    const replaced = nfc.replace(ACCOUNT_SECRET_KO_KV_RE, `$1$2 ${placeholder}`);
+    if (replaced !== nfc) out = replaced;
+  } else {
+    out = out.replace(ACCOUNT_SECRET_KO_KV_RE, `$1$2 ${placeholder}`);
+  }
+  return out;
+}
+
+function sanitizeAccountText(value, max = 0) {
+  const raw = typeof value === 'string' ? value : '';
+  if (!raw) return '';
+  const cleaned = redactAccountSecrets(raw.replace(ACCOUNT_UNSAFE_CTRL_RE, '').replace(ACCOUNT_LONE_SURROGATE_RE, '')).trim();
+  return max > 0 ? sliceAccountUtf16Safe(cleaned, max) : cleaned;
+}
+
+const hasUnsafeAccountChars = value => typeof value === 'string' && (ACCOUNT_UNSAFE_CTRL_RE.test(value) || ACCOUNT_LONE_SURROGATE_RE.test(value));
 const text = value => typeof value === 'string' ? value.trim() : '';
-const publicEmail = value => { const email = text(value); return email && email.length <= 320 && EMAIL.test(email) ? email : null; };
+const publicEmail = value => {
+  const email = text(value);
+  if (!email || email.length > 320 || hasUnsafeAccountChars(email) || !EMAIL.test(email)) return null;
+  return email;
+};
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+const safeRead = (fn, fallback) => { try { return fn(); } catch { return fallback; } };
 
 export const SETTINGS_CONNECTION_STATES = Object.freeze(['online', 'checking', 'offline']);
 
@@ -56,14 +117,16 @@ export function accountMenuItems(auth) {
  */
 export function busyRunSummary({ threads = [], protocol = null } = {}) {
   const rows = [];
-  const requests = object(protocol?.requests) ? Object.values(protocol.requests) : [];
+  const requests = safeRead(() => (object(protocol?.requests) ? Object.values(protocol.requests) : []), []);
   for (const thread of Array.isArray(threads) ? threads : []) {
     if (!object(thread)) continue;
-    const runs = object(protocol?.runs) ? runsForThread(protocol, thread).filter(isRunBusy).length : 0;
-    const pending = requests.filter(request => object(request) && requestBelongsToThread(request, thread)
-      && ['submitting', 'unconfirmed'].includes(request.status)).length;
-    const count = runs + pending;
-    if (count > 0) rows.push({ id: thread.id ?? null, title: text(thread.title) || '제목 없는 대화', count });
+    try {
+      const runs = object(protocol?.runs) ? runsForThread(protocol, thread).filter(isRunBusy).length : 0;
+      const pending = requests.filter(request => object(request) && requestBelongsToThread(request, thread)
+        && ['submitting', 'unconfirmed'].includes(request.status)).length;
+      const count = runs + pending;
+      if (count > 0) rows.push({ id: thread.id ?? null, title: sanitizeAccountText(thread.title, 80) || '제목 없는 대화', count });
+    } catch { /* skip corrupt thread */ }
   }
   return { count: rows.reduce((sum, row) => sum + row.count, 0), threads: rows };
 }
@@ -117,7 +180,7 @@ export function accountActionConfirm(action, { email = null, busy = null } = {})
  */
 export function accountActionOutcome(action, auth, { error = null, loginStarted = false } = {}) {
   if (!ACCOUNT_ACTIONS.includes(action)) return null;
-  const failure = text(error);
+  const failure = sanitizeAccountText(safeRead(() => error, ''));
   if (failure) {
     return { action, phase: 'error', text: `${action === 'switch' ? '계정을 바꾸지' : '로그아웃하지'} 못했습니다: ${failure}` };
   }
@@ -152,47 +215,52 @@ export function claudeAccountView(engines, { connected = false } = {}) {
   if (connected !== true) {
     return { ...base, status: 'disconnected', title: '연결 안 됨', sub: 'EG-Desk 연결 프로그램에 닿지 않아 Claude 로그인 상태를 확인할 수 없습니다.', action: null };
   }
-  const rows = (Array.isArray(engines) ? engines : []).filter(row => object(row) && row.id === 'claude');
+  const rows = (Array.isArray(engines) ? engines : []).filter(row => safeRead(() => object(row) && row.id === 'claude', false));
   const row = rows.length === 1 ? rows[0] : null;
   if (!row) return { ...base, status: 'noReport', title: 'Claude 연결 확인 중', sub: '잠시 후 다시 확인해 주세요.', action: 'refresh' };
-  if (row.installed === false || row.status === 'notInstalled') {
-    return { ...base, status: 'notInstalled', title: 'Claude Code 설치 필요', sub: '이 컴퓨터에 Claude Code를 설치한 뒤 다시 확인해 주세요.', action: 'refresh' };
+  try {
+    if (row.installed === false || row.status === 'notInstalled') {
+      return { ...base, status: 'notInstalled', title: 'Claude Code 설치 필요', sub: '이 컴퓨터에 Claude Code를 설치한 뒤 다시 확인해 주세요.', action: 'refresh' };
+    }
+    const profiles = (Array.isArray(row.profiles) ? row.profiles : []).filter(profile => safeRead(() => object(profile) && profile.active === true, false));
+    const profile = profiles.length === 1 ? profiles[0] : null;
+    const auth = object(profile?.auth) ? profile.auth : null;
+    const versionNotice = engineVersionBadge(engines, 'claude');
+    const blocked = versionNotice?.title || (row.status === 'disabled' ? 'Claude 연결이 중지됐습니다. 연결 프로그램을 다시 켠 뒤 확인해 주세요.'
+      : row.status === 'decisionPending' ? '아직 이 연결로는 Claude 대화를 시작할 수 없습니다.' : null);
+    if (auth?.status === 'signedIn') {
+      const method = Object.hasOwn(CLAUDE_METHOD_LABELS, auth.method) ? auth.method : null;
+      const account = publicEmail(auth.account);
+      const label = sanitizeAccountText(profile.label, 80) || 'Claude';
+      const rawPlanType = method === 'claudeai' ? sanitizeAccountText(auth.planType, 40) : '';
+      return {
+        status: blocked ? 'unavailable' : 'signedIn', title: label, method, account, hint: blocked || null, action: 'refresh',
+        sub: account || '로그인됨',
+        methodLabel: method ? CLAUDE_METHOD_LABELS[method] : null,
+        planType: rawPlanType || null,
+        billingLabel: engineBillingLabel(auth),
+      };
+    }
+    if (blocked) return { ...base, status: 'unavailable', title: 'Claude를 사용할 수 없습니다', sub: blocked, action: 'refresh' };
+    if (auth?.status === 'signedOut') {
+      const shared = profile.id === 'claude-default' && profile.owned !== true;
+      const owned = profile.owned === true && profile.id !== 'claude-default' && /^claude-[a-z0-9]{1,40}$/.test(profile.id);
+      return { ...base, status: 'signedOut', title: '로그인되어 있지 않습니다',
+        sub: owned ? `${sanitizeAccountText(profile.label, 60) || 'Claude'} · EG-Desk 전용 로그인` : 'Claude에 로그인하면 대화를 시작할 수 있습니다.',
+        hint: owned ? '로그인을 눌러 이 계정 전용 터미널에서 로그인을 마친 뒤 다시 확인해 주세요. 컴퓨터의 공유 로그인은 바뀌지 않습니다.'
+          : shared ? CLAUDE_LOGIN_HINT : '사용할 계정을 확인한 뒤 다시 확인을 눌러 주세요.',
+        action: 'refresh', login: shared || owned, loginProfileId: shared || owned ? profile.id : null };
+    }
+    return { ...base, status: 'unknown', title: '로그인 상태 확인 안 됨', sub: '이 계정의 로그인 상태를 다시 확인해 주세요.', action: 'refresh' };
+  } catch {
+    return { ...base, status: 'unknown', title: '로그인 상태 확인 안 됨', sub: '이 계정의 로그인 상태를 다시 확인해 주세요.', action: 'refresh' };
   }
-  const profiles = (Array.isArray(row.profiles) ? row.profiles : []).filter(profile => object(profile) && profile.active === true);
-  const profile = profiles.length === 1 ? profiles[0] : null;
-  const auth = object(profile?.auth) ? profile.auth : null;
-  const versionNotice = engineVersionBadge(engines, 'claude');
-  const blocked = versionNotice?.title || (row.status === 'disabled' ? 'Claude 연결이 중지됐습니다. 연결 프로그램을 다시 켠 뒤 확인해 주세요.'
-    : row.status === 'decisionPending' ? '아직 이 연결로는 Claude 대화를 시작할 수 없습니다.' : null);
-  if (auth?.status === 'signedIn') {
-    const method = Object.hasOwn(CLAUDE_METHOD_LABELS, auth.method) ? auth.method : null;
-    const account = publicEmail(auth.account);
-    const label = text(profile.label).slice(0, 80) || 'Claude';
-    return {
-      status: blocked ? 'unavailable' : 'signedIn', title: label, method, account, hint: blocked || null, action: 'refresh',
-      sub: account || '로그인됨',
-      methodLabel: method ? CLAUDE_METHOD_LABELS[method] : null,
-      planType: method === 'claudeai' && text(auth.planType) ? text(auth.planType).slice(0, 40) : null,
-      billingLabel: engineBillingLabel(auth),
-    };
-  }
-  if (blocked) return { ...base, status: 'unavailable', title: 'Claude를 사용할 수 없습니다', sub: blocked, action: 'refresh' };
-  if (auth?.status === 'signedOut') {
-    const shared = profile.id === 'claude-default' && profile.owned !== true;
-    const owned = profile.owned === true && profile.id !== 'claude-default' && /^claude-[a-z0-9]{1,40}$/.test(profile.id);
-    return { ...base, status: 'signedOut', title: '로그인되어 있지 않습니다',
-      sub: owned ? `${text(profile.label).slice(0, 60) || 'Claude'} · EG-Desk 전용 로그인` : 'Claude에 로그인하면 대화를 시작할 수 있습니다.',
-      hint: owned ? '로그인을 눌러 이 계정 전용 터미널에서 로그인을 마친 뒤 다시 확인해 주세요. 컴퓨터의 공유 로그인은 바뀌지 않습니다.'
-        : shared ? CLAUDE_LOGIN_HINT : '사용할 계정을 확인한 뒤 다시 확인을 눌러 주세요.',
-      action: 'refresh', login: shared || owned, loginProfileId: shared || owned ? profile.id : null };
-  }
-  return { ...base, status: 'unknown', title: '로그인 상태 확인 안 됨', sub: '이 계정의 로그인 상태를 다시 확인해 주세요.', action: 'refresh' };
 }
 
 const activeProfile = (engines, engineId) => {
-  const rows = (Array.isArray(engines) ? engines : []).filter(row => object(row) && row.id === engineId);
+  const rows = (Array.isArray(engines) ? engines : []).filter(row => safeRead(() => object(row) && row.id === engineId, false));
   const row = rows.length === 1 ? rows[0] : null;
-  const profiles = (Array.isArray(row?.profiles) ? row.profiles : []).filter(profile => object(profile) && profile.active === true);
+  const profiles = (Array.isArray(safeRead(() => row?.profiles, null)) ? row.profiles : []).filter(profile => safeRead(() => object(profile) && profile.active === true, false));
   return { row, profile: profiles.length === 1 ? profiles[0] : null };
 };
 
@@ -219,7 +287,7 @@ const ENGINE_NAMES = Object.freeze({ codex: 'Codex', claude: 'Claude', antigravi
  * the bridge does not advertise an `antigravity` row (flag off → zero UI).
  */
 export function antigravityAccountView(engines, { connected = false } = {}) {
-  const rows = (Array.isArray(engines) ? engines : []).filter(row => object(row) && row.id === 'antigravity');
+  const rows = (Array.isArray(engines) ? engines : []).filter(row => safeRead(() => object(row) && row.id === 'antigravity', false));
   const row = rows.length === 1 ? rows[0] : null;
   if (!row) return null;
   const T = ANTIGRAVITY_UI_TEXT;
@@ -227,32 +295,39 @@ export function antigravityAccountView(engines, { connected = false } = {}) {
   if (connected !== true) {
     return { ...base, status: 'disconnected', title: T.disconnectedTitle, sub: T.disconnectedSub, action: null };
   }
-  if (row.installed === false || row.status === 'notInstalled') {
-    return { ...base, status: 'notInstalled', title: T.notInstalledTitle, sub: T.notInstalledSub, action: 'refresh' };
+  try {
+    if (row.installed === false || row.status === 'notInstalled') {
+      return { ...base, status: 'notInstalled', title: T.notInstalledTitle, sub: T.notInstalledSub, action: 'refresh' };
+    }
+    const profiles = (Array.isArray(row.profiles) ? row.profiles : []).filter(profile => safeRead(() => object(profile) && profile.active === true, false));
+    const profile = profiles.length === 1 ? profiles[0] : null;
+    const auth = object(profile?.auth) ? profile.auth : null;
+    const versionNotice = engineVersionBadge(engines, 'antigravity');
+    const blocked = versionNotice?.title || (row.status === 'disabled' ? T.disabledReason : null);
+    if (auth?.status === 'signedIn') {
+      const label = sanitizeAccountText(profile?.label, 80) || T.label;
+      const rawMethod = typeof auth.method === 'string' && !ACCOUNT_FORBIDDEN_KEYS.has(auth.method) && /^[a-z0-9_-]{1,32}$/i.test(auth.method)
+        ? auth.method
+        : 'google';
+      return {
+        ...base,
+        status: blocked ? 'unavailable' : 'signedIn',
+        title: label,
+        sub: T.signedInSub,
+        method: rawMethod,
+        methodLabel: T.signedInMethodLabel,
+        hint: blocked || null,
+        action: 'refresh',
+      };
+    }
+    if (blocked) return { ...base, status: 'unavailable', title: T.versionUnsupportedTitle, sub: blocked, action: 'refresh' };
+    if (auth?.status === 'signedOut' || row.status === 'loginRequired') {
+      return { ...base, status: 'signedOut', title: T.signedOutTitle, sub: T.signedOutSub, hint: T.signedOutHint, loginCommand: T.loginCommand, action: 'refresh', login: true };
+    }
+    return { ...base, status: 'unknown', title: T.unknownTitle, sub: T.unknownSub, action: 'refresh' };
+  } catch {
+    return { ...base, status: 'unknown', title: T.unknownTitle, sub: T.unknownSub, action: 'refresh' };
   }
-  const profiles = (Array.isArray(row.profiles) ? row.profiles : []).filter(profile => object(profile) && profile.active === true);
-  const profile = profiles.length === 1 ? profiles[0] : null;
-  const auth = object(profile?.auth) ? profile.auth : null;
-  const versionNotice = engineVersionBadge(engines, 'antigravity');
-  const blocked = versionNotice?.title || (row.status === 'disabled' ? T.disabledReason : null);
-  if (auth?.status === 'signedIn') {
-    const label = text(profile?.label).slice(0, 80) || T.label;
-    return {
-      ...base,
-      status: blocked ? 'unavailable' : 'signedIn',
-      title: label,
-      sub: T.signedInSub,
-      method: auth.method || 'google',
-      methodLabel: T.signedInMethodLabel,
-      hint: blocked || null,
-      action: 'refresh',
-    };
-  }
-  if (blocked) return { ...base, status: 'unavailable', title: T.versionUnsupportedTitle, sub: blocked, action: 'refresh' };
-  if (auth?.status === 'signedOut' || row.status === 'loginRequired') {
-    return { ...base, status: 'signedOut', title: T.signedOutTitle, sub: T.signedOutSub, hint: T.signedOutHint, loginCommand: T.loginCommand, action: 'refresh', login: true };
-  }
-  return { ...base, status: 'unknown', title: T.unknownTitle, sub: T.unknownSub, action: 'refresh' };
 }
 
 /** Types `agy acp --login` into a Terminal card (official Google Antigravity CLI login). */
@@ -302,8 +377,8 @@ export function claudeUsageView(engines) {
   if (!view) return null;
   return {
     ...view,
-    windowLabel: typeof usage?.windowLabel === 'string' ? usage.windowLabel : null,
-    percentLabel: typeof usage?.percentLabel === 'string' ? usage.percentLabel : null,
+    windowLabel: typeof usage?.windowLabel === 'string' ? sanitizeAccountText(usage.windowLabel, 80) : null,
+    percentLabel: typeof usage?.percentLabel === 'string' ? sanitizeAccountText(usage.percentLabel, 40) : null,
     creditsRequired: usage?.creditsRequired === true,
     label: usage?.creditsRequired ? 'Claude 추가 사용량 필요' : `Claude ${view.label}`,
     title: usage?.creditsRequired ? 'Claude를 계속 사용하려면 추가 사용량이 필요합니다.' : `Claude · ${view.title}`,
@@ -356,15 +431,19 @@ export async function runClaudeLoginInTerminal({ requestCommand, openTerminal, t
   checkLine = command => Object.hasOwn(CLAUDE_LOGIN_LINES, method) && command?.method === method && command.line === CLAUDE_LOGIN_LINES[method] ? command.line : null,
   startedText = `터미널에서 Anthropic 공식 로그인을 마친 뒤 다시 확인을 눌러 주세요. ${LOGIN_CREDENTIAL_PRIVACY_NOTE}` } = {}) {
   const changed = () => ({ phase: 'error', text: '로그인할 계정이나 연결 상태가 바뀌어 명령을 입력하지 않았습니다. 현재 계정에서 다시 눌러 주세요.' });
-  if (!isCurrent()) return changed();
+  const safeCurrent = () => { try { return typeof isCurrent === 'function' ? Boolean(isCurrent()) : true; } catch { return false; } };
+  const safeTimeoutMs = Number.isFinite(timeoutMs) && timeoutMs >= 0 ? Math.min(timeoutMs, 300_000) : 15000;
+  const safeReadyTimeoutMs = Number.isFinite(readyTimeoutMs) && readyTimeoutMs >= 0 ? Math.min(readyTimeoutMs, 60_000) : 8000;
+  const safeSigninCardMs = Number.isFinite(signinCardMs) && signinCardMs >= 0 ? Math.min(signinCardMs, 60_000) : 0;
+  if (!safeCurrent()) return changed();
   let command;
   try { command = await requestCommand(method); } catch (error) {
-    return { phase: 'error', text: '로그인 명령을 받지 못했습니다.', detail: text(error?.message) || '연결 프로그램 오류' };
+    return { phase: 'error', text: '로그인 명령을 받지 못했습니다.', detail: sanitizeAccountText(safeRead(() => error?.message, '')) || '연결 프로그램 오류' };
   }
   let line;
   try { line = checkLine(command); } catch { line = null; }
   if (!line) return { phase: 'error', text: '연결 프로그램이 알 수 없는 로그인 명령을 보냈습니다. 터미널에 입력하지 않았습니다.' };
-  if (!isCurrent()) return changed();
+  if (!safeCurrent()) return changed();
   let card;
   try { card = openTerminal(); } catch { card = null; }
   if (!card) return { phase: 'error', text: '터미널 카드를 열지 못했습니다.' };
@@ -374,8 +453,8 @@ export async function runClaudeLoginInTerminal({ requestCommand, openTerminal, t
   const wait = sleep || (typeof ownerWindow?.setTimeout === 'function' ? ms => new Promise(resolve => ownerWindow.setTimeout(resolve, ms)) : null);
   const started = now();
   let api = null;
-  while (now() - started < timeoutMs) {
-    if (!isCurrent()) return changed();
+  while (now() - started < safeTimeoutMs) {
+    if (!safeCurrent()) return changed();
     try { api = terminalApi(card); } catch { api = null; }
     if (typeof api?.write === 'function' && api.isConnected?.() === true) break;
     api = null;
@@ -388,8 +467,8 @@ export async function runClaudeLoginInTerminal({ requestCommand, openTerminal, t
   // output timing nor the editor is typed to at once, as before.
   if (api && (typeof api.outputIdleMs === 'function' || typeof api.lineEditorReady === 'function') && wait) {
     const readyStarted = now();
-    while (now() - readyStarted < readyTimeoutMs) {
-      if (!isCurrent()) return changed();
+    while (now() - readyStarted < safeReadyTimeoutMs) {
+      if (!safeCurrent()) return changed();
       let idle = null, editor = null;
       try { idle = api.outputIdleMs?.() ?? null; } catch { idle = null; }
       try { editor = api.lineEditorReady?.() ?? null; } catch { editor = null; }
@@ -398,18 +477,18 @@ export async function runClaudeLoginInTerminal({ requestCommand, openTerminal, t
       try { await wait(50); } catch { break; }
     }
   }
-  if (!isCurrent()) return changed();
+  if (!safeCurrent()) return changed();
   if (!api) return { phase: 'error', text: `터미널 준비를 확인하지 못했습니다. 터미널에서 ${line} 을 직접 실행해 주세요.` };
   try { await api.write(`${line}\r`); } catch {
     return { phase: 'error', text: `터미널에 입력하지 못했습니다. 터미널에서 ${line} 을 직접 실행해 주세요.` };
   }
   // c36 (flag, capability terminal-open-url): the CLI opens its sign-in page within a second or two; when no Browser Card was opened for this terminal within `signinCardMs`, say so now
   // (the existing "terminal not ready" sentence: the line is to be run by hand) instead of leaving the person with nothing to do for minutes.
-  if (signinCardMs > 0 && wait && typeof card._linkedSigninCount === 'function') {
+  if (safeSigninCardMs > 0 && wait && typeof card._linkedSigninCount === 'function') {
     const typedAt = now();
     let opened = false;
-    while (now() - typedAt < signinCardMs) {
-      if (!isCurrent()) return changed();
+    while (now() - typedAt < safeSigninCardMs) {
+      if (!safeCurrent()) return changed();
       try { opened = card._linkedSigninCount() > 0; } catch { opened = false; }
       if (opened || card.isConnected === false) break;
       try { await wait(100); } catch { break; }
@@ -435,15 +514,16 @@ const PROFILE_ID = /^(codex|claude)-[a-z0-9]{1,40}$/;
  */
 export const ENGINE_PROFILE_LABEL_ERROR = '계정 이름을 1~60자로 입력해 주세요.';
 export function engineProfileLabel(value) {
-  const label = typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : '';
-  return label && label.length <= 60 && !/[\u0000-\u001f\u007f]/.test(label) ? label : null;
+  if (typeof value !== 'string' || hasUnsafeAccountChars(value)) return null;
+  const label = value.replace(/\s+/g, ' ').trim();
+  return label && label.length <= 60 ? label : null;
 }
 
 export function engineProfilesView(engines, engineId, { connected = false } = {}) {
   const name = Object.hasOwn(ENGINE_NAMES, engineId) ? ENGINE_NAMES[engineId] : engineId;
-  const row = connected === true ? (Array.isArray(engines) ? engines : []).find(candidate => object(candidate) && candidate.id === engineId) : null;
+  const row = connected === true ? (Array.isArray(engines) ? engines : []).find(candidate => safeRead(() => object(candidate) && candidate.id === engineId, false)) : null;
   const seen = new Set();
-  const rows = (Array.isArray(row?.profiles) ? row.profiles : []).filter(profile => object(profile) && PROFILE_ID.test(profile.id) && profile.id.startsWith(`${engineId}-`) && !seen.has(profile.id) && seen.add(profile.id))
+  const rows = (Array.isArray(safeRead(() => row?.profiles, null)) ? row.profiles : []).filter(profile => safeRead(() => object(profile) && PROFILE_ID.test(profile.id) && profile.id.startsWith(`${engineId}-`) && !seen.has(profile.id) && seen.add(profile.id), false))
     .map((profile) => {
       const owned = profile.owned === true;
       const notYet = profile.status === 'notYet';
@@ -452,7 +532,7 @@ export function engineProfilesView(engines, engineId, { connected = false } = {}
       const auth = (active || isolatedCodex) && object(profile.auth) && Object.hasOwn(PROFILE_AUTH_TEXT, profile.auth.status) ? profile.auth.status : 'unknown';
       return {
         id: profile.id, owned, active,
-        label: text(profile.label).slice(0, 60) || (owned ? `${name} 계정` : name),
+        label: sanitizeAccountText(profile.label, 60) || (owned ? `${name} 계정` : name),
         marker: owned ? ENGINE_PROFILE_MARKERS.owned : ENGINE_PROFILE_MARKERS.shared,
         status: notYet ? 'notYet' : active ? 'active' : 'available',
         authText: notYet ? '준비 중' : active ? '선택됨' : isolatedCodex ? PROFILE_AUTH_TEXT[auth] : '선택하면 이 로그인으로 새 대화를 시작합니다',
@@ -473,6 +553,7 @@ export function engineProfilesView(engines, engineId, { connected = false } = {}
 
 const CLAUDE_PROFILE_LOGIN_LINE = /^CLAUDE_CONFIG_DIR='(\/[^'\r\n\0]{1,4000})' claude auth login --(?:claudeai|console)$/;
 const CODEX_PROFILE_LOGIN_LINE = /^env -i HOME="\$HOME" PATH="\$PATH" CODEX_HOME='(\/[^'\r\n\0]{1,4000})' codex -c cli_auth_credentials_store=file login$/;
+const SAFE_LOGIN_HOME_PATH = pathStr => typeof pathStr === 'string' && !hasUnsafeAccountChars(pathStr) && !/(?:^|\/)\.\.(?:\/|$)/.test(pathStr);
 /** The login command must match both the allowlist and the requested account. */
 export function engineProfileLoginLine(command, { engineId, profileId } = {}) {
   const line = typeof command?.line === 'string' ? command.line : '';
@@ -481,11 +562,11 @@ export function engineProfileLoginLine(command, { engineId, profileId } = {}) {
   if (line === 'codex login') return !profileId || profileId === 'codex-default' ? line : null;
   const codexHome = CODEX_PROFILE_LOGIN_LINE.exec(line)?.[1];
   if (codexHome) {
-    if (engineId !== 'codex' || !/^codex-[a-z0-9]{8,32}$/.test(profileId) || command.env !== 'CODEX_HOME') return null;
+    if (!SAFE_LOGIN_HOME_PATH(codexHome) || engineId !== 'codex' || !/^codex-[a-z0-9]{8,32}$/.test(profileId) || command.env !== 'CODEX_HOME') return null;
     return codexHome.endsWith('/engines/' + profileId) ? line : null;
   }
   const claudeHome = CLAUDE_PROFILE_LOGIN_LINE.exec(line)?.[1];
-  if (!claudeHome || command.env !== 'CLAUDE_CONFIG_DIR' || command.engine !== 'claude') return null;
+  if (!claudeHome || !SAFE_LOGIN_HOME_PATH(claudeHome) || command.env !== 'CLAUDE_CONFIG_DIR' || command.engine !== 'claude') return null;
   return !profileId || claudeHome.endsWith('/engines/' + profileId) ? line : null;
 }
 
@@ -510,9 +591,9 @@ const ENGINE_PROFILE_ERROR_TEXT = Object.freeze({
   ENGINE_PROFILES_UNAVAILABLE: '이 컴퓨터에 계정 설정을 저장할 수 없습니다.',
 });
 export function engineProfileErrorText(error) {
-  const code = text(error?.code);
+  const code = text(safeRead(() => error?.code, ''));
   return (Object.hasOwn(ENGINE_PROFILE_ERROR_TEXT, code) ? ENGINE_PROFILE_ERROR_TEXT[code] : null)
-    || `계정 설정을 바꾸지 못했습니다: ${text(error?.message) || '연결 프로그램 오류'}`;
+    || `계정 설정을 바꾸지 못했습니다: ${sanitizeAccountText(safeRead(() => error?.message, '')) || '연결 프로그램 오류'}`;
 }
 
 
@@ -627,7 +708,7 @@ export function decisionProviderView(providers, { now = Date.now(), geminiTier =
   const T = DECISION_PROVIDER_UI_TEXT, nameOf = word => (Object.hasOwn(T.names, word) ? T.names[word] : null);
   const mainName = nameOf(providers.main.provider);
   if (!mainName) return null;
-  const model = typeof providers.main.model === 'string' ? providers.main.model : '';
+  const model = sanitizeAccountText(providers.main.model, 80);
   const fb = providers.fallback;
   const fallbackReason = Object.hasOwn(T.reasons, fb.reason) ? T.reasons[fb.reason] : (fb.reason ? T.reasons.other : '');
   const fallback = fb.state === 'ready' ? T.fallbackReady
@@ -635,9 +716,10 @@ export function decisionProviderView(providers, { now = Date.now(), geminiTier =
       : T.fallbackOff;
   const tierView = geminiTier && Array.isArray(geminiTier.slots) ? geminiTier : decisionGeminiTierView(geminiTier);
   const rows = ['gemini', 'openai'].map(word => {
-    const key = object(providers.keys[word]) ? providers.keys[word] : {};
+    const key = Object.hasOwn(providers.keys, word) && object(providers.keys[word]) ? providers.keys[word] : {};
     const saved = key.saved === true, fromFile = saved && key.source === 'file';
-    return { provider: word, name: T.names[word], model: object(providers.models) && typeof providers.models[word] === 'string' ? providers.models[word] : '',
+    const rowModel = object(providers.models) && Object.hasOwn(providers.models, word) ? sanitizeAccountText(providers.models[word], 80) : '';
+    return { provider: word, name: T.names[word], model: rowModel,
       saved, fromFile, text: T.keyRow(T.names[word], saved, fromFile), ...(tierView ? { displayText: T.keyRowWithDot(T.names[word], saved, fromFile) } : {}), canDelete: saved && !fromFile, canSave: !fromFile };
   });
   const activeGeminiSlot = tierView?.slots?.find(slot => slot.active) || null;
@@ -759,7 +841,11 @@ export function decisionSettingsView(status, { connected = false, now = Date.now
   const configured = known && status.configured === true;
   const mode = known && DECISION_MODES.some(choice => choice.value === status.mode) ? status.mode : null;
   const storeBroken = known && ['unreadable', 'unsupported', 'unavailable'].includes(status.store);
-  const hint = configured && typeof status.keyHint === 'string' ? status.keyHint : null;
+  const rawHint = configured && typeof status.keyHint === 'string' ? status.keyHint : null;
+  const hint = rawHint ? (() => {
+    const cleaned = sanitizeAccountText(rawHint, 24);
+    return cleaned && cleaned !== '[REDACTED]' ? cleaned : null;
+  })() : null;
   const budget = known && object(status.budget) && Number.isSafeInteger(status.budget.inputTokens) ? status.budget : null;
   const geminiTier = known ? decisionGeminiTierView(status.geminiTier) : null;
   const providers = known ? decisionProviderView(status.providers, { now, geminiTier }) : null;
@@ -846,18 +932,22 @@ export function decisionCredentialOutcome({ result = null, error = null, provide
 export const CLAUDE_LOGIN_WATCH = Object.freeze({ pollMs: 3000, boundMs: 300_000, terminalReadyMs: 5000, signinCardMs: 10_000 });
 export const CLAUDE_LOGIN_ENDED_TEXT = 'Claude 상태를 바꾸지 못했습니다: 연결 프로그램 오류';
 export async function watchClaudeLogin({ refresh, isSignedIn, sessionEnded, isCurrent = () => true, wait, now = Date.now, pollMs = CLAUDE_LOGIN_WATCH.pollMs, boundMs = CLAUDE_LOGIN_WATCH.boundMs } = {}) {
+  const safeBoundMs = Number.isFinite(boundMs) && boundMs >= 0 ? Math.min(boundMs, 600_000) : CLAUDE_LOGIN_WATCH.boundMs;
+  const safePollMs = Number.isFinite(pollMs) && pollMs >= 0 ? pollMs : CLAUDE_LOGIN_WATCH.pollMs;
   const started = now();
-  while (now() - started < boundMs) {
+  while (now() - started < safeBoundMs) {
     try { await refresh(); } catch { /* a failed check is tried again at the next poll */ }
     // u1: signed in is checked first: once the login worked, the Settings row no longer offers a login (isCurrent turns false) and that is not "the account changed"
     let signed = false;
     try { signed = isSignedIn() === true; } catch { signed = false; }
     if (signed) return 'signedIn';
-    if (!isCurrent()) return 'changed';
+    let current = false;
+    try { current = typeof isCurrent === 'function' ? Boolean(isCurrent()) : true; } catch { current = false; }
+    if (!current) return 'changed';
     let ended = false;
     try { ended = sessionEnded() === true; } catch { ended = false; }
     if (ended) return 'ended';
-    try { await wait(pollMs); } catch { return 'changed'; }
+    try { await wait(safePollMs); } catch { return 'changed'; }
   }
   return 'timeout';
 }
@@ -1119,13 +1209,13 @@ export function validateAndBuildLocalQuotaPayload({ name = '', remainingPct = ''
   const C = LOCAL_QUOTA_SETTINGS_COPY;
   const L = LOCAL_QUOTA_SETTINGS_LIMITS;
   const cleanedName = typeof name === 'string' ? name.replace(/\s+/g, ' ').trim() : '';
-  if (!cleanedName || /[\u0000-\u001f\u007f]/.test(cleanedName)) {
+  if (!cleanedName || hasUnsafeAccountChars(cleanedName)) {
     return { ok: false, field: 'name', error: C.errors.emptyName };
   }
   if (cleanedName.length > L.maxNameLength) {
     return { ok: false, field: 'name', error: C.errors.tooLongName };
   }
-  if (LOCAL_QUOTA_EMAIL_RE.test(cleanedName) || LOCAL_QUOTA_SECRET_RE.test(cleanedName)) {
+  if (LOCAL_QUOTA_EMAIL_RE.test(cleanedName) || LOCAL_QUOTA_SECRET_RE.test(cleanedName) || redactAccountSecrets(cleanedName) !== cleanedName) {
     return { ok: false, field: 'name', error: C.errors.sensitiveName };
   }
 
@@ -1188,6 +1278,13 @@ export function localQuotaSettingsView({
   const C = LOCAL_QUOTA_SETTINGS_COPY;
   const effectiveNow = Number.isFinite(nowMs) ? nowMs : Date.now();
   const isOffline = offline === true || connected !== true;
+  const safeFeedback = (() => {
+    try {
+      if (!object(feedback)) return null;
+      const cleanedText = sanitizeAccountText(feedback.text);
+      return cleanedText ? { ...feedback, text: cleanedText } : null;
+    } catch { return null; }
+  })();
   if (isOffline) {
     return {
       status: 'offline',
@@ -1197,36 +1294,38 @@ export function localQuotaSettingsView({
       canMutate: false,
       busy: false,
       statusNote: C.offlineText,
-      feedback: object(feedback) && text(feedback.text) ? feedback : null,
+      feedback: safeFeedback,
     };
   }
-  const rawList = Array.isArray(quotas) ? quotas : [];
+  const rawList = Array.isArray(quotas) ? quotas.slice(0, 200) : [];
   const rows = [];
   for (const item of rawList) {
     if (!object(item)) continue;
-    const id = text(item.id) || text(item.engineId);
-    if (!id) continue;
-    const label = text(item.label).slice(0, 64) || id;
-    const rawPct = Number.isFinite(item.remainingPct)
-      ? item.remainingPct
-      : Number.isFinite(item.remainingRatio)
-        ? item.remainingRatio * 100
-        : Number.isFinite(item.usedRatio)
-          ? (1 - item.usedRatio) * 100
-          : null;
-    const clampedPct = rawPct === null ? null : Math.round(Math.max(0, Math.min(100, rawPct)));
-    const resetMs = parseQuotaResetMs(item.resetsAtMs ?? item.resetsAt ?? item.resetAt);
-    const deleting = deletingId === id;
-    rows.push({
-      id,
-      label,
-      remainingPct: clampedPct,
-      remainingText: clampedPct === null ? COMMON_STATUS_COPY.unknown : C.remainingText(clampedPct),
-      resetMs,
-      countdownText: formatLocalQuotaResetCountdown(resetMs, { nowMs: effectiveNow }),
-      deleting,
-      canDelete: !busy && !deletingId,
-    });
+    try {
+      const id = text(item.id) || text(item.engineId);
+      if (!id) continue;
+      const label = sanitizeAccountText(item.label, 64) || id;
+      const rawPct = Number.isFinite(item.remainingPct)
+        ? item.remainingPct
+        : Number.isFinite(item.remainingRatio)
+          ? item.remainingRatio * 100
+          : Number.isFinite(item.usedRatio)
+            ? (1 - item.usedRatio) * 100
+            : null;
+      const clampedPct = rawPct === null ? null : Math.round(Math.max(0, Math.min(100, rawPct)));
+      const resetMs = parseQuotaResetMs(item.resetsAtMs ?? item.resetsAt ?? item.resetAt);
+      const deleting = deletingId === id;
+      rows.push({
+        id,
+        label,
+        remainingPct: clampedPct,
+        remainingText: clampedPct === null ? COMMON_STATUS_COPY.unknown : C.remainingText(clampedPct),
+        resetMs,
+        countdownText: formatLocalQuotaResetCountdown(resetMs, { nowMs: effectiveNow }),
+        deleting,
+        canDelete: !busy && !deletingId,
+      });
+    } catch { /* skip hostile quota entry */ }
   }
   rows.sort((a, b) => {
     const aFuture = a.resetMs !== null && a.resetMs > effectiveNow;
@@ -1245,7 +1344,7 @@ export function localQuotaSettingsView({
     canMutate: !busy && !deletingId,
     busy: busy === true,
     statusNote: status === 'loading' ? C.loadingText : status === 'empty' ? C.emptyText : null,
-    feedback: object(feedback) && text(feedback.text) ? feedback : null,
+    feedback: safeFeedback,
   };
 }
 
@@ -1268,8 +1367,10 @@ export function buildLocalQuotaSettingsSection(el, {
   const resolvedView = object(view) ? view : localQuotaSettingsView();
   const state = object(formState) ? formState : {};
   const nameVal = typeof state.name === 'string' ? state.name : '';
-  const pctVal = state.remainingPct != null && state.remainingPct !== '' ? String(state.remainingPct) : String(L.defaultRemainingPct);
-  const hoursVal = state.resetHours != null && state.resetHours !== '' ? String(state.resetHours) : String(L.defaultResetHours);
+  const rawPctVal = safeStr(state.remainingPct);
+  const rawHoursVal = safeStr(state.resetHours);
+  const pctVal = rawPctVal !== '' ? rawPctVal : String(L.defaultRemainingPct);
+  const hoursVal = rawHoursVal !== '' ? rawHoursVal : String(L.defaultResetHours);
   const fb = resolvedView.feedback;
   const feedbackId = 'egd-settings-local-quota-feedback';
   const formDisabled = !resolvedView.canMutate || resolvedView.status === 'offline';

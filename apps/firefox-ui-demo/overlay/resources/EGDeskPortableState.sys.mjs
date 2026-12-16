@@ -29,6 +29,59 @@ export const PORTABLE_NEW_ENGINE_NOTE = '가져온 대화는 이어서 말하면
 export const PORTABLE_DRAFT_NOTE = '파일 초안은 원본과 연결되지 않은 작업사본으로 가져왔습니다. 원본과 비교하려면 파일 카드에서 다시 연결하세요. 다시 연결해도 원본은 덮어쓰지 않습니다.';
 export const PORTABLE_EXTRAS_HINT = '꺼 두면 넣지 않습니다. 비밀번호·키·토큰이 든 파일과 너무 큰 파일은 켜도 빠집니다.';
 
+const PORTABLE_UNSAFE_CTRL_RE = /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069\u200e\u200f\u061c]/g;
+const PORTABLE_LONE_SURROGATE_RE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
+const PORTABLE_SECRET_QUICK_RE = /(?:PRIVATE KEY|Bearer|Basic|Cookie|Set-Cookie|eyJ|sk-|sk_|pk_|rk_|gh[pousr]_|github_pat_|xox[abprs]-|AKIA|ASIA|AIza|ya29\.|1\/\/0|:\/\/[^\s@]*:[^\s@]*@|(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|secret[_-]?key|client[_-]?secret|password|passwd|pwd)\s*[:=]|비밀번호|패스워드|암호|시크릿|토큰|키|[\u1100-\u11ff])/i;
+const PORTABLE_SECRET_PEM_RE = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----|$)/g;
+const PORTABLE_SECRET_URL_CREDS_RE = /\b([a-z][a-z0-9+.-]{1,20}:\/\/)[^\s/"'<>?#]+:[^\s/"'<>?#]*@/gi;
+const PORTABLE_SECRET_BEARER_RE = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi;
+const PORTABLE_SECRET_COOKIE_RE = /\b((?:set-)?cookie)\s*([:=])\s*(?:"[^"\n]+"|'[^'\n]+'|[^\s,;]+(?:;\s*(?:[A-Za-z0-9_.-]+(?:=[^\s,;]*)?))*)/gi;
+const PORTABLE_SECRET_JWT_RE = /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\b/g;
+const PORTABLE_SECRET_TOKEN_RE = /\b(?:sk-[A-Za-z0-9_-]{12,}|(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9_-]{10,}|AIza[0-9A-Za-z_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|(?:AKIA|ASIA)[0-9A-Z]{16}|ya29\.[A-Za-z0-9._-]{20,}|1\/\/0[A-Za-z0-9._-]{20,})\b/gi;
+const PORTABLE_SECRET_KV_RE = /\b(api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|secret[_-]?key|client[_-]?secret|password|passwd|pwd)\s*([:=])\s*(?:"[^"\n]+"|'[^'\n]+'|[^\s,;]+)/gi;
+const PORTABLE_SECRET_KO_KV_RE = /(?<![0-9.,kKmM만천백억\p{L}])(비밀번호|패스워드|암호|인증\s*토큰|액세스\s*토큰|리프레시\s*토큰|API\s*키|시크릿\s*키|비밀\s*키)\s*([:=])\s*(?:"[^"\n]+"|'[^'\n]+'|[^\s,;]+)/giu;
+
+function safePortableStr(value) {
+  if (value === null || value === undefined || typeof value === 'symbol') return '';
+  if (typeof value === 'string') return value;
+  try { return String(value); } catch { return ''; }
+}
+
+function slicePortableUtf16Safe(str, max) {
+  if (typeof str !== 'string' || !str || !(max > 0)) return '';
+  if (str.length <= max) return str;
+  let cut = max;
+  const last = str.charCodeAt(cut - 1);
+  if (last >= 0xd800 && last <= 0xdbff) cut -= 1;
+  return str.slice(0, cut);
+}
+
+function redactPortableSecrets(value, placeholder = '[REDACTED]') {
+  if (typeof value !== 'string' || !value || !PORTABLE_SECRET_QUICK_RE.test(value)) return typeof value === 'string' ? value : '';
+  let out = value
+    .replace(PORTABLE_SECRET_PEM_RE, placeholder)
+    .replace(PORTABLE_SECRET_URL_CREDS_RE, `$1${placeholder}@`)
+    .replace(PORTABLE_SECRET_BEARER_RE, `$1 ${placeholder}`)
+    .replace(PORTABLE_SECRET_COOKIE_RE, `$1$2 ${placeholder}`)
+    .replace(PORTABLE_SECRET_JWT_RE, placeholder)
+    .replace(PORTABLE_SECRET_TOKEN_RE, placeholder)
+    .replace(PORTABLE_SECRET_KV_RE, `$1$2${placeholder}`);
+  if (/[\u1100-\u11ff]/.test(out)) {
+    const nfc = out.normalize('NFC');
+    const replaced = nfc.replace(PORTABLE_SECRET_KO_KV_RE, `$1$2 ${placeholder}`);
+    if (replaced !== nfc) out = replaced;
+  } else {
+    out = out.replace(PORTABLE_SECRET_KO_KV_RE, `$1$2 ${placeholder}`);
+  }
+  return out;
+}
+
+function sanitizePortableText(value, max = 0) {
+  if (typeof value !== 'string' || !value) return '';
+  const cleaned = redactPortableSecrets(value.replace(PORTABLE_UNSAFE_CTRL_RE, '').replace(PORTABLE_LONE_SURROGATE_RE, '')).trim();
+  return max > 0 ? slicePortableUtf16Safe(cleaned, max) : cleaned;
+}
+
 /** What the connected bridge supports; an older bridge (no list) supports nothing. */
 export function portableSupport(bridgeState) {
   const list = Array.isArray(bridgeState?.capabilities?.portable) ? bridgeState.capabilities.portable : [];
@@ -89,9 +142,10 @@ export function portableSourceFromBytes(fileName, bytes) {
       Uint8Array.prototype.set.call(data, bytes);
     } else data = new Uint8Array(bytes);
   } catch { return null; }
-  return { kind: 'file', fileName: typeof fileName === 'string' && fileName ? fileName : `파일${PORTABLE_EXTENSION}`, bytes: data.length, bundle: bytesToBase64(data) };
+  const cleanName = sanitizePortableText(fileName, 240);
+  return { kind: 'file', fileName: cleanName || `파일${PORTABLE_EXTENSION}`, bytes: data.length, bundle: bytesToBase64(data) };
 }
-const sourceBody = source => source.kind === 'export' ? { fileRef: source.fileRef } : { bundle: source.bundle };
+const sourceBody = source => (source && typeof source === 'object' ? (source.kind === 'export' ? { fileRef: source.fileRef } : { bundle: source.bundle }) : {});
 export function portableInspectRequest(source, passphrase = '') {
   return { method: 'POST', path: '/v1/portable/inspect', body: { ...sourceBody(source), ...(passphrase ? { passphrase } : {}) } };
 }
@@ -103,7 +157,17 @@ const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 const B64_CODES = Array.from(B64, ch => ch.charCodeAt(0));
 /** Standard base64 with padding (what the bridge's bundle field takes), in chunks. */
 export function bytesToBase64(bytes) {
-  const data = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  if (bytes == null) return '';
+  let data;
+  try {
+    if (typedArrayBrand.call(bytes) === 'Uint8Array') {
+      const length = typedArrayByteLength.call(bytes);
+      data = new Uint8Array(length);
+      Uint8Array.prototype.set.call(data, bytes);
+    } else {
+      data = new Uint8Array(bytes);
+    }
+  } catch { return ''; }
   const parts = [];
   const step = 3 * 8192;
   for (let start = 0; start < data.length; start += step) {
@@ -138,25 +202,34 @@ export function portableSizeText(bytes) {
   return `${Number((bytes / 1024 / 1024).toFixed(1))}MB`;
 }
 const count = value => Number.isSafeInteger(value) && value >= 0 ? value : 0;
-const titleText = value => typeof value === 'string' && value.trim() ? value.trim().slice(0, 120) : null;
+const titleText = value => { const clean = sanitizePortableText(value, 120); return clean || null; };
 /** 'Board 2개 · 카드 5개 · 대화 0개' (+ ' · Agent N개' when any). */
 export function portableContentsText(contents) {
-  const parts = [`보드 ${count(contents?.boards)}개`, `카드 ${count(contents?.cards)}개`, `대화 ${count(contents?.chats)}개`];
-  if (count(contents?.profiles)) parts.push(`Agent ${count(contents.profiles)}개`);
-  if (count(contents?.attachments)) parts.push(`첨부 ${count(contents.attachments)}개`);
-  if (count(contents?.fileDrafts)) parts.push(`파일 초안 ${count(contents.fileDrafts)}개`);
-  return parts.join(' · ');
+  try {
+    const parts = [`보드 ${count(contents?.boards)}개`, `카드 ${count(contents?.cards)}개`, `대화 ${count(contents?.chats)}개`];
+    if (count(contents?.profiles)) parts.push(`Agent ${count(contents.profiles)}개`);
+    if (count(contents?.attachments)) parts.push(`첨부 ${count(contents.attachments)}개`);
+    if (count(contents?.fileDrafts)) parts.push(`파일 초안 ${count(contents.fileDrafts)}개`);
+    return parts.join(' · ');
+  } catch { return '보드 0개 · 카드 0개 · 대화 0개'; }
 }
 const OMIT_TEXT = { secret: '비밀값이 들어 있어', 'too-large': '너무 커서', limit: '개수·용량 한도를 넘어', unreadable: '읽지 못해', 'unsafe-name': '이름이 안전하지 않아' };
 /** One note per omitted kind: '첨부 3개는 빼고 저장했습니다(비밀값이 들어 있어 2개, 너무 커서 1개).' Names never reach the text. */
 export function portableOmittedNotes(omitted, { verb = '빼고 저장했습니다' } = {}) {
   const notes = [];
+  if (!omitted || typeof omitted !== 'object') return notes;
   for (const [key, label] of [['attachments', '첨부'], ['fileDrafts', '파일 초안']]) {
-    const list = Array.isArray(omitted?.[key]) ? omitted[key] : [];
-    const total = Array.isArray(omitted?.[key]) ? list.length : count(omitted?.[key]);
+    let raw;
+    try { raw = omitted[key]; } catch { continue; }
+    const list = Array.isArray(raw) ? raw.slice(0, 1000) : [];
+    const total = Array.isArray(raw) ? raw.length : count(raw);
     if (!total) continue;
     const reasons = Object.create(null);
-    for (const item of list) if (typeof item?.reason === 'string' && Object.hasOwn(OMIT_TEXT, item.reason)) reasons[item.reason] = (reasons[item.reason] || 0) + 1;
+    for (const item of list) {
+      let r;
+      try { r = item?.reason; } catch { continue; }
+      if (typeof r === 'string' && Object.hasOwn(OMIT_TEXT, r)) reasons[r] = (reasons[r] || 0) + 1;
+    }
     const detail = Object.entries(reasons).map(([reason, n]) => `${OMIT_TEXT[reason]} ${n}개`).join(', ');
     notes.push(`${label} ${total}개는 ${verb}${detail ? `(${detail})` : ''}.`);
   }
@@ -166,14 +239,29 @@ const scopeText = contents => contents?.scope === 'board' ? `보드 '${titleText
 
 /** GET /v1/portable/exports as rows; the folder is named, never as a full path. */
 export function portableExportFilesView(payload) {
-  const files = Array.isArray(payload?.files) ? payload.files : [];
-  const rows = files.map(file => {
-    const source = portableSourceFromExport(file);
-    if (!source) return null;
-    return { source, fileName: source.fileName, meta: [portableSizeText(file.bytes), portableTimeText(file.modifiedAt)].filter(Boolean).join(' · ') };
-  }).filter(Boolean).slice(0, 100);
-  const folder = typeof payload?.displayPath === 'string' && payload.displayPath.startsWith('~/') ? payload.displayPath : '내보내기 폴더';
-  return { folder, rows, empty: rows.length === 0 };
+  try {
+    const files = Array.isArray(payload?.files) ? payload.files : [];
+    const rows = [];
+    for (const file of files) {
+      if (rows.length >= 100) break;
+      try {
+        const source = portableSourceFromExport(file);
+        if (!source) continue;
+        rows.push({
+          source,
+          fileName: sanitizePortableText(source.fileName, 240) || source.fileName,
+          meta: [portableSizeText(file.bytes), portableTimeText(file.modifiedAt)].filter(Boolean).join(' · '),
+        });
+      } catch { /* skip corrupt export row */ }
+    }
+    const rawPath = typeof payload?.displayPath === 'string' && payload.displayPath.startsWith('~/')
+      ? sanitizePortableText(payload.displayPath, 260)
+      : '';
+    const folder = rawPath && rawPath.startsWith('~/') ? rawPath : '내보내기 폴더';
+    return { folder, rows, empty: rows.length === 0 };
+  } catch {
+    return { folder: '내보내기 폴더', rows: [], empty: true };
+  }
 }
 
 /**
@@ -183,39 +271,47 @@ export function portableExportFilesView(payload) {
  * file replaces the Desk view, and the current one stays in 복구 기록).
  */
 export function portablePreviewView(summary, { fileName = null } = {}) {
-  if (!summary || typeof summary !== 'object') return null;
-  if (summary.locked === true) return { locked: true, fileName, sizeText: portableSizeText(summary.bytes) };
-  const made = portableTimeText(summary.exportedAt);
-  const replacesDesk = summary.scope === 'desk' && summary.desk === true;
-  return {
-    locked: false, fileName, scope: summary.scope === 'board' ? 'board' : 'desk', replacesDesk,
-    headline: scopeText(summary),
-    summary: [portableContentsText(summary), made ? `${made}에 만듦` : null, summary.encrypted ? '암호로 잠김' : '암호 없음'].filter(Boolean).join(' · '),
-    notes: [...portableOmittedNotes(summary.omitted, { verb: '만들 때 빠졌습니다' }),
-      ...(count(summary.fileDrafts) ? ['파일 초안은 원본 파일과 연결하지 않은 새 초안으로 들어옵니다. 원본 파일은 바꾸지 않습니다.'] : [])],
-    effect: replacesDesk
-      ? { tone: 'warning', text: '가져오면 지금 책상 화면이 이 파일의 책상으로 바뀝니다. 지금 화면은 먼저 복구 기록에 남기고, 보드와 대화는 새 사본으로 더합니다.' }
-      : { tone: 'info', text: '지금 화면은 그대로 두고, 들어 있는 보드와 대화를 새 사본으로 더합니다.' },
-    confirmLabel: '새 사본으로 가져오기',
-  };
+  try {
+    if (!summary || typeof summary !== 'object') return null;
+    const cleanFileName = typeof fileName === 'string' ? (sanitizePortableText(fileName, 240) || null) : null;
+    if (summary.locked === true) return { locked: true, fileName: cleanFileName, sizeText: portableSizeText(summary.bytes) };
+    const made = portableTimeText(summary.exportedAt);
+    const replacesDesk = summary.scope === 'desk' && summary.desk === true;
+    return {
+      locked: false, fileName: cleanFileName, scope: summary.scope === 'board' ? 'board' : 'desk', replacesDesk,
+      headline: scopeText(summary),
+      summary: [portableContentsText(summary), made ? `${made}에 만듦` : null, summary.encrypted ? '암호로 잠김' : '암호 없음'].filter(Boolean).join(' · '),
+      notes: [...portableOmittedNotes(summary.omitted, { verb: '만들 때 빠졌습니다' }),
+        ...(count(summary.fileDrafts) ? ['파일 초안은 원본 파일과 연결하지 않은 새 초안으로 들어옵니다. 원본 파일은 바꾸지 않습니다.'] : [])],
+      effect: replacesDesk
+        ? { tone: 'warning', text: '가져오면 지금 책상 화면이 이 파일의 책상으로 바뀝니다. 지금 화면은 먼저 복구 기록에 남기고, 보드와 대화는 새 사본으로 더합니다.' }
+        : { tone: 'info', text: '지금 화면은 그대로 두고, 들어 있는 보드와 대화를 새 사본으로 더합니다.' },
+      confirmLabel: '새 사본으로 가져오기',
+    };
+  } catch { return null; }
 }
 
 const redactedCount = redacted => count(redacted?.privateFields) + count(redacted?.identifiers) + count(redacted?.maskedTexts);
 /** 201 from POST /v1/portable/export: where the file is and what it holds. */
 export function portableExportDoneView(result, { saved = true } = {}) {
-  const where = typeof result?.displayPath === 'string' && result.displayPath ? result.displayPath : titleText(result?.fileName) || '내보내기 폴더';
-  const notes = [];
-  if (!result?.encrypted) notes.push(PORTABLE_PLAIN_WARNING);
-  const hidden = redactedCount(result?.redacted);
-  if (hidden) notes.push(`비밀번호·계정 정보처럼 이 컴퓨터에만 있어야 하는 값 ${hidden}개는 빼고 저장했습니다.`);
-  if (count(result?.contents?.chatsOmitted)) notes.push(`대화가 많아 ${count(result.contents.chatsOmitted)}개는 넣지 못했습니다.`);
-  notes.push(...portableOmittedNotes(result?.omitted));
-  if (!saved) notes.push('화면의 마지막 변경을 먼저 저장하지 못해, 그 변경은 파일에 빠졌을 수 있습니다.');
-  return {
-    title: '내보냈습니다', where, fileName: titleText(result?.fileName),
-    summary: [scopeText(result?.contents), portableContentsText(result?.contents), portableSizeText(result?.bytes), result?.encrypted ? '암호로 잠김' : '암호 없음'].filter(Boolean).join(' · '),
-    notes,
-  };
+  try {
+    const cleanDisplayPath = typeof result?.displayPath === 'string' ? sanitizePortableText(result.displayPath, 500) : '';
+    const where = cleanDisplayPath || titleText(result?.fileName) || '내보내기 폴더';
+    const notes = [];
+    if (!result?.encrypted) notes.push(PORTABLE_PLAIN_WARNING);
+    const hidden = redactedCount(result?.redacted);
+    if (hidden) notes.push(`비밀번호·계정 정보처럼 이 컴퓨터에만 있어야 하는 값 ${hidden}개는 빼고 저장했습니다.`);
+    if (count(result?.contents?.chatsOmitted)) notes.push(`대화가 많아 ${count(result.contents.chatsOmitted)}개는 넣지 못했습니다.`);
+    notes.push(...portableOmittedNotes(result?.omitted));
+    if (!saved) notes.push('화면의 마지막 변경을 먼저 저장하지 못해, 그 변경은 파일에 빠졌을 수 있습니다.');
+    return {
+      title: '내보냈습니다', where, fileName: titleText(result?.fileName),
+      summary: [scopeText(result?.contents), portableContentsText(result?.contents), portableSizeText(result?.bytes), result?.encrypted ? '암호로 잠김' : '암호 없음'].filter(Boolean).join(' · '),
+      notes,
+    };
+  } catch {
+    return { title: '내보냈습니다', where: '내보내기 폴더', fileName: null, summary: '', notes: [] };
+  }
 }
 
 /** 201 from POST /v1/portable/import, after the screen redrew what it could. */
@@ -278,24 +374,29 @@ const ERROR_TEXT = {
 const UNAVAILABLE_TEXT = '지금은 EG-Desk 저장소를 쓸 수 없어 진행하지 못했습니다. 잠시 뒤 다시 시도해 주세요.';
 /** Korean text for a refused export or import; never the code, reason or English message. */
 export function portableErrorText(error, { action = 'import' } = {}) {
-  const code = typeof error?.code === 'string' ? error.code : null;
-  if (code === 'PORTABLE_IMPORT_PARTIAL') {
-    const written = error.written && typeof error.written === 'object' ? error.written : {};
-    const parts = [written.desk ? '책상' : null,
-      Array.isArray(written.boards) && written.boards.length ? `보드 ${written.boards.length}개` : null,
-      Array.isArray(written.chats) && written.chats.length ? `대화 ${written.chats.length}개` : null,
-      Array.isArray(written.profiles) && written.profiles.length ? `Agent ${written.profiles.length}개` : null,
-      Array.isArray(written.attachments) && written.attachments.length ? `첨부 ${written.attachments.length}개` : null,
-      Array.isArray(written.fileDrafts) && written.fileDrafts.length ? `파일 초안 ${written.fileDrafts.length}개` : null].filter(Boolean);
-    return `가져오다 멈췄습니다. ${parts.length ? `${parts.join(' · ')}는 이미 들어왔습니다. ` : ''}보드 목록과 복구 기록을 확인해 주세요.`;
+  try {
+    const code = typeof error?.code === 'string' ? error.code : null;
+    if (code === 'PORTABLE_IMPORT_PARTIAL') {
+      const written = error.written && typeof error.written === 'object' ? error.written : {};
+      const parts = [written.desk ? '책상' : null,
+        Array.isArray(written.boards) && written.boards.length ? `보드 ${written.boards.length}개` : null,
+        Array.isArray(written.chats) && written.chats.length ? `대화 ${written.chats.length}개` : null,
+        Array.isArray(written.profiles) && written.profiles.length ? `Agent ${written.profiles.length}개` : null,
+        Array.isArray(written.attachments) && written.attachments.length ? `첨부 ${written.attachments.length}개` : null,
+        Array.isArray(written.fileDrafts) && written.fileDrafts.length ? `파일 초안 ${written.fileDrafts.length}개` : null].filter(Boolean);
+      return `가져오다 멈췄습니다. ${parts.length ? `${parts.join(' · ')}는 이미 들어왔습니다. ` : ''}보드 목록과 복구 기록을 확인해 주세요.`;
+    }
+    if (code && Object.hasOwn(ERROR_TEXT, code)) return ERROR_TEXT[code];
+    if (error?.status === 503 || (code && /_UNAVAILABLE$/.test(code))) return UNAVAILABLE_TEXT;
+    if (error?.status === 403) return ERROR_TEXT.PORTABLE_LOOPBACK_REQUIRED;
+    if (error?.status === 404 || error?.status === 405) return '지금 연결된 EG-Desk는 내보내기와 가져오기를 지원하지 않습니다.';
+    if (!error?.status) return 'EG-Desk에 연결하지 못했습니다. 연결을 확인한 뒤 다시 시도해 주세요.';
+    return action === 'export' ? '내보내지 못했습니다. 파일은 만들지 않았습니다. 잠시 뒤 다시 시도해 주세요.'
+      : action === 'list' ? '내보낸 파일 목록을 불러오지 못했습니다.' : '가져오지 못했습니다. 잠시 뒤 다시 시도해 주세요.';
+  } catch {
+    return action === 'export' ? '내보내지 못했습니다. 파일은 만들지 않았습니다. 잠시 뒤 다시 시도해 주세요.'
+      : action === 'list' ? '내보낸 파일 목록을 불러오지 못했습니다.' : '가져오지 못했습니다. 잠시 뒤 다시 시도해 주세요.';
   }
-  if (code && Object.hasOwn(ERROR_TEXT, code)) return ERROR_TEXT[code];
-  if (error?.status === 503 || (code && /_UNAVAILABLE$/.test(code))) return UNAVAILABLE_TEXT;
-  if (error?.status === 403) return ERROR_TEXT.PORTABLE_LOOPBACK_REQUIRED;
-  if (error?.status === 404 || error?.status === 405) return '지금 연결된 EG-Desk는 내보내기와 가져오기를 지원하지 않습니다.';
-  if (!error?.status) return 'EG-Desk에 연결하지 못했습니다. 연결을 확인한 뒤 다시 시도해 주세요.';
-  return action === 'export' ? '내보내지 못했습니다. 파일은 만들지 않았습니다. 잠시 뒤 다시 시도해 주세요.'
-    : action === 'list' ? '내보낸 파일 목록을 불러오지 못했습니다.' : '가져오지 못했습니다. 잠시 뒤 다시 시도해 주세요.';
 }
 
 /**
@@ -320,8 +421,8 @@ export function createPortableFlow({ request, saveBeforeExport = async () => ({ 
   // Held only between inspect and import of one locked file; never in a snapshot.
   let secret = '';
   let generation = 0;
-  const snapshot = () => ({ ...state, extras: { ...state.extras }, files: state.files && { ...state.files, rows: state.files.rows.map(row => ({ ...row })) },
-    source: state.source && { kind: state.source.kind, fileName: state.source.fileName }, preview: state.preview && { ...state.preview },
+  const snapshot = () => ({ ...state, extras: { ...state.extras }, files: state.files && { ...state.files, rows: state.files.rows.map(row => ({ ...row, source: row.source && { ...row.source } })) },
+    source: state.source && { kind: state.source.kind, fileName: state.source.fileName }, preview: state.preview && { ...state.preview, ...(Array.isArray(state.preview.notes) ? { notes: [...state.preview.notes] } : {}) },
     done: state.done && { ...state.done, notes: [...state.done.notes] } });
   const publish = patch => { state = { ...state, ...patch }; try { onState(snapshot()); } catch { /* A listener never breaks the flow. */ } return snapshot(); };
   const call = async (spec, action) => {
@@ -363,7 +464,7 @@ export function createPortableFlow({ request, saveBeforeExport = async () => ({ 
     } catch (error) {
       if (epoch !== generation) return snapshot();
       return publish({ busy: false, step: 'form', error: portableErrorText(error, { action: 'export' }),
-        errorField: error.code === 'PORTABLE_PASSPHRASE_TOO_SHORT' ? 'passphrase' : null });
+        errorField: error?.code === 'PORTABLE_PASSPHRASE_TOO_SHORT' ? 'passphrase' : null });
     }
   }
 
@@ -397,7 +498,7 @@ export function createPortableFlow({ request, saveBeforeExport = async () => ({ 
       return publish({ busy: false, step: 'preview', preview });
     } catch (error) {
       if (epoch !== generation) return snapshot();
-      const locked = ['PORTABLE_PASSPHRASE_REQUIRED', 'PORTABLE_PASSPHRASE_INVALID'].includes(error.code);
+      const locked = ['PORTABLE_PASSPHRASE_REQUIRED', 'PORTABLE_PASSPHRASE_INVALID'].includes(error?.code);
       if (!locked) secret = '';
       return publish({ busy: false, step: locked ? 'locked' : 'choose', error: portableErrorText(error), errorField: locked ? 'passphrase' : null,
         source: locked ? source : null, preview: locked ? { locked: true, fileName: source.fileName, sizeText: null } : null });
@@ -432,7 +533,7 @@ export function createPortableFlow({ request, saveBeforeExport = async () => ({ 
   }
   async function unlock(passphrase = '') {
     if (state.step !== 'locked' || state.busy || !state.source) return snapshot();
-    if (!passphrase) return publish({ error: ERROR_TEXT.PORTABLE_PASSPHRASE_REQUIRED, errorField: 'passphrase' });
+    if (typeof passphrase !== 'string' || !passphrase) return publish({ error: ERROR_TEXT.PORTABLE_PASSPHRASE_REQUIRED, errorField: 'passphrase' });
     secret = passphrase;
     return inspect(state.source, ++generation);
   }
@@ -455,7 +556,7 @@ export function createPortableFlow({ request, saveBeforeExport = async () => ({ 
       return publish({ busy: false, step: 'done', source: null, done: portableImportDoneView(result, { redrawn }) });
     } catch (error) {
       if (epoch !== generation) return snapshot();
-      const locked = ['PORTABLE_PASSPHRASE_REQUIRED', 'PORTABLE_PASSPHRASE_INVALID'].includes(error.code);
+      const locked = ['PORTABLE_PASSPHRASE_REQUIRED', 'PORTABLE_PASSPHRASE_INVALID'].includes(error?.code);
       if (locked) secret = '';
       return publish({ busy: false, step: locked ? 'locked' : 'preview', error: portableErrorText(error), errorField: locked ? 'passphrase' : null });
     } finally {
@@ -490,8 +591,12 @@ export function createEGDeskPortableState({ bundleService, chooseExportSink, cho
   let generation = 0
   let activeAbort = null
   const snapshot = () => ({ ...state, exportPreview: state.exportPreview && { ...state.exportPreview }, importPreview: state.importPreview && { ...state.importPreview }, receipt: state.receipt && { ...state.receipt } })
-  const publish = patch => { state = { ...state, ...patch }; onState(snapshot()); return snapshot() }
-  const fail = error => publish({ phase: 'failed', error: error?.message || String(error) })
+  const publish = patch => { state = { ...state, ...patch }; try { onState(snapshot()); } catch { /* listener errors never break state */ } return snapshot() }
+  const fail = error => {
+    let raw = ''
+    try { raw = typeof error?.message === 'string' && error.message ? error.message : safePortableStr(error) } catch { raw = '' }
+    return publish({ phase: 'failed', error: sanitizePortableText(raw) || 'portable operation failed' })
+  }
   const current = epoch => epoch === generation
 
   async function clearPreviews() {

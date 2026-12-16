@@ -10,6 +10,71 @@ import { inputEvidenceKey } from './EGDeskInputContext.sys.mjs';
 const copy = value => (value === undefined ? undefined : JSON.parse(JSON.stringify(value)));
 const nullDict = () => Object.create(null);
 const ownProp = (obj, key) => !!obj && typeof obj === 'object' && Object.hasOwn(obj, key);
+const BRIEFING_FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const ensureNullDict = (record, field) => {
+  const cur = record[field];
+  if (cur && typeof cur === 'object' && Object.getPrototypeOf(cur) === null) return cur;
+  const next = nullDict();
+  if (cur && typeof cur === 'object') {
+    for (const k of Object.keys(cur)) {
+      if (!BRIEFING_FORBIDDEN_KEYS.has(k)) next[k] = cur[k];
+    }
+  }
+  record[field] = next;
+  return next;
+};
+const BRIEFING_UNSAFE_CTRL_RE = /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069\u200e\u200f\u061c]/g;
+const BRIEFING_LONE_SURROGATE_RE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
+const BRIEFING_SECRET_QUICK_RE = /(?:PRIVATE KEY|Bearer|Basic|Cookie|Set-Cookie|eyJ|sk-|sk_|pk_|rk_|gh[pousr]_|github_pat_|xox[abprs]-|AKIA|ASIA|AIza|ya29\.|1\/\/0|:\/\/[^\s@]*:[^\s@]*@|(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|secret[_-]?key|client[_-]?secret|password|passwd|pwd)\s*[:=]|비밀번호|패스워드|암호|시크릿|토큰|키|[\u1100-\u11ff])/i;
+const BRIEFING_SECRET_PEM_RE = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----|$)/g;
+const BRIEFING_SECRET_URL_CREDS_RE = /\b([a-z][a-z0-9+.-]{1,20}:\/\/)[^\s/"'<>?#]+:[^\s/"'<>?#]*@/gi;
+const BRIEFING_SECRET_BEARER_RE = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi;
+const BRIEFING_SECRET_COOKIE_RE = /\b((?:set-)?cookie)\s*([:=])\s*(?:"[^"\n]+"|'[^'\n]+'|[^\s,;]+(?:;\s*(?:[A-Za-z0-9_.-]+(?:=[^\s,;]*)?))*)/gi;
+const BRIEFING_SECRET_JWT_RE = /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\b/g;
+const BRIEFING_SECRET_TOKEN_RE = /\b(?:sk-[A-Za-z0-9_-]{12,}|(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9_-]{10,}|AIza[0-9A-Za-z_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|(?:AKIA|ASIA)[0-9A-Z]{16}|ya29\.[A-Za-z0-9._-]{20,}|1\/\/0[A-Za-z0-9._-]{20,})\b/gi;
+const BRIEFING_SECRET_KV_RE = /\b(api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|secret[_-]?key|client[_-]?secret|password|passwd|pwd)\s*([:=])\s*(?:"[^"\n]+"|'[^'\n]+'|[^\s,;]+)/gi;
+const BRIEFING_SECRET_KO_KV_RE = /(?<![0-9.,kKmM만천백억\p{L}])(비밀번호|패스워드|암호|인증\s*토큰|액세스\s*토큰|리프레시\s*토큰|API\s*키|시크릿\s*키|비밀\s*키)\s*([:=])\s*(?:"[^"\n]+"|'[^'\n]+'|[^\s,;]+)/giu;
+
+function safeBriefingStr(value) {
+  if (value === null || value === undefined || typeof value === 'symbol') return '';
+  if (typeof value === 'string') return value;
+  try { return String(value); } catch { return ''; }
+}
+
+function sliceBriefingUtf16Safe(str, max) {
+  if (typeof str !== 'string' || !str || !(max > 0)) return '';
+  if (str.length <= max) return str;
+  let cut = max;
+  const last = str.charCodeAt(cut - 1);
+  if (last >= 0xd800 && last <= 0xdbff) cut -= 1;
+  return str.slice(0, cut);
+}
+
+function redactBriefingSecrets(value, placeholder = '[REDACTED]') {
+  if (typeof value !== 'string' || !value || !BRIEFING_SECRET_QUICK_RE.test(value)) return typeof value === 'string' ? value : '';
+  let out = value
+    .replace(BRIEFING_SECRET_PEM_RE, placeholder)
+    .replace(BRIEFING_SECRET_URL_CREDS_RE, `$1${placeholder}@`)
+    .replace(BRIEFING_SECRET_BEARER_RE, `$1 ${placeholder}`)
+    .replace(BRIEFING_SECRET_COOKIE_RE, `$1$2 ${placeholder}`)
+    .replace(BRIEFING_SECRET_JWT_RE, placeholder)
+    .replace(BRIEFING_SECRET_TOKEN_RE, placeholder)
+    .replace(BRIEFING_SECRET_KV_RE, `$1$2${placeholder}`);
+  if (/[\u1100-\u11ff]/.test(out)) {
+    const nfc = out.normalize('NFC');
+    const replaced = nfc.replace(BRIEFING_SECRET_KO_KV_RE, `$1$2 ${placeholder}`);
+    if (replaced !== nfc) out = replaced;
+  } else {
+    out = out.replace(BRIEFING_SECRET_KO_KV_RE, `$1$2 ${placeholder}`);
+  }
+  return out;
+}
+
+function sanitizeBriefingText(value, max = 0) {
+  if (typeof value !== 'string' || !value) return '';
+  const cleaned = redactBriefingSecrets(value.replace(BRIEFING_UNSAFE_CTRL_RE, '').replace(BRIEFING_LONE_SURROGATE_RE, '')).trim();
+  return max > 0 ? sliceBriefingUtf16Safe(cleaned, max) : cleaned;
+}
 
 export const BRIEFING_MAX_TARGETS = 6;
 export const BRIEFING_COMMENT_MAX = 2000;
@@ -46,11 +111,12 @@ export function briefingTargetKind(target) {
 export const briefingTargetGeometry = item => item?.view?.geometry ?? item?.region ?? null;
 // An annotation set names itself by the set's summary when the screen knows it.
 export function briefingAnnotationLabel(target, resolved = null, index = 0) {
-  const summary = typeof resolved?.annotation?.summary === 'string' ? resolved.annotation.summary.replace(/\s+/g, ' ').trim().slice(0, 80) : '';
+  const raw = typeof resolved?.annotation?.summary === 'string' ? resolved.annotation.summary.replace(/\s+/g, ' ') : '';
+  const summary = sanitizeBriefingText(raw, 80);
   return { name: summary || `표식 묶음 ${index + 1}`, rangeText: '표식 묶음' };
 }
 export function briefingRegionLabel(target, index = 0) {
-  const label = typeof target?.label === 'string' && target.label.trim() ? target.label.trim() : `캔버스 영역 ${index + 1}`;
+  const label = sanitizeBriefingText(target?.label, 120) || `캔버스 영역 ${index + 1}`;
   return { name: label, rangeText: '캔버스 영역' };
 }
 
@@ -62,18 +128,20 @@ function validStepTargets(step) {
 }
 
 export function validBriefing(briefing) {
-  if (typeof briefing?.id !== 'string' || !briefing.id || (briefing.title !== undefined && typeof briefing.title !== 'string')
-      || !Array.isArray(briefing.steps) || briefing.steps.length === 0) return false;
-  const seen = new Set();
-  for (const step of briefing.steps) {
-    if (!step || typeof step !== 'object' || Array.isArray(step)) return false;
-    if (typeof step.id !== 'string' || !step.id || seen.has(step.id)) return false;
-    seen.add(step.id);
-    if (typeof step.text !== 'string' || !validStepTargets(step)) return false;
-    if (step.fallback !== undefined && typeof step.fallback !== 'string') return false;
-    if (step.emphasis !== undefined && !BRIEFING_EMPHASIS.includes(step.emphasis)) return false;
-  }
-  return true;
+  try {
+    if (typeof briefing?.id !== 'string' || !briefing.id || (briefing.title !== undefined && typeof briefing.title !== 'string')
+        || !Array.isArray(briefing.steps) || briefing.steps.length === 0) return false;
+    const seen = new Set();
+    for (const step of briefing.steps) {
+      if (!step || typeof step !== 'object' || Array.isArray(step)) return false;
+      if (typeof step.id !== 'string' || !step.id || seen.has(step.id)) return false;
+      seen.add(step.id);
+      if (typeof step.text !== 'string' || !validStepTargets(step)) return false;
+      if (step.fallback !== undefined && typeof step.fallback !== 'string') return false;
+      if (step.emphasis !== undefined && !BRIEFING_EMPHASIS.includes(step.emphasis)) return false;
+    }
+    return true;
+  } catch { return false; }
 }
 
 // CHAT-05 '브리핑 요청': an answer without a briefing offers to ask its Agent
@@ -117,11 +185,12 @@ function stripInlineMarkdown(input) {
 }
 function answerExcerpt(text) {
   let fenced = false;
-  for (const raw of String(text || '').split('\n')) {
+  for (const raw of safeBriefingStr(text).split('\n')) {
     if (/^\s*(```|~~~)/.test(raw)) { fenced = !fenced; continue; }
     if (fenced) continue;
-    const line = stripInlineMarkdown(raw.replace(/^\s*(?:#{1,6}\s+|>\s*|[-*+]\s+|\d+[.)]\s+)/, '')).trim();
-    if (line) return line.length > BRIEFING_REQUEST_EXCERPT ? `${line.slice(0, BRIEFING_REQUEST_EXCERPT).trimEnd()}…` : line;
+    const stripped = stripInlineMarkdown(raw.replace(/^\s*(?:#{1,6}\s+|>\s*|[-*+]\s+|\d+[.)]\s+)/, ''));
+    const line = sanitizeBriefingText(stripped);
+    if (line) return line.length > BRIEFING_REQUEST_EXCERPT ? `${sliceBriefingUtf16Safe(line, BRIEFING_REQUEST_EXCERPT).trimEnd()}…` : line;
   }
   return '';
 }
@@ -141,10 +210,11 @@ export function beginBriefing(briefing, viewport) {
   return { briefing: copy(briefing), index: 0, previousView: copy(viewport) };
 }
 export function selectBriefingStep(session, index) {
-  if (!Number.isInteger(index) || index < 0 || index >= session.briefing.steps.length) return session;
+  const steps = session?.briefing?.steps;
+  if (!Array.isArray(steps) || !Number.isInteger(index) || index < 0 || index >= steps.length) return session;
   return { ...session, index };
 }
-export const currentBriefingStep = session => session?.briefing.steps[session.index] || null;
+export const currentBriefingStep = session => (Array.isArray(session?.briefing?.steps) ? session.briefing.steps[session.index] || null : null);
 
 // CNV-07: while a briefing is open the screen switches to its own chrome mode
 // (smaller Dock and rail, step numbers on the minimap).
@@ -238,6 +308,9 @@ export const commentRevision = comment => Number.isSafeInteger(comment?.revision
 // { setId, rect, summary, … } | null). Without it an annotation set target
 // stays unsupported (helper-side or test readers that have no Canvas).
 export function resolveBriefingTargets(step, { references = [], artifacts = [], views = [], identity = {}, annotations = null } = {}) {
+  const refList = Array.isArray(references) ? references : [];
+  const artList = Array.isArray(artifacts) ? artifacts : [];
+  const viewList = Array.isArray(views) ? views : [];
   return briefingStepTargets(step).map(target => {
     const kind = briefingTargetKind(target);
     if (kind === 'annotationSet') {
@@ -262,23 +335,23 @@ export function resolveBriefingTargets(step, { references = [], artifacts = [], 
       return { target, status: 'available', region: { x: rect.x, y: rect.y, width: rect.width, height: rect.height } };
     }
     if (target.sourceId) {
-      const reference = references.find(item => item.sourceId === target.sourceId);
+      const reference = refList.find(item => item && typeof item === 'object' && item.sourceId === target.sourceId);
       if (!reference) return { target, status: 'missing', reason: '이 답변에 연결된 입력을 확인할 수 없습니다.' };
       if (target.hash && target.hash !== reference.hash) return { target, reference, status: 'stale', reason: '브리핑이 지정한 고정 원문 hash와 일치하지 않습니다.' };
       let evidenceKey;
       try { evidenceKey = inputEvidenceKey({ ...reference, presentationRange: target.range }); }
-      catch (error) { return { target, reference, status: 'unsupported', reason: error.message }; }
+      catch (error) { return { target, reference, status: 'unsupported', reason: error?.message || '지원되는 명시적 대상 참조가 없습니다.' }; }
       // Canvas evidence views bind the immutable sourceId/hash. The original
       // browser viewId is only a Live-link hint, never a substitute for evidence.
-      const view = views.find(item => item.evidenceKey === evidenceKey && item.sourceId === reference.sourceId && item.hash === reference.hash);
+      const view = viewList.find(item => item && typeof item === 'object' && item.evidenceKey === evidenceKey && item.sourceId === reference.sourceId && item.hash === reference.hash);
       if (!view) return { target, reference, status: 'missing', reason: '당시 입력을 기록에서 확인하거나 캔버스 근거로 열 수 있습니다.' };
       if (!view.sourceMatches || !view.revisionMatches) return { target, reference, status: 'stale', reason: '현재 보기와 당시 입력의 일치를 확인할 수 없습니다.' };
       return { target, reference, view, status: 'available' };
     }
     if (target.artifactId) {
-      const artifact = artifacts.find(item => item.id === target.artifactId && usableArtifact(item)
-        && item.answerId === identity.answerId && item.runId === identity.runId && item.conversationId === identity.conversationId);
-      const view = artifact && views.find(item => item.artifactId === artifact.id && item.sourceMatches && item.revisionMatches);
+      const artifact = artList.find(item => item && typeof item === 'object' && item.id === target.artifactId && usableArtifact(item)
+        && item.answerId === identity?.answerId && item.runId === identity?.runId && item.conversationId === identity?.conversationId);
+      const view = artifact && viewList.find(item => item && typeof item === 'object' && item.artifactId === artifact.id && item.sourceMatches && item.revisionMatches);
       return artifact && view ? { target, artifact, view, status: 'available' }
         : { target, artifact, status: 'missing', reason: '검증된 산출물의 현재 보기를 확인할 수 없습니다.' };
     }
@@ -287,11 +360,22 @@ export function resolveBriefingTargets(step, { references = [], artifacts = [], 
 }
 
 export function briefingBounds(resolved) {
-  const rects = (resolved || []).filter(item => item.status === 'available').map(briefingTargetGeometry).filter(finiteRect);
-  if (!rects.length) return null;
-  const x = Math.min(...rects.map(rect => rect.x)), y = Math.min(...rects.map(rect => rect.y));
-  return { x, y, width: Math.max(...rects.map(rect => rect.x + rect.width)) - x,
-    height: Math.max(...rects.map(rect => rect.y + rect.height)) - y };
+  let minX = Infinity, minY = Infinity, maxR = -Infinity, maxB = -Infinity;
+  let found = false;
+  for (const item of Array.isArray(resolved) ? resolved : []) {
+    if (item?.status !== 'available') continue;
+    const rect = briefingTargetGeometry(item);
+    if (!finiteRect(rect)) continue;
+    const right = rect.x + rect.width;
+    const bottom = rect.y + rect.height;
+    if (!Number.isFinite(right) || !Number.isFinite(bottom)) continue;
+    found = true;
+    if (rect.x < minX) minX = rect.x;
+    if (rect.y < minY) minY = rect.y;
+    if (right > maxR) maxR = right;
+    if (bottom > maxB) maxB = bottom;
+  }
+  return found ? { x: minX, y: minY, width: maxR - minX, height: maxB - minY } : null;
 }
 
 // Canvas geometry → viewport pixels for the camera the layer is drawn with
@@ -299,7 +383,7 @@ export function briefingBounds(resolved) {
 export function briefingScreenRects(resolved, camera) {
   const zoom = camera?.zoom, pan = camera?.pan;
   if (!Number.isFinite(zoom) || zoom <= 0 || !Number.isFinite(pan?.x) || !Number.isFinite(pan?.y)) return [];
-  return (resolved || []).filter(item => item.status === 'available' && finiteRect(briefingTargetGeometry(item))).map(item => {
+  return (Array.isArray(resolved) ? resolved : []).filter(item => item?.status === 'available' && finiteRect(briefingTargetGeometry(item))).map(item => {
     const rect = briefingTargetGeometry(item);
     return { x: rect.x * zoom + pan.x, y: rect.y * zoom + pan.y, width: rect.width * zoom, height: rect.height * zoom };
   });
@@ -362,10 +446,14 @@ export function briefingStagePath(rects, viewport, { padding = 8, radius = 8 } =
 // whether its evidence is on the Canvas). resolvedSteps[i] is
 // resolveBriefingTargets(steps[i]); bounds are Canvas coordinates.
 export function briefingStepMarks(session, resolvedSteps = []) {
-  return (session?.briefing?.steps || []).map((step, index) => {
-    const resolved = Array.isArray(resolvedSteps[index]) ? resolvedSteps[index] : [];
+  const steps = Array.isArray(session?.briefing?.steps) ? session.briefing.steps : [];
+  return steps.map((step, index) => {
+    if (!step || typeof step !== 'object') {
+      return { stepId: '', number: index + 1, current: index === session?.index, emphasis: 'spotlight', targetCount: 0, availableCount: 0, bounds: null, status: 'missing' };
+    }
+    const resolved = Array.isArray(resolvedSteps?.[index]) ? resolvedSteps[index] : [];
     const targetCount = briefingStepTargets(step).length;
-    const availableCount = resolved.filter(item => item.status === 'available').length;
+    const availableCount = resolved.filter(item => item?.status === 'available').length;
     return {
       stepId: step.id, number: index + 1, current: index === session.index, emphasis: briefingEmphasis(step),
       targetCount, availableCount, bounds: briefingBounds(resolved),
@@ -505,7 +593,7 @@ export function briefingMinimapRegions(session, resolvedSteps = [], { viewport =
 // with this body); the helper attaches the step's own evidence.
 export function briefingCommentRequest(session, comment, clientRequestId) {
   const step = currentBriefingStep(session);
-  const text = String(comment ?? '').trim();
+  const text = safeBriefingStr(comment).trim();
   if (!step || !text) throw new Error('단계 의견을 입력해 주세요.');
   if (text.length > BRIEFING_COMMENT_MAX) throw new Error(`단계 의견은 ${BRIEFING_COMMENT_MAX}자까지 남길 수 있습니다.`);
   if (!commentUuid(clientRequestId)) throw new Error('의견 저장 요청 ID를 확인하지 못했습니다.');
@@ -520,10 +608,10 @@ const savedCommentFor = (saved, session, step) => saved && typeof saved.id === '
 // copying the step text; without one it keeps the older inline form.
 export function briefingCommentDraft(session, comment, resolved, saved = null) {
   const step = currentBriefingStep(session);
-  const cleaned = String(comment ?? '').trim();
+  const cleaned = safeBriefingStr(comment).trim();
   if (!step || !cleaned) throw new Error('단계 의견을 입력해 주세요.');
   const title = session.briefing.title || '답변 브리핑';
-  const contextSnapshotIds = [...new Set((resolved || []).filter(item => item.reference).map(item => item.reference.sourceId))];
+  const contextSnapshotIds = [...new Set((Array.isArray(resolved) ? resolved : []).filter(item => item?.reference?.sourceId).map(item => item.reference.sourceId))];
   if (saved) {
     if (!savedCommentFor(saved, session, step)) throw new Error('저장된 단계 의견을 확인할 수 없습니다.');
     return {
@@ -541,8 +629,8 @@ export function briefingCommentDraft(session, comment, resolved, saved = null) {
 
 // A draft refers to each saved comment once, however often it is attached.
 export function addBriefingCommentRef(refs = [], draft) {
-  const list = (Array.isArray(refs) ? refs : []).map(copy);
-  if (typeof draft?.commentId !== 'string' || list.some(ref => ref.commentId === draft.commentId)) return list;
+  const list = (Array.isArray(refs) ? refs : []).filter(ref => ref && typeof ref === 'object').map(copy);
+  if (typeof draft?.commentId !== 'string' || list.some(ref => ref?.commentId === draft.commentId)) return list;
   return [...list, { commentId: draft.commentId, commentSeq: draft.commentSeq, briefingId: draft.briefingId, stepId: draft.stepId }];
 }
 
@@ -585,12 +673,18 @@ export function normalizeBriefingComments(value, briefingId) {
 
 // Badges per step (open / resolved counts) as a list, never keyed by a step ID.
 export function briefingCommentSummary(session, comments = []) {
-  return (session?.briefing?.steps || []).map((step, index) => {
-    const own = (comments || []).filter(item => item.stepId === step.id);
+  const commentList = Array.isArray(comments) ? comments.filter(item => item && typeof item === 'object') : [];
+  return (Array.isArray(session?.briefing?.steps) ? session.briefing.steps : []).map((step, index) => {
+    const stepId = step?.id;
+    const own = stepId ? commentList.filter(item => item.stepId === stepId) : [];
+    let latestSeq = null;
+    for (const item of own) {
+      if (Number.isSafeInteger(item.seq) && (latestSeq === null || item.seq > latestSeq)) latestSeq = item.seq;
+    }
     return {
-      stepId: step.id, number: index + 1,
+      stepId, number: index + 1,
       open: own.filter(item => !item.resolved).length, resolved: own.filter(item => item.resolved).length,
-      latestSeq: own.length ? Math.max(...own.map(item => item.seq)) : null,
+      latestSeq,
     };
   });
 }
@@ -641,8 +735,8 @@ export function createBriefingComments({ session, record, request, current, incl
   let message = phase === 'unknown' ? record.attempt.anchor === anchor ? unknownMessage : '이전 의견의 원래 단계·근거 연결을 확인하지 못해 다시 저장할 수 없습니다.'
     : phase === 'saved' ? `의견 #${record.attempt.receipt.seq}이 저장되어 있습니다.`
     : phase === 'failed' ? '이전 의견을 저장하지 못했습니다. 입력과 연결을 확인해 주세요.' : '';
-  const live = () => !disposed && current();
-  const notify = () => { if (live()) changed(view()); };
+  const live = () => { try { return !disposed && Boolean(current()); } catch { return false; } };
+  const notify = () => { if (live()) { try { changed(view()); } catch { /* listener errors never break comment state */ } } };
   // A higher revision is a rewrite of the same comment (same number, step,
   // request and evidence); a lower one is an older read and never wins. A list
   // read never drops a comment this window knows: one deleted elsewhere leaves
@@ -678,8 +772,8 @@ export function createBriefingComments({ session, record, request, current, incl
     if (!live() || typeof resolved !== 'boolean') return false;
     const row = record.comments?.find(item => item.id === id && item.stepId === step.id);
     if (!row || (ownProp(record.resolving, id) && record.resolving[id]) || (ownProp(record.changing, id) && record.changing[id])) return false;
-    (record.resolving ||= nullDict())[id] = true;
-    if (record.stateErrors) delete record.stateErrors[id];
+    ensureNullDict(record, 'resolving')[id] = true;
+    if (record.stateErrors && ownProp(record.stateErrors, id)) delete record.stateErrors[id];
     notify();
     try {
       const response = await request('POST', { resolved }, id);
@@ -691,9 +785,9 @@ export function createBriefingComments({ session, record, request, current, incl
     } catch (error) {
       if (!live()) return false;
       if (error?.code === 'BRIEFING_COMMENT_DELETED') { forget(id); phase = 'idle'; message = `의견 #${row.seq}은 이미 삭제되었습니다.`; return false; }
-      (record.stateErrors ||= nullDict())[id] = resolved ? '해결됨으로 바꾸지 못했습니다. 다시 시도해 주세요.' : '다시 열지 못했습니다. 다시 시도해 주세요.';
+      ensureNullDict(record, 'stateErrors')[id] = resolved ? '해결됨으로 바꾸지 못했습니다. 다시 시도해 주세요.' : '다시 열지 못했습니다. 다시 시도해 주세요.';
       return false;
-    } finally { if (record.resolving) delete record.resolving[id]; notify(); }
+    } finally { if (record.resolving && ownProp(record.resolving, id)) delete record.resolving[id]; notify(); }
   };
   const attach = id => {
     if (!live()) return false;
@@ -702,16 +796,17 @@ export function createBriefingComments({ session, record, request, current, incl
     try {
       verifiedBriefingComment(row, origin);
       if (!included(row)) include(row, origin);
-      record.draftErrors ||= nullDict(); delete record.draftErrors[id];
+      const draftErrors = ensureNullDict(record, 'draftErrors'); delete draftErrors[id];
       phase = record.attempt?.phase === 'unknown' ? 'unknown' : 'included';
       message = `의견 #${row.seq}을 대화 초안에 포함했습니다. 아직 전송하지 않았습니다.`
         + (phase === 'unknown' ? ' 별도 저장 요청의 저장 여부는 아직 미확정입니다.' : '');
       notify(); return true;
     } catch (error) {
       if (!live()) return false;
-      record.draftErrors ||= nullDict(); record.draftErrors[id] = `#${row.seq} 저장됐지만 초안에 넣지 못함`;
+      const draftErrors = ensureNullDict(record, 'draftErrors'); draftErrors[id] = `#${row.seq} 저장됐지만 초안에 넣지 못함`;
       phase = record.attempt?.phase === 'unknown' ? 'unknown' : 'saved';
-      message = `${record.draftErrors[id]}. ${error?.message || ''}` + (phase === 'unknown' ? ' 별도 저장 요청의 저장 여부는 아직 미확정입니다.' : '');
+      const safeDetail = sanitizeBriefingText(error?.message);
+      message = `${draftErrors[id]}. ${safeDetail}` + (phase === 'unknown' ? ' 별도 저장 요청의 저장 여부는 아직 미확정입니다.' : '');
       notify(); return false;
     }
   };
@@ -772,7 +867,7 @@ export function createBriefingComments({ session, record, request, current, incl
       // A conflicting/unauthorized original operation cannot be retried under
       // a fresh key by this action, nor silently reinterpreted as a new save.
       attempt.retryBlocked = rejected;
-      message = rejected ? `의견 저장 요청이 거절되었습니다. ${error?.message || ''}` : unknownMessage;
+      message = rejected ? `의견 저장 요청이 거절되었습니다. ${sanitizeBriefingText(error?.message)}` : unknownMessage;
       notify();
       if (!rejected) await refresh();
       return false;
@@ -793,7 +888,7 @@ export function createBriefingComments({ session, record, request, current, incl
     if (record.attempt?.phase === 'unknown') { await refresh(); return false; }
     let body;
     const prior = record.attempt;
-    const cleaned = String(text ?? '').trim();
+    const cleaned = safeBriefingStr(text).trim();
     const sameAttempt = prior?.body.text === cleaned && prior.editRevision === (record.editRevision || 0);
     if (sameAttempt && (prior.recovered || prior.retryBlocked)) {
       phase = prior.phase;
@@ -815,8 +910,8 @@ export function createBriefingComments({ session, record, request, current, incl
     if (!live()) return false;
     const row = record.comments?.find(item => item.id === id && item.stepId === step.id);
     if (!row || (ownProp(record.resolving, id) && record.resolving[id]) || (ownProp(record.changing, id) && record.changing[id])) return false;
-    (record.changing ||= nullDict())[id] = kind;
-    if (record.stateErrors) delete record.stateErrors[id];
+    ensureNullDict(record, 'changing')[id] = kind;
+    if (record.stateErrors && ownProp(record.stateErrors, id)) delete record.stateErrors[id];
     notify();
     let refreshAfter = false;
     try {
@@ -844,12 +939,12 @@ export function createBriefingComments({ session, record, request, current, incl
       // Deleted elsewhere: the row leaves (a delete has nothing left to do).
       if (error?.code === 'BRIEFING_COMMENT_DELETED') { forget(id); phase = 'idle'; message = `의견 #${row.seq}은 이미 삭제되었습니다.`; return kind === 'delete'; }
       refreshAfter = error?.code === 'BRIEFING_COMMENT_CONFLICT';
-      (record.stateErrors ||= nullDict())[id] = error?.code === 'BRIEFING_COMMENT_CONFLICT'
+      ensureNullDict(record, 'stateErrors')[id] = error?.code === 'BRIEFING_COMMENT_CONFLICT'
         ? '다른 곳에서 먼저 바뀌었습니다. 저장된 의견을 다시 확인해 주세요.'
         : kind === 'edit' ? '의견을 고치지 못했습니다. 다시 시도해 주세요.' : '의견을 삭제하지 못했습니다. 다시 시도해 주세요.';
       return false;
     } finally {
-      if (record.changing) delete record.changing[id];
+      if (record.changing && ownProp(record.changing, id)) delete record.changing[id];
       notify();
       if (refreshAfter && live()) void refresh();
     }
@@ -857,14 +952,14 @@ export function createBriefingComments({ session, record, request, current, incl
   const forget = id => {
     record.comments = (record.comments || []).filter(row => row.id !== id);
     (record.deletedIds ||= []).push(id);
-    if (record.draftErrors) delete record.draftErrors[id];
+    if (record.draftErrors && ownProp(record.draftErrors, id)) delete record.draftErrors[id];
   };
   const editComment = (id, text) => {
     const row = record.comments?.find(item => item.id === id && item.stepId === step.id);
     if (!row) return Promise.resolve(false);
-    const cleaned = String(text ?? '').trim();
+    const cleaned = safeBriefingStr(text).trim();
     if (!cleaned || cleaned.length > BRIEFING_COMMENT_MAX) {
-      if (live()) { (record.stateErrors ||= nullDict())[id] = !cleaned ? '고친 의견을 입력해 주세요.' : `단계 의견은 ${BRIEFING_COMMENT_MAX}자까지 남길 수 있습니다.`; notify(); }
+      if (live()) { ensureNullDict(record, 'stateErrors')[id] = !cleaned ? '고친 의견을 입력해 주세요.' : `단계 의견은 ${BRIEFING_COMMENT_MAX}자까지 남길 수 있습니다.`; notify(); }
       return Promise.resolve(false);
     }
     if (row.text === cleaned) return Promise.resolve(true);
@@ -896,7 +991,7 @@ export function createBriefingComments({ session, record, request, current, incl
   };
   return { view, refresh, submit, retry, include: attach, setResolved, notify,
     editComment, deleteComment: id => change(id, 'delete', {}), discardDraft, exclude: excludeRow,
-    edit(text) { if (live() && record.text !== String(text)) { record.text = String(text); record.editRevision = (record.editRevision || 0) + 1; } },
+    edit(text) { const next = safeBriefingStr(text); if (live() && record.text !== next) { record.text = next; record.editRevision = (record.editRevision || 0) + 1; } },
     dispose() { if (disposed) return; disposed = true; if (record.attempt?.phase === 'saving') { record.attempt.phase = 'unknown'; record.attempt.recoveryVisible = true; } },
   };
 }

@@ -90,26 +90,92 @@ const STEP_TYPE_ALIASES = Object.freeze({
   completed: 'done',
 });
 
+const FOLLOW_UNSAFE_CTRL_RE = /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069\u200e\u200f\u061c]+/g;
+const FOLLOW_LONE_SURROGATE_RE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
+const FOLLOW_SECRET_QUICK_RE = /(?:PRIVATE KEY|Bearer|Basic|Cookie|Set-Cookie|eyJ|sk-|sk_|pk_|rk_|gh[pousr]_|github_pat_|xox[abprs]-|AKIA|ASIA|AIza|ya29\.|1\/\/0|:\/\/[^\s@]*:[^\s@]*@|(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|secret[_-]?key|client[_-]?secret|password|passwd|pwd)\s*[:=]|비밀번호|패스워드|암호|시크릿|토큰|키|[\u1100-\u11ff])/i;
+const FOLLOW_SECRET_PEM_RE = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----|$)/g;
+const FOLLOW_SECRET_URL_CREDS_RE = /\b([a-z][a-z0-9+.-]{1,20}:\/\/)[^\s/"'<>?#]+:[^\s/"'<>?#]*@/gi;
+const FOLLOW_SECRET_BEARER_RE = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi;
+const FOLLOW_SECRET_COOKIE_RE = /\b((?:set-)?cookie)\s*([:=])\s*(?:"[^"\n]+"|'[^'\n]+'|[^\s,;]+(?:;\s*(?:[A-Za-z0-9_.-]+(?:=[^\s,;]*)?))*)/gi;
+const FOLLOW_SECRET_JWT_RE = /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\b/g;
+const FOLLOW_SECRET_TOKEN_RE = /\b(?:sk-[A-Za-z0-9_-]{12,}|(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9_-]{10,}|AIza[0-9A-Za-z_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|(?:AKIA|ASIA)[0-9A-Z]{16}|ya29\.[A-Za-z0-9._-]{20,}|1\/\/0[A-Za-z0-9._-]{20,})\b/gi;
+const FOLLOW_SECRET_KV_RE = /\b(api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|secret[_-]?key|client[_-]?secret|password|passwd|pwd)\s*([:=])\s*(?:"[^"\n]+"|'[^'\n]+'|[^\s,;]+)/gi;
+const FOLLOW_SECRET_KO_KV_RE = /(?<![0-9.,kKmM만천백억\p{L}])(비밀번호|패스워드|암호|인증\s*토큰|액세스\s*토큰|리프레시\s*토큰|API\s*키|시크릿\s*키|비밀\s*키)\s*([:=])\s*(?:"[^"\n]+"|'[^'\n]+'|[^\s,;]+)/giu;
+
+function safeStr(raw) {
+  if (raw === null || raw === undefined || typeof raw === 'symbol') return '';
+  if (typeof raw === 'string') return raw;
+  try { return String(raw); } catch { return ''; }
+}
+
+function safeFiniteNum(raw, fallback = 0) {
+  if (raw === null || raw === undefined || typeof raw === 'symbol') return fallback;
+  try {
+    const n = Number(raw);
+    return Number.isFinite(n) ? n : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function redactFollowSecrets(value, placeholder = '[REDACTED]') {
+  if (typeof value !== 'string' || !value || !FOLLOW_SECRET_QUICK_RE.test(value)) return typeof value === 'string' ? value : '';
+  let out = value
+    .replace(FOLLOW_SECRET_PEM_RE, placeholder)
+    .replace(FOLLOW_SECRET_URL_CREDS_RE, `$1${placeholder}@`)
+    .replace(FOLLOW_SECRET_BEARER_RE, `$1 ${placeholder}`)
+    .replace(FOLLOW_SECRET_COOKIE_RE, `$1$2 ${placeholder}`)
+    .replace(FOLLOW_SECRET_JWT_RE, placeholder)
+    .replace(FOLLOW_SECRET_TOKEN_RE, placeholder)
+    .replace(FOLLOW_SECRET_KV_RE, `$1$2${placeholder}`);
+  if (/[\u1100-\u11ff]/.test(out)) {
+    const nfc = out.normalize('NFC');
+    const replaced = nfc.replace(FOLLOW_SECRET_KO_KV_RE, `$1$2 ${placeholder}`);
+    if (replaced !== nfc) out = replaced;
+  } else {
+    out = out.replace(FOLLOW_SECRET_KO_KV_RE, `$1$2 ${placeholder}`);
+  }
+  return out;
+}
+
+function sliceUtf16Safe(str, max) {
+  if (str.length <= max) return str;
+  let cut = max;
+  const last = str.charCodeAt(cut - 1);
+  if (last >= 0xd800 && last <= 0xdbff) cut -= 1;
+  return str.slice(0, cut);
+}
+
 function isFiniteNum(v) {
   return typeof v === 'number' && Number.isFinite(v);
 }
 
 function cleanLabel(raw, maxLen = 48) {
-  const text = String(raw ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const base = safeStr(raw);
+  if (!base) return '';
+  const text = redactFollowSecrets(base.replace(FOLLOW_UNSAFE_CTRL_RE, ' ').replace(FOLLOW_LONE_SURROGATE_RE, ''))
+    .replace(/\s+/g, ' ')
+    .trim();
   if (!text) return '';
-  return text.length > maxLen ? `${text.slice(0, Math.max(1, maxLen - 1)).trimEnd()}…` : text;
+  if (text.length <= maxLen) return text;
+  return `${sliceUtf16Safe(text, Math.max(1, maxLen - 1)).trimEnd()}…`;
 }
 
 function normalizeRect(rect) {
-  if (!rect || typeof rect !== 'object') return null;
-  const x = isFiniteNum(rect.x) ? rect.x : (isFiniteNum(rect.left) ? rect.left : null);
-  const y = isFiniteNum(rect.y) ? rect.y : (isFiniteNum(rect.top) ? rect.top : null);
-  const width = isFiniteNum(rect.width) ? rect.width : null;
-  const height = isFiniteNum(rect.height) ? rect.height : null;
-  if (x === null || y === null || width === null || height === null || width <= 0 || height <= 0) {
+  try {
+    if (!rect || typeof rect !== 'object') return null;
+    const x = isFiniteNum(rect.x) ? rect.x : (isFiniteNum(rect.left) ? rect.left : null);
+    const y = isFiniteNum(rect.y) ? rect.y : (isFiniteNum(rect.top) ? rect.top : null);
+    const width = isFiniteNum(rect.width) ? rect.width : null;
+    const height = isFiniteNum(rect.height) ? rect.height : null;
+    if (x === null || y === null || width === null || height === null || width <= 0 || height <= 0) {
+      return null;
+    }
+    if (!Number.isFinite(x + width) || !Number.isFinite(y + height)) return null;
+    return { x, y, width, height };
+  } catch {
     return null;
   }
-  return { x, y, width, height };
 }
 
 function resolveReducedMotion(doc, override) {
@@ -126,33 +192,37 @@ function resolveReducedMotion(doc, override) {
  * Returns null if the step type is unrecognized.
  */
 export function normalizeAgentFollowStep(raw) {
-  if (!raw || typeof raw !== 'object') return null;
-  const rawType = String(raw.type || raw.op || '').trim().toLowerCase().replace(/[\s_]+/g, '-');
-  const type = Object.hasOwn(STEP_TYPE_ALIASES, rawType) ? STEP_TYPE_ALIASES[rawType] : null;
-  if (!type) return null;
+  try {
+    if (!raw || typeof raw !== 'object') return null;
+    const rawType = safeStr(raw.type || raw.op || '').trim().toLowerCase().replace(/[\s_]+/g, '-');
+    const type = Object.hasOwn(STEP_TYPE_ALIASES, rawType) ? STEP_TYPE_ALIASES[rawType] : null;
+    if (!type) return null;
 
-  const cardId = typeof raw.cardId === 'string' && raw.cardId.trim() ? raw.cardId.trim() : null;
-  const runId = typeof raw.runId === 'string' && raw.runId.trim() ? raw.runId.trim() : null;
-  const agentName = cleanLabel(raw.agentName || '', 32) || null;
-  const label = cleanLabel(raw.label || '', 48) || AGENT_FOLLOW_COPY.defaultStepLabels[type];
-  const cardRect = normalizeRect(raw.cardRect);
-  const targetRect = normalizeRect(raw.targetRect);
-  const delta = isFiniteNum(Number(raw.scrollDeltaY)) ? Number(raw.scrollDeltaY) : 0;
-  const scrollDeltaY = delta || (['up', 'top'].includes(raw.direction) ? -1 : ['down', 'bottom'].includes(raw.direction) ? 1 : 0);
-  const ts = isFiniteNum(raw.ts) ? raw.ts : Date.now();
+    const cardId = typeof raw.cardId === 'string' && raw.cardId.trim() ? raw.cardId.trim() : null;
+    const runId = typeof raw.runId === 'string' && raw.runId.trim() ? raw.runId.trim() : null;
+    const agentName = cleanLabel(raw.agentName || '', 32) || null;
+    const label = cleanLabel(raw.label || '', 48) || AGENT_FOLLOW_COPY.defaultStepLabels[type];
+    const cardRect = normalizeRect(raw.cardRect);
+    const targetRect = normalizeRect(raw.targetRect);
+    const delta = safeFiniteNum(raw.scrollDeltaY, 0);
+    const scrollDeltaY = delta || (['up', 'top'].includes(raw.direction) ? -1 : ['down', 'bottom'].includes(raw.direction) ? 1 : 0);
+    const ts = isFiniteNum(raw.ts) ? raw.ts : Date.now();
 
-  return {
-    type,
-    cardId,
-    runId,
-    clientThreadId: typeof raw.clientThreadId === 'string' && raw.clientThreadId ? raw.clientThreadId : null,
-    agentName,
-    label,
-    cardRect,
-    targetRect,
-    scrollDeltaY,
-    ts,
-  };
+    return {
+      type,
+      cardId,
+      runId,
+      clientThreadId: typeof raw.clientThreadId === 'string' && raw.clientThreadId ? raw.clientThreadId : null,
+      agentName,
+      label,
+      cardRect,
+      targetRect,
+      scrollDeltaY,
+      ts,
+    };
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -169,28 +239,35 @@ export function computeCardFollowCameraTarget({
   maxZoom = 1.15,
   preferredZoom = 0.95,
 } = {}) {
-  const rect = normalizeRect(cardRect);
-  if (!rect) return null;
-  const safeMinZoom = isFiniteNum(minZoom) && minZoom > 0 ? minZoom : 0.55;
-  const safeMaxZoom = isFiniteNum(maxZoom) && maxZoom >= safeMinZoom ? maxZoom : Math.max(safeMinZoom, 1.15);
-  const targetPreferred = isFiniteNum(preferredZoom) && preferredZoom > 0
-    ? preferredZoom
-    : (isFiniteNum(currentCamera?.zoom) && currentCamera.zoom > 0
-      ? Math.min(safeMaxZoom, Math.max(safeMinZoom, currentCamera.zoom))
-      : Math.min(safeMaxZoom, Math.max(safeMinZoom, 0.95)));
-  return computeRectFramingCamera(rect, viewport, {
-    paddingPx,
-    minZoom: safeMinZoom,
-    maxZoom: safeMaxZoom,
-    preferredZoom: targetPreferred,
-  });
+  try {
+    const rect = normalizeRect(cardRect);
+    if (!rect) return null;
+    const safeMinZoom = isFiniteNum(minZoom) && minZoom > 0 ? minZoom : 0.55;
+    const safeMaxZoom = isFiniteNum(maxZoom) && maxZoom >= safeMinZoom ? maxZoom : Math.max(safeMinZoom, 1.15);
+    const safePadding = isFiniteNum(paddingPx) && paddingPx >= 0 ? paddingPx : 56;
+    const targetPreferred = isFiniteNum(preferredZoom) && preferredZoom > 0
+      ? preferredZoom
+      : (isFiniteNum(currentCamera?.zoom) && currentCamera.zoom > 0
+        ? Math.min(safeMaxZoom, Math.max(safeMinZoom, currentCamera.zoom))
+        : Math.min(safeMaxZoom, Math.max(safeMinZoom, 0.95)));
+    const cam = computeRectFramingCamera(rect, viewport, {
+      paddingPx: safePadding,
+      minZoom: safeMinZoom,
+      maxZoom: safeMaxZoom,
+      preferredZoom: targetPreferred,
+    });
+    if (!cam || !isFiniteNum(cam.zoom) || !(cam.zoom > 0) || !isFiniteNum(cam.pan?.x) || !isFiniteNum(cam.pan?.y)) return null;
+    return cam;
+  } catch {
+    return null;
+  }
 }
 
 /**
  * Computes the calm scroll animation cue descriptor for `scroll-card` steps.
  */
 export function computeScrollFollowCue({ cardId = null, scrollDeltaY = 0, reducedMotion = false } = {}) {
-  const deltaY = isFiniteNum(Number(scrollDeltaY)) ? Number(scrollDeltaY) : 0;
+  const deltaY = safeFiniteNum(scrollDeltaY, 0);
   const direction = deltaY < 0 ? 'up' : 'down';
   const magnitude = Math.abs(deltaY);
   const durationMs = reducedMotion === true
@@ -259,6 +336,7 @@ export function createAgentCameraFollowController({
   cancelAnimationFrame: caf = null,
   now = null,
 } = {}) {
+  let destroyed = false;
   let following = false;
   let session = null;
   let activeCardId = null;
@@ -294,12 +372,15 @@ export function createAgentCameraFollowController({
 
   const arcPlayer = createPreziArcPlayer({
     setCamera: (camera, meta) => {
+      if (destroyed) return;
       if (typeof setCameraTarget === 'function') {
-        setCameraTarget(camera, {
-          immediate: meta?.immediate === true,
-          source: 'agent-camera-follow',
-          phase: meta?.phase || null,
-        });
+        try {
+          setCameraTarget(camera, {
+            immediate: meta?.immediate === true,
+            source: 'agent-camera-follow',
+            phase: meta?.phase || null,
+          });
+        } catch { /* ignore target errors */ }
       }
     },
     requestAnimationFrame: typeof raf === 'function' ? raf : undefined,
@@ -399,10 +480,12 @@ export function createAgentCameraFollowController({
 
   const getCardElement = cardId => {
     if (!cardId) return null;
-    if (typeof resolveCardElement === 'function') return resolveCardElement(cardId) || null;
-    if (doc && typeof doc.getElementById === 'function') {
-      return doc.getElementById(cardId) || null;
-    }
+    try {
+      if (typeof resolveCardElement === 'function') return resolveCardElement(cardId) || null;
+      if (doc && typeof doc.getElementById === 'function') {
+        return doc.getElementById(cardId) || null;
+      }
+    } catch { /* ignore */ }
     return null;
   };
 
@@ -428,34 +511,45 @@ export function createAgentCameraFollowController({
   };
 
   const glideToCardRect = (rect, step) => {
-    if (!rect) return null;
-    const viewport = typeof getViewport === 'function' ? getViewport() : { left: 0, top: 0, width: 1440, height: 900 };
-    const currentCamera = typeof getCamera === 'function' ? getCamera() : { pan: { x: 0, y: 0 }, zoom: 1 };
+    if (destroyed || !rect) return null;
+    let viewport = { left: 0, top: 0, width: 1440, height: 900 };
+    try {
+      if (typeof getViewport === 'function') viewport = getViewport();
+    } catch { return null; }
+    let currentCamera = { pan: { x: 0, y: 0 }, zoom: 1 };
+    try {
+      if (typeof getCamera === 'function') currentCamera = getCamera();
+    } catch { currentCamera = { pan: { x: 0, y: 0 }, zoom: 1 }; }
     const targetCamera = computeCardFollowCameraTarget({ cardRect: rect, viewport, currentCamera });
     if (!targetCamera) return null;
 
     const reduced = isReducedMotion();
-    const arc = usePreziArc
-      ? planPreziCameraArc({
+    let arc = null;
+    if (usePreziArc) {
+      try {
+        arc = planPreziCameraArc({
           fromCamera: currentCamera,
           toCamera: targetCamera,
           viewport,
           reducedMotion: reduced,
-        })
-      : null;
+        });
+      } catch { arc = null; }
+    }
 
     if (typeof setCameraTarget === 'function') {
       if (arc && !reduced && typeof raf === 'function') {
-        arcPlayer.play(arc);
+        try { arcPlayer.play(arc); } catch { /* ignore */ }
       } else {
         arcPlayer.cancel();
-        setCameraTarget(targetCamera, {
-          immediate: reduced,
-          durationMs: reduced ? 0 : (arc?.durationMs ?? 320),
-          arc,
-          step,
-          source: 'agent-camera-follow',
-        });
+        try {
+          setCameraTarget(targetCamera, {
+            immediate: reduced,
+            durationMs: reduced ? 0 : (arc?.durationMs ?? 320),
+            arc,
+            step,
+            source: 'agent-camera-follow',
+          });
+        } catch { /* ignore */ }
       }
     }
 
@@ -469,6 +563,7 @@ export function createAgentCameraFollowController({
 
   const startFollowing = ({ agentName = '', runId = null, clientThreadId = null, label = '' } = {}) => {
     const cleanRunId = typeof runId === 'string' && runId.trim() ? runId.trim() : null;
+    if (destroyed) return { following: false, runId: cleanRunId };
     const cleanAgentName = cleanLabel(agentName, 32) || '에이전트';
     const initialLabel = cleanLabel(label, 48) || '';
 
@@ -499,7 +594,7 @@ export function createAgentCameraFollowController({
       label: startTaskLabel,
       reducedMotion: isReducedMotion(),
     };
-    if (typeof onStart === 'function') onStart(payload);
+    if (typeof onStart === 'function') { try { onStart(payload); } catch { /* ignore */ } }
     emit(AGENT_FOLLOW_EVENTS.start, payload);
 
     if (catchUpStep) onAgentStep(catchUpStep);
@@ -519,7 +614,7 @@ export function createAgentCameraFollowController({
 
     if (!wasFollowing) return false;
 
-    const cleanReason = String(reason || 'manual').trim() || 'manual';
+    const cleanReason = safeStr(reason || 'manual').trim() || 'manual';
     lastStopReason = cleanReason;
     const detachedByUser = AGENT_FOLLOW_USER_INPUT_REASONS.includes(cleanReason) || cleanReason === 'pill-button';
 
@@ -531,7 +626,7 @@ export function createAgentCameraFollowController({
       runId: previousSession?.runId || null,
       agentName: previousSession?.agentName || null,
     };
-    if (typeof onStop === 'function') onStop(payload);
+    if (typeof onStop === 'function') { try { onStop(payload); } catch { /* ignore */ } }
     emit(AGENT_FOLLOW_EVENTS.stop, payload);
     return true;
   };
@@ -563,10 +658,26 @@ export function createAgentCameraFollowController({
    * Strictly silent when `following === false` (never steals camera or mounts pill).
    */
   const onAgentStep = rawStep => {
+    if (destroyed) return { handled: false, ignored: true, reason: 'destroyed' };
     const step = normalizeAgentFollowStep(rawStep);
     if (!step) return { handled: false, ignored: true, reason: 'invalid-step' };
 
-    const manual = rawStep.manual === true && !step.runId && !step.clientThreadId && step.type !== 'done';
+    let rawManual = false;
+    let rawTaskId = null;
+    let rawTaskOp = null;
+    let rawSeq = null;
+    let rawOk = true;
+    try {
+      rawManual = rawStep.manual === true;
+      rawTaskId = rawStep.taskId;
+      rawTaskOp = rawStep.taskOp;
+      rawSeq = rawStep.seq;
+      rawOk = rawStep.ok;
+    } catch {
+      return { handled: false, ignored: true, reason: 'invalid-step' };
+    }
+
+    const manual = rawManual && !step.runId && !step.clientThreadId && step.type !== 'done';
     const key = manual ? 'manual' : scopeKey(step.runId, step.clientThreadId);
     if (closed.has(key)) return { handled: false, ignored: true, reason: 'closed-run' };
     if (step.type === 'done') {
@@ -575,10 +686,12 @@ export function createAgentCameraFollowController({
       if (step.runId) remember(closed, key, true);
     } else {
       const card = getCardElement(step.cardId);
-      if (rawStep.taskId != null || rawStep.seq != null) {
+      if (rawTaskId != null || rawSeq != null) {
         // One task can visit several cards. Keep one order across them, but never let a
         // replacement element with a reused id advance the original task's cursor.
-        const { taskId, taskOp, seq } = rawStep;
+        const taskId = rawTaskId;
+        const taskOp = rawTaskOp;
+        const seq = rawSeq;
         const validId = id => typeof id === 'string' && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,159}$/.test(id);
         if (!step.runId || !step.clientThreadId || !validId(taskId) || !validId(step.cardId)
           || !Number.isSafeInteger(seq) || seq < 0 || taskOp === 'activity' || taskOp === 'other') {
@@ -594,7 +707,7 @@ export function createAgentCameraFollowController({
         // still ordered. They must not replace a prior cue or let an older frame do so.
         progress.seq = seq;
         remember(taskSeq, task, progress);
-        if (!card?.isConnected || rawStep.ok === false || ['wait', 'done', 'blocked', 'handoff'].includes(taskOp)
+        if (!card?.isConnected || rawOk === false || ['wait', 'done', 'blocked', 'handoff'].includes(taskOp)
           || (taskOp === 'scroll' && !step.scrollDeltaY && background.get(key)?.step.cardId === step.cardId)) {
           if (following && activeCardId === step.cardId && (!card || card.isConnected === false)) {
             arcPlayer.cancel();
@@ -630,8 +743,10 @@ export function createAgentCameraFollowController({
     }
 
     const prevCardId = activeCardId;
-    const resolvedRect = step.cardRect
-      || (step.cardId && typeof resolveCardRect === 'function' ? normalizeRect(resolveCardRect(step.cardId)) : null);
+    let resolvedRect = step.cardRect;
+    if (!resolvedRect && step.cardId && typeof resolveCardRect === 'function') {
+      try { resolvedRect = normalizeRect(resolveCardRect(step.cardId)); } catch { resolvedRect = null; }
+    }
 
     let cardEl = highlightedCardEl;
     if (step.cardId) {
@@ -648,7 +763,7 @@ export function createAgentCameraFollowController({
         cardEl.removeAttribute(AGENT_FOLLOW_SCROLL_ATTR);
         cardEl.removeAttribute(AGENT_FOLLOW_ACTION_ATTR);
       }
-      if (resolvedRect && (!rawStep.taskId || step.cardId !== prevCardId)) {
+      if (resolvedRect && (!rawTaskId || step.cardId !== prevCardId)) {
         glideResult = glideToCardRect(resolvedRect, step);
       }
     } else if (step.type === 'scroll-card') {
@@ -665,7 +780,7 @@ export function createAgentCameraFollowController({
       if (cardEl && typeof cardEl.setAttribute === 'function') {
         cardEl.setAttribute(AGENT_FOLLOW_SCROLL_ATTR, scrollCue.direction);
       }
-      if (typeof onScrollCue === 'function') onScrollCue(scrollCue, step);
+      if (typeof onScrollCue === 'function') { try { onScrollCue(scrollCue, step); } catch { /* ignore */ } }
     } else if (step.type === 'click-target') {
       if (resolvedRect && (!prevCardId || step.cardId !== prevCardId)) {
         glideResult = glideToCardRect(resolvedRect, step);
@@ -680,7 +795,7 @@ export function createAgentCameraFollowController({
       if (cardEl && typeof cardEl.setAttribute === 'function') {
         cardEl.setAttribute(AGENT_FOLLOW_ACTION_ATTR, 'click');
       }
-      if (typeof onClickCue === 'function') onClickCue(clickCue, step);
+      if (typeof onClickCue === 'function') { try { onClickCue(clickCue, step); } catch { /* ignore */ } }
     }
 
     const displayLabel = step.label || AGENT_FOLLOW_COPY.defaultStepLabels[step.type];
@@ -696,7 +811,7 @@ export function createAgentCameraFollowController({
       clickCue,
       reducedMotion: reduced,
     };
-    if (typeof onStep === 'function') onStep(result);
+    if (typeof onStep === 'function') { try { onStep(result); } catch { /* ignore */ } }
     emit(AGENT_FOLLOW_EVENTS.step, result);
     return result;
   };
@@ -706,6 +821,7 @@ export function createAgentCameraFollowController({
    * viewport/window (`wheel`, `pointerdown`, `keydown` Escape).
    */
   const beginAgentCardWork = (firstArg = {}, extra = {}) => {
+    if (destroyed) return { ok: false, allowed: false, reason: 'destroyed' };
     const opts = typeof firstArg === 'string'
       ? { ...(extra && typeof extra === 'object' ? extra : {}), cardId: firstArg }
       : (firstArg && typeof firstArg === 'object' ? firstArg : {});
@@ -802,7 +918,7 @@ export function createAgentCameraFollowController({
 
   const attachInputListeners = (target, options) => {
     detachInputListeners();
-    if (!target || typeof target.addEventListener !== 'function') return false;
+    if (destroyed || !target || typeof target.addEventListener !== 'function') return false;
     // 임시 이름 (Lane ESCIME): 부르는 쪽이 넘긴 Esc 양보 판정. 넘기지 않거나 false 면 지금과 같다.
     const shouldYieldEscape = typeof options?.shouldYieldEscape === 'function' ? options.shouldYieldEscape : null;
 
@@ -868,7 +984,7 @@ export function createAgentCameraFollowController({
       onUserInput('pointerdown');
     };
     const onKeyDown = ev => {
-      if (ev?.isComposing || ev?.keyCode === 229) return;
+      if (ev?.isComposing || ev?.keyCode === 229 || ev?.which === 229) return;
       const cid = resolveCardIdFromEvent(ev);
       if (cid && ev?.key && !['Shift', 'Control', 'Alt', 'Meta', 'CapsLock', 'Escape'].includes(ev.key)) {
         onHumanCardInteraction({ cardId: cid, reason: 'keydown' });
@@ -918,6 +1034,7 @@ export function createAgentCameraFollowController({
   });
 
   const destroy = () => {
+    destroyed = true;
     detachInputListeners();
     stopFollowing('destroy');
     for (const cid of [...activeAgentCardWrites.keys(), ...pausedAgentCardWrites.keys()]) {
@@ -937,6 +1054,8 @@ export function createAgentCameraFollowController({
     pillEl = null;
     pillLabelEl = null;
     pillStopBtn = null;
+    lastStep = null;
+    history.length = 0;
     background.clear();
     closed.clear();
     taskSeq.clear();

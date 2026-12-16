@@ -54,13 +54,64 @@ export const CANVAS_ANSWER_BRIEFING_COPY = Object.freeze({
   }),
 });
 
+const FLOW_UNSAFE_CTRL_RE = /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069\u200e\u200f\u061c]+/g;
+const FLOW_LONE_SURROGATE_RE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
+const FLOW_SECRET_QUICK_RE = /(?:PRIVATE KEY|Bearer|Basic|Cookie|Set-Cookie|eyJ|sk-|sk_|pk_|rk_|gh[pousr]_|github_pat_|xox[abprs]-|AKIA|ASIA|AIza|ya29\.|1\/\/0|:\/\/[^\s@]*:[^\s@]*@|(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|secret[_-]?key|client[_-]?secret|password|passwd|pwd)\s*[:=]|비밀번호|패스워드|암호|시크릿|토큰|키|[\u1100-\u11ff])/i;
+const FLOW_SECRET_PEM_RE = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----|$)/g;
+const FLOW_SECRET_URL_CREDS_RE = /\b([a-z][a-z0-9+.-]{1,20}:\/\/)[^\s/"'<>?#]+:[^\s/"'<>?#]*@/gi;
+const FLOW_SECRET_BEARER_RE = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi;
+const FLOW_SECRET_COOKIE_RE = /\b((?:set-)?cookie)\s*([:=])\s*(?:"[^"\n]+"|'[^'\n]+'|[^\s,;]+(?:;\s*(?:[A-Za-z0-9_.-]+(?:=[^\s,;]*)?))*)/gi;
+const FLOW_SECRET_JWT_RE = /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\b/g;
+const FLOW_SECRET_TOKEN_RE = /\b(?:sk-[A-Za-z0-9_-]{12,}|(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9_-]{10,}|AIza[0-9A-Za-z_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|(?:AKIA|ASIA)[0-9A-Z]{16}|ya29\.[A-Za-z0-9._-]{20,}|1\/\/0[A-Za-z0-9._-]{20,})\b/gi;
+const FLOW_SECRET_KV_RE = /\b(api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|secret[_-]?key|client[_-]?secret|password|passwd|pwd)\s*([:=])\s*(?:"[^"\n]+"|'[^'\n]+'|[^\s,;]+)/gi;
+const FLOW_SECRET_KO_KV_RE = /(?<![0-9.,kKmM만천백억\p{L}])(비밀번호|패스워드|암호|인증\s*토큰|액세스\s*토큰|리프레시\s*토큰|API\s*키|시크릿\s*키|비밀\s*키)\s*([:=])\s*(?:"[^"\n]+"|'[^'\n]+'|[^\s,;]+)/giu;
+
 const finite = (...vals) => vals.every(v => typeof v === 'number' && Number.isFinite(v));
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
+function safeFlowStr(raw) {
+  if (raw === null || raw === undefined || typeof raw === 'symbol') return '';
+  if (typeof raw === 'string') return raw;
+  try { return String(raw); } catch { return ''; }
+}
+
+function sliceFlowUtf16Safe(str, max) {
+  if (str.length <= max) return str;
+  let cut = max;
+  const last = str.charCodeAt(cut - 1);
+  if (last >= 0xd800 && last <= 0xdbff) cut -= 1;
+  return str.slice(0, cut);
+}
+
+function redactFlowSecrets(value, placeholder = '[REDACTED]') {
+  if (typeof value !== 'string' || !value || !FLOW_SECRET_QUICK_RE.test(value)) return typeof value === 'string' ? value : '';
+  let out = value
+    .replace(FLOW_SECRET_PEM_RE, placeholder)
+    .replace(FLOW_SECRET_URL_CREDS_RE, `$1${placeholder}@`)
+    .replace(FLOW_SECRET_BEARER_RE, `$1 ${placeholder}`)
+    .replace(FLOW_SECRET_COOKIE_RE, `$1$2 ${placeholder}`)
+    .replace(FLOW_SECRET_JWT_RE, placeholder)
+    .replace(FLOW_SECRET_TOKEN_RE, placeholder)
+    .replace(FLOW_SECRET_KV_RE, `$1$2${placeholder}`);
+  if (/[\u1100-\u11ff]/.test(out)) {
+    const nfc = out.normalize('NFC');
+    const replaced = nfc.replace(FLOW_SECRET_KO_KV_RE, `$1$2 ${placeholder}`);
+    if (replaced !== nfc) out = replaced;
+  } else {
+    out = out.replace(FLOW_SECRET_KO_KV_RE, `$1$2 ${placeholder}`);
+  }
+  return out;
+}
+
 function cleanText(raw, maxLen) {
-  const text = String(raw ?? '').replace(/\s+/g, ' ').trim();
+  const base = safeFlowStr(raw);
+  if (!base) return '';
+  const text = redactFlowSecrets(base.replace(FLOW_UNSAFE_CTRL_RE, ' ').replace(FLOW_LONE_SURROGATE_RE, ''))
+    .replace(/\s+/g, ' ')
+    .trim();
   if (!text) return '';
-  return text.length > maxLen ? `${text.slice(0, Math.max(1, maxLen - 1)).trimEnd()}…` : text;
+  const limit = Number.isFinite(maxLen) && maxLen > 0 ? Math.floor(maxLen) : text.length;
+  return text.length > limit ? `${sliceFlowUtf16Safe(text, Math.max(1, limit - 1)).trimEnd()}…` : text;
 }
 
 export function finiteRect(rect) {
@@ -191,8 +242,9 @@ function resolveCardForTarget(target, cardIndex) {
  * Never mutates input message or card objects.
  */
 export function extractBriefingSteps({ message, cards = [], captureDelivered, captureOrigin, maxSteps = BRIEFING_MAX_STEPS } = {}) {
-  if (!message || message.role !== 'assistant') return null;
-  if (['streaming', 'error', 'failed'].includes(message.status)) return null;
+  try {
+    if (!message || message.role !== 'assistant') return null;
+    if (['streaming', 'error', 'failed'].includes(message.status)) return null;
 
   const limit = clamp(Number.isInteger(maxSteps) ? maxSteps : BRIEFING_MAX_STEPS, 1, BRIEFING_MAX_STEPS);
   const cardIndex = indexOpenCards(cards);
@@ -354,6 +406,7 @@ export function extractBriefingSteps({ message, cards = [], captureDelivered, ca
     steps: Object.freeze(steps),
     multiCard: uniqueCards.size >= 2,
   });
+  } catch { return null; }
 }
 
 /**
@@ -384,9 +437,11 @@ export function computeStepCameraTarget({
   const availW = Math.max(1, safeWidth - pad * 2);
   const availH = Math.max(1, safeHeight - pad * 2);
 
+  const safeMinZoom = Number.isFinite(minZoom) && minZoom > 0 ? minZoom : 0.25;
+  const safeMaxZoom = Number.isFinite(maxZoom) && maxZoom >= safeMinZoom ? maxZoom : Math.max(safeMinZoom, 1.05);
   const fitZoom = Math.min(availW / cardGeometry.width, availH / cardGeometry.height);
   const preferredZoom = cur.zoom <= fitZoom ? cur.zoom : fitZoom;
-  const zoom = clamp(preferredZoom, minZoom, maxZoom);
+  const zoom = clamp(preferredZoom, safeMinZoom, safeMaxZoom);
 
   const centerX = cardGeometry.x + cardGeometry.width / 2;
   const centerY = cardGeometry.y + cardGeometry.height / 2;
@@ -417,10 +472,12 @@ export function computeGlideDurationMs({
   const to = cloneCamera(toCamera);
   if (!from || !to || sameCamera(from, to)) return 0;
 
+  const safeMinMs = Number.isFinite(minMs) && minMs >= 0 ? minMs : BRIEFING_GLIDE_MIN_MS;
+  const safeMaxMs = Number.isFinite(maxMs) && maxMs >= safeMinMs ? maxMs : Math.max(safeMinMs, BRIEFING_GLIDE_MAX_MS);
   const panDist = Math.hypot(to.pan.x - from.pan.x, to.pan.y - from.pan.y);
   const zoomDelta = Math.abs(to.zoom - from.zoom);
   const travelScore = clamp(panDist / 1200 + zoomDelta * 0.6, 0, 1);
-  return Math.round(minMs + (maxMs - minMs) * travelScore);
+  return Math.round(safeMinMs + (safeMaxMs - safeMinMs) * travelScore);
 }
 
 /**
@@ -516,7 +573,7 @@ export function buildOnsiteAnnotations(step, {
         }));
       }
     } else {
-      const dir = step.direction || 'top';
+      const dir = normalizeDirection(step.direction) || 'top';
       const offsets = {
         top: { fx: rect.x + rect.width / 2, fy: rect.y - 52, tx: rect.x + rect.width / 2, ty: rect.y - 10 },
         bottom: { fx: rect.x + rect.width / 2, fy: rect.y + rect.height + 52, tx: rect.x + rect.width / 2, ty: rect.y + rect.height + 10 },
@@ -524,7 +581,7 @@ export function buildOnsiteAnnotations(step, {
         right: { fx: rect.x + rect.width + 52, fy: rect.y + rect.height / 2, tx: rect.x + rect.width + 10, ty: rect.y + rect.height / 2 },
         center: { fx: rect.x + rect.width / 2, fy: rect.y - 44, tx: rect.x + rect.width / 2, ty: rect.y - 8 },
       };
-      const pt = typeof dir === 'string' && Object.hasOwn(offsets, dir) ? offsets[dir] : offsets.top;
+      const pt = Object.hasOwn(offsets, dir) ? offsets[dir] : offsets.top;
       items.push(Object.freeze({
         id: `ann-arrow-${step.id}`,
         kind: 'arrow',
@@ -714,8 +771,10 @@ export function tickBriefingGlide(flowState, now) {
     return { state: flowState || createIdleBriefingFlowState(), camera: null, done: true };
   }
   const { fromCamera, toCamera, startedAt, durationMs } = flowState.glide;
-  const elapsed = Math.max(0, (Number.isFinite(now) ? now : startedAt) - startedAt);
-  const progress = durationMs > 0 ? clamp(elapsed / durationMs, 0, 1) : 1;
+  const safeStart = Number.isFinite(startedAt) ? startedAt : 0;
+  const safeDur = Number.isFinite(durationMs) && durationMs > 0 ? durationMs : 0;
+  const elapsed = Math.max(0, (Number.isFinite(now) ? now : safeStart) - safeStart);
+  const progress = safeDur > 0 ? clamp(elapsed / safeDur, 0, 1) : 1;
   const camera = interpolateBriefingCamera(fromCamera, toCamera, progress);
   if (progress >= 1) {
     return {
@@ -834,13 +893,22 @@ export function diffCardGeometries(beforeMap, afterMap) {
   const entries = typeof beforeMap?.entries === 'function'
     ? [...beforeMap.entries()]
     : Object.entries(beforeMap || {});
+  const isMap = typeof afterMap?.get === 'function';
   for (const [id, before] of entries) {
-    const after = typeof afterMap?.get === 'function' ? afterMap.get(id) : afterMap?.[id];
+    const after = isMap
+      ? afterMap.get(id)
+      : (afterMap && typeof afterMap === 'object' && Object.hasOwn(afterMap, id) ? afterMap[id] : undefined);
     if (!before || !after) continue;
-    const dx = Math.abs((after.x ?? 0) - (before.x ?? 0));
-    const dy = Math.abs((after.y ?? 0) - (before.y ?? 0));
-    const dw = Math.abs((after.width ?? 0) - (before.width ?? 0));
-    const dh = Math.abs((after.height ?? 0) - (before.height ?? 0));
+    const bx = before.x ?? 0, by = before.y ?? 0, bw = before.width ?? 0, bh = before.height ?? 0;
+    const ax = after.x ?? 0, ay = after.y ?? 0, aw = after.width ?? 0, ah = after.height ?? 0;
+    if (!finite(bx, by, bw, bh, ax, ay, aw, ah)) {
+      diffs.push({ id, dx: Infinity, dy: Infinity, dw: Infinity, dh: Infinity });
+      continue;
+    }
+    const dx = Math.abs(ax - bx);
+    const dy = Math.abs(ay - by);
+    const dw = Math.abs(aw - bw);
+    const dh = Math.abs(ah - bh);
     if (dx > 0 || dy > 0 || dw > 0 || dh > 0) {
       diffs.push({ id, dx, dy, dw, dh });
     }
@@ -852,12 +920,12 @@ const BRIEFING_PRIVATE_FLAGS = Object.freeze([
   'private', 'opaque', 'isPrivate', 'dataPrivate', 'sensitive', 'dataSensitive',
   'privateBrowsing', 'authRole', 'loginOnly', 'userExcluded',
 ]);
-const BRIEFING_SENSITIVE_HOST_RE = /(?:^|\.)(?:accounts\.google\.com|login\.microsoftonline\.com|login\.live\.com|auth0\.com|okta\.com|appleid\.apple\.com|id\.atlassian\.com|metadata\.google\.internal|169\.254\.169\.254|(?:signin|login|auth|sso|oauth|bank|banking|billing|checkout|wallet|vault)\.)/i;
+const BRIEFING_SENSITIVE_HOST_RE = /(?:^|\.)(?:accounts\.google\.com|login\.microsoftonline\.com|login\.live\.com|auth0\.com|okta\.com|appleid\.apple\.com|id\.atlassian\.com|metadata\.google\.internal|169\.254\.169\.254|(?:signin|login|auth|sso|oauth|bank|banking|billing|checkout|wallet|vault)\.)|^\[::ffff:(?:a9fe:a9fe|169\.254\.169\.254)\]$|^\[fe80:/i;
 const BRIEFING_SENSITIVE_PATH_RE = /(?:^|\/)(?:login|signin|sign-in|sign_in|logout|oauth|oauth2|authorize|sso|auth|authenticate|password|passwd|reset-password|2fa|mfa|totp|billing|checkout|payment|payments|wallet|bank|banking|credit-card|account\/security|settings\/security)(?:\.[a-z0-9]{1,6})?(?:\/|$)/i;
 const BRIEFING_SENSITIVE_PARAM_RE = /^(?:token|access_token|id_token|refresh_token|code|auth|secret|password|passwd|pwd|session|session_id|sid|cookie|apikey|api_key|key|sig|signature|nonce|credential|jwt|bearer)$/i;
 
 function safeDecodeBriefingSegment(raw) {
-  let out = String(raw || '');
+  let out = safeFlowStr(raw);
   for (let i = 0; i < 2; i++) {
     try {
       const next = decodeURIComponent(out);
@@ -872,7 +940,8 @@ export function isSensitiveBriefingUrl(rawUrl) {
   if (typeof rawUrl !== 'string') return false;
   const trimmed = rawUrl.trim();
   if (!trimmed) return false;
-  if (/^(?:file|chrome|about|javascript|data|blob):/i.test(trimmed)) return true;
+  const compactScheme = trimmed.replace(/[\u0000-\u001f\u007f]+/g, '');
+  if (/^(?:file|chrome|about|javascript|data|blob|vbscript|filesystem|jar|view-source):/i.test(compactScheme)) return true;
   try {
     const parsed = new URL(trimmed);
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return true;
@@ -901,23 +970,27 @@ export function isSensitiveBriefingUrl(rawUrl) {
     }
     return false;
   } catch {
-    return false;
+    return /^[a-z][a-z0-9+.-]*:/i.test(compactScheme) || trimmed.includes('://') || trimmed.includes('@');
   }
 }
 
 export function isBriefingCardPrivateOrSensitive(item, extra = null) {
-  for (const obj of [item, extra]) {
-    if (!obj || typeof obj !== 'object') continue;
-    if (BRIEFING_PRIVATE_FLAGS.some(key => obj[key] === true)) return true;
-    if (typeof obj.privateBrowsingId === 'number' && obj.privateBrowsingId > 0) return true;
-    if (typeof obj.browserIdentity?.privateBrowsingId === 'number' && obj.browserIdentity.privateBrowsingId > 0) return true;
-    if (typeof obj._browserIdentity?.privateBrowsingId === 'number' && obj._browserIdentity.privateBrowsingId > 0) return true;
-    if (obj.codexRole === 'auth' || obj.dataset?.codexRole === 'auth') return true;
-    if (obj._contextUserExcluded === true || obj.dataset?.egdExcluded === 'true') return true;
-    if (typeof obj.url === 'string' && obj.url && isSensitiveBriefingUrl(obj.url)) return true;
-    if (typeof obj.uri === 'string' && obj.uri && isSensitiveBriefingUrl(obj.uri)) return true;
+  try {
+    for (const obj of [item, extra]) {
+      if (!obj || typeof obj !== 'object') continue;
+      if (BRIEFING_PRIVATE_FLAGS.some(key => obj[key] === true)) return true;
+      if (typeof obj.privateBrowsingId === 'number' && obj.privateBrowsingId > 0) return true;
+      if (typeof obj.browserIdentity?.privateBrowsingId === 'number' && obj.browserIdentity.privateBrowsingId > 0) return true;
+      if (typeof obj._browserIdentity?.privateBrowsingId === 'number' && obj._browserIdentity.privateBrowsingId > 0) return true;
+      if (obj.codexRole === 'auth' || obj.dataset?.codexRole === 'auth') return true;
+      if (obj._contextUserExcluded === true || obj.dataset?.egdExcluded === 'true') return true;
+      if (typeof obj.url === 'string' && obj.url && isSensitiveBriefingUrl(obj.url)) return true;
+      if (typeof obj.uri === 'string' && obj.uri && isSensitiveBriefingUrl(obj.uri)) return true;
+    }
+    return false;
+  } catch {
+    return true;
   }
-  return false;
 }
 
 /**
@@ -928,27 +1001,29 @@ export function isBriefingCardPrivateOrSensitive(item, extra = null) {
  * used as an instance ID, and past answers are never relinked.
  */
 export function buildLiveReadReceipt({ answerId, runId, conversationId, card, read } = {}) {
-  const explicitSourceId = typeof card?.sourceId === 'string' ? card.sourceId.trim() : '';
-  const cardEpoch = typeof card?.cardEpoch === 'string' ? card.cardEpoch.trim() : '';
-  const sourceId = explicitSourceId || cardEpoch;
-  if (!answerId || !runId || !conversationId || !card?.id || !sourceId) return null;
-  if (!read || read.ok !== true || typeof read.hash !== 'string' || !read.hash) return null;
-  if (isBriefingCardPrivateOrSensitive(card, read)) return null;
-  const sourceRef = { viewId: card.id, sourceId, kind: card.kind };
-  if (cardEpoch) sourceRef.cardEpoch = cardEpoch;
-  if (card.kind === 'browser') Object.assign(sourceRef, { url: card.url, browserProfileId: card.profileId || '', siteAccount: card.accountId || '' });
-  else if (card.kind === 'file') sourceRef.path = card.path;
-  return {
-    sourceId,
-    snapshotId: sourceId,
-    hash: read.hash,
-    kind: card.kind,
-    label: card.title || '',
-    sourceRef,
-    receiptId: `live-${runId}-${sourceId}`,
-    origin: 'live-read',
-    answerId,
-    runId,
-    conversationId,
-  };
+  try {
+    const explicitSourceId = typeof card?.sourceId === 'string' ? card.sourceId.trim() : '';
+    const cardEpoch = typeof card?.cardEpoch === 'string' ? card.cardEpoch.trim() : '';
+    const sourceId = explicitSourceId || cardEpoch;
+    if (!answerId || !runId || !conversationId || !card?.id || !sourceId) return null;
+    if (!read || read.ok !== true || typeof read.hash !== 'string' || !read.hash) return null;
+    if (isBriefingCardPrivateOrSensitive(card, read)) return null;
+    const sourceRef = { viewId: card.id, sourceId, kind: card.kind };
+    if (cardEpoch) sourceRef.cardEpoch = cardEpoch;
+    if (card.kind === 'browser') Object.assign(sourceRef, { url: card.url, browserProfileId: card.profileId || '', siteAccount: card.accountId || '' });
+    else if (card.kind === 'file') sourceRef.path = card.path;
+    return {
+      sourceId,
+      snapshotId: sourceId,
+      hash: read.hash,
+      kind: card.kind,
+      label: cleanText(card.title || '', 120),
+      sourceRef,
+      receiptId: `live-${runId}-${sourceId}`,
+      origin: 'live-read',
+      answerId,
+      runId,
+      conversationId,
+    };
+  } catch { return null; }
 }
