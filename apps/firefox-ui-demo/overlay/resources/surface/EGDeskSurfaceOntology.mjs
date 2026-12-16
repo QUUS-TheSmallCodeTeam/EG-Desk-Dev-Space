@@ -3860,7 +3860,7 @@ export function createOntologyZone(deps) {
           onkeydown: (ev) => {
             ev?.stopPropagation?.();
             if (staleWikiInput()) return;
-            if (ev?.key === 'Escape' && v2.searchQuery && !ev?.isComposing && ev?.keyCode !== 229) {
+            if (ev?.key === 'Escape' && v2.searchQuery && !ev?.isComposing && ev?.keyCode !== 229 && !v2.searchComposing && ev?.which !== 229) {
               ev?.preventDefault?.();
               v2.searchQuery = '';
               updateHumanSearch(0, 0, true);
@@ -6252,7 +6252,7 @@ export function createOntologyZone(deps) {
       },
       onkeydown: (ev) => {
         ev?.stopPropagation?.();
-        if (ev?.key === 'Escape' && v2.searchQuery && !ev?.isComposing && ev?.keyCode !== 229) {
+        if (ev?.key === 'Escape' && v2.searchQuery && !ev?.isComposing && ev?.keyCode !== 229 && !v2.searchComposing && ev?.which !== 229) {
           ev?.preventDefault?.();
           v2.searchQuery = '';
           v2.pendingDebugFocus = { kind: 'search', start: 0, end: 0 };

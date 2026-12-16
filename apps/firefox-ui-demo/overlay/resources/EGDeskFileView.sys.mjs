@@ -547,7 +547,19 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
   }
   projectConnectButton.addEventListener('focus', refreshProjectTarget)
   projectConnectButton.addEventListener('mouseenter', refreshProjectTarget)
-  const reviewButton = button('변경 비교', 'egdesk-file-review-button', () => act(review))
+  function closeReview({ restoreFocus = false } = {}) {
+    reviewPanel.hidden = true
+    reviewPanel.replaceChildren()
+    reviewButton.setAttribute('aria-pressed', 'false')
+    if (restoreFocus && reviewButton?.isConnected && !reviewButton.hidden && !reviewButton.disabled) {
+      reviewButton.focus?.()
+    }
+  }
+  const reviewButton = button('변경 비교', 'egdesk-file-review-button', () => act(async () => {
+    if (!reviewPanel.hidden) { closeReview(); return }
+    await review()
+  }))
+  reviewButton.setAttribute('aria-pressed', 'false')
   const sourceSaveNotice = el('p', 'egdesk-file-source-save-notice')
   layout(sourceSaveNotice, 'flex-basis: 100%; margin: 2px 0 0;')
   const saveButton = button('작업사본 저장', 'egdesk-file-save-button', () => act(save))
@@ -1031,7 +1043,7 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
     refreshProjectCheck()
     changeReview?.dispose(); changeReview = null; changeReviewPanel.hidden = true
     activeRoot = rootHandle
-    if (!preserveDraft) { activeFileId = null; draft = null; readReceipt = null; sourceDisconnected = false; pendingReconnect = false }
+    if (!preserveDraft) { closeReview(); activeFileId = null; draft = null; readReceipt = null; sourceDisconnected = false; pendingReconnect = false }
     refreshRegions()
     loadedGroups.clear(); pendingFolders.clear(); treeDraftsBySource.clear(); gitIndex = createEGDeskGitStateIndex([])
     if (fileChangeTimer) { timers.clearTimeout(fileChangeTimer); fileChangeTimer = null }
@@ -1319,7 +1331,7 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
     readReceipt = { name: read.name, size: read.size, sha256: read.sha256, diskRevision: read.diskRevision }
     setTitle(read.name)
     renderFileMeta(read.size, read.sha256)
-    reviewPanel.hidden = true
+    closeReview()
     hideDiskCheckConfirmation()
     checkPanel.hidden = true
     if (!keepChangeDiff) changeDiffPanel.hidden = true
@@ -1455,9 +1467,17 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
         changes = renderHunks(diff.hunks)
       }
     }
-    reviewPanel.replaceChildren(el('h3', 'egdesk-file-review-heading', `변경 비교 · ${comparison}`), el('p', 'egdesk-file-review-note', note),
+    const reviewHeader = el('div', 'egdesk-file-review-header')
+    layout(reviewHeader, 'display: flex; align-items: center; justify-content: space-between; gap: 8px;')
+    const reviewCloseButton = button('닫기', 'egdesk-file-review-close', () => closeReview({ restoreFocus: true }))
+    reviewCloseButton.setAttribute('aria-label', '닫기')
+    layout(reviewCloseButton, 'flex: 0 0 auto; white-space: nowrap;')
+    reviewHeader.append(el('h3', 'egdesk-file-review-heading', `변경 비교 · ${comparison}`), reviewCloseButton)
+    reviewPanel.replaceChildren(reviewHeader, el('p', 'egdesk-file-review-note', note),
       ...(changes.length ? changes : [el('p', 'egdesk-file-no-changes', `${label}과 작업사본 사이에 내용 차이가 없습니다.`)]))
     reviewPanel.hidden = false
+    reviewButton.setAttribute('aria-pressed', 'true')
+    try { reviewPanel.scrollIntoView?.({ block: 'nearest' }) } catch {}
     announce('변경 비교')
   }
 
@@ -1882,7 +1902,11 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
         await openFile(match.fileId)
         if (activeFileId === match.fileId) revealLine(match.lineNumber)
       }))
-      result.append(el('span', 'egdesk-file-content-location', `${match.relativePath}:${match.lineNumber}`), matchedLine(match))
+      const locationEl = el('span', 'egdesk-file-content-location', `${match.relativePath}:${match.lineNumber}`)
+      layout(locationEl, 'display: block; font-weight: 600; margin-bottom: 2px;')
+      const sepEl = el('span', 'egdesk-file-content-sep', ' ')
+      sepEl.setAttribute('aria-hidden', 'true')
+      result.append(locationEl, sepEl, matchedLine(match))
       result.setAttribute('aria-label', `${match.relativePath} ${match.lineNumber}행: ${match.lineContent}`)
       searchResults.append(result)
     }
@@ -1918,6 +1942,13 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
       event.preventDefault(); event.stopPropagation()
       scriptPanel.hidden = true
       ;(scriptSettingsButton?.isConnected && !scriptSettingsButton.hidden ? scriptSettingsButton : projectCheckButton)?.focus?.()
+      return
+    }
+    if (event.key === 'Escape' && !reviewPanel.hidden && !searchComposing
+      && (reviewPanel.contains(document.activeElement) || reviewPanel.contains(event.target)
+        || ((root.contains(document.activeElement) || root.contains(event.target)) && document.activeElement !== searchInput && !searchForm.contains(document.activeElement)))) {
+      event.preventDefault(); event.stopPropagation()
+      closeReview({ restoreFocus: true })
       return
     }
     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's' && root.contains(document.activeElement)) {

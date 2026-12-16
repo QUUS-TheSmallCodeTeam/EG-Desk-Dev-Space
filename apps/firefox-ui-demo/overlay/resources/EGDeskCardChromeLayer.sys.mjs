@@ -2495,6 +2495,28 @@ export function createCardChromeLayerController({
     if (activeDrag || activeResize) endActivePointerOp(true);
   };
 
+  const onWindowKeyDown = (ev) => {
+    if (!activeDrag || ev?.key !== 'Escape') return;
+    if (ev.defaultPrevented || ev.isComposing || ev.keyCode === 229 || ev.which === 229) return;
+    const drag = activeDrag;
+    const { card, left, top } = drag;
+    try { card?._egdCancelDrag?.(); } catch {}
+    if (activeDrag === drag) {
+      activeDrag = null;
+      if (card) delete card._egdLayerChromeDragActive;
+    }
+    if (card?.isConnected) {
+      if (Number.isFinite(left)) card.style.left = `${left}px`;
+      if (Number.isFinite(top)) card.style.top = `${top}px`;
+      if (card.classList) card.classList.remove('egd-card-dragging', 'egd-card-dragging-over-chat');
+      markCardOccDirty(card);
+      try { onGeometryMutated?.(card, 'move'); } catch {}
+      try { syncNow(); } catch { scheduleSync(); }
+    }
+    ev.preventDefault?.();
+    ev.stopPropagation?.();
+  };
+
   // 임시 이름(승인 대기) (Lane NB-RESIZECANCEL): 크롬 층 취소 래퍼를 끌기 시작과 리사이즈 시작이 함께 쓴다. 전에는 끌기 시작에서만
   // 설치해서, 끌기를 한 번도 안 한 카드는 리사이즈 도중 _egdCancelDrag 가 와도 activeResize·_egdLayerChromeResizeActive 가 남고
   // 다음 mouseup 이 그 리사이즈를 저장했다. 래퍼 내용은 그대로이고 카드마다 한 번만 설치한다.
@@ -5148,6 +5170,7 @@ export function createCardChromeLayerController({
   win?.addEventListener?.('mousemove', onWindowMouseMove);
   win?.addEventListener?.('mouseup', onWindowMouseUp);
   win?.addEventListener?.('blur', onWindowBlur);
+  win?.addEventListener?.('keydown', onWindowKeyDown);
   win?.addEventListener?.('resize', onResize);
 
   // 임시 이름 (Lane N4FIX): 첫 브라우저 집중(egd-initial-browser-focus) 동안에는 옛 제목 줄이 다시 보이므로, 그 class 가 붙거나 떨어질 때만
@@ -5572,6 +5595,7 @@ export function createCardChromeLayerController({
     win?.removeEventListener?.('mousemove', onWindowMouseMove);
     win?.removeEventListener?.('mouseup', onWindowMouseUp);
     win?.removeEventListener?.('blur', onWindowBlur);
+    win?.removeEventListener?.('keydown', onWindowKeyDown);
     win?.removeEventListener?.('resize', onResize);
     disconnectDprWatch(); // 임시 이름 (Lane XLATESNAP)
     applyRootAttr(false);
