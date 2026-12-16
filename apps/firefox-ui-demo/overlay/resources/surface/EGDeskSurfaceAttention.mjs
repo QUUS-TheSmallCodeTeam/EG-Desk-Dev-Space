@@ -39,13 +39,36 @@ export function attentionReason(event, context = {}) {
   return null;
 }
 
+const ATTENTION_MAX_ITEMS = 200;
+
+function sanitizeAgentLabel(value) {
+  if (typeof value !== 'string') return null;
+  let clean = typeof value.toWellFormed === 'function' ? value.toWellFormed() : value;
+  clean = clean.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim();
+  return clean || null;
+}
+
+function validItems(model) {
+  return Array.isArray(model?.items) ? model.items.filter(item => item && typeof item === 'object' && typeof item.runId === 'string' && item.runId) : [];
+}
+
+function trimAttentionItems(items) {
+  if (items.length <= ATTENTION_MAX_ITEMS) return items;
+  const out = [...items];
+  while (out.length > ATTENTION_MAX_ITEMS) {
+    const dropIdx = out.findIndex(item => !isHumanNeededReason(item.reason));
+    out.splice(dropIdx >= 0 ? dropIdx : 0, 1);
+  }
+  return out;
+}
+
 function runKey(event) {
   const id = event?.runId || event?.details?.runId;
   return typeof id === 'string' && id ? id : null;
 }
 
 export function noteChatEvent(model, event, context = {}) {
-  const current = model?.items || [];
+  const current = validItems(model);
   const runId = runKey(event);
   if (!runId) return model || emptyAttention();
   const ctx = context && typeof context === 'object' ? context : {};
@@ -61,10 +84,10 @@ export function noteChatEvent(model, event, context = {}) {
     }
     return model || emptyAttention();
   }
-  const agentName = typeof ctx.agentName === 'string' && ctx.agentName.trim() ? ctx.agentName.trim() : 'Agent';
+  const agentName = sanitizeAgentLabel(ctx.agentName) || 'Agent';
   const item = Object.freeze({ runId, reason, agentName });
   const rest = current.filter(entry => entry.runId !== runId);
-  return Object.freeze({ items: Object.freeze([...rest, item]) });
+  return Object.freeze({ items: Object.freeze(trimAttentionItems([...rest, item])) });
 }
 
 export function dismissAttention() {
@@ -73,15 +96,16 @@ export function dismissAttention() {
 
 // What the screen draws: null, or { agentName, line, count, label }.
 export function attentionNotice(model) {
-  const items = model?.items || [];
+  const items = validItems(model);
   if (!items.length) return null;
   const latest = items[items.length - 1];
   const count = items.length;
   const line = typeof latest?.reason === 'string' && Object.hasOwn(LINES, latest.reason) ? LINES[latest.reason] : LINES.finished;
+  const agentName = sanitizeAgentLabel(latest.agentName) || 'Agent';
   const more = count > 1 ? ` 외 ${count - 1}건` : '';
   return Object.freeze({
-    runId: latest.runId, reason: latest.reason, agentName: latest.agentName, line, count,
-    label: `${latest.agentName}: ${line}${more} 대화 열기`,
+    runId: latest.runId, reason: latest.reason, agentName, line, count,
+    label: `${agentName}: ${line}${more} 대화 열기`,
   });
 }
 
@@ -89,8 +113,9 @@ export function attentionNotice(model) {
 // the run's own name, then the room's Board Thread member for the run's Agent
 // profile, then the room's selected Agent profile. 'Agent' stays the fallback.
 // sources: { run, members (Board Thread room members), roomProfile ({ name }) }.
-export function attentionAgentName({ run = null, members = null, roomProfile = null } = {}) {
-  const clean = value => (typeof value === 'string' && value.trim() ? value.trim() : null);
+export function attentionAgentName(sources = {}) {
+  const { run = null, members = null, roomProfile = null } = sources && typeof sources === 'object' ? sources : {};
+  const clean = sanitizeAgentLabel;
   const direct = clean(run?.agentName) || clean(run?.profileName);
   if (direct) return direct;
   const profileId = clean(run?.agentProfileId) || clean(run?.agentId);
@@ -104,7 +129,7 @@ export function attentionAgentName({ run = null, members = null, roomProfile = n
 export function attentionNoticeTop(topBarRect, gap = 8) {
   const bottom = Number(topBarRect?.bottom);
   const effectiveGap = Number.isFinite(gap) ? gap : 8;
-  return Number.isFinite(bottom) && bottom > 0 ? Math.round(bottom + effectiveGap) : 52;
+  return Number.isFinite(bottom) && bottom > 0 ? Math.max(0, Math.round(bottom + effectiveGap)) : 52;
 }
 
 // EGDESK_AGENT_ONSITE_PRESENCE-BEGIN
@@ -118,7 +143,7 @@ export function isHumanNeededReason(reason) {
 }
 
 export function filterOnsiteAttentionModel(model) {
-  const items = model?.items || [];
+  const items = validItems(model);
   if (!items.length) return model || emptyAttention();
   const kept = items.filter(item => isHumanNeededReason(item?.reason));
   if (kept.length === items.length) return model;
@@ -132,7 +157,7 @@ export function onsiteRunSignal(event) {
   if (name === 'run.started') return Object.freeze({ runId, state: 'working', kind: 'started' });
   if (name === 'run.unavailable') return Object.freeze({ runId, state: 'interrupted', kind: 'unavailable' });
   if (name === 'run.completed') {
-    const raw = String(event?.details?.status || 'completed');
+    const raw = typeof event?.details?.status === 'string' && event.details.status ? event.details.status : 'completed';
     if (raw === 'completed') return Object.freeze({ runId, state: 'done', kind: 'completed' });
     if (raw === 'failed') return Object.freeze({ runId, state: 'failed', kind: 'failed' });
     if (raw === 'interrupted' || raw === 'cancelled') return Object.freeze({ runId, state: 'interrupted', kind: raw });

@@ -52,6 +52,44 @@ export function createOntologyZone(deps) {
     });
   }
   // agent-records:end
+  const ONTO_KO_SECRET_LABELS = [
+    '비밀번호', '패스워드', '비번', '암호', '인증번호', '토큰', '인증키', '인증 키', 'API키', 'API 키', 'api키', 'api 키',
+  ];
+  const ONTO_KO_COUNT_UNIT = ['만', '천', '백', '억'].flatMap((u) => [u, u.normalize('NFD')]).join('|');
+  const ONTO_KO_SECRET_RE = new RegExp(
+    `(?<![0-9](?:[kKmM]|${ONTO_KO_COUNT_UNIT})?)(?:${[...new Set(ONTO_KO_SECRET_LABELS.flatMap((w) => [w, w.normalize('NFD')]))].join('|')})[ \\t]{0,4}[:=][ \\t]{0,4}(?!\\[(?:token|key|url|email|phone|account|redacted|REDACTED)\\])\\S+`,
+    'g',
+  );
+  const ONTO_BASIC_AUTH_RE = /\bBasic[ \t]{1,8}([A-Za-z0-9+/=_-]{8,512})(?![A-Za-z0-9+/=_-])/gi;
+  const ontoIsPlausibleBasicToken = (tok) => (
+    /^[A-Za-z0-9+/]{7,}={1,2}$/.test(tok)
+    || (tok.length >= 12 && /[a-z]/.test(tok) && (/[A-Z]/.test(tok.slice(1)) || /[0-9+/=]/.test(tok)))
+  );
+  const ONTO_SECRET_PATTERNS = [
+    ['[key]', /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY[A-Z ]{0,20}-----[\s\S]*?(?:-----END [A-Z0-9 ]{0,40}PRIVATE KEY[A-Z ]{0,20}-----|$)/g],
+    ['[key]', /(?<![A-Za-z0-9])(?:sk|pk|rk)-[A-Za-z0-9_-]{12,}(?![A-Za-z0-9_-])/gi],
+    ['[key]', /\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})(?![A-Za-z0-9_])/g],
+    ['[key]', /\bxox[abprs]-[A-Za-z0-9-]{10,}(?![A-Za-z0-9-])/g],
+    ['[key]', /\b(?:AKIA|ASIA)[0-9A-Z]{16}(?![A-Za-z0-9_])/g],
+    ['[key]', /(?<![A-Za-z0-9])AIza[0-9A-Za-z_-]{20,}(?![0-9A-Za-z_-])/gi],
+    ['[url]', /(?<![A-Za-z0-9+.-])[a-z][a-z0-9+.-]{0,24}:\/\/[^\s/"'<>?#:@]{1,128}:[^\s/"'<>?#@]{0,256}@[^\s)"'`,]*/gi],
+    ['[token]', /(?<![A-Za-z0-9])ya29\.[A-Za-z0-9._-]{16,}(?![A-Za-z0-9._-])/gi],
+    ['[token]', /(?<![A-Za-z0-9_./-])1\/\/0[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])/g],
+    ['[token]', /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,}={0,2}(?![A-Za-z0-9_=-])/g],
+    ['[token]', /\b(?:set-)?cookie[ \t]*:[ \t]*[^\r\n"']+/gi],
+    ['[token]', /\bBearer[ \t]{1,8}[A-Za-z0-9._~+/=-]{8,}/gi],
+    ['[token]', /\b(?:bearer|token|password|passwd|secret|api[_-]?key|cookie)[ \t]{0,4}[:=][ \t]{0,4}\S+/gi],
+    ['[token]', ONTO_KO_SECRET_RE],
+  ];
+  function redactOntologyCopyText(raw) {
+    if (typeof raw !== 'string' || !raw) return '';
+    let out = typeof raw.toWellFormed === 'function' ? raw.toWellFormed() : raw;
+    out = out
+      .replace(/\b(Bearer|Basic)[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]+/gi, '$1 ')
+      .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '');
+    for (const [mark, re] of ONTO_SECRET_PATTERNS) out = out.replace(re, mark);
+    return out.replace(ONTO_BASIC_AUTH_RE, (match, tok) => (ontoIsPlausibleBasicToken(tok) ? '[token]' : match));
+  }
   const ENTITY_FRAME_PROMOTE_EVENT = ['egdesk', 'ontology', 'promote', 'frame'].join('-');
   const ENTITY_FRAME_PROMOTE_COPY = Object.freeze({
     label: '캔버스에 묶기',
@@ -181,7 +219,14 @@ export function createOntologyZone(deps) {
     const seen = conflictVisSeen.get(localState);
     if (!seen || seen.timer || !(seen.until > Date.now())) return;
     seen.timer = true;
-    setTimeout(() => { seen.timer = false; if (seen.until > Date.now()) { conflictVisTimer(stage, localState); return; } seen.facts = new Set(); try { for (const marked of stage.querySelectorAll('.egd-ontology-conflict-change')) marked.classList.remove('egd-ontology-conflict-change'); } catch { /* the stage is gone */ } }, Math.max(0, seen.until - Date.now()));
+    seen.timerId = setTimeout(() => {
+      seen.timer = false;
+      seen.timerId = null;
+      if (stage?.isConnected === false) return;
+      if (seen.until > Date.now()) { conflictVisTimer(stage, localState); return; }
+      seen.facts = new Set();
+      try { for (const marked of stage.querySelectorAll('.egd-ontology-conflict-change')) marked.classList.remove('egd-ontology-conflict-change'); } catch { /* the stage is gone */ }
+    }, Math.max(0, seen.until - Date.now()));
   }
   function conflictVisRows(factsShown, fresh, rowFor) {
     const nodes = [];
@@ -517,14 +562,77 @@ export function createOntologyZone(deps) {
   }
   function windowLogRows(graph, now = Date.now()) {
     const log = Array.isArray(graph?.membrainLog) ? graph.membrainLog.filter((item) => item && typeof item === 'object') : [];
+    const PROH_STATUS = new Set(['prohibited', 'forbidden', 'do_not_remember', 'forbid', 'tombstoned']);
+    const PROH_POLICY = new Set(['prohibited', 'forbidden', 'do_not_remember', 'forbid', 'never']);
+    const PROH_TYPE = new Set(['prohibited', 'prohibition', 'do_not_remember', 'forbid', 'tombstone']);
+    const PROH_LOG = new Set(['forbid', 'memory_forbid', 'prohibit', 'do_not_remember']);
+    const low = (v) => (typeof v === 'string' ? v.trim().toLowerCase() : '');
+    const isProhEntry = (item) => Boolean(item && typeof item === 'object' && (
+      PROH_LOG.has(low(item.kind)) || item.redacted === true || item.prohibited === true || item.forbidden === true
+      || item.forbid === true || item.doNotRemember === true
+      || item.provenance?.prohibited === true || item.provenance?.forbidden === true
+    ));
+    const isProhNode = (item) => Boolean(item && typeof item === 'object' && (
+      item.prohibited === true || item.forbidden === true || item.forbid === true || item.doNotRemember === true
+      || PROH_STATUS.has(low(item.status)) || PROH_STATUS.has(low(item.snapshotStatus))
+      || PROH_POLICY.has(low(item.memoryPolicy)) || PROH_TYPE.has(low(item.type)) || PROH_TYPE.has(low(item.kind))
+    ));
     const isPlaceObs = (item) => item?.kind === 'place_topics' || item?.kind === 'place_sync';
-    const reversible = item => !item.revertedAt && item.kind !== 'forbid' && item.redacted !== true && !(item.removed ?? []).some(row => !row?.record);
+    const reversible = item => !item.revertedAt && !isProhEntry(item) && !(item.removed ?? []).some(row => !row?.record);
     const newestUser = [...log].reverse().find((item) => reversible(item) && !isPlaceObs(item));
     const newestPlace = [...log].reverse().find((item) => reversible(item) && isPlaceObs(item));
-    const blocked = new Set((graph?.prohibitions ?? []).map(rule => typeof rule === 'string' ? rule : rule?.factId ?? rule?.targetId));
-    for (const entry of log) if (entry.kind === 'forbid' && entry.targetId) blocked.add(entry.targetId);
-    blocked.delete(undefined);
-    const linked = obj => obj && [obj.key, obj.id, obj.factId, obj.nodeId, obj.targetId, obj.source, obj.target, obj.about, obj.supersededBy].some(id => blocked.has(id));
+    const blocked = new Set();
+    const addBlocked = (v) => { if (typeof v === 'string' && v.trim()) blocked.add(v.trim()); };
+    for (const list of [graph?.prohibitions, graph?.tombstones, graph?.doNotRemember, graph?.forbidRules]) {
+      if (!Array.isArray(list)) continue;
+      for (const rule of list) {
+        if (typeof rule === 'string') addBlocked(rule);
+        else if (rule && typeof rule === 'object') {
+          [rule.factId, rule.nodeId, rule.targetId, rule.snapshotId, rule.refId, rule.conceptId, rule.subjectId, rule.id].forEach(addBlocked);
+        }
+      }
+    }
+    for (const node of Array.isArray(graph?.nodes) ? graph.nodes : []) {
+      if (isProhNode(node)) [node.id, node.about, node.subjectId, node.targetId, node.snapshotId].forEach(addBlocked);
+    }
+    for (const entry of log) {
+      if (!isProhEntry(entry)) continue;
+      [entry.targetId, entry.factId, entry.nodeId, entry.snapshotId, entry.subjectId].forEach(addBlocked);
+      for (const item of [...(Array.isArray(entry.added) ? entry.added : []), ...(Array.isArray(entry.changes) ? entry.changes : [])]) {
+        if (item && typeof item === 'object') [item.key, item.record?.id, item.record?.snapshotId, item.record?.refId].forEach(addBlocked);
+      }
+    }
+    const linked = obj => obj && typeof obj === 'object' && [
+      obj.key, obj.id, obj.factId, obj.nodeId, obj.targetId, obj.source, obj.target, obj.about, obj.supersededBy, obj.subjectId, obj.snapshotId,
+    ].some((id) => typeof id === 'string' && blocked.has(id.trim()));
+    const wlKoLabels = ['비밀번호', '패스워드', '비번', '암호', '인증번호', '토큰', '인증키', '인증 키', 'API키', 'API 키', 'api키', 'api 키'];
+    const wlKoUnit = ['만', '천', '백', '억'].flatMap((u) => [u, u.normalize('NFD')]).join('|');
+    const wlKoRe = new RegExp(`(?<![0-9](?:[kKmM]|${wlKoUnit})?)(?:${[...new Set(wlKoLabels.flatMap((w) => [w, w.normalize('NFD')]))].join('|')})[ \\t]{0,4}[:=][ \\t]{0,4}(?!\\[(?:token|key|url|email|phone|account|redacted|REDACTED)\\])\\S+`, 'g');
+    const wlBasicRe = /\bBasic[ \t]{1,8}([A-Za-z0-9+/=_-]{8,512})(?![A-Za-z0-9+/=_-])/gi;
+    const wlIsBasic = (tok) => /^[A-Za-z0-9+/]{7,}={1,2}$/.test(tok) || (tok.length >= 12 && /[a-z]/.test(tok) && (/[A-Z]/.test(tok.slice(1)) || /[0-9+/=]/.test(tok)));
+    const wlPatterns = [
+      ['[key]', /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY[A-Z ]{0,20}-----[\s\S]*?(?:-----END [A-Z0-9 ]{0,40}PRIVATE KEY[A-Z ]{0,20}-----|$)/g],
+      ['[key]', /(?<![A-Za-z0-9])(?:sk|pk|rk)-[A-Za-z0-9_-]{12,}(?![A-Za-z0-9_-])/gi],
+      ['[key]', /\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})(?![A-Za-z0-9_])/g],
+      ['[key]', /\bxox[abprs]-[A-Za-z0-9-]{10,}(?![A-Za-z0-9-])/g],
+      ['[key]', /\b(?:AKIA|ASIA)[0-9A-Z]{16}(?![A-Za-z0-9_])/g],
+      ['[key]', /(?<![A-Za-z0-9])AIza[0-9A-Za-z_-]{20,}(?![0-9A-Za-z_-])/gi],
+      ['[url]', /(?<![A-Za-z0-9+.-])[a-z][a-z0-9+.-]{0,24}:\/\/[^\s/"'<>?#:@]{1,128}:[^\s/"'<>?#@]{0,256}@[^\s)"'`,]*/gi],
+      ['[token]', /(?<![A-Za-z0-9])ya29\.[A-Za-z0-9._-]{16,}(?![A-Za-z0-9._-])/gi],
+      ['[token]', /(?<![A-Za-z0-9_./-])1\/\/0[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])/g],
+      ['[token]', /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,}={0,2}(?![A-Za-z0-9_=-])/g],
+      ['[token]', /\b(?:set-)?cookie[ \t]*:[ \t]*[^\r\n"']+/gi],
+      ['[token]', /\bBearer[ \t]{1,8}[A-Za-z0-9._~+/=-]{8,}/gi],
+      ['[token]', /\b(?:bearer|token|password|passwd|secret|api[_-]?key|cookie)[ \t]{0,4}[:=][ \t]{0,4}\S+/gi],
+      ['[token]', wlKoRe],
+    ];
+    const wlRedact = (raw) => {
+      if (typeof raw !== 'string' || !raw) return '';
+      let out = typeof raw.toWellFormed === 'function' ? raw.toWellFormed() : raw;
+      out = out.replace(/\b(Bearer|Basic)[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]+/gi, '$1 ').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '');
+      for (const [mark, re] of wlPatterns) out = out.replace(re, mark);
+      return out.replace(wlBasicRe, (m, tok) => (wlIsBasic(tok) ? '[token]' : m));
+    };
     const S = windowLogSharedCopy();
     const kinds = S?.logKinds || ONTOLOGY_WINDOW_LOG_TEXT.kinds;
     const agentOnly = S?.scopeAgent || ONTOLOGY_WINDOW_LOG_TEXT.agentOnly;
@@ -533,7 +641,7 @@ export function createOntologyZone(deps) {
     const mapped = log.slice().reverse().map((entry) => {
       const T = ONTOLOGY_WINDOW_LOG_TEXT;
       const ownKind = (k) => (typeof k === 'string' && Object.prototype.hasOwnProperty.call(kinds, k) ? kinds[k] : T.unknownKind);
-      if (entry.redacted === true || entry.kind === 'forbid' || linked(entry) || (blocked.size && [...(entry.added ?? []), ...(entry.removed ?? []), ...(entry.changes ?? [])].some(item => [item, item.record, item.before, item.after].some(linked)))) {
+      if (isProhEntry(entry) || linked(entry) || (blocked.size && [...(Array.isArray(entry.added) ? entry.added : []), ...(Array.isArray(entry.removed) ? entry.removed : []), ...(Array.isArray(entry.changes) ? entry.changes : [])].some(item => item && [item, item.record, item.before, item.after].some(linked)))) {
         return { changeId: String(entry.changeId ?? ''), kind: String(entry.kind ?? ''), kindLabel: ownKind(entry.kind),
           target: '', detail: '', source: T.noSource, snippet: '', when: windowLogAgo(Date.parse(entry.at), now), reverted: Boolean(entry.revertedAt), canRevert: false, subjectId: '' };
       }
@@ -556,11 +664,11 @@ export function createOntologyZone(deps) {
         source = agentOnly(note?.record?.scope?.agentLabel || unknownAgent);
       } else if (provenance.confirmedByPerson === false) source = T.unconfirmed;
       // L132: the room's name, else the piece of the message, else 'no source' (only when both are missing)
-      else source = (typeof provenance.roomName === 'string' && provenance.roomName) || (typeof provenance.messageSnippet === 'string' && provenance.messageSnippet) || T.noSource;
+      else source = (typeof provenance.roomName === 'string' && wlRedact(provenance.roomName)) || (typeof provenance.messageSnippet === 'string' && wlRedact(provenance.messageSnippet)) || T.noSource;
       const at = Date.parse(entry.at);
       return {
         changeId: String(entry.changeId ?? ''), kind: String(entry.kind ?? ''), kindLabel: ownKind(entry.kind),
-        target: String(target), detail, source, snippet: typeof provenance.messageSnippet === 'string' ? provenance.messageSnippet : '',
+        target: wlRedact(String(target)), detail: wlRedact(detail), source, snippet: typeof provenance.messageSnippet === 'string' ? wlRedact(provenance.messageSnippet) : '',
         when: windowLogAgo(at, now), reverted: Boolean(entry.revertedAt), canRevert: graph?.windowLog === true && !entry.revertedAt && (isPlaceObs(entry) ? newestPlace === entry : newestUser === entry),
         subjectId: String(entry.subjectId ?? ''),
         ...(typeof logLinkRowMarks === 'function' ? logLinkRowMarks(graph, entry) : {}),
@@ -584,9 +692,9 @@ export function createOntologyZone(deps) {
   // What a conversation just made (a create or a structure change, not reverted, within a day): the occurrences and the new concept nodes the map marks as new.
   function windowLogNewMarks(graph, now = Date.now()) {
     const refIds = new Set(), conceptIds = new Set();
-    const nodeIds = new Set((Array.isArray(graph?.nodes) ? graph.nodes : []).map((node) => node?.id));
+    const nodeIds = new Set((Array.isArray(graph?.nodes) ? graph.nodes : []).filter((node) => node && !node.prohibited && !node.forbidden && !node.doNotRemember).map((node) => node.id));
     for (const entry of Array.isArray(graph?.membrainLog) ? graph.membrainLog : []) {
-      if (!entry || entry.revertedAt || !Array.isArray(entry.added) || !['create_present', 'create_plan', 'change'].includes(entry.kind)) continue;
+      if (!entry || entry.revertedAt || entry.redacted === true || entry.prohibited === true || entry.forbidden === true || !Array.isArray(entry.added) || !['create_present', 'create_plan', 'change'].includes(entry.kind)) continue;
       const at = Date.parse(entry.at);
       if (!Number.isFinite(at) || now - at > WINDOW_LOG_NEW_MS) continue;
       for (const item of entry.added) {
@@ -745,12 +853,13 @@ export function createOntologyZone(deps) {
     return '';
   }
   function ontoSinceRing(stage, item, flashMs) {
+    if (!stage || stage.isConnected === false) return;
     for (const node of stage.querySelectorAll(ONTO_SINCE_BOX)) {
       if (ontoSinceNodeId(node) !== item.refId) continue;
       node.classList.add(RECORD_MARK_CLASS); node.dataset.recordMark = item.reverted ? 'reverted' : 'recorded';
       const isHtml = !node.dataset.refId;
       if (isHtml) node.dataset.ontologySince = 'true';
-      setTimeout(() => { node.classList.remove(RECORD_MARK_CLASS); delete node.dataset.recordMark; if (isHtml) delete node.dataset.ontologySince; }, flashMs);
+      setTimeout(() => { if (node.isConnected === false) return; node.classList.remove(RECORD_MARK_CLASS); delete node.dataset.recordMark; if (isHtml) delete node.dataset.ontologySince; }, flashMs);
     }
   }
   function ontoSinceDrawn(model, stage) {
@@ -3423,14 +3532,15 @@ export function createOntologyZone(deps) {
               },
               onclick: (ev) => {
                 ev?.stopPropagation?.();
-                const copyText = typeof mapV2.formatSingleMemoryCopyText === 'function'
+                const rawCopyText = typeof mapV2.formatSingleMemoryCopyText === 'function'
                   ? mapV2.formatSingleMemoryCopyText(selected, hvm.focusedTopic?.label || '')
                   : String(selected.title || '');
+                const copyText = redactOntologyCopyText(rawCopyText);
                 if (!copyText) return;
                 const copyTextHandler = typeof recordLinks?.copyText === 'function' ? recordLinks.copyText : null;
                 try {
                   if (copyTextHandler) {
-                    void Promise.resolve(copyTextHandler(copyText));
+                    void Promise.resolve(copyTextHandler(copyText)).catch(() => {});
                   } else if (typeof navigator !== 'undefined' && typeof navigator?.clipboard?.writeText === 'function') {
                     void Promise.resolve(navigator.clipboard.writeText(copyText)).catch(() => {});
                   }
@@ -4016,19 +4126,50 @@ export function createOntologyZone(deps) {
           }
         };
         const agentWikiBridgeFetch = async (routePath, options = {}) => {
+          if (typeof routePath !== 'string' || !routePath.startsWith('/v1/agent-wiki/') || routePath.length > 2048
+            || routePath.includes('..') || routePath.includes('//') || /[\u0000-\u001f\u007f]/.test(routePath)) {
+            throw new Error('Invalid agent-wiki route');
+          }
           if (typeof deps?.fetchAgentWiki === 'function') {
             return deps.fetchAgentWiki(routePath, options);
           }
           const targetUrl = ontologyBridgeGraph().replace(/\/ontology\/graph$/, routePath);
-          const res = await fetch(targetUrl, {
-            method: options.method || 'GET',
-            headers: options.body ? { 'Content-Type': 'application/json' } : undefined,
-            body: options.body ? JSON.stringify(options.body) : undefined,
-          });
-          let data = null;
-          try { data = await res.json(); } catch {}
-          return { ok: Boolean(res.ok), status: res.status, data };
+          const controller = typeof AbortController === 'function' ? new AbortController() : null;
+          const timer = controller ? setTimeout(() => controller.abort(), 10000) : null;
+          try {
+            const res = await fetch(targetUrl, {
+              method: options.method || 'GET',
+              credentials: 'omit',
+              redirect: 'error',
+              ...(controller ? { signal: controller.signal } : {}),
+              headers: options.body ? { 'Content-Type': 'application/json' } : undefined,
+              body: options.body ? JSON.stringify(options.body) : undefined,
+            });
+            let data = null;
+            try { data = await res.json(); } catch {}
+            return { ok: Boolean(res.ok), status: res.status, data };
+          } finally { if (timer != null) clearTimeout(timer); }
         };
+        const AGENT_WIKI_DETAIL_CACHE_MAX = 64;
+        const setWikiDetailCacheEntry = (id, entry) => {
+          if (!v2.agentWikiDetailCache || Object.getPrototypeOf(v2.agentWikiDetailCache) !== null) {
+            v2.agentWikiDetailCache = {};
+          Object.setPrototypeOf(v2.agentWikiDetailCache, null);
+          }
+          const cache = v2.agentWikiDetailCache;
+          if (Object.prototype.hasOwnProperty.call(cache, id)) delete cache[id];
+          Object.defineProperty(cache, id, { value: entry, writable: true, enumerable: true, configurable: true });
+          const keys = Object.keys(cache);
+          while (keys.length > AGENT_WIKI_DETAIL_CACHE_MAX) {
+            const oldest = keys.shift();
+            if (oldest !== undefined) delete cache[oldest];
+          }
+        };
+        const getWikiDetailCacheEntry = (id) => (
+          v2.agentWikiDetailCache && Object.prototype.hasOwnProperty.call(v2.agentWikiDetailCache, id)
+            ? v2.agentWikiDetailCache[id]
+            : null
+        );
         // The index, health and all derived UI belong to one read generation.
         // Never re-label the previous rows with an epoch learned from a detail.
         const cancelAgentWikiPending = ({ keepComposition = false } = {}) => {
@@ -4049,6 +4190,7 @@ export function createOntologyZone(deps) {
           v2.agentWikiIndex = null;
           v2.agentWikiHealth = null;
           v2.agentWikiDetailCache = {};
+          Object.setPrototypeOf(v2.agentWikiDetailCache, null);
           v2.agentWikiExpandedId = null;
           v2.agentWikiExpandedType = null;
           v2.agentWikiInspectLoadingId = null;
@@ -4267,7 +4409,10 @@ export function createOntologyZone(deps) {
           v2.agentWikiExpandedId = entryId;
           v2.agentWikiExpandedType = entryType;
           v2.agentWikiInspectErrorId = null;
-          if (!v2.agentWikiDetailCache) v2.agentWikiDetailCache = {};
+          if (!v2.agentWikiDetailCache || Object.getPrototypeOf(v2.agentWikiDetailCache) !== null) {
+            v2.agentWikiDetailCache = {};
+          Object.setPrototypeOf(v2.agentWikiDetailCache, null);
+          }
           v2.agentWikiInspectLoadingId = entryId;
           if (v2.viewMode === 'wiki' && stage.isConnected !== false) humanRerender();
           try {
@@ -4286,17 +4431,17 @@ export function createOntologyZone(deps) {
                 || liveEpoch !== v2.agentWikiIndex.aclEpoch || res.data?.stateEpoch !== v2.agentWikiIndex.stateEpoch) return;
               v2.agentWikiExpandedId = entryId;
               v2.agentWikiExpandedType = entryType;
-              v2.agentWikiDetailCache[entryId] = { ...res.data, _aclEpoch: liveEpoch, _itemType: entryType };
+              setWikiDetailCacheEntry(entryId, { ...res.data, _aclEpoch: liveEpoch, _itemType: entryType });
               if (!v2.searchComposing) humanRerender();
             } else if (res?.ok && res?.data) {
-              v2.agentWikiDetailCache[entryId] = { ...res.data, _aclEpoch: liveEpoch, _itemType: entryType };
+              setWikiDetailCacheEntry(entryId, { ...res.data, _aclEpoch: liveEpoch, _itemType: entryType });
             } else {
-              delete v2.agentWikiDetailCache[entryId];
+              if (Object.prototype.hasOwnProperty.call(v2.agentWikiDetailCache, entryId)) delete v2.agentWikiDetailCache[entryId];
               v2.agentWikiInspectErrorId = entryId;
             }
           } catch {
             if (inspectGen === v2.agentWikiInspectGen && v2.agentWikiExpandedId === entryId && v2.viewMode === 'wiki' && stage.isConnected !== false) {
-              delete v2.agentWikiDetailCache[entryId];
+              if (v2.agentWikiDetailCache && Object.prototype.hasOwnProperty.call(v2.agentWikiDetailCache, entryId)) delete v2.agentWikiDetailCache[entryId];
               v2.agentWikiInspectErrorId = entryId;
             }
           } finally {
@@ -4459,15 +4604,16 @@ export function createOntologyZone(deps) {
             onclick: (ev) => {
               ev?.stopPropagation?.();
               v2.humanMoreOpen = false;
-              const md = mapV2.formatAllMemoriesMarkdown(graph, {
+              const rawMd = mapV2.formatAllMemoriesMarkdown(graph, {
                 resolveRoomName: typeof recordLinks?.roomNameFor === 'function' ? (cid) => recordLinks.roomNameFor(cid) : null,
                 ...(factSplitActive ? { factSplit: true } : {}),
               });
+              const md = redactOntologyCopyText(rawMd);
               if (md) {
                 const copyTextHandler = typeof recordLinks?.copyText === 'function' ? recordLinks.copyText : null;
                 try {
                   if (copyTextHandler) {
-                    void Promise.resolve(copyTextHandler(md));
+                    void Promise.resolve(copyTextHandler(md)).catch(() => {});
                   } else if (typeof navigator !== 'undefined' && typeof navigator?.clipboard?.writeText === 'function') {
                     void Promise.resolve(navigator.clipboard.writeText(md)).catch(() => {});
                   }
@@ -5060,7 +5206,7 @@ export function createOntologyZone(deps) {
               const isShared = v2.agentWikiSharedIds.get(entryId)?.has(entryType) === true;
               const isExpanded = v2.agentWikiExpandedId === entryId && v2.agentWikiExpandedType === entryType;
               const isEditing = v2.agentWikiEditingId === entryId && entryType === 'page';
-              const rawDetail = v2.agentWikiDetailCache?.[entryId] || null;
+              const rawDetail = getWikiDetailCacheEntry(entryId);
               const detailData = rawDetail?._itemType === entryType && rawDetail._aclEpoch === aclEpoch ? rawDetail : null;
               const detailLoading = v2.agentWikiInspectLoadingId === entryId;
               const detailError = v2.agentWikiInspectErrorId === entryId;
@@ -5438,11 +5584,12 @@ export function createOntologyZone(deps) {
               },
               onclick: (ev) => {
                 ev?.stopPropagation?.();
-                const md = mapV2.formatSubjectMemoryMarkdown(listModel, listFocused.id, { graph });
+                const rawMd = mapV2.formatSubjectMemoryMarkdown(listModel, listFocused.id, { graph });
+                const md = redactOntologyCopyText(rawMd);
                 if (!md) return;
                 try {
                   if (copyTextHandler) {
-                    void Promise.resolve(copyTextHandler(md));
+                    void Promise.resolve(copyTextHandler(md)).catch(() => {});
                   } else if (typeof navigator !== 'undefined' && typeof navigator?.clipboard?.writeText === 'function') {
                     void Promise.resolve(navigator.clipboard.writeText(md)).catch(() => {});
                   }
@@ -6907,8 +7054,8 @@ export function createOntologyZone(deps) {
 
   function getOntologyCamera(localState) {
     const key = `${localState.activePane || 'present'}:coupled-layers`;
-    if (!localState.cameraByCell) localState.cameraByCell = {};
-    if (!localState.cameraByCell[key]) localState.cameraByCell[key] = { x: 0, y: 0, zoom: 1 };
+    if (!localState.cameraByCell || typeof localState.cameraByCell !== 'object') localState.cameraByCell = Object.create(null);
+    if (!Object.prototype.hasOwnProperty.call(localState.cameraByCell, key)) localState.cameraByCell[key] = { x: 0, y: 0, zoom: 1 };
     const camera = localState.cameraByCell[key];
     localState.pan = { x: camera.x, y: camera.y };
     localState.zoom = camera.zoom;
@@ -8510,22 +8657,34 @@ export function createOntologyZone(deps) {
   }
 
   async function postOntologyAction(pathSuffix, payload = {}) {
-    const markerResponse = await fetch('chrome://userchrome/content/egdesk-ontology-binding.json', { cache: 'no-store' });
-    const marker = markerResponse.ok ? await markerResponse.json() : null;
-    if (marker?.version !== 1 || !/^[a-f0-9]{64}$/.test(marker.profileId || '') || !/^[a-f0-9]{64}$/.test(marker.token || '')) throw new Error('marker');
-    const response = await fetch(ontologyBridgeGraph().replace(/graph$/, pathSuffix), {
-      method: 'POST',
-      cache: 'no-store',
-      credentials: 'omit',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-EGDesk-Ontology-Profile': marker.profileId,
-        'X-EGDesk-Ontology-Token': marker.token,
-      },
-      body: JSON.stringify(payload),
-    });
-    const result = await response.json().catch(() => null);
-    return { ok: response.ok, status: response.status, result };
+    if (typeof pathSuffix !== 'string' || !/^[a-z0-9-]+(?:\/[a-z0-9-]+)*$/.test(pathSuffix) || pathSuffix.length > 128) {
+      throw new Error('Invalid ontology action path');
+    }
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), 10000) : null;
+    try {
+      const markerResponse = await fetch('chrome://userchrome/content/egdesk-ontology-binding.json', {
+        cache: 'no-store',
+        ...(controller ? { signal: controller.signal } : {}),
+      });
+      const marker = markerResponse.ok ? await markerResponse.json() : null;
+      if (marker?.version !== 1 || !/^[a-f0-9]{64}$/.test(marker.profileId || '') || !/^[a-f0-9]{64}$/.test(marker.token || '')) throw new Error('marker');
+      const response = await fetch(ontologyBridgeGraph().replace(/graph$/, pathSuffix), {
+        method: 'POST',
+        cache: 'no-store',
+        credentials: 'omit',
+        redirect: 'error',
+        ...(controller ? { signal: controller.signal } : {}),
+        headers: {
+          'Content-Type': 'application/json',
+          'X-EGDesk-Ontology-Profile': marker.profileId,
+          'X-EGDesk-Ontology-Token': marker.token,
+        },
+        body: JSON.stringify(payload),
+      });
+      const result = await response.json().catch(() => null);
+      return { ok: response.ok, status: response.status, result };
+    } finally { if (timer != null) clearTimeout(timer); }
   }
 
   async function runOntologyBusyAction(localState, busyKey, rerender, pathSuffix, payload = {}) {
@@ -8818,6 +8977,7 @@ export function createOntologyZone(deps) {
       busy = false;
       submitBtn.disabled = false;
       submitBtn.textContent = submitLabel;
+      if (backdrop.isConnected === false || stage?.isConnected === false) return;
       if (ok && resData) {
         closeQuickAddModal(false);
         v2.searchQuery = '';
@@ -9436,7 +9596,29 @@ export function createOntologyZone(deps) {
     card._ontologyReload = loadGraph;
     stage._ontologyReloadLog = loadGraph;
     card._renderUnifiedOntologyDebug = (host, nextGraph) => { if (!host) return false; host._unifiedDebugDrawerHost = true; const g = nextGraph || card._ontologyGraph; if (!g) return false; const dState = { ...localState, _mapV2: { ...(localState._mapV2 || {}), debugMode: true } }; return renderOntologyMapV2(host, g, dState); }; // EGDESK_UNIFIED_DEBUG_DRAWER (default off)
-    deskWindow.registerCleanup(() => { disposed = true; loadGeneration += 1; retireTimelineRead(); clearBootRetry(); card._ontoSinceWatchCleanup?.(); card._mapV2Cleanup?.(); });
+    deskWindow.registerCleanup(() => {
+      disposed = true;
+      loadGeneration += 1;
+      retireTimelineRead();
+      clearBootRetry();
+      const v2 = localState._mapV2;
+      if (v2) {
+        cancelGraphPendingClick(v2);
+        for (const key of ['copiedTimer', 'copiedItemTimer', 'agentWikiNoticeTimer', 'agentWikiSearchTimer']) {
+          if (v2[key] != null) { try { clearTimeout(v2[key]); } catch {} v2[key] = null; }
+        }
+        v2.agentWikiGen = (v2.agentWikiGen || 0) + 1;
+        v2.agentWikiInspectGen = (v2.agentWikiInspectGen || 0) + 1;
+      }
+      const seenConflict = conflictVisSeen.get(localState);
+      if (seenConflict?.timerId != null) {
+        try { clearTimeout(seenConflict.timerId); } catch {}
+        seenConflict.timerId = null;
+        seenConflict.timer = false;
+      }
+      card._ontoSinceWatchCleanup?.();
+      card._mapV2Cleanup?.();
+    });
     void loadGraph();
 
     return card;

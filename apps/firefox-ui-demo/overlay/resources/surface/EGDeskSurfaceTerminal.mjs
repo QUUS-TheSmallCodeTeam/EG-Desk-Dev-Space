@@ -39,9 +39,9 @@ export function createTerminalZone(deps) {
   // current owned document through its API key, never through origin alone.
   // A fresh document publishes a fresh key, so queued pre-reload events fail.
   function terminalHostMessageMatches(event, frame, expectedUrl) {
-    const key = event.data?.hostEventKey;
-    if (event.origin !== 'chrome://userchrome' || typeof key !== 'string' || !key) return false;
     try {
+      const key = event?.data?.hostEventKey;
+      if (event?.origin !== 'chrome://userchrome' || typeof key !== 'string' || !key) return false;
       return frame.isConnected && !!frame.contentWindow
         && (event.source === null || event.source === frame.contentWindow)
         && frame.contentDocument?.documentURI === expectedUrl
@@ -60,7 +60,7 @@ export function createTerminalZone(deps) {
   // ============ Terminal Canvas Card ============
   const EGDESK_HELPER_PORT = 39218;
   const TERMINAL_HTML_URL = 'chrome://userchrome/content/terminal.html';
-  const bridgeOrigin = 'http://127.0.0.1:' + (Number.isInteger(bridgePortOverride) && bridgePortOverride > 0 ? bridgePortOverride : EGDESK_HELPER_PORT); // bridgePortOverride: pref egdesk.bridge.port, only when set
+  const bridgeOrigin = 'http://127.0.0.1:' + (Number.isInteger(bridgePortOverride) && bridgePortOverride > 0 && bridgePortOverride <= 65535 ? bridgePortOverride : EGDESK_HELPER_PORT); // bridgePortOverride: pref egdesk.bridge.port, only when set
   const heldSessions = new Map(); // Window memory only. Not a Desk restore record.
   let scope = null, scopeClosed = false;
   const reentryMessages = {
@@ -75,9 +75,19 @@ export function createTerminalZone(deps) {
   function terminalTransport(view, url, init) {
     // A managed File check must revalidate the Board/project/root in this
     // terminal before sending PTY input. Allow only its exact local lookup.
+    if (typeof url !== 'string' || !url || /[\u0000-\u001f\u007f]/.test(url)) throw new Error('Invalid terminal transport');
     const projectLookup = !scopeClosed && url === bridgeOrigin + '/v1/files/projects/open' && init?.method === 'POST';
     if (!scope || (!projectLookup && (!url.startsWith(bridgeOrigin + '/terminal/') || !/^\/terminal\/[a-z-]+$/.test(url.slice(bridgeOrigin.length))))) throw new Error('Invalid terminal transport');
-    return window.fetch(url, { ...init, ...(projectLookup ? { redirect: 'error' } : {}), headers: { ...init?.headers,
+    const cleanHeaders = {};
+    if (init?.headers && typeof init.headers === 'object') {
+      const entries = typeof init.headers.entries === 'function' ? [...init.headers.entries()] : Object.entries(init.headers);
+      for (const [k, v] of entries) {
+        const lower = String(k).toLowerCase();
+        if (lower === 'x-egdesk-terminal-owner' || lower === 'x-egdesk-terminal-view') continue;
+        cleanHeaders[k] = v;
+      }
+    }
+    return window.fetch(url, { ...init, ...(projectLookup ? { redirect: 'error' } : {}), headers: { ...cleanHeaders,
       'X-EGDesk-Terminal-Owner': scope, 'X-EGDesk-Terminal-View': view } });
   }
   function closeScope() {
@@ -166,10 +176,18 @@ export function createTerminalZone(deps) {
       }
     };
     const openRequestedUrls = (urls, sessionId) => {
-      if (!Array.isArray(urls) || typeof spawnBrowserCard !== 'function') return;
+      if (terminalDisposed || !Array.isArray(urls) || typeof spawnBrowserCard !== 'function') return;
+      const now = Date.now();
+      if (openedUrls.size >= 64) {
+        for (const [href, ts] of openedUrls) {
+          if (now - ts >= 5000) openedUrls.delete(href);
+        }
+        while (openedUrls.size >= 256) openedUrls.delete(openedUrls.keys().next().value);
+      }
       for (const raw of urls.slice(0, 4)) {
+        if (typeof raw !== 'string' || !raw || raw.length > 4096 || /[\u0000-\u001f\u007f]/.test(raw)) continue;
         let url;
-        try { url = new URL(String(raw)); } catch { continue; }
+        try { url = new URL(raw); } catch { continue; }
         if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) continue;
         const at = Date.now(), last = openedUrls.get(url.href);
         if (last !== undefined && at - last < 5000) continue;
@@ -217,7 +235,12 @@ export function createTerminalZone(deps) {
       const seq = ++runResultSeq;
       const resultCard = RunResult.renderRunResultCard({ document, result: summary, onOpenLocation: (location) => {
         if (seq !== runResultSeq || !card.isConnected) return;
-        if (location?.inProject === false) { boardNotice(`프로젝트 밖 경로입니다 · ${location.label || location.path || ''}`); return; }
+        if (location?.inProject === false) {
+          const rawLoc = typeof location.label === 'string' && location.label ? location.label : (typeof location.path === 'string' ? location.path : '');
+          const safeLoc = RunResult.extractErrorText(rawLoc);
+          boardNotice(`프로젝트 밖 경로입니다 · ${safeLoc}`);
+          return;
+        }
         void Promise.resolve(openBoardProjectFileAt(location)).catch(error => {
           const detail = RunResult.extractErrorText(error);
           boardNotice(detail ? `파일을 열지 못했습니다 · ${detail}` : '파일을 열지 못했습니다');
@@ -353,8 +376,9 @@ export function createTerminalZone(deps) {
     // chrome 문서에서는 iframe 요소 자체가 chrome activeElement가 되어야
     // 키 이벤트가 서브문서(xterm)로 라우팅된다. xterm의 in-frame focus만으로는
     // 프레임 경계를 못 넘으므로 부모 쪽에서 명시적으로 핸드오프한다.
+    let focusTimer = null;
     const focusTerminal = () => {
-      if (card.hidden || card.style.display === 'none'
+      if (terminalDisposed || card.isConnected === false || card.hidden || card.style.display === 'none'
         || (card.dataset.egdSemanticLevel && card.dataset.egdSemanticLevel !== 'detail')) return;
       try {
         termBrowser.focus();
@@ -362,11 +386,12 @@ export function createTerminalZone(deps) {
       } catch {}
     };
     card.addEventListener('mousedown', (ev) => {
-      if (state.panModifier) return;
+      if (terminalDisposed || state.panModifier) return;
       // The close question and the bar's own controls keep their focus.
       if (ev?.target?.closest?.('.egd-terminal-close-confirm, button, .egd-card-dot')) return;
       // xterm의 mousedown preventDefault 이후에 포커스가 잡히도록 defer
-      setTimeout(focusTerminal, 0);
+      if (focusTimer != null && typeof clearTimeout === 'function') clearTimeout(focusTimer);
+      focusTimer = setTimeout(() => { focusTimer = null; focusTerminal(); }, 0);
     }, true);
     // 최초 연결 완료 시 자동 포커스 (terminal.html이 terminal-ready postMessage 발송)
     let everConnected = false;
@@ -413,8 +438,10 @@ export function createTerminalZone(deps) {
       if (ev.data?.type === 'terminal-ready') {
         everConnected = true;
         const label = ev.data.shellLabel;
+        const safeLabel = typeof label === 'string' && label && label.length <= 80 && !/[\u0000-\u001f\u007f]/.test(label)
+          ? (typeof label.toWellFormed === 'function' ? label.toWellFormed() : label) : '';
         if (heldPanel) heldPanel.hidden = true;
-        sessionText.textContent = ev.data.resumed ? '재연결 · 실행 중' : typeof label === 'string' && label && label.length <= 80 ? label : '실행 중';
+        sessionText.textContent = ev.data.resumed ? '재연결 · 실행 중' : safeLabel || '실행 중';
         if (activate && state.activeEntityId === card.id) focusTerminal();
       }
       if (ev.data?.type === 'terminal-exit-confirmed') { sessionText.textContent = '종료됨'; dismissCloseConfirm(); }
@@ -521,6 +548,8 @@ export function createTerminalZone(deps) {
     // ---- Cleanup ----
     const cleanupCard = () => {
       terminalDisposed = true;
+      if (focusTimer != null && typeof clearTimeout === 'function') { clearTimeout(focusTimer); focusTimer = null; }
+      openedUrls.clear();
       closeLinkedCards();
       document.removeEventListener('mousedown', onPressOutsideConfirm, true);
       window.removeEventListener('message', onTerminalReady);
@@ -544,8 +573,10 @@ export function createTerminalZone(deps) {
     shell.registerCleanup(cleanupCard);
     card._termBrowser = termBrowser;
     card._closeOwnedRuntime = async () => {
-      const api = termBrowser.contentWindow?.terminalAPI;
-      return api?.closeForBoard ? api.closeForBoard() : false;
+      try {
+        const api = termBrowser.contentWindow?.terminalAPI;
+        return api?.closeForBoard ? api.closeForBoard() : false;
+      } catch { return false; }
     };
     return card;
   }

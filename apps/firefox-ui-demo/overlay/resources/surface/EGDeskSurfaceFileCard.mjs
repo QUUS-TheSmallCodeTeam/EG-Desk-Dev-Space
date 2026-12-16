@@ -69,15 +69,20 @@ export function createFileCardZone(deps) {
     if (!validPath) throw new Error('허용되지 않은 파일 서비스 경로입니다.');
     const headers = { 'Content-Type': 'application/json' };
     for (const [name, value] of Object.entries(requestOptions?.headers || {})) {
-      if (name.toLowerCase() !== 'x-egdesk-picker-channel' || typeof value !== 'string') throw new Error('허용되지 않은 파일 채널 헤더입니다.');
+      if (name.toLowerCase() !== 'x-egdesk-picker-channel' || typeof value !== 'string'
+          || value.length > 512 || /[\u0000-\u001f\u007f]/.test(value)) {
+        throw new Error('허용되지 않은 파일 채널 헤더입니다.');
+      }
       headers['X-EGDesk-Picker-Channel'] = value;
     }
     const controller = new window.AbortController();
     const timer = window.setTimeout(() => controller.abort(), 15000);
     try {
-      const response = await fetch((typeof bridgeUrl === 'function' && bridgeUrl(`http://127.0.0.1:39218${path}`)) || `http://127.0.0.1:39218${path}`, { method: 'POST', signal: controller.signal,
-        headers, body: JSON.stringify(body) });
-      const packet = await response.json();
+      const response = await fetch((typeof bridgeUrl === 'function' && bridgeUrl(`http://127.0.0.1:39218${path}`)) || `http://127.0.0.1:39218${path}`, {
+        method: 'POST', credentials: 'omit', redirect: 'error', signal: controller.signal,
+        headers, body: JSON.stringify(body),
+      });
+      const packet = await response.json().catch(() => null);
       if (!response.ok || packet?.ok !== true) {
         // Preserve helper warnings without passing arbitrary response properties
         // onto the Error object or accepting prototype keys from JSON.
@@ -87,12 +92,16 @@ export function createFileCardZone(deps) {
           if (typeof value === 'number') return Number.isFinite(value) ? value : undefined;
           if (depth >= 6 || !value || typeof value !== 'object') return undefined;
           if (Array.isArray(value)) return value.slice(0, 128).map(item => sanitizeDetails(item, depth + 1));
-          return Object.fromEntries(Object.entries(value).slice(0, 64)
+          let entries;
+          try { entries = Object.entries(value); } catch { return undefined; }
+          return Object.fromEntries(entries.slice(0, 64)
             .filter(([key]) => !['__proto__', 'constructor', 'prototype'].includes(key))
             .map(([key, item]) => [key, sanitizeDetails(item, depth + 1)]));
         };
-        const details = packet?.details && typeof packet.details === 'object' && !Array.isArray(packet.details)
-          ? sanitizeDetails(packet.details) : undefined;
+        let rawDetails;
+        try { rawDetails = packet?.details; } catch { rawDetails = undefined; }
+        const details = rawDetails && typeof rawDetails === 'object' && !Array.isArray(rawDetails)
+          ? sanitizeDetails(rawDetails) : undefined;
         const errorText = FileCardState.extractErrorText(packet?.error, { ignoreErrorCodes: ['FILE_REQUEST_FAILED'] });
         const errorCode = FileCardState.extractErrorCode(packet) || undefined;
         throw Object.assign(new Error(errorText || '파일 요청을 완료하지 못했습니다.'),
@@ -543,6 +552,8 @@ export function createFileCardZone(deps) {
           }
         }
         const pickers = fileModule.createEGDeskNativeFilePickers({ service, pickDirectory: pickNativeFileDirectory, pickSaveFile: pickNativeFileSaveFile });
+        let projectSwitchSeq = 0;
+        const cardAlive = () => !fileViewDisposed && card.isConnected && !card.dataset?.closeState;
         const rememberProject = (project, target) => {
           projectTarget = Object.freeze({ boardId: target.boardId, title: target.title });
           projectConnection = Object.freeze({ projectId: project.projectId, rootId: project.rootId, displayPath: project.displayPath });
@@ -552,12 +563,14 @@ export function createFileCardZone(deps) {
           rootNeedsReconnect = false; notice.hidden = true;
         };
         const chooseProject = async target => {
+          if (!cardAlive()) return null;
+          const seq = ++projectSwitchSeq;
           const bound = Object.freeze({ boardId: target.boardId, title: target.title });
           const existing = await service.openProject({ boardId: bound.boardId });
           let project = existing?.project;
-          if (!card.isConnected) return null;
+          if (!cardAlive() || seq !== projectSwitchSeq) return null;
           if (!project || project.status === 'reconnect-required') project = await pickers.chooseProjectFolder(bound);
-          if (!project || !card.isConnected) return null;
+          if (!project || !cardAlive() || seq !== projectSwitchSeq) return null;
           if (project.status !== 'connected') throw new Error('프로젝트 폴더 연결을 확인하지 못했습니다.');
           const current = view.snapshot();
           if (current.projectId === project.projectId && current.rootId === project.rootId) {
@@ -612,21 +625,28 @@ export function createFileCardZone(deps) {
           const current = boundView.snapshot();
           if (current.dirty || current.originalDirty) {
             const name = next.title || next.name || '새 폴더';
+            let followButtonBusy = false;
             const open = el('button', { type: 'button', class: 'egd-file-card-follow-open', data: { testid: 'file-card-follow-open' }, onclick: async event => {
               event.stopPropagation();
-              const verified = (await service.openProject({ boardId }).catch(() => null))?.project;
-              if (verified?.status !== 'connected' || verified.projectId !== next.projectId || verified.rootId !== next.rootId) {
-                followNotice(`${label}의 프로젝트 폴더가 다시 바뀌었습니다. 보드 메뉴에서 확인하세요.`); return;
-              }
-              const other = spawnFileCard({ openMode: 'new', project: verified, projectTarget: boundTarget });
-              if (await other._fileReady) notice.hidden = true;
+              if (followButtonBusy || !cardAlive()) return;
+              followButtonBusy = true;
+              try {
+                const verified = (await service.openProject({ boardId }).catch(() => null))?.project;
+                if (!cardAlive()) return;
+                if (verified?.status !== 'connected' || verified.projectId !== next.projectId || verified.rootId !== next.rootId) {
+                  followNotice(`${label}의 프로젝트 폴더가 다시 바뀌었습니다. 보드 메뉴에서 확인하세요.`); return;
+                }
+                const other = spawnFileCard({ openMode: 'new', project: verified, projectTarget: boundTarget });
+                if (await other._fileReady && cardAlive()) notice.hidden = true;
+              } finally { followButtonBusy = false; }
             } }, '새 File 카드에서 열기');
             followNotice(`${label}의 프로젝트 폴더가 ‘${name}’(으)로 바뀌었습니다. 저장하지 않은 작업사본이 있어 이 카드는 이전 폴더를 유지합니다.`, open);
             return 'kept-dirty';
           }
           const opened = await boundView.openProject(next);
-          if (!unchanged()) return 'stale';
+          if (!unchanged() || !cardAlive()) return 'stale';
           if (opened) {
+            projectSwitchSeq += 1;
             rememberProject(next, boundTarget);
             followNotice(`${label}의 프로젝트 폴더가 바뀌어 ‘${next.title || next.name || '프로젝트'}’을(를) 열었습니다.`);
           }
@@ -635,7 +655,7 @@ export function createFileCardZone(deps) {
         };
         const terminalApiFor = async terminalCard => {
           const started = Date.now();
-          while (card.isConnected && view.element.isConnected && terminalCard?.isConnected && Date.now() - started < 15000) {
+          while (cardAlive() && view.element.isConnected && terminalCard?.isConnected && Date.now() - started < 15000) {
             const api = terminalCard._termBrowser?.contentWindow?.terminalAPI;
             if (typeof api?.runScript === 'function' && api.isConnected?.()) return api;
             await new Promise(resolve => window.setTimeout(resolve, 50));
@@ -643,14 +663,14 @@ export function createFileCardZone(deps) {
           throw Object.assign(new Error('터미널 준비를 확인하지 못했습니다. 명령은 다시 보내지 않습니다.'), { code: 'TERMINAL_NOT_READY' });
         };
         const runCheck = async ({ projectId, rootId, script }) => {
-          if (!projectTarget?.boardId || !projectConnection || projectConnection.projectId !== projectId || projectConnection.rootId !== rootId || !script?.id) {
+          if (!cardAlive() || !projectTarget?.boardId || !projectConnection || projectConnection.projectId !== projectId || projectConnection.rootId !== rootId || !script?.id) {
             throw Object.assign(new Error('검사할 보드 프로젝트와 저장된 명령을 먼저 선택하세요.'), { code: 'TERMINAL_RUN_REQUEST' });
           }
           // These are the Card's attached Board and root, not the currently
           // selected Board, and not a caller-supplied execution path.
           const target = { ...projectTarget }, connection = { ...projectConnection };
           const verified = (await service.openProject({ boardId: target.boardId }))?.project;
-          if (!card.isConnected || verified?.status !== 'connected' || verified.projectId !== projectId || verified.rootId !== rootId
+          if (!cardAlive() || verified?.status !== 'connected' || verified.projectId !== projectId || verified.rootId !== rootId
               || verified.displayPath !== connection.displayPath
               || !verified.scripts?.some(saved => saved.id === script.id && saved.name === script.name && saved.command === script.command)) {
             throw Object.assign(new Error('프로젝트 연결 또는 저장된 명령이 바뀌었습니다. 다시 확인한 뒤 검사를 누르세요.'), { code: 'TERMINAL_PROJECT_CHANGED' });
@@ -660,6 +680,9 @@ export function createFileCardZone(deps) {
             && Number.isInteger(ownedRunner.inputRevision) && ownedRunner.api.inputRevision?.() === ownedRunner.inputRevision;
           const terminalCard = reusable ? ownedRunner.card : spawnTerminalCard({ activate: false, reveal: false, projectId, rootId });
           const api = reusable ? ownedRunner.api : await terminalApiFor(terminalCard);
+          if (!cardAlive()) {
+            throw Object.assign(new Error('터미널 준비를 확인하지 못했습니다. 명령은 다시 보내지 않습니다.'), { code: 'TERMINAL_NOT_READY' });
+          }
           const runner = { card: terminalCard, api, projectId, rootId, sessionId: api.ptyId, inputRevision: api.inputRevision?.(), idle: false };
           ownedRunner = runner;
           const running = api.runScript({ boardId: target.boardId, projectId, rootId, script: { ...script } });
@@ -672,8 +695,10 @@ export function createFileCardZone(deps) {
         };
         view = fileModule.createEGDeskFileView({ document, service,
           chooseRoot: async () => {
+            const seq = ++projectSwitchSeq;
             const selected = await pickers.chooseRoot();
-            if (selected) { watcherRunBinding = null; rootHandle = selected; projectTarget = null; projectConnection = null; projectReference = null; rootNeedsReconnect = false; notice.hidden = true; }
+            if (!selected || !cardAlive() || seq !== projectSwitchSeq) return null;
+            watcherRunBinding = null; rootHandle = selected; projectTarget = null; projectConnection = null; projectReference = null; rootNeedsReconnect = false; notice.hidden = true;
             return selected;
           },
           getProjectTarget: runFile ? undefined : getProjectTarget,
@@ -764,7 +789,7 @@ export function createFileCardZone(deps) {
                   const snap = other._fileView?.snapshot?.();
                   return snap?.projectId === project.projectId && snap?.rootId === project.rootId;
                 });
-                if (!existingProjectCard) {
+                if (!existingProjectCard && cardAlive()) {
                   let recoveryPlacement = null;
                   const cx = Number.parseFloat(card.style?.left);
                   const cy = Number.parseFloat(card.style?.top);
@@ -876,8 +901,11 @@ export function createFileCardZone(deps) {
   // opens; anything else is reported, never resolved elsewhere.
   async function openBoardProjectFileAt(location) {
     const line = Number.isSafeInteger(location?.line) && location.line > 0 ? location.line : null;
-    const printed = typeof location?.path === 'string' && location.path ? location.path : null;
-    const relativePath = typeof location?.relativePath === 'string' && location.relativePath ? location.relativePath : null;
+    const validLocPath = (value, { disallowTraversal = false } = {}) => typeof value === 'string' && !!value
+      && value.length <= 4096 && !/[\u0000-\u001f\u007f]/.test(value)
+      && (!disallowTraversal || !/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(value));
+    const printed = validLocPath(location?.path) ? location.path : null;
+    const relativePath = validLocPath(location?.relativePath, { disallowTraversal: true }) ? location.relativePath : null;
     if (!line || !(printed || relativePath)) return { status: 'unavailable' };
     const opened = await openBoardProjectFile();
     if (opened?.status !== 'opened') return opened || { status: 'unavailable' };
@@ -885,7 +913,9 @@ export function createFileCardZone(deps) {
     const view = card?._fileView;
     if (!card?.isConnected || card.dataset.closeState || typeof view?.openAt !== 'function') return { status: 'unavailable' };
     if (opened.reused) focusCanvasCard(card);
-    const label = location.label || relativePath || printed;
+    const rawLabel = typeof location?.label === 'string' && location.label ? location.label : (relativePath || printed);
+    const cleanLabel = formatErrorText(rawLabel).slice(0, 240);
+    const label = cleanLabel || '파일';
     try {
       const shown = await view.openAt({ path: printed || relativePath, relativePath, line });
       if (!shown) boardNotice(`연결된 프로젝트 폴더에서 찾지 못했습니다 · ${label}`);

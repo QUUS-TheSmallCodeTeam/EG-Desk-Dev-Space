@@ -14,8 +14,23 @@
 
   // This key belongs to this document, not the reusable iframe WindowProxy.
   const hostEventKey = window.crypto.randomUUID();
+  function canPostToTerminalHost() {
+    try {
+      const parentWin = window.parent;
+      if (!parentWin || parentWin === window || typeof parentWin.postMessage !== 'function') return false;
+      const loc = parentWin.location;
+      if (loc && typeof loc === 'object') {
+        const proto = typeof loc.protocol === 'string' ? loc.protocol : '';
+        const href = typeof loc.href === 'string' ? loc.href : '';
+        if (proto && proto !== 'chrome:') return false;
+        if (href && !href.startsWith('chrome://')) return false;
+      }
+      return true;
+    } catch { return false; }
+  }
   function notifyTerminalHost(message) {
     try {
+      if (!canPostToTerminalHost()) return false;
       window.parent.postMessage({ ...message, hostEventKey }, '*');
       return true;
     } catch { return false; }
@@ -85,15 +100,40 @@
     } catch { return null; }
   }
   const designVirtualHostRoot = syncDesignVirtual();
+  let designVirtualObserver = null;
   try {
     if (designVirtualHostRoot && typeof window.MutationObserver === 'function') {
-      const designVirtualObserver = new window.MutationObserver(() => { syncDesignVirtual(); });
+      designVirtualObserver = new window.MutationObserver(() => { syncDesignVirtual(); });
       designVirtualObserver.observe(designVirtualHostRoot, { attributes: true, attributeFilter: ['class'] });
-      window.addEventListener('pagehide', () => designVirtualObserver.disconnect(), { once: true });
+      window.addEventListener('pagehide', () => {
+        try { designVirtualObserver?.disconnect(); } catch {}
+        designVirtualObserver = null;
+      }, { once: true });
     }
   } catch {}
 
   // ---- xterm.js setup ----
+  const parseSafeHttpUri = (uri) => {
+    if (typeof uri !== 'string') return null;
+    const trimmed = uri.trim();
+    if (!trimmed || trimmed.length > 4096 || /[\s\u0000-\u001f\u007f]/.test(trimmed)) return null;
+    try {
+      const parsed = new URL(trimmed);
+      if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:')
+          || !parsed.hostname || parsed.username || parsed.password) return null;
+      return parsed.href;
+    } catch { return null; }
+  };
+  const handleTerminalLink = (event, uri) => {
+    const safeHref = parseSafeHttpUri(uri);
+    if (!safeHref) return undefined;
+    if (shellCatalog?.openUrl === true) {
+      try { event?.preventDefault?.(); notifyTerminalHost({ type: 'terminal-open-url', sessionId: ptyId, urls: [safeHref] }); } catch {}
+      return undefined;
+    }
+    try { window.open?.(safeHref, '_blank', 'noopener,noreferrer'); } catch {}
+    return undefined;
+  };
   const term = new Terminal({
     cursorBlink: true,
     disableStdin: true,
@@ -124,6 +164,11 @@
     },
     allowProposedApi: true,
     scrollback: 5000,
+    // Guard OSC 8 hyperlinks inside chrome:// principal: disallow non-http(s) and xterm's raw window.open fallback.
+    linkHandler: {
+      allowNonHttpProtocols: false,
+      activate: (event, uri) => handleTerminalLink(event, uri),
+    },
   });
 
   const fitAddon = new FitAddon.FitAddon();
@@ -131,24 +176,17 @@
 
   if (typeof WebLinksAddon !== 'undefined') {
     // c35: with the bridge's open-url flag (the shell catalog says openUrl) a click on an address in the terminal opens it in an EG-Desk Browser Card (the card's own terminal-open-url
-    // handling, http(s) only); without it xterm's default (which does nothing visible here) stays.
-    const isSafeHttpUri = uri => typeof uri === 'string' && /^https?:\/\/[^\s\u0000-\u001f\u007f]+$/i.test(uri.trim());
-    const openLink = (event, uri) => {
-      if (shellCatalog?.openUrl !== true || !isSafeHttpUri(uri)) return undefined;
-      try { event?.preventDefault?.(); notifyTerminalHost({ type: 'terminal-open-url', sessionId: ptyId, urls: [uri.trim()] }); } catch {}
-      return undefined;
-    };
+    // handling, http(s) only); without it opens safely with noopener,noreferrer.
     term.loadAddon(new WebLinksAddon.WebLinksAddon((event, uri) => {
-      if (!isSafeHttpUri(uri)) return;
-      if (shellCatalog?.openUrl === true) openLink(event, uri);
-      else window.open?.(uri.trim(), '_blank', 'noopener');
+      handleTerminalLink(event, uri);
     }));
   }
 
   term.open(containerEl);
 
   // Initial fit
-  requestAnimationFrame(() => {
+  const initialFitRaf = requestAnimationFrame(() => {
+    if (unloaded) return;
     fitAddon.fit();
     if (!managed) return connectBridge();
   });
@@ -176,7 +214,45 @@
   const requestedShellId = new URLSearchParams(window.location.search).get('shellId');
   const autoFocus = new URLSearchParams(window.location.search).get('autofocus') !== '0';
   const shellIdIsValid = value => typeof value === 'string' && /^[a-z][a-z0-9-]{0,31}$/.test(value);
-  const reportAsyncError = error => console.warn('EG-Desk Terminal:', error.message || error);
+  const TERMINAL_MAX_WRITE_CHARS = 1048576;
+  const TERM_KO_SECRET_LABELS = [
+    '비밀번호', '패스워드', '비번', '암호', '인증번호', '토큰', '인증키', '인증 키', 'API키', 'API 키', 'api키', 'api 키',
+  ];
+  const TERM_KO_COUNT_UNIT = ['만', '천', '백', '억'].flatMap(u => [u, u.normalize('NFD')]).join('|');
+  const TERM_KO_SECRET_RE = new RegExp(
+    `(?<![0-9](?:[kKmM]|${TERM_KO_COUNT_UNIT})?)(?:${[...new Set(TERM_KO_SECRET_LABELS.flatMap(w => [w, w.normalize('NFD')]))].join('|')})[ \\t]{0,4}[:=][ \\t]{0,4}(?!\\[(?:token|key|url|email|phone|account|redacted|REDACTED)\\])\\S+`,
+    'g',
+  );
+  const TERM_BASIC_AUTH_RE = /\bBasic[ \t]{1,8}([A-Za-z0-9+/=_-]{8,512})(?![A-Za-z0-9+/=_-])/gi;
+  const termIsPlausibleBasicToken = tok =>
+    /^[A-Za-z0-9+/]{7,}={1,2}$/.test(tok)
+    || (tok.length >= 12 && /[a-z]/.test(tok) && (/[A-Z]/.test(tok.slice(1)) || /[0-9+/=]/.test(tok)));
+  const TERM_SECRET_PATTERNS = [
+    ['[key]', /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY[A-Z ]{0,20}-----[\s\S]*?(?:-----END [A-Z0-9 ]{0,40}PRIVATE KEY[A-Z ]{0,20}-----|$)/g],
+    ['[key]', /(?<![A-Za-z0-9])(?:sk|pk|rk)-[A-Za-z0-9_-]{12,}(?![A-Za-z0-9_-])/gi],
+    ['[key]', /\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})(?![A-Za-z0-9_])/g],
+    ['[key]', /\bxox[abprs]-[A-Za-z0-9-]{10,}(?![A-Za-z0-9-])/g],
+    ['[key]', /\b(?:AKIA|ASIA)[0-9A-Z]{16}(?![A-Za-z0-9_])/g],
+    ['[key]', /(?<![A-Za-z0-9])AIza[0-9A-Za-z_-]{20,}(?![0-9A-Za-z_-])/gi],
+    ['[url]', /(?<![A-Za-z0-9+.-])[a-z][a-z0-9+.-]{0,24}:\/\/[^\s/"'<>?#:@]{1,128}:[^\s/"'<>?#@]{0,256}@[^\s)"'`,]*/gi],
+    ['[token]', /(?<![A-Za-z0-9])ya29\.[A-Za-z0-9._-]{16,}(?![A-Za-z0-9._-])/gi],
+    ['[token]', /(?<![A-Za-z0-9_./-])1\/\/0[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])/g],
+    ['[token]', /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,}={0,2}(?![A-Za-z0-9_=-])/g],
+    ['[token]', /\b(?:set-)?cookie[ \t]*:[ \t]*[^\r\n"']+/gi],
+    ['[token]', /\bBearer[ \t]{1,8}[A-Za-z0-9._~+/=-]{8,}/gi],
+    ['[token]', /\b(?:bearer|token|password|passwd|secret|api[_-]?key|cookie)[ \t]{0,4}[:=][ \t]{0,4}\S+/gi],
+    ['[token]', TERM_KO_SECRET_RE],
+  ];
+  function redactTerminalErrorText(raw) {
+    let text = typeof raw === 'string' ? raw : String(raw ?? '');
+    if (typeof text.toWellFormed === 'function') text = text.toWellFormed();
+    text = text
+      .replace(/\b(Bearer|Basic)[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]+/gi, '$1 ')
+      .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '');
+    for (const [mark, re] of TERM_SECRET_PATTERNS) text = text.replace(re, mark);
+    return text.replace(TERM_BASIC_AUTH_RE, (match, tok) => (termIsPlausibleBasicToken(tok) ? '[token]' : match));
+  }
+  const reportAsyncError = error => console.warn('EG-Desk Terminal:', redactTerminalErrorText(error?.message || error));
 
   async function postTerminal(path, body, options = {}) {
     const controller = options.timeoutMs ? new AbortController() : null;
@@ -384,6 +460,10 @@
   }
 
   async function attachLocal(ref) {
+    if (!ref || typeof ref !== 'object' || typeof ref.sessionId !== 'string' || !ref.sessionId
+        || typeof ref.bridgeInstance !== 'string' || !ref.bridgeInstance) {
+      return { ok: false, code: 'TERMINAL_REENTRY_UNAVAILABLE' };
+    }
     if (!managed || !scopedFetch || unloaded || closeRequested || ptyId || connectPending || spawnPhase !== 'idle'
         || (pendingAttach && pendingAttach.sessionId !== ref.sessionId)) return { ok: false, code: 'TERMINAL_REENTRY_UNAVAILABLE' };
     pendingAttach = ref;
@@ -501,7 +581,8 @@
       const project = packet.ok === true ? packet.result?.project : null;
       if (!current()) fail('TERMINAL_INPUT_STALE', '터미널 연결이 바뀌었거나 사용자 입력이 발생해 검사를 시작하지 않았습니다.');
       if (project?.status !== 'connected' || project.projectId !== projectId || project.rootId !== rootId
-          || typeof project.displayPath !== 'string' || !/^(?:\/|[A-Za-z]:[\\/]|\\\\)/.test(project.displayPath)
+          || typeof project.displayPath !== 'string' || /[\u0000-\u001f\u007f]/.test(project.displayPath)
+          || !/^(?:\/|[A-Za-z]:[\\/]|\\\\)/.test(project.displayPath)
           || !project.scripts?.some(saved => saved.id === script.id && saved.name === script.name && saved.command === script.command)) {
         fail('TERMINAL_PROJECT_CHANGED', '프로젝트 폴더 또는 저장된 명령을 다시 확인하세요.');
       }
@@ -573,8 +654,12 @@
         return lines.join('\n');
       },
       write: (data) => {
+        if (typeof data !== 'string' || data.length > TERMINAL_MAX_WRITE_CHARS) {
+          return Promise.resolve({ ok: false, skipped: true, code: 'INVALID_TERMINAL_WRITE' });
+        }
+        const safeData = typeof data.toWellFormed === 'function' ? data.toWellFormed() : data;
         composition.boundary();
-        return writeToTerminal(data);
+        return writeToTerminal(safeData);
       },
       focus: () => {
         term.focus();
@@ -584,8 +669,11 @@
         frameWheelHandler = handler;
       },
       paste: (data) => {
+        let safePaste = String(data ?? '');
+        if (safePaste.length > TERMINAL_MAX_WRITE_CHARS) safePaste = safePaste.slice(0, TERMINAL_MAX_WRITE_CHARS);
+        if (typeof safePaste.toWellFormed === 'function') safePaste = safePaste.toWellFormed();
         composition.boundary();
-        term.paste(String(data ?? ''));
+        term.paste(safePaste);
       },
       dataEventCount: () => dataEvents,
       inputRevision: () => inputRevision,
@@ -601,7 +689,7 @@
   }
 
   function showOperationError(message) {
-    operationStatus.textContent = message;
+    operationStatus.textContent = redactTerminalErrorText(message);
     operationStatus.classList.remove('hidden');
   }
 
@@ -612,6 +700,10 @@
   });
 
   async function resizeTerminal(cols, rows) {
+    if (!Number.isSafeInteger(cols) || cols < 2 || cols > 1000
+        || !Number.isSafeInteger(rows) || rows < 1 || rows > 1000) {
+      return { ok: false, code: 'INVALID_TERMINAL_SIZE' };
+    }
     if (!ptyId || !connected || closeRequested || unloaded) return { ok: false, code: 'TERMINAL_INPUT_INACTIVE' };
     // c35: a pipe session cannot be resized: nothing is asked of the bridge and nothing is shown (the connection line already says "pipe"); logged once
     if (sessionInfo && sessionInfo.usePty === false) {
@@ -672,7 +764,7 @@
     if (!raw || closeRequested) return;
     const details = document.createElement('details'), summary = document.createElement('summary'), text = document.createElement('div');
     summary.textContent = '자세히';
-    text.textContent = String(raw);
+    text.textContent = redactTerminalErrorText(raw);
     details.appendChild(summary); details.appendChild(text);
     details.addEventListener('click', event => event.stopPropagation());
     statusEl.appendChild(details);
@@ -695,6 +787,7 @@
   }
 
   function markConnected() {
+    stopPolling();
     connected = true;
     term.options.disableStdin = false;
     exitConfirmed = false;
@@ -845,16 +938,21 @@
   const activateTerminalCard = () => {
     if (!unloaded) notifyTerminalHost({ type: 'terminal-activate' });
   };
-  window.addEventListener('mousedown', event => {
+  let focusTimeout = null;
+  const onWindowMouseDown = event => {
     activateTerminalCard();
     if (event.target?.closest?.('#terminal-toolbar, #status-overlay button')) return;
-    setTimeout(() => { if (!unloaded) term.focus(); }, 0);
-  });
-  window.addEventListener('wheel', event => {
+    if (focusTimeout != null) clearTimeout(focusTimeout);
+    focusTimeout = setTimeout(() => { focusTimeout = null; if (!unloaded) term.focus(); }, 0);
+  };
+  const onWindowWheel = event => {
     if (frameWheelHandler?.(event) !== true) return;
     event.preventDefault();
     event.stopPropagation();
-  }, { capture: true, passive: false });
+  };
+  const onWindowBlur = () => keyGuard.reset();
+  window.addEventListener('mousedown', onWindowMouseDown);
+  window.addEventListener('wheel', onWindowWheel, { capture: true, passive: false });
 
   // xterm's target listener schedules native composition output at timer(0).
   // Observe at bubble phase and retain a delayed, session-bound fallback for
@@ -875,7 +973,7 @@
     activateTerminalCard();
     composition.boundary();
   }, true);
-  window.addEventListener('blur', () => keyGuard.reset());
+  window.addEventListener('blur', onWindowBlur);
 
   // ---- Resize handling ----
   let resizeTimeout = null;
@@ -900,6 +998,16 @@
   window.addEventListener('unload', () => {
     unloaded = true;
     frameWheelHandler = null;
+    if (typeof cancelAnimationFrame === 'function' && initialFitRaf != null) {
+      try { cancelAnimationFrame(initialFitRaf); } catch {}
+    }
+    try { designVirtualObserver?.disconnect(); designVirtualObserver = null; } catch {}
+    try {
+      window.removeEventListener?.('mousedown', onWindowMouseDown);
+      window.removeEventListener?.('wheel', onWindowWheel, { capture: true });
+      window.removeEventListener?.('blur', onWindowBlur);
+    } catch {}
+    if (focusTimeout != null) { clearTimeout(focusTimeout); focusTimeout = null; }
     keyGuard.reset();
     invalidateScriptRun();
     connected = false;

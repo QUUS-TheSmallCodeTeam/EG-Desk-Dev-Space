@@ -16,17 +16,18 @@ const centre = rect => ({ x: rect.x + rect.width / 2, y: rect.y + rect.height / 
 // EGDeskMemoState.memoTetherSegment (null when they touch).
 // anchorAttached: the memo's anchor window is on the Canvas (data-memo-anchor).
 // Returns [{ key, kind: 'anchor'|'link', targetId, label, segment }].
-export function memoLinkLines(memo, { memoRect, rectOf, segment, anchorAttached = true } = {}) {
+export function memoLinkLines(memo, options = {}) {
+  const { memoRect, rectOf, segment, anchorAttached = true } = options && typeof options === 'object' ? options : {};
   if (!memo || !finiteRect(memoRect) || typeof rectOf !== 'function' || typeof segment !== 'function') return [];
   const out = [];
   const seen = new Set();
   const add = (kind, targetId, label) => {
-    if (!targetId || targetId === memo.id || seen.has(targetId)) return;
+    if (typeof targetId !== 'string' || !targetId || targetId === memo.id || seen.has(targetId)) return;
     seen.add(targetId);
     const rect = rectOf(targetId);
     if (!finiteRect(rect)) return;
     const line = segment(memoRect, rect);
-    if (line) out.push({ key: `${kind}:${targetId}`, kind, targetId, label: label || '', segment: line });
+    if (line) out.push({ key: `${kind}:${targetId}`, kind, targetId, label: typeof label === 'string' ? label : '', segment: line });
   };
   if (memo.anchor?.kind === 'card' && anchorAttached) add('anchor', memo.anchor.cardId, memo.anchor.label);
   for (const link of Array.isArray(memo.links) ? memo.links : []) {
@@ -38,15 +39,17 @@ export function memoLinkLines(memo, { memoRect, rectOf, segment, anchorAttached 
 // What [연결 끊기] can undo on this memo, in menu order. The anchor window
 // first (the memo stays where it is, now pinned to the Canvas), then every
 // extra link. titleOf(id) names an open window; a closed one keeps its label.
-export function memoUnlinkChoices(memo, { titleOf = () => '' } = {}) {
+export function memoUnlinkChoices(memo, options = {}) {
+  const opts = options && typeof options === 'object' ? options : {};
+  const titleOf = typeof opts.titleOf === 'function' ? opts.titleOf : () => '';
   const name = (id, fallback) => String(titleOf(id) || fallback || '창').replace(/\s+/g, ' ').trim() || '창';
   const out = [];
-  if (memo?.anchor?.kind === 'card') {
+  if (memo?.anchor?.kind === 'card' && typeof memo.anchor.cardId === 'string' && memo.anchor.cardId) {
     const label = name(memo.anchor.cardId, memo.anchor.label);
     out.push({ kind: 'anchor', targetId: memo.anchor.cardId, label: `${label}에서 떼기`, title: `${label}과의 연결을 끊습니다. 메모는 지금 자리에 남습니다.` });
   }
   for (const link of Array.isArray(memo?.links) ? memo.links : []) {
-    if (!link || typeof link !== 'object') continue;
+    if (!link || typeof link !== 'object' || typeof link.targetViewId !== 'string' || !link.targetViewId) continue;
     const label = name(link.targetViewId, link.label);
     out.push({ kind: 'link', targetId: link.targetViewId, label: `${label} 연결 끊기`, title: `${label}로 가는 선을 지웁니다.` });
   }
@@ -56,10 +59,16 @@ export function memoUnlinkChoices(memo, { titleOf = () => '' } = {}) {
 // Windows offered by [다시 연결] from the keyboard: every window on the Canvas
 // except memos, nearest to the memo first, then by name. cards: [{ id, label,
 // rect }]. The current anchor window is marked so the list can say so.
-export function memoRelinkCandidates(memo, cards = [], { memoRect = null, limit = 30 } = {}) {
+export function memoRelinkCandidates(memo, cards = [], options = {}) {
+  const { memoRect = null, limit = 30 } = options && typeof options === 'object' ? options : {};
   const from = finiteRect(memoRect) ? centre(memoRect) : null;
+  const seenIds = new Set();
   const rows = (Array.isArray(cards) ? cards : [])
-    .filter(card => card?.id && card.id !== memo?.id && finiteRect(card.rect))
+    .filter(card => {
+      if (typeof card?.id !== 'string' || !card.id || card.id === memo?.id || seenIds.has(card.id) || !finiteRect(card.rect)) return false;
+      seenIds.add(card.id);
+      return true;
+    })
     .map((card, index) => {
       const at = centre(card.rect);
       return { id: card.id, label: String(card.label || '창').replace(/\s+/g, ' ').trim() || '창', index,
@@ -74,7 +83,9 @@ export function memoRelinkCandidates(memo, cards = [], { memoRect = null, limit 
 // Rows for questions whose answer failed: the Agent's name and [다시 묻기]
 // (ask the same Agent again with the memo as it is now) and [닫기].
 // nameOf(agentId) gives the Agent's display name.
-export function memoFailedAskRows(memo, { nameOf = () => '' } = {}) {
+export function memoFailedAskRows(memo, options = {}) {
+  const opts = options && typeof options === 'object' ? options : {};
+  const nameOf = typeof opts.nameOf === 'function' ? opts.nameOf : () => '';
   return (Array.isArray(memo?.asks) ? memo.asks : [])
     .filter(ask => ask?.status === 'failed')
     .map(ask => {
@@ -125,7 +136,8 @@ export function applyDeskObjectPhysicsClass(rootEl, enabled) {
   return false;
 }
 
-export function resolveDeskPhysicsSnap({ enabled = false, requested, persist = true, userExplicit = false } = {}) {
+export function resolveDeskPhysicsSnap(options = {}) {
+  const { enabled = false, requested, persist = true, userExplicit = false } = options && typeof options === 'object' ? options : {};
   const next = requested !== false;
   if (enabled !== true) return { snap: next, userExplicit };
   if (persist) return { snap: next, userExplicit: true };
@@ -133,7 +145,8 @@ export function resolveDeskPhysicsSnap({ enabled = false, requested, persist = t
   return { snap: next, userExplicit: true };
 }
 
-export function shouldTempSnapDuringDrag({ physicsOn = false, dragging = false, snapEnabled = false, shiftKey = false, altKey = false } = {}) {
+export function shouldTempSnapDuringDrag(options = {}) {
+  const { physicsOn = false, dragging = false, snapEnabled = false, shiftKey = false, altKey = false } = options && typeof options === 'object' ? options : {};
   return physicsOn === true && dragging === true && snapEnabled === false && shiftKey === true && altKey !== true;
 }
 
@@ -154,13 +167,14 @@ function normUri(value) {
 // Proximity alone never creates a relation; only explicit memo anchors/links,
 // result<->chat/file provenance, input-evidence<->source/chat provenance, and
 // chat<->attached input source bindings are included.
-export function directCardRelations(subjectId, cards = [], { segment, includeMemo = true } = {}) {
-  if (!subjectId || !Array.isArray(cards) || !cards.length) return [];
+export function directCardRelations(subjectId, cards = [], options = {}) {
+  const { segment, includeMemo = true } = options && typeof options === 'object' ? options : {};
+  if (typeof subjectId !== 'string' || !subjectId || !Array.isArray(cards) || !cards.length) return [];
   const byId = new Map();
   const byFilePath = new Map();
   const byBrowserUri = new Map();
   for (const card of cards) {
-    if (!card?.id || !finiteRect(card.rect)) continue;
+    if (typeof card?.id !== 'string' || !card.id || !finiteRect(card.rect)) continue;
     byId.set(card.id, card);
     const filePath = normRefText(card.filePath);
     if (filePath) {
@@ -248,11 +262,12 @@ export function placeObjectOntologyEnabled(bridgeState) {
   return bridgeState?.capabilities?.placeObjectOntology === true;
 }
 
-export function directPlaceReferenceLines(subjectId, cards = [], regions = [], { segment } = {}) {
-  if (!subjectId || !Array.isArray(cards) || !cards.length || !Array.isArray(regions) || !regions.length) return [];
+export function directPlaceReferenceLines(subjectId, cards = [], regions = [], options = {}) {
+  const { segment } = options && typeof options === 'object' ? options : {};
+  if (typeof subjectId !== 'string' || !subjectId || !Array.isArray(cards) || !cards.length || !Array.isArray(regions) || !regions.length) return [];
   const byId = new Map();
   for (const card of cards) {
-    if (!card?.id || !finiteRect(card.rect)) continue;
+    if (typeof card?.id !== 'string' || !card.id || !finiteRect(card.rect)) continue;
     byId.set(card.id, card);
   }
   const subject = byId.get(subjectId);
@@ -261,9 +276,11 @@ export function directPlaceReferenceLines(subjectId, cards = [], regions = [], {
   const regionById = new Map();
   const regionByBoardId = new Map();
   for (const region of regions) {
-    if (!region?.id || !finiteRect(region.rect)) continue;
-    regionById.set(region.id, region);
-    if (region.boardId) regionByBoardId.set(region.boardId, region);
+    const rid = normRefText(region?.id);
+    if (!rid || !finiteRect(region.rect)) continue;
+    regionById.set(rid, region);
+    const rbid = normRefText(region.boardId);
+    if (rbid) regionByBoardId.set(rbid, region);
   }
   if (!regionById.size) return [];
 
@@ -274,18 +291,22 @@ export function directPlaceReferenceLines(subjectId, cards = [], regions = [], {
 
   const matched = new Map(); // regionId -> { region, reason }
   const addRegion = (region, reason) => {
-    if (!region?.id) return;
-    if (ownerProjId && region.id === ownerProjId) return;
-    if (ownerBoardId && region.boardId && region.boardId === ownerBoardId) return;
-    if (!matched.has(region.id)) matched.set(region.id, { region, reason });
+    const rid = normRefText(region?.id);
+    if (!rid) return;
+    if (ownerProjId && rid === ownerProjId) return;
+    const rbid = normRefText(region?.boardId);
+    if (ownerBoardId && rbid && rbid === ownerBoardId) return;
+    if (!matched.has(rid)) matched.set(rid, { region, reason });
   };
 
   // 1. Explicit referencedBoardIds / referencedProjectionIds on subject
   for (const bid of Array.isArray(subject.referencedBoardIds) ? subject.referencedBoardIds : []) {
-    addRegion(regionByBoardId.get(bid) || regionById.get(bid), 'explicit-ref');
+    const nbid = normRefText(bid);
+    if (nbid) addRegion(regionByBoardId.get(nbid) || regionById.get(nbid), 'explicit-ref');
   }
   for (const pid of Array.isArray(subject.referencedProjectionIds) ? subject.referencedProjectionIds : []) {
-    addRegion(regionById.get(pid), 'explicit-ref');
+    const npid = normRefText(pid);
+    if (npid) addRegion(regionById.get(npid), 'explicit-ref');
   }
 
   // 2. Region context bindings matching subject card, filePath, or browserUri
@@ -293,7 +314,8 @@ export function directPlaceReferenceLines(subjectId, cards = [], regions = [], {
     for (const b of Array.isArray(region.bindings) ? region.bindings : []) {
       if (!b) continue;
       if (typeof b === 'string') {
-        if (b === subjectId || (subjectFile && b === subjectFile) || (subjectUri && normUri(b) === subjectUri)) {
+        const nb = normRefText(b);
+        if (b === subjectId || nb === subjectId || (subjectFile && nb === subjectFile) || (subjectUri && normUri(b) === subjectUri)) {
           addRegion(region, 'board-binding');
         }
         continue;
