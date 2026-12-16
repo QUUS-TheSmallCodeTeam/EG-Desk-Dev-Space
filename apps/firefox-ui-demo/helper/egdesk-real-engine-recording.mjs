@@ -62,11 +62,14 @@ const idsOf = id => [id, `ontology:${id}`]
 
 /** What the check recorded of the store for a conversation: the readings on the seeded pages and the pages written in scope. Pure over a wiki snapshot ({ pages: Map }). */
 export function recordingFacts(wiki, { seededIds = [], clientThreadId = null } = {}) {
-  const pages = wiki?.pages instanceof Map ? [...wiki.pages.values()] : []
+  const pageMap = wiki?.pages instanceof Map ? wiki.pages : null
+  const pages = pageMap ? [...pageMap.values()] : []
   const seeded = {}
-  for (const id of seededIds) {
-    const page = idsOf(id).map(k => wiki.pages.get(k)).find(Boolean)
-    if (page) seeded[id] = { status: page.status ?? 'unknown', readings: (page.statusReadings ?? []).map(READING_FIELDS) }
+  if (pageMap) {
+    for (const id of Array.isArray(seededIds) ? seededIds : []) {
+      const page = idsOf(id).map(k => pageMap.get(k)).find(Boolean)
+      if (page) seeded[id] = { status: page.status ?? 'unknown', readings: (page.statusReadings ?? []).map(READING_FIELDS) }
+    }
   }
   const scope = clientThreadId ? `dm:${clientThreadId}` : null
   const written = pages.filter(p => scope && p.scope === scope && !seededIds.some(id => idsOf(id).includes(p.id))).map(p => ({ id: p.id, time: p.time?.slice ?? null, status: p.status ?? 'unknown', provenance: p.provenance?.kind ?? null, basis: p.provenance?.basis ?? null }))
@@ -85,7 +88,9 @@ export function validateSpeechConsent(value, conv, where = '$.speechConsent') {
 /** checkRecording(expect, facts) → [{ check, ok, detail }] */
 export function checkRecording(expect, facts) {
   const out = [], put = (check, ok, detail) => out.push({ check: `recording.${check}`, ok: ok === true, detail })
-  const page = facts.seeded[expect.page], readings = page?.readings ?? [], latest = readings.at(-1) ?? null
+  const seededMap = facts?.seeded && typeof facts.seeded === 'object' ? facts.seeded : {}
+  const page = typeof expect?.page === 'string' && Object.hasOwn(seededMap, expect.page) ? seededMap[expect.page] : undefined
+  const readings = page?.readings ?? [], latest = readings.at(-1) ?? null
   if (!page) { put('page', false, { page: expect.page, found: false }); return out }
   if (expect.reading !== undefined) {
     const state = latest?.state ?? 'none', ok = expect.reading === 'pending_or_none' ? state === 'pending' || state === 'none' : state === expect.reading

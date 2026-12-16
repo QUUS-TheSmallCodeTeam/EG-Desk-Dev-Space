@@ -5,7 +5,8 @@
 // keep the desktop gate). Patterns only, no code: trycua cua-spacesd
 // docs/architecture.md (FSL; target epoch) and open-computer-use LockedUseActionScope
 // (every event re-validated).
-import { closeSync, constants, linkSync, lstatSync, openSync, readSync, renameSync, unlinkSync, writeSync } from 'node:fs'
+import { closeSync, constants, linkSync, lstatSync, openSync, readSync, realpathSync, renameSync, unlinkSync, writeSync } from 'node:fs'
+import path from 'node:path'
 import { randomBytes } from 'node:crypto'
 import { performance } from 'node:perf_hooks'
 
@@ -95,13 +96,35 @@ export function requiresHostControl(name, { policy = 'balanced', args = null } =
 export function hostLaneKey(target) {
   const id = target && typeof target === 'object' ? (target.bundleId ?? target.app) : target
   if (typeof id !== 'string') return null
-  const key = id.trim().toLowerCase()
+  const key = id.normalize('NFC').trim().toLowerCase()
   return key && key.length <= 256 && !key.includes('\0') ? key : null
 }
 
 const LOCK_VERSION = 1
 const LOCK_MAX_BYTES = 512
 const NOFOLLOW = constants.O_NOFOLLOW || 0
+const DARWIN_SYSTEM_SYMLINKS = new Set(['/tmp', '/var', '/etc'])
+function hasSymlinkParentSync(targetFile) {
+  const dir = path.dirname(path.resolve(targetFile))
+  const pathImpl = /^[A-Za-z]:[\\/]/.test(dir) ? path.win32 : path.posix
+  const root = pathImpl.parse(dir).root
+  const rel = dir.slice(root.length)
+  if (!rel) return false
+  let cur = root
+  for (const part of rel.split(/[\\/]+/).filter(Boolean)) {
+    cur = pathImpl.join(cur, part)
+    let st
+    try { st = lstatSync(cur) } catch { return true }
+    if (st.isSymbolicLink()) {
+      if (process.platform === 'darwin' && DARWIN_SYSTEM_SYMLINKS.has(cur) && st.uid === 0) {
+        try { if (realpathSync.native(cur) === `/private${cur}`) continue } catch {}
+      }
+      return true
+    }
+    if (!st.isDirectory()) return true
+  }
+  return false
+}
 const defaultIsAlive = pid => {
   try { process.kill(pid, 0); return true } catch (error) { return error?.code === 'EPERM' }
 }
@@ -166,6 +189,7 @@ export function createDeviceLock({ lockPath, now = Date.now, pid = process.pid, 
     return now() - held.at > staleMs
   }
   function acquire() {
+    if (hasSymlinkParentSync(lockPath)) return false
     let temporary = null
     try {
       temporary = writeTemp()
@@ -187,7 +211,7 @@ export function createDeviceLock({ lockPath, now = Date.now, pid = process.pid, 
     }
   }
   function heartbeat() {
-    if (!mine(read())) return false
+    if (hasSymlinkParentSync(lockPath) || !mine(read())) return false
     if (now() - lastBeat < staleMs / 3) return true
     let temporary = null
     try {
@@ -201,7 +225,7 @@ export function createDeviceLock({ lockPath, now = Date.now, pid = process.pid, 
     return mine(read())
   }
   function release() {
-    if (mine(read())) { try { unlinkSync(lockPath) } catch {} }
+    if (!hasSymlinkParentSync(lockPath) && mine(read())) { try { unlinkSync(lockPath) } catch {} }
   }
   function inspect() {
     const held = read()
@@ -379,11 +403,21 @@ export function createHostLease({
     if (held) block(CODES.INPUT_HELD)
     if (state === 'user') block(yielded ? CODES.USER_INTERVENTION : CODES.USER_CONTROL)
     if (lane && stoppedLanes.has(lane)) block(CODES.STOPPED)
-    if (device && !deviceHeld) {
-      let acquired = false
-      try { acquired = device.acquire() === true } catch {}
-      if (!acquired) block(CODES.DEVICE_BUSY)
-      deviceHeld = true
+    if (device) {
+      if (deviceHeld) {
+        let ours = false
+        try { ours = device.heartbeat() === true } catch {}
+        if (!ours) {
+          deviceHeld = false
+          changed = revokeInternal(CODES.DEVICE_BUSY) || changed
+          block(CODES.DEVICE_BUSY)
+        }
+      } else {
+        let acquired = false
+        try { acquired = device.acquire() === true } catch {}
+        if (!acquired) block(CODES.DEVICE_BUSY)
+        deviceHeld = true
+      }
     }
     changed = setState('ai', null) || changed
     token.epoch = epoch

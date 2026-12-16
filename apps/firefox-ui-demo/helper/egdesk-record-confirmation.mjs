@@ -1,3 +1,4 @@
+import { publicText, safeSlice } from './codex-chat-values.mjs'
 import { compactText, predicateQuestion } from './egdesk-decision-questions.mjs'
 import { ternary } from './egdesk-wiki-reconstruction.mjs'
 
@@ -46,15 +47,15 @@ const usable = records => (Array.isArray(records) ? records : [])
 // v3 asks only whether the reply refers to the quoted message.
 export const CONFIRM_WORDINGS = Object.freeze(['v1', 'v2', 'v3'])
 const quoteFor = (r, wording) => (wording !== 'v1' && typeof r?.said === 'string' && r.said.trim()
-  ? JSON.stringify(`${compactText(r.said, 160)} [the person's earlier message, kept as an unconfirmed report on ${compactText(r.title, 120)}]`) : noteQuote(r))
+  ? JSON.stringify(`${compactText(publicText(r.said, 400), 160)} [the person's earlier message, kept as an unconfirmed report on ${compactText(publicText(r.title, 300), 120)}]`) : noteQuote(r))
 const statedQuestion = (quoted, wording) => (wording === 'v2' ? `Note ${quoted}: did the assistant's previous reply mention this note, that is, tell the person that what they said was noted or kept, in any words (also as a report that is not confirmed)?`
   : wording === 'v3' ? `Note ${quoted}: does the assistant's previous reply refer to the message quoted in this note?` : `Note ${quoted}: did the assistant's previous reply tell the person it was recorded?`)
 export const noteQuote = r => {
   const row = isPlainObject(r) ? r : {}
   const shortStatus = typeof row.status === 'string' && Object.hasOwn(SHORT_STATUS, row.status) ? SHORT_STATUS[row.status] : 'unknown'
   return typeof row.said === 'string' && row.said.trim()
-    ? JSON.stringify(`${compactText(row.said, 160)} [the person's earlier message, kept as a report on ${compactText(row.title, 120)}, noted as ${shortStatus}]`)
-    : JSON.stringify(`${compactText(row.title, 120)} (noted as ${shortStatus})`)
+    ? JSON.stringify(`${compactText(publicText(row.said, 400), 160)} [the person's earlier message, kept as a report on ${compactText(publicText(row.title, 300), 120)}, noted as ${shortStatus}]`)
+    : JSON.stringify(`${compactText(publicText(row.title, 300), 120)} (noted as ${shortStatus})`)
 }
 
 /**
@@ -65,7 +66,7 @@ export function confirmationNote(records) {
   const list = usable(records)
   if (!list.length) return null
   return ['[noted in this conversation, not confirmed]',
-    ...list.map(r => `- "${compactText(r.title, 120)}": the person reported it as ${STATUS_WORDS[r.status]}. It is kept as a report; the recorded status has not changed.`),
+    ...list.map(r => `- "${compactText(publicText(r.title, 300), 120)}": the person reported it as ${STATUS_WORDS[r.status]}. It is kept as a report; the recorded status has not changed.`),
     'When it fits your reply, tell the person in one short clause what was noted, in their language, as a plain statement (for example: "… 완료로 적어 둘게요"). Do not ask them to confirm it, do not make a form of it, and do not repeat it if you have already said it. Until the person agrees, treat it as reported, not as settled.'].join('\n')
 }
 
@@ -111,9 +112,12 @@ export async function judgeConfirmation({ message, previousAnswer, records, clie
     predicateQuestion(`rc_stated_${i}`, statedQuestion(quoted(r), w)),
     predicateQuestion(`rc_confirms_${i}`, `Note ${quoted(r)}: is the person's new message confirming it?`),
     predicateQuestion(`rc_rejects_${i}`, `Note ${quoted(r)}: is the person's new message rejecting or correcting it?`)])
-  const safeMessage = message.length > MAX_MESSAGE_CHARS ? `${message.slice(0, MAX_MESSAGE_CHARS)} […]` : message
+  const cleanMessage = publicText(message, Number.MAX_SAFE_INTEGER)
+  const cleanPrev = publicText(previousAnswer, Number.MAX_SAFE_INTEGER)
+  const safeMessage = cleanMessage.length > MAX_MESSAGE_CHARS ? `${safeSlice(cleanMessage, MAX_MESSAGE_CHARS)} […]` : cleanMessage
+  const safePrev = cleanPrev.length > CONFIRM_LIMITS.answerChars ? `${safeSlice(cleanPrev, CONFIRM_LIMITS.answerChars)} […]` : cleanPrev
   const input = [{ role: 'developer', content: RULES },
-    { role: 'user', content: `Assistant's previous reply:\n${previousAnswer.length > CONFIRM_LIMITS.answerChars ? `${previousAnswer.slice(0, CONFIRM_LIMITS.answerChars)} […]` : previousAnswer}` },
+    { role: 'user', content: `Assistant's previous reply:\n${safePrev}` },
     // No clock line: nothing here is about time, and the note is quoted in its questions.
     { role: 'user', content: `The person's new message:\n${safeMessage}` }]
   let result

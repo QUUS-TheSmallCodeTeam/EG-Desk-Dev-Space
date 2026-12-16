@@ -107,7 +107,8 @@ export async function collectPortableExtras({ attachments, fileDrafts, include, 
     const section = { included: [], omitted: [] }
     let total = 0
     for (const item of Array.isArray(listed) ? listed : []) {
-      const name = displayName(item?.name)
+      const normalized = typeof item?.name === 'string' ? item.name.normalize('NFC') : item?.name
+      const name = displayName(normalized)
       const omit = reason => section.omitted.push({ name, reason })
       if (!name) { omit('unsafe-name'); continue }
       if (secretReason(name)) { omit('secret'); continue }
@@ -132,7 +133,8 @@ export async function collectPortableExtras({ attachments, fileDrafts, include, 
     const section = { included: [], omitted: [] }
     let total = 0
     for (const item of Array.isArray(listed) ? listed : []) {
-      const name = displayName(item?.name)
+      const normalized = typeof item?.name === 'string' ? item.name.normalize('NFC') : item?.name
+      const name = displayName(normalized)
       const omit = reason => section.omitted.push({ name, reason })
       if (!name) { omit('unsafe-name'); continue }
       if (typeof item.text !== 'string' || item.text.includes('\0') || !item.text.isWellFormed()) { omit('unreadable'); continue }
@@ -180,7 +182,7 @@ export function parseExtraEntry(value, damaged, limits = PORTABLE_EXTRA_LIMITS) 
   if (!value || typeof value !== 'object') return null
   if (value.kind === EXTRA_KIND.attachment) {
     const keys = ['kind', 'v', 'name', 'mime', 'bytes', 'sha256', 'data']
-    if (!plain(value) || Object.keys(value).length !== keys.length || !keys.every(key => Object.hasOwn(value, key))) damaged('INVALID_CONTENT')
+    if (!plain(value) || value.v !== 1 || Object.keys(value).length !== keys.length || !keys.every(key => Object.hasOwn(value, key))) damaged('INVALID_CONTENT')
     if (!isSafeEntryName(value.name)) unsafeEntry('UNSAFE_NAME')
     if (secretReason(value.name)) unsafeEntry('SECRET_ENTRY')
     if (typeof value.mime !== 'string' || value.mime.length > MAX_MIME_CHARS || !MIME.test(value.mime)) damaged('INVALID_CONTENT')
@@ -196,7 +198,7 @@ export function parseExtraEntry(value, damaged, limits = PORTABLE_EXTRA_LIMITS) 
   }
   if (value.kind === EXTRA_KIND.fileDraft) {
     const keys = ['kind', 'v', 'name', 'sourceId', 'bytes', 'sha256', 'text']
-    if (!plain(value) || Object.keys(value).length !== keys.length || !keys.every(key => Object.hasOwn(value, key))) damaged('INVALID_CONTENT')
+    if (!plain(value) || value.v !== 1 || Object.keys(value).length !== keys.length || !keys.every(key => Object.hasOwn(value, key))) damaged('INVALID_CONTENT')
     if (!isSafeEntryName(value.name)) unsafeEntry('UNSAFE_NAME')
     if (secretReason(value.name)) unsafeEntry('SECRET_ENTRY')
     if (typeof value.text !== 'string' || value.text.includes('\0') || !value.text.isWellFormed()) damaged('INVALID_CONTENT')

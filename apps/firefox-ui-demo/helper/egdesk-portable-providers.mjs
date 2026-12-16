@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import { openEGDeskManagedDraftStore } from './egdesk-managed-drafts.mjs'
-import { decodeAttachmentText, isSafeEntryName } from './egdesk-portable-extras.mjs'
+import { decodeAttachmentText, isSafeEntryName, secretReason } from './egdesk-portable-extras.mjs'
 
 // RT-03 bridge adapters for the opt-in .egdesk extras (see
 // egdesk-portable-extras.mjs for the provider contract).
@@ -18,7 +18,14 @@ const EXT = Object.freeze(Object.assign(Object.create(null), { 'text/plain': '.t
 
 /** A plain, unique file name from a capture label; never a path. */
 export function attachmentFileName(label, mime, taken) {
-  const base = Array.from(String(label ?? '').normalize('NFC').replace(/[\u0000-\u001f\u007f/\\:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').replace(/^[.\s~]+/, '').trim()).slice(0, 80).join('').trim() || 'capture'
+  const raw = String(label ?? '').normalize('NFC').trim()
+  const rawBase = raw ? path.posix.basename(raw.replace(/\\/g, '/')) : ''
+  // Preserve credential-shaped file names (e.g. .env, .npmrc) verbatim so the
+  // extras secret filter omits them rather than stripping the leading dot.
+  if (rawBase && secretReason(rawBase)) {
+    return isSafeEntryName(rawBase) ? rawBase : '.env'
+  }
+  const base = Array.from(raw.replace(/[\u0000-\u001f\u007f/\\:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').replace(/^[.\s~]+/, '').trim()).slice(0, 80).join('').trim() || 'capture'
   const mimeType = typeof mime === 'string' ? mime.split(';')[0].trim().toLowerCase() : ''
   const ext = path.extname(base) ? '' : (Object.hasOwn(EXT, mimeType) ? EXT[mimeType] : '')
   for (let index = 1; ; index++) {

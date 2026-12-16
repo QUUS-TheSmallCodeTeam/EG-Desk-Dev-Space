@@ -1,3 +1,4 @@
+import { publicText, safeSlice } from './codex-chat-values.mjs'
 import { compactText, predicateQuestion } from './egdesk-decision-questions.mjs'
 import { clockLine, ternary } from './egdesk-wiki-reconstruction.mjs'
 
@@ -31,9 +32,19 @@ const RULES = [
   'They do not differ when the message only repeats the record, asks about it, or is about something else.',
 ].join('\n')
 
+const MAX_MESSAGE_CHARS = 4000
+const readAnswerTernary = (answers, key) => {
+  if (!answers || typeof answers !== 'object' || !Object.hasOwn(answers, key)) return { state: 'unknown', p: null }
+  const a = answers[key]
+  if (!a || typeof a !== 'object' || a.type !== 'predicate' || typeof a.probability !== 'number' || !Number.isFinite(a.probability) || a.probability < 0 || a.probability > 1) {
+    return { state: 'unknown', p: null }
+  }
+  return ternary(a)
+}
+
 /** Pure: the question for one pair. page: { title, status, time: { slice }, body }. */
 export function conflictQuestion(page) {
-  return predicateQuestion('cf_differs', `Does the person's message say something other than the record "${compactText(page.title, 120)}" says: a different state (undecided, planned, done) or a different date or time?`)
+  return predicateQuestion('cf_differs', `Does the person's message say something other than the record "${compactText(publicText(page.title, 300), 120)}" says: a different state (undecided, planned, done) or a different date or time?`)
 }
 
 /**
@@ -42,12 +53,16 @@ export function conflictQuestion(page) {
  */
 export async function judgeRecordConflict({ message, page, client, askedAt = null, signal, timeoutMs = SETTLED_LIMITS.conflictTimeoutMs } = {}) {
   const unknown = { state: 'unknown', p: null }
-  if (!client || !page || typeof page.title !== 'string' || typeof message !== 'string' || !message.trim()) return { status: 'fallback', reason: 'not_configured', conflict: unknown, usage: null }
-  const block = `Record "${compactText(page.title, 120)}": state ${page.status ?? 'unknown'}, time ${page.time?.slice ?? 'unknown'}.\n${compactText(page.body ?? '', SETTLED_LIMITS.excerptChars)}`
-  const input = [{ role: 'developer', content: RULES }, { role: 'user', content: block }, { role: 'user', content: `${clockLine(askedAt)}\nThe person's message:\n${message}` }]
+  if (!client || typeof client.decide !== 'function' || !page || typeof page.title !== 'string' || typeof message !== 'string' || !message.trim()) return { status: 'fallback', reason: 'not_configured', conflict: unknown, usage: null }
+  if (signal?.aborted) return { status: 'fallback', reason: 'aborted', conflict: unknown, usage: null }
+  const cleanMsg = publicText(message, Number.MAX_SAFE_INTEGER)
+  const safeMessage = cleanMsg.length > MAX_MESSAGE_CHARS ? `${safeSlice(cleanMsg, MAX_MESSAGE_CHARS)} […]` : cleanMsg
+  const block = `Record "${compactText(publicText(page.title, 300), 120)}": state ${page.status ?? 'unknown'}, time ${page.time?.slice ?? 'unknown'}.\n${compactText(publicText(page.body ?? '', 1200), SETTLED_LIMITS.excerptChars)}`
+  const input = [{ role: 'developer', content: RULES }, { role: 'user', content: block }, { role: 'user', content: `${clockLine(askedAt)}\nThe person's message:\n${safeMessage}` }]
   let result
-  try { result = await client.decide({ input, questions: [conflictQuestion(page)], timeoutMs, signal }) } catch (error) { return { status: 'fallback', reason: error?.code ?? 'unreachable', conflict: unknown, usage: null } }
-  return { status: 'ready', conflict: ternary(result.answers?.cf_differs), usage: result.usage ?? null }
+  try { result = await client.decide({ input, questions: [conflictQuestion(page)], timeoutMs, signal }) } catch (error) { return { status: 'fallback', reason: signal?.aborted ? 'aborted' : (error?.code ?? 'unreachable'), conflict: unknown, usage: null } }
+  if (!result || typeof result !== 'object') return { status: 'fallback', reason: 'invalid_response', conflict: unknown, usage: null }
+  return { status: 'ready', conflict: readAnswerTernary(result.answers, 'cf_differs'), usage: result.usage ?? null }
 }
 
 const CT_RULES = [
@@ -73,22 +88,31 @@ export function contradictionPairs(pages, { linked = () => false, limits = CONTR
 export function contradictionRequest(pairs, askedAt = null) {
   const records = []
   for (const { a, b } of pairs) for (const page of [a, b]) if (!records.includes(page)) records.push(page)
-  const block = (page, i) => `${aliasOf(i)} | "${compactText(page.title, 120)}" | state ${page.status ?? 'unknown'} | time ${page.time?.slice ?? 'unknown'}\n${compactText(page.body, CONTRADICTION_LIMITS.excerptChars)}`
-  const questions = pairs.map(({ a, b }, k) => predicateQuestion(`ct_${k}`, `Do ${aliasOf(records.indexOf(a))} "${compactText(a.title, 80)}" and ${aliasOf(records.indexOf(b))} "${compactText(b.title, 80)}" contradict each other: a different state, date, time, amount or place for the very same matter?`))
+  const block = (page, i) => `${aliasOf(i)} | "${compactText(publicText(page.title, 300), 120)}" | state ${page.status ?? 'unknown'} | time ${page.time?.slice ?? 'unknown'}\n${compactText(publicText(page.body ?? '', 1200), CONTRADICTION_LIMITS.excerptChars)}`
+  const questions = pairs.map(({ a, b }, k) => predicateQuestion(`ct_${k}`, `Do ${aliasOf(records.indexOf(a))} "${compactText(publicText(a.title, 200), 80)}" and ${aliasOf(records.indexOf(b))} "${compactText(publicText(b.title, 200), 80)}" contradict each other: a different state, date, time, amount or place for the very same matter?`))
   return { input: [{ role: 'developer', content: CT_RULES }, { role: 'user', content: `${clockLine(askedAt)}\nRecords:\n${records.map(block).join('\n\n')}` }], questions }
 }
+
+const isValidPair = pair => Boolean(
+  pair && typeof pair === 'object' &&
+  pair.a && typeof pair.a === 'object' && typeof pair.a.title === 'string' && typeof pair.a.body === 'string' &&
+  pair.b && typeof pair.b === 'object' && typeof pair.b.title === 'string' && typeof pair.b.body === 'string',
+)
 
 /**
  * judgeContradictions({ pairs, client, askedAt, signal, timeoutMs }) -> { status: 'ready' | 'fallback' | 'none', contradictions: [{ a, b, p }], judged, usage }
  * One stateless request for all pairs (bounded by the caller's pairs). Never throws; a failed or cut request marks nothing.
  */
 export async function judgeContradictions({ pairs, client, askedAt = null, signal, timeoutMs = CONTRADICTION_LIMITS.timeoutMs } = {}) {
-  if (!client || !Array.isArray(pairs) || !pairs.length) return { status: 'none', contradictions: [], judged: 0, usage: null }
-  const { input, questions } = contradictionRequest(pairs, askedAt)
+  const validPairs = Array.isArray(pairs) ? pairs.filter(isValidPair).slice(0, CONTRADICTION_LIMITS.maxPairs) : []
+  if (!client || typeof client.decide !== 'function' || !validPairs.length) return { status: 'none', contradictions: [], judged: 0, usage: null }
+  if (signal?.aborted) return { status: 'fallback', reason: 'aborted', contradictions: [], judged: 0, usage: null }
+  const { input, questions } = contradictionRequest(validPairs, askedAt)
   let result
-  try { result = await client.decide({ input, questions, timeoutMs, signal }) } catch (error) { return { status: 'fallback', reason: error?.code ?? 'unreachable', contradictions: [], judged: 0, usage: null } }
-  const contradictions = pairs.map((pair, k) => ({ ...pair, ...ternary(result.answers?.[`ct_${k}`]) })).filter(v => v.state === 'yes').map(({ a, b, p }) => ({ a, b, p }))
-  return { status: 'ready', contradictions, judged: pairs.length, usage: result.usage ?? null }
+  try { result = await client.decide({ input, questions, timeoutMs, signal }) } catch (error) { return { status: 'fallback', reason: signal?.aborted ? 'aborted' : (error?.code ?? 'unreachable'), contradictions: [], judged: 0, usage: null } }
+  if (!result || typeof result !== 'object') return { status: 'fallback', reason: 'invalid_response', contradictions: [], judged: 0, usage: null }
+  const contradictions = validPairs.map((pair, k) => ({ ...pair, ...readAnswerTernary(result.answers, `ct_${k}`) })).filter(v => v.state === 'yes').map(({ a, b, p }) => ({ a, b, p }))
+  return { status: 'ready', contradictions, judged: validPairs.length, usage: result.usage ?? null }
 }
 
 /**
@@ -102,18 +126,21 @@ export function settledRecordText({ write = null, confirmations = [], contradict
   const lines = []
   for (const c of (Array.isArray(confirmations) ? confirmations : []).slice(0, 3)) {
     if (!c || typeof c.title !== 'string' || !c.title.trim()) continue
-    lines.push(c.action === 'promoted' ? `- The person has just confirmed "${compactText(c.title, 120)}": the record now reads ${RECORD_STATUS(c.status)}.`
-      : `- The person has just refused the note on "${compactText(c.title, 120)}": the record's status is unchanged and nothing is kept.`)
+    if (c.action === 'promoted') {
+      lines.push(`- The person has just confirmed "${compactText(publicText(c.title, 300), 120)}": the record now reads ${RECORD_STATUS(c.status)}.`)
+    } else if (c.action === 'withdrawn') {
+      lines.push(`- The person has just refused the note on "${compactText(publicText(c.title, 300), 120)}": the record's status is unchanged and nothing is kept.`)
+    }
   }
   if (write?.kind === 'pending_reading' || write?.kind === 'correction') {
-    const title = compactText(write.title ?? '', 120), reported = write.kind === 'correction' ? SHORT.superseded : RECORD_STATUS(write.status)
+    const title = compactText(publicText(write.title ?? '', 300), 120), reported = write.kind === 'correction' ? SHORT.superseded : RECORD_STATUS(write.status)
     lines.push(write.conflict === true
       ? `- The record "${title}" and the person's message differ: the record reads ${RECORD_STATUS(write.recordStatus)}${write.recordSlice && write.recordSlice !== 'unknown' ? ` (${write.recordSlice})` : ''}, the person reports it as ${reported}. Both are kept: the record as it is, the message as a report that is not confirmed.`
       : `- The person's message was kept as an unconfirmed report on the record "${title}": reported as ${reported}. The record itself still reads ${RECORD_STATUS(write.recordStatus)}; its status has not changed.`)
   } else if (write?.kind === 'new_record') lines.push('- The person\'s message is kept as a new record that is not confirmed.')
   else if (write?.kind === 'not_recorded') lines.push('- Nothing from this message is recorded.')
   const kept = lines.length
-  const word = side => `${compactText(side.title ?? '', 100)} (${RECORD_STATUS(side.status)}${side.slice && side.slice !== 'unknown' ? `, ${side.slice}` : ''})`
+  const word = side => `${compactText(publicText(side.title ?? '', 300), 100)} (${RECORD_STATUS(side.status)}${side.slice && side.slice !== 'unknown' ? `, ${side.slice}` : ''})`
   for (const c of (Array.isArray(contradictions) ? contradictions : []).slice(0, CONTRADICTION_LIMITS.maxPairs)) {
     if (c?.a && c?.b) lines.push(`- Two stored records contradict each other and nothing links them: "${word(c.a)}" and "${word(c.b)}".`)
   }

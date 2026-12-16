@@ -95,6 +95,9 @@ export function createJointPresence({ access, now = Date.now, secret = randomByt
     }
     calls.set(key, time)
     // Claims: first come, first kept. Another member cannot take over a tag that a still seated member holds.
+    for (const [claimKey, claim] of claims) {
+      if (claim.board === board && claim.person === person && claim.epoch !== me.epoch) claims.delete(claimKey)
+    }
     for (const tag of claimTags) {
       const claimKey = board + '\0' + tag, held = claims.get(claimKey)
       if (held && held.person !== person && seated(held.person, board)?.epoch === held.epoch) continue
@@ -116,8 +119,10 @@ export function createJointPresence({ access, now = Date.now, secret = randomByt
     for (const [otherKey, record] of records) {
       if (record.board !== board || record.person === person) continue
       // A member who left, was excluded or re-joined (new epoch) is gone immediately, not after the expiry.
-      if (seated(record.person, board)?.epoch !== record.epoch) { records.delete(otherKey); continue }
-      rows.push(record)
+      const otherAccess = seated(record.person, board, record.focus ? [record.focus] : [])
+      if (otherAccess?.epoch !== record.epoch) { records.delete(otherKey); continue }
+      const focus = record.focus && Array.isArray(otherAccess.visible) && otherAccess.visible.includes(record.focus) ? record.focus : null
+      rows.push(focus === record.focus ? record : { ...record, focus })
     }
     const focusIds = [...new Set(rows.map(record => record.focus).filter(Boolean))]
     const visible = focusIds.length ? new Set(seated(person, board, focusIds)?.visible || []) : new Set()

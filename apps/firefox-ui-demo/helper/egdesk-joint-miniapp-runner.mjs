@@ -19,6 +19,16 @@ function readDescriptor(file) {
   }
   const uid = process.getuid();
   const path = dirname(file);
+  const darwinSystemSymlinks = new Set(['/tmp', '/var', '/etc']);
+  for (let dir = path; dir !== dirname(dir); dir = dirname(dir)) {
+    const st = lstatSync(dir);
+    if (st.isSymbolicLink()) {
+      if (process.platform === 'darwin' && darwinSystemSymlinks.has(dir) && st.uid === 0 && realpathSync(dir) === `/private${dir}`) {
+        continue;
+      }
+      throw Error('Runner descriptor directory must be owner-only (0700)');
+    }
+  }
   const source = lstatSync(path);
   const canonical = realpathSync(path);
   const parent = lstatSync(canonical);

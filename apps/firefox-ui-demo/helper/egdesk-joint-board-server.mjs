@@ -8,9 +8,13 @@ import { pathToFileURL } from 'node:url';
 import { createJointStore, JointError } from './egdesk-joint-board-store.mjs';
 import { createJointPresence, PRESENCE_LIMITS } from './egdesk-joint-presence.mjs';
 const routeBase = '/v1/joint';
-function isLoopbackHost(host) {
+function isLoopbackHost(host, localPort = null) {
   const m = /^(?:127\.0\.0\.1|localhost|\[::1\])(?::([1-9][0-9]{0,4}))?$/i.exec(host);
-  return Boolean(m && (m[1] === undefined || Number(m[1]) <= 65535));
+  if (!m) return false;
+  const port = m[1] === undefined ? 80 : Number(m[1]);
+  if (port < 1 || port > 65535) return false;
+  if (Number.isInteger(localPort) && localPort >= 1 && localPort <= 65535) return port === localPort;
+  return true;
 }
 // presence: an optional in-memory hub (egdesk-joint-presence.mjs). Without one the route does not exist.
 export function jointHttp(store, options = {}) {
@@ -32,7 +36,11 @@ export function jointHttp(store, options = {}) {
     try {
       const headers = req?.headers && typeof req.headers === 'object' ? req.headers : {};
       const host = typeof headers.host === 'string' ? headers.host : '';
-      if (expectedAuthority ? host.toLowerCase() !== expectedAuthority : !isLoopbackHost(host))
+      const localPort = req?.socket?.localPort;
+      const remoteAddress = req?.socket?.remoteAddress;
+      if (!expectedAuthority && typeof remoteAddress === 'string' && remoteAddress && !['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(remoteAddress))
+        throw new JointError(403, 'origin');
+      if (expectedAuthority ? host.toLowerCase() !== expectedAuthority : !isLoopbackHost(host, localPort))
         throw new JointError(403, 'origin');
       if (Object.hasOwn(headers, 'sec-fetch-site') && !['none', 'same-origin'].includes(headers['sec-fetch-site']))
         throw new JointError(403, 'origin');
