@@ -38,13 +38,13 @@ function clampSideDockPreviewWidth(rawWidth, viewportWidth) {
   return Math.max(80, Math.min(clamped, Math.floor(viewportWidth * 0.8)));
 }
 
-function buildFocusResult({ viewportWidth, viewportHeight, side, dockWidth, sideDockOpen, insetPx }) {
+function buildFocusResult({ viewportWidth, viewportHeight, side, dockWidth, sideDockOpen, insetPx, topInsetPx = insetPx }) {
   const reserved = sideDockOpen ? dockWidth : 0;
   const availableWidth = Math.max(80, viewportWidth - reserved);
   const width = Math.max(80, Math.round(availableWidth - insetPx * 2));
   const left = Math.round((sideDockOpen && side === 'left' ? reserved : 0) + insetPx);
-  const top = Math.round(insetPx);
-  const height = Math.max(80, Math.round(viewportHeight - insetPx * 2));
+  const top = Math.round(topInsetPx);
+  const height = Math.max(80, Math.round(viewportHeight - top - insetPx));
   return {
     zone: 'focus',
     side: null,
@@ -54,13 +54,13 @@ function buildFocusResult({ viewportWidth, viewportHeight, side, dockWidth, side
   };
 }
 
-function buildSideDockResult({ viewportWidth, viewportHeight, side, dockWidth, sideDockOpen = false, insetPx }) {
+function buildSideDockResult({ viewportWidth, viewportHeight, side, dockWidth, sideDockOpen = false, insetPx, topInsetPx = insetPx }) {
   const width = Math.max(80, Math.round(Math.min(dockWidth, viewportWidth - insetPx * 2)));
   const left = side === 'left'
     ? Math.round(insetPx)
     : Math.max(Math.round(insetPx), Math.round(viewportWidth - width - insetPx));
-  const top = Math.round(insetPx);
-  const height = Math.max(80, Math.round(viewportHeight - insetPx * 2));
+  const top = Math.round(topInsetPx);
+  const height = Math.max(80, Math.round(viewportHeight - top - insetPx));
   const label = sideDockOpen
     ? DRAG_SNAP_LABELS.sideDockStack
     : (side === 'left' ? DRAG_SNAP_LABELS.sideDockLeft : DRAG_SNAP_LABELS.sideDockRight);
@@ -95,6 +95,7 @@ export function resolveDragSnapZone({
   sideThresholdPx = DRAG_SNAP_SIDE_THRESHOLD_PX,
   hysteresisPx = DRAG_SNAP_HYSTERESIS_PX,
   insetPx = DRAG_SNAP_PREVIEW_INSET_PX,
+  topInsetPx = null,
 } = {}) {
   if (altKey === true) return null;
 
@@ -119,6 +120,10 @@ export function resolveDragSnapZone({
     0,
     Math.min(finiteNumber(insetPx, DRAG_SNAP_PREVIEW_INSET_PX), Math.floor(Math.min(vw, vh) / 4)),
   );
+  const rawTopInset = topInsetPx === null || topInsetPx === undefined
+    ? safeInset
+    : finiteNumber(topInsetPx, safeInset);
+  const safeTopInset = Math.max(safeInset, Math.min(rawTopInset, Math.max(safeInset, vh - 80 - safeInset)));
   const dockWidth = clampSideDockPreviewWidth(sideDockWidth, vw);
   const dockOpen = sideDockOpen === true;
   const currentZone = activeZone === 'focus' || activeZone === 'side-dock'
@@ -163,6 +168,7 @@ export function resolveDragSnapZone({
       dockWidth,
       sideDockOpen: dockOpen,
       insetPx: safeInset,
+      topInsetPx: safeTopInset,
     });
   }
   if (resolvedZone === 'side-dock') {
@@ -173,6 +179,7 @@ export function resolveDragSnapZone({
       dockWidth,
       sideDockOpen: dockOpen,
       insetPx: safeInset,
+      topInsetPx: safeTopInset,
     });
   }
   return null;

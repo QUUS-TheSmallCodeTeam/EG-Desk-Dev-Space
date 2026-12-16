@@ -1491,6 +1491,18 @@ export function createDeskCardScrollRailController({
       }
     },
     hide,
+    detachCard: (card) => {
+      if (!card || boundCard !== card) return false;
+      hide();
+      stopBrowserPoll();
+      detachCardObserver();
+      detachScrollerListener();
+      boundCard = null;
+      cachedMetricsCard = null;
+      cachedMetricsValid = false;
+      lastPrecomputedGeom = null;
+      return true;
+    },
     dispose: () => {
       disposed = true;
       clearCameraSettleTimer();

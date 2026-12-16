@@ -41848,6 +41848,140 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   }
 }
 /* -- Wave 5 Spatial & Ontology Fixes END -- */
+/* -- Wave 6 Live Gecko & Leak Endurance Fixes BEGIN -- */
+/* 임시 이름(승인 대기): Wave 6 Live Gecko Fixes (P1 File Card dirty indicator dot in Layer-2 chrome,
+   P1 default top-HUD clearance clamp styling, P1 Memo [연결] menu non-overlapping popover + folded padding,
+   P1 prefers-contrast:more Chat Composer 실행 프로젝트 chip height/border fix,
+   P2 File Search results bottom clearance, File Card bottom action button visibility & left connector port clearance). */
+:root.egd-design-virtual .egd-card-chrome-bar > .egd-card-chrome-dirty {
+  flex: 0 0 auto;
+  font-size: 10px;
+  line-height: 1;
+  color: var(--egd-warning-ink);
+  margin-inline-end: 2px;
+}
+:root.egd-design-virtual .egd-card-chrome-item[data-narrow="1"] > .egd-card-chrome-bar > .egd-card-chrome-dirty,
+:root.egd-design-virtual[data-egd-n3opt-d="1"] .egd-card-chrome-item[data-chrome-low-zoom="rail"] > .egd-card-chrome-bar > .egd-card-chrome-dirty {
+  display: none;
+}
+:root.egd-design-virtual .egd-card-chrome-item[data-egd-hud-top-clamped="1"] > .egd-card-chrome-bar {
+  bottom: auto;
+  background: var(--egd-surface-elevated);
+  border-bottom: 1px solid var(--egd-outline);
+  border-radius: 0;
+}
+:root.egd-design-virtual .egd-card-chrome-item[data-egd-hud-top-clamped="1"][data-selected="1"] > .egd-card-chrome-bar {
+  border-color: var(--egd-primary);
+}
+:root.egd-design-virtual .egd-memo-card .egd-memo-body {
+  position: relative;
+}
+:root.egd-design-virtual .egd-memo-card:has(.egd-memo-unlink-menu:not([hidden])),
+:root.egd-design-virtual .egd-memo-card:has(.egd-memo-unlink-menu:not([hidden])) > .egd-card-body {
+  overflow: visible;
+}
+:root.egd-design-virtual .egd-memo-card .egd-memo-unlink-menu:not([hidden]) {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  min-width: 176px;
+  max-width: 240px;
+  margin: 0;
+  z-index: 20;
+}
+:root.egd-design-virtual .egd-memo-card[data-memo-expanded="false"] .egd-memo-text {
+  padding: 5px 8px;
+  line-height: 1.45;
+}
+:root.egd-design-virtual .egd-codex-footer .egd-chat-input-chip > button.egd-chat-project-open {
+  min-height: 22px;
+  height: 22px;
+  padding: 0 6px;
+  border: 0;
+  background: transparent;
+  font-size: 11px;
+  line-height: 1.2;
+}
+:root.egd-design-virtual .egd-codex-footer .egd-chat-input-chip > button.egd-chat-project-remove {
+  min-height: 22px;
+  height: 22px;
+  padding: 0 4px;
+  border: 0;
+  background: transparent;
+  font-size: 11px;
+  line-height: 1.2;
+}
+:root.egd-design-virtual .egd-file-card .egdesk-file-search-results:not(:empty) {
+  max-height: 58%;
+  padding: 8px 8px 12px;
+  box-sizing: border-box;
+  scroll-padding-bottom: 10px;
+}
+:root.egd-design-virtual .egd-file-card .egdesk-file-search-results:not(:empty) .egdesk-file-search-result {
+  min-height: 26px;
+  padding: 3px 8px;
+  margin-bottom: 4px;
+}
+:root.egd-design-virtual .egd-file-card .egdesk-file-search-results:not(:empty) .egdesk-file-search-result:last-child {
+  margin-bottom: 0;
+}
+:root.egd-design-virtual .egd-file-card .egdesk-file-tree-panel {
+  padding-left: 14px;
+}
+:root.egd-design-virtual .egd-file-card .egdesk-file-workspace {
+  padding: 10px 14px 12px 16px;
+}
+:root.egd-design-virtual .egd-file-card .egdesk-file-editor-label {
+  min-height: 96px;
+}
+:root.egd-design-virtual .egd-file-card .egdesk-file-code-editor {
+  min-height: 76px;
+}
+:root.egd-design-virtual .egd-file-card .egdesk-file-actions {
+  flex: 0 0 auto;
+  margin-top: 6px;
+  padding-bottom: 2px;
+}
+:root.egd-design-virtual .egd-file-card .egd-file-card-mount.egd-file-card-narrow .egdesk-file-view:not([data-file-state="empty"], [data-file-state="unconnected"]) .egdesk-file-search-results:not(:empty) {
+  max-height: 76px;
+  padding: 4px 8px 8px;
+}
+:root.egd-design-virtual .egd-file-card .egd-file-card-mount.egd-file-card-narrow .egdesk-file-view:not([data-file-state="empty"], [data-file-state="unconnected"]) .egdesk-file-workspace {
+  padding: 5px 10px 8px 16px;
+}
+:root.egd-design-virtual .egd-file-card .egd-file-card-mount.egd-file-card-narrow .egdesk-file-view:not([data-file-state="empty"], [data-file-state="unconnected"]) .egdesk-file-workspace:not(:has(> :is(.egdesk-file-review, .egdesk-file-check-result):not([hidden]))) .egdesk-file-editor-label {
+  min-height: 44px;
+}
+:root.egd-design-virtual .egd-file-card .egd-file-card-mount.egd-file-card-narrow .egdesk-file-view:not([data-file-state="empty"], [data-file-state="unconnected"]) .egdesk-file-workspace:not(:has(> :is(.egdesk-file-review, .egdesk-file-check-result):not([hidden]))) .egdesk-file-code-editor {
+  min-height: 36px;
+}
+:root.egd-design-virtual .egd-file-card .egd-file-card-mount.egd-file-card-narrow .egdesk-file-view:not([data-file-state="empty"], [data-file-state="unconnected"]) .egdesk-file-actions {
+  margin-top: 3px;
+  padding-bottom: 2px;
+}
+@media (prefers-contrast: more), (forced-colors: active) {
+  :root.egd-design-virtual .egd-card-chrome-bar > .egd-card-chrome-dirty {
+    color: var(--egd-warning-ink);
+  }
+  :root.egd-design-virtual .egd-card-chrome-item[data-egd-hud-top-clamped="1"] > .egd-card-chrome-bar {
+    border-bottom: 1px solid var(--egd-outline);
+    background: var(--egd-surface-elevated);
+  }
+  :root.egd-design-virtual .egd-codex-footer .egd-chat-input-tray > .egd-chat-input-chip:is([data-testid="chat-project-origin"], .egd-chat-project-target:is([data-source="none"], [data-source="board"], [data-source="room"], [data-source="loading"], [data-source="saving"]):not(:has(.egd-chat-project-remove))),
+  :root.egd-design-virtual .egd-codex-footer .egd-chat-input-chip {
+    border: 1px solid var(--egd-outline);
+    background: var(--egd-surface-elevated);
+    color: var(--egd-on-surface);
+    box-shadow: none;
+  }
+  :root.egd-design-virtual .egd-codex-footer .egd-chat-input-tray .egd-chat-input-chip > button {
+    border: 0;
+    background: transparent;
+    color: var(--egd-on-surface);
+    box-shadow: none;
+  }
+}
+/* -- Wave 6 Live Gecko & Leak Endurance Fixes END -- */
 /* EGD-DESIGN-V9-VISQAFIX-END */
 
 /* ==== EGD-DESIGN-VIRTUAL-END ==== */

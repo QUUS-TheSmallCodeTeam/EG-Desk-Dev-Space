@@ -403,8 +403,6 @@ export function createFileCardZone(deps) {
         narrowObserver = null;
       }
     }
-    shell.onResize?.(() => syncNarrowLayout());
-    shell.registerCleanup?.(disconnectNarrowObserver);
     let rootHandle = options.record?.root || null;
     let view = null;
     let fileService = null;
@@ -413,6 +411,22 @@ export function createFileCardZone(deps) {
     let watcherRunBinding = runFile;
     let restoring = !!options.record || !!runFile;
     let openingCancelled = false, originOpened = false, runFileOrigin = null;
+    let fileViewDisposed = false;
+    const disposeFileViewFallback = () => {
+      disconnectNarrowObserver();
+      if (fileViewDisposed) return;
+      fileViewDisposed = true;
+      openingCancelled = true;
+      const liveView = view || card._fileView;
+      if (liveView) {
+        try {
+          if (typeof liveView.destroySync === 'function') liveView.destroySync();
+          else void liveView.close?.().catch?.(() => {});
+        } catch {}
+      }
+    };
+    shell.onResize?.(() => syncNarrowLayout());
+    shell.registerCleanup?.(disposeFileViewFallback);
     let preserveRestoreRecord = false;
     let rootNeedsReconnect = false;
     let projectTarget = options.projectTarget ? Object.freeze({ boardId: options.projectTarget.boardId, title: options.projectTarget.title }) : null;
@@ -479,6 +493,8 @@ export function createFileCardZone(deps) {
         // The title already reads '파일' until a folder is connected; the state must not repeat it.
         : isRootConnected ? '파일' : snapshot.fileId ? '파일 열림' : '폴더 연결 전';
       badge.setAttribute?.('data-egd-dirty', snapshot.dirty ? 'true' : 'false');
+      card.setAttribute?.('data-egd-dirty', snapshot.dirty ? 'true' : 'false');
+      if (card.dataset) card.dataset.egdDirty = snapshot.dirty ? 'true' : 'false';
       if (runFileOrigin) {
         if (snapshot.rootId === runFileOrigin.rootId && snapshot.fileId === runFileOrigin.fileId && snapshot.sourceConnection !== 'reconnect-required') {
           badge.textContent = snapshot.dirty ? '현재 파일 · 작업사본 미저장' : '현재 파일';
@@ -760,6 +776,15 @@ export function createFileCardZone(deps) {
           card.dataset.restored = 'true';
         }
         restoring = false;
+        if (fileViewDisposed) {
+          if (view) {
+            try {
+              if (typeof view.destroySync === 'function') view.destroySync();
+              else await view.close?.().catch?.(() => {});
+            } catch {}
+          }
+          return false;
+        }
         publish(view.snapshot());
         return true;
       } catch (error) {
@@ -780,7 +805,7 @@ export function createFileCardZone(deps) {
       } finally { if (view) { view.element.inert = !!runFile && !originOpened; view.element.setAttribute('aria-busy', 'false'); } }
     })();
     const closeGate = FileCardState.createFileCloseGate({
-      dispose: async () => { disconnectNarrowObserver(); await ready; return view ? view.close() : true; },
+      dispose: async () => { disconnectNarrowObserver(); await ready; fileViewDisposed = true; return view ? view.close() : true; },
       onState: status => {
         if (runFile && status.status === 'closing') openingCancelled = true;
         card.dataset.closeState = status.status;

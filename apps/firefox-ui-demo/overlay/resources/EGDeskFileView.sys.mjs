@@ -1924,22 +1924,26 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
       event.preventDefault(); act(save)
     }
   })
-  async function close() {
+  function destroySync() {
     if (disposed) return true
-    if (composing) { announce('입력을 마친 후 닫아 주세요.'); return false }
-    if (timer) { timers.clearTimeout(timer); timer = null }
-    try { await flush() }
-    catch (cause) { showError(cause); return false }
     if (timer) { timers.clearTimeout(timer); timer = null }
     if (fileChangeTimer) { timers.clearTimeout(fileChangeTimer); fileChangeTimer = null }
     pendingFolders.clear()
     changeReview?.dispose(); changeReview = null
     disposed = true; token(); treeGeneration++; searchToken++; codeEditor.destroy(); root.remove(); return true
   }
+  async function close() {
+    if (disposed) return true
+    if (composing) { announce('입력을 마친 후 닫아 주세요.'); return false }
+    if (timer) { timers.clearTimeout(timer); timer = null }
+    try { await flush() }
+    catch (cause) { showError(cause); return false }
+    return destroySync()
+  }
   return { element: root, openRoot, openFile, reconnectSource, captureRef, restoreDraft: async ({ fileId, draftId }) => {
     const saved = fileId ? null : await service.readDraft({ draftId })
     return openFile(fileId || saved.fileId, draftId, { focus: false })
-  }, snapshot, flush, close, dispose: close,
+  }, snapshot, flush, close, dispose: close, destroySync,
   onFileChanged, flushFileChanges, revealLine, refreshGitStatus, refreshChanges, onBridgeRecovered, showTab: selectTab,
   saveOriginal, openProject, setProjectScripts, openAt, showChangeReview, check,
   codeEditorReady, setReadOnly: value => codeEditor.setReadOnly(value), get editorMode() { return codeEditor.mode } }
