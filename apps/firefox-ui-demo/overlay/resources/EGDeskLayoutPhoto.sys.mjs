@@ -9,7 +9,7 @@ const NEUTRAL = '#e4e7eb';
 const MAX_ITEMS = 12;
 const MAX_WORK = 14000;
 const px = (value) => typeof value === 'string' && /^-?\d+(?:\.\d+)?px$/.test(value) ? parseFloat(value) : 0;
-const unit = (x) => Math.min(1, Math.max(0, x));
+const unit = (x) => (Number.isFinite(x) ? Math.min(1, Math.max(0, x)) : 0);
 const valid = (r) => r && [r.x, r.y, r.width, r.height, r.x + r.width, r.y + r.height]
   .every((v) => Number.isFinite(v) && Math.abs(v) <= 1000000) && r.width > 0 && r.height > 0;
 const sameRect = (a, b) => a && b && ['x','y','width','height'].every(k => a[k] === b[k]);
@@ -57,7 +57,7 @@ const APP_ROLE = /^(팀 앱 꺼짐 · 저장된 상태|변경 허용|읽기 전�
 // entire free-text leaves containing recognizable URI/domain/address/key material, not just
 // the matched substring. The caller's pixel approval still governs free-form Board prose.
 const SENSITIVE = /(?:[\p{Cc}&&[^\n\r\t]]|\p{Cf}|\p{Cs})/v;
-const NETWORK_OR_SECRET = /(?:\b[A-Z][A-Z0-9+.-]{1,24}:\/{1,2}|\b(?:https?|ftp|file|data|javascript|about|mailto|tel|chrome|resource|blob|moz-extension):|\b(?:www\.|localhost\b)|\b(?:\d{1,3}\.){3}\d{1,3}\b|(?:[a-f0-9]{0,4}:){2,}[a-f0-9]{0,4}|[@<>\\]|\b(?:bearer|password|passwd|authorization|credential|api[ _-]?key|secret(?:[ _-]?key)?|token|host(?:name)?|user(?:name)?)\s*[:=]|\b(?:sk|pk|ghp|gho|xox[baprs])[-_][\w-]+|\b(?=[a-z0-9+/_=-]{20,}\b)(?=[a-z0-9+/_=-]*\d)[a-z0-9+/_=-]+\b|\b[a-f0-9]{24,}\b|(?:호스트(?:명)?|사용자(?:명)?|비밀번호|접근 키|계정(?:명|\s*ID)?|작성자)\s*[:=])/iu;
+const NETWORK_OR_SECRET = /(?:\b[A-Z][A-Z0-9+.-]{1,24}:\/{1,2}|\b(?:https?|ftp|file|data|javascript|about|mailto|tel|chrome|resource|blob|moz-extension):|\b(?:www\.|localhost\b)|\b(?:\d{1,3}\.){3}\d{1,3}\b|(?:[a-f0-9]{0,4}:){2,}[a-f0-9]{0,4}|[@<>\\]|\b(?:bearer|password|passwd|authorization|credential|api[ _-]?key|secret(?:[ _-]?key)?|token|host(?:name)?|user(?:name)?|(?:set-)?cookie)\s*[:=]|\b(?:sk|pk|rk|ghp|gho|xox[baprs])[-_][\w-]+|(?<![A-Za-z0-9])AIza[0-9A-Za-z_-]{16,}|(?<![A-Za-z0-9])ya29\.[0-9A-Za-z._-]{8,}|(?<![A-Za-z0-9_./-])1\/\/0[0-9A-Za-z_-]{8,}|\b(?=[a-z0-9+/_=-]{20,}\b)(?=[a-z0-9+/_=-]*\d)[a-z0-9+/_=-]+\b|\b[a-f0-9]{24,}\b|(?:호스트(?:명)?|사용자(?:명)?|비밀번호|패스워드|비번|암호|인증번호|인증\s*키|API\s*키|접근 키|계정(?:명|\s*ID)?|작성자)\s*[:=]|(?<![0-9](?:[kKmM]|만|천|백|억)?)토큰\s*[:=])/iu;
 const DOMAIN_TLD = /[\p{L}]{2,63}\b/iuy;
 const DOMAIN_LABEL_CHAR = /[\p{L}\p{N}_+-]/u;
 const DOMAIN_ALNUM = /[\p{L}\p{N}]/u;
@@ -360,9 +360,11 @@ export function captureLayoutPhoto(params) { return capturePositivePhoto(params)
 
 // Internal sibling-module adapter. The legacy public entry point never accepts
 // adapted roots or crosses projections. Keep caller authority separate from paint.
-export async function capturePositivePhoto({ document, window, items, viewport, isCurrent } = {}, desk) {
+export async function capturePositivePhoto(params, desk) {
   let canvas, env;
   try {
+    if (!params || typeof params !== 'object') return null;
+    const { document, window, items, viewport, isCurrent } = params;
     if (!document || document.defaultView !== window || typeof isCurrent !== 'function' || isCurrent() !== true ||
         !Array.isArray(items) || !items.length || items.length > MAX_ITEMS || !valid(viewport)) return null;
     // This browser's privacy/document scope is established by the privileged caller, not by
@@ -446,7 +448,9 @@ export async function capturePositivePhoto({ document, window, items, viewport, 
     // Missing native capabilities, render mismatches, stale roots or limits => manual choice.
   } finally {
     // Detached pixel buffer is one-shot, including timeout/revocation/failure paths.
-    if (canvas && !canvas.isConnected) { canvas.width = 0; canvas.height = 0; }
+    try {
+      if (canvas && !canvas.isConnected) { canvas.width = 0; canvas.height = 0; }
+    } catch {}
   }
   return null;
 }

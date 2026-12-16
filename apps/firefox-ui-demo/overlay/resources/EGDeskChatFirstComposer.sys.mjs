@@ -122,40 +122,69 @@ function nonNegInt(value) {
   return Math.floor(value);
 }
 
+const MAX_SPEECH_SCAN_CHARS = 32768;
+const CONTROL_BIDI_RE = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+
+function safeProp(obj, key) {
+  if (!obj || typeof obj !== 'object') return undefined;
+  try { return obj[key]; } catch { return undefined; }
+}
+
+function safeLower(value) {
+  if (typeof value !== 'string') return '';
+  return value.trim().toLowerCase();
+}
+
+function hasTableFlag(table, key) {
+  return typeof key === 'string' && Object.hasOwn(table, key) && table[key] === true;
+}
+
 export function chatFirstComposerEnabled(bridgeState) {
-  return bridgeState?.capabilities?.[CHAT_FIRST_COMPOSER_CAPABILITY] === true;
+  return safeProp(safeProp(bridgeState, 'capabilities'), CHAT_FIRST_COMPOSER_CAPABILITY) === true;
 }
 
 export function isEngineInP7ErrorState(thread, codex = null, readiness = null) {
   if (readiness && typeof readiness === 'object') {
-    if (readiness.ready === false || readiness.permissionDenied === true || readiness.disconnected === true) return true;
+    if (safeProp(readiness, 'ready') === false || safeProp(readiness, 'permissionDenied') === true || safeProp(readiness, 'disconnected') === true) return true;
   }
   const c = codex && typeof codex === 'object' ? codex : {};
-  if (Boolean(c.bridgeError) || c.permissionDenied === true) return true;
-  const engines = Array.isArray(c.engines)
-    ? c.engines
-    : (c.engines && typeof c.engines === 'object' ? Object.values(c.engines) : []);
-  const engineId = (typeof readiness?.engineId === 'string' && readiness.engineId)
-    || (typeof thread?.engineId === 'string' && thread.engineId)
-    || (typeof c.recentEngineId === 'string' && c.recentEngineId)
+  if (Boolean(safeProp(c, 'bridgeError')) || safeProp(c, 'permissionDenied') === true) return true;
+  const rawEngines = safeProp(c, 'engines');
+  let engines = [];
+  if (Array.isArray(rawEngines)) {
+    engines = rawEngines;
+  } else if (rawEngines && typeof rawEngines === 'object') {
+    try { engines = Object.values(rawEngines); } catch { engines = []; }
+  }
+  const readinessEngineId = safeProp(readiness, 'engineId');
+  const threadEngineId = safeProp(thread, 'engineId');
+  const recentEngineId = safeProp(c, 'recentEngineId');
+  const engineId = (typeof readinessEngineId === 'string' && readinessEngineId)
+    || (typeof threadEngineId === 'string' && threadEngineId)
+    || (typeof recentEngineId === 'string' && recentEngineId)
     || 'codex';
   if (engineId === 'codex') {
-    if (c.connected === false || Boolean(c.error)) return true;
-    if (c.authStatus && typeof c.authStatus === 'object') {
-      if (c.authStatus.isLoggedIn === false) return true;
-      const accessState = String(c.authStatus.access?.state || '').trim().toLowerCase();
-      if (accessState && AUTH_ACCESS_ERROR_STATES[accessState] === true) return true;
+    if (safeProp(c, 'connected') === false || Boolean(safeProp(c, 'error'))) return true;
+    const authStatus = safeProp(c, 'authStatus');
+    if (authStatus && typeof authStatus === 'object') {
+      if (safeProp(authStatus, 'isLoggedIn') === false) return true;
+      const accessState = safeLower(safeProp(safeProp(authStatus, 'access'), 'state'));
+      if (accessState && hasTableFlag(AUTH_ACCESS_ERROR_STATES, accessState)) return true;
     }
   }
-  const row = engines.find(item => item && item.id === engineId) || null;
+  const row = engines.find(item => item && safeProp(item, 'id') === engineId) || null;
   if (!row) return false;
-  if (row.statusReason || row.error || row.permissionDenied === true || row.disconnected === true) return true;
-  const status = String(row.status || '').trim().toLowerCase();
-  if (status && ENGINE_ERROR_STATUSES[status] === true) return true;
-  if (Array.isArray(row.profiles)) {
-    const active = row.profiles.filter(p => p && p.active === true);
-    if (active.some(p => p.auth && typeof p.auth === 'object'
-      && PROFILE_AUTH_ERROR_STATUSES[String(p.auth.status || '').trim().toLowerCase()] === true)) {
+  if (safeProp(row, 'statusReason') || safeProp(row, 'error') || safeProp(row, 'permissionDenied') === true || safeProp(row, 'disconnected') === true) return true;
+  const status = safeLower(safeProp(row, 'status'));
+  if (status && hasTableFlag(ENGINE_ERROR_STATUSES, status)) return true;
+  const profiles = safeProp(row, 'profiles');
+  if (Array.isArray(profiles)) {
+    const active = profiles.filter(p => p && safeProp(p, 'active') === true);
+    if (active.some(p => {
+      const auth = safeProp(p, 'auth');
+      return auth && typeof auth === 'object'
+        && hasTableFlag(PROFILE_AUTH_ERROR_STATUSES, safeLower(safeProp(auth, 'status')));
+    })) {
       return true;
     }
   }
@@ -165,72 +194,84 @@ export function isEngineInP7ErrorState(thread, codex = null, readiness = null) {
 function threadHasApprovalOrPermissionWait(thread, codex, waitingAskCount = 0) {
   if (nonNegInt(waitingAskCount) > 0) return true;
   if (thread && typeof thread === 'object') {
-    if (Boolean(thread.sendError) || thread.nativeBindingHeld === true || thread.bindingHeld === true) return true;
-    if (Array.isArray(thread.pendingApprovals) && thread.pendingApprovals.length > 0) return true;
+    if (Boolean(safeProp(thread, 'sendError')) || safeProp(thread, 'nativeBindingHeld') === true || safeProp(thread, 'bindingHeld') === true) return true;
+    const pending = safeProp(thread, 'pendingApprovals');
+    if (Array.isArray(pending) && pending.length > 0) return true;
   }
-  const runsMap = codex?.chatProtocol?.runs;
+  const runsMap = safeProp(safeProp(codex, 'chatProtocol'), 'runs');
   if (runsMap && typeof runsMap === 'object') {
-    const threadId = thread?.id || null;
-    const convId = thread?.conversationId || null;
-    for (const run of Object.values(runsMap)) {
+    const threadId = safeProp(thread, 'id') || null;
+    const convId = safeProp(thread, 'conversationId') || null;
+    let runs = [];
+    try { runs = Object.values(runsMap); } catch { runs = []; }
+    for (const run of runs) {
       if (!run || typeof run !== 'object') continue;
-      const runThreadId = run.localThreadId || run.clientThreadId || run.threadId || null;
-      const runConvId = run.conversationId || null;
+      const runThreadId = safeProp(run, 'localThreadId') || safeProp(run, 'clientThreadId') || safeProp(run, 'threadId') || null;
+      const runConvId = safeProp(run, 'conversationId') || null;
       if (threadId || convId) {
         const matchesThread = Boolean(threadId && runThreadId && runThreadId === threadId);
         const matchesConv = Boolean(convId && runConvId && runConvId === convId);
         if (!matchesThread && !matchesConv && (runThreadId || runConvId)) continue;
       }
-      const st = String(run.status || '').trim().toLowerCase();
-      if (APPROVAL_RUN_STATUSES[st] === true) return true;
-      if (Array.isArray(run.approvals) && run.approvals.some(a => a && a.status === 'pending')) return true;
-      if (Array.isArray(run.pendingApprovals) && run.pendingApprovals.length > 0) return true;
+      const st = safeLower(safeProp(run, 'status'));
+      if (hasTableFlag(APPROVAL_RUN_STATUSES, st)) return true;
+      const approvals = safeProp(run, 'approvals');
+      if (Array.isArray(approvals) && approvals.some(a => a && safeProp(a, 'status') === 'pending')) return true;
+      const pendingApprovals = safeProp(run, 'pendingApprovals');
+      if (Array.isArray(pendingApprovals) && pendingApprovals.length > 0) return true;
     }
   }
   return false;
 }
 
-export function extractComposerControlSignals({
-  thread = null,
-  codex = null,
-  readiness = null,
-  roomProject = null,
-  requestSelection = null,
-  hasSendScope = false,
-  waitingAskCount = 0,
-  manualOpen = false,
-  focusInsideTray = false,
-} = {}) {
-  const inputSources = Array.isArray(thread?.inputSources) ? thread.inputSources.length : 0;
-  const briefingInputs = Array.isArray(thread?.briefingInputs) ? thread.briefingInputs.length : 0;
-  const fallback = roomProject?.status === 'ready' && roomProject?.value?.status === 'connected'
-    ? roomProject.value
+export function extractComposerControlSignals(opts = {}) {
+  const safeOpts = opts && typeof opts === 'object' ? opts : {};
+  const thread = safeProp(safeOpts, 'thread') ?? null;
+  const codex = safeProp(safeOpts, 'codex') ?? null;
+  const readiness = safeProp(safeOpts, 'readiness') ?? null;
+  const roomProject = safeProp(safeOpts, 'roomProject') ?? null;
+  const requestSelection = safeProp(safeOpts, 'requestSelection') ?? null;
+  const hasSendScope = safeProp(safeOpts, 'hasSendScope') === true;
+  const waitingAskCount = safeProp(safeOpts, 'waitingAskCount') ?? 0;
+  const manualOpen = safeProp(safeOpts, 'manualOpen') === true;
+  const focusInsideTray = safeProp(safeOpts, 'focusInsideTray') === true;
+
+  const rawInputSources = safeProp(thread, 'inputSources');
+  const rawBriefingInputs = safeProp(thread, 'briefingInputs');
+  const inputSources = Array.isArray(rawInputSources) ? rawInputSources.length : 0;
+  const briefingInputs = Array.isArray(rawBriefingInputs) ? rawBriefingInputs.length : 0;
+  const rpStatus = safeProp(roomProject, 'status');
+  const rpValue = safeProp(roomProject, 'value');
+  const fallback = rpStatus === 'ready' && safeProp(rpValue, 'status') === 'connected'
+    ? rpValue
     : null;
-  const hasRequestTarget = Boolean(requestSelection?.target);
-  const projectInvalid = Boolean(requestSelection?.invalid);
-  const projectSource = hasRequestTarget || projectInvalid
+  const hasRequestTarget = Boolean(safeProp(requestSelection, 'target'));
+  const projectInvalid = Boolean(safeProp(requestSelection, 'invalid'));
+  const fallbackSource = safeProp(fallback, 'source');
+  const rawProjectSource = hasRequestTarget || projectInvalid
     ? 'request'
-    : (fallback?.source
-      || (roomProject?.status === 'ready'
-        ? (roomProject?.value?.status === 'none' ? 'none' : 'unavailable')
-        : (roomProject?.status || 'none')));
-  const projectAttention = projectInvalid || P7_PROJECT_SOURCES[projectSource] === true;
+    : ((typeof fallbackSource === 'string' && fallbackSource)
+      || (rpStatus === 'ready'
+        ? (safeProp(rpValue, 'status') === 'none' ? 'none' : 'unavailable')
+        : (typeof rpStatus === 'string' && rpStatus ? rpStatus : 'none')));
+  const projectSource = typeof rawProjectSource === 'string' ? rawProjectSource : 'none';
+  const projectAttention = projectInvalid || hasTableFlag(P7_PROJECT_SOURCES, safeLower(projectSource));
   const engineError = isEngineInP7ErrorState(thread, codex, readiness);
   const approvalRequired = threadHasApprovalOrPermissionWait(thread, codex, waitingAskCount);
 
   return {
     attachmentCount: inputSources,
     briefingInputCount: briefingInputs,
-    hasSendScope: hasSendScope === true,
+    hasSendScope,
     projectSource,
     hasRequestProject: hasRequestTarget,
     projectInvalid,
     projectAttention,
     engineError,
     approvalRequired,
-    permissionRequired: Boolean(thread?.permissionRequired || codex?.permissionRequired),
-    manualOpen: manualOpen === true,
-    focusInsideTray: focusInsideTray === true,
+    permissionRequired: Boolean(safeProp(thread, 'permissionRequired') || safeProp(codex, 'permissionRequired')),
+    manualOpen,
+    focusInsideTray,
   };
 }
 
@@ -238,24 +279,24 @@ export function extractComposerControlSignals({
 // active chips) be visible right now?
 export function shouldRevealComposerControls(input = null) {
   const s = input && typeof input === 'object' ? input : {};
-  const attachmentTotal = nonNegInt(s.attachmentCount) + nonNegInt(s.briefingInputCount);
-  const hasAttachments = attachmentTotal > 0 || s.hasAttachments === true || s.hasSendScope === true;
+  const attachmentTotal = nonNegInt(safeProp(s, 'attachmentCount')) + nonNegInt(safeProp(s, 'briefingInputCount'));
+  const hasAttachments = attachmentTotal > 0 || safeProp(s, 'hasAttachments') === true || safeProp(s, 'hasSendScope') === true;
 
-  const projectSource = typeof s.projectSource === 'string' ? s.projectSource.trim().toLowerCase() : 'none';
-  const hasNonDefaultProject = s.hasRequestProject === true
-    || s.hasSelectedProject === true
-    || s.hasNonDefaultProject === true
-    || NON_DEFAULT_PROJECT_SOURCES[projectSource] === true;
+  const projectSource = safeLower(safeProp(s, 'projectSource')) || 'none';
+  const hasNonDefaultProject = safeProp(s, 'hasRequestProject') === true
+    || safeProp(s, 'hasSelectedProject') === true
+    || safeProp(s, 'hasNonDefaultProject') === true
+    || hasTableFlag(NON_DEFAULT_PROJECT_SOURCES, projectSource);
 
-  const needsP7Fact = s.engineError === true
-    || s.approvalRequired === true
-    || s.permissionRequired === true
-    || s.projectInvalid === true
-    || s.projectAttention === true
-    || s.p7Attention === true
-    || P7_PROJECT_SOURCES[projectSource] === true;
+  const needsP7Fact = safeProp(s, 'engineError') === true
+    || safeProp(s, 'approvalRequired') === true
+    || safeProp(s, 'permissionRequired') === true
+    || safeProp(s, 'projectInvalid') === true
+    || safeProp(s, 'projectAttention') === true
+    || safeProp(s, 'p7Attention') === true
+    || hasTableFlag(P7_PROJECT_SOURCES, projectSource);
 
-  const userOpened = s.manualOpen === true || s.focusInsideTray === true;
+  const userOpened = safeProp(s, 'manualOpen') === true || safeProp(s, 'focusInsideTray') === true;
 
   const reasons = [];
   if (hasAttachments) reasons.push('attachments');
@@ -299,16 +340,16 @@ export function detectSpeechIntentHint(draftText, options = null) {
     secondaryAction: null,
   };
   if (typeof draftText !== 'string') return empty;
-  const text = draftText.trim();
+  const text = draftText.slice(0, MAX_SPEECH_SCAN_CHARS).normalize('NFC').replace(CONTROL_BIDI_RE, '').trim();
   if (text.length < 2) return empty;
 
   const opts = options && typeof options === 'object' ? options : {};
-  if (opts.dismissed === true) return empty;
+  if (safeProp(opts, 'dismissed') === true) return empty;
 
   const rawAttach = ATTACH_INTENT_PATTERNS.some(re => re.test(text));
   const rawProject = PROJECT_INTENT_PATTERNS.some(re => re.test(text));
-  const attachIntent = rawAttach && opts.hasAttachments !== true;
-  const projectIntent = rawProject && opts.hasNonDefaultProject !== true;
+  const attachIntent = rawAttach && safeProp(opts, 'hasAttachments') !== true;
+  const projectIntent = rawProject && safeProp(opts, 'hasNonDefaultProject') !== true;
 
   if (!attachIntent && !projectIntent) return empty;
 
@@ -349,9 +390,9 @@ export function composerToggleView(revealState) {
   const r = revealState && typeof revealState === 'object'
     ? revealState
     : shouldRevealComposerControls(null);
-  const expanded = r.reveal === true;
-  const attention = r.needsP7Fact === true;
-  const canCollapse = r.canCollapseManually === true;
+  const expanded = safeProp(r, 'reveal') === true;
+  const attention = safeProp(r, 'needsP7Fact') === true;
+  const canCollapse = safeProp(r, 'canCollapseManually') === true;
   const ariaLabel = !expanded
     ? CHAT_FIRST_COMPOSER_COPY.toggleOpenAria
     : canCollapse
@@ -359,11 +400,12 @@ export function composerToggleView(revealState) {
       : attention
         ? CHAT_FIRST_COMPOSER_COPY.toggleP7Aria
         : CHAT_FIRST_COMPOSER_COPY.toggleActiveAria;
+  const rawMode = safeProp(r, 'mode');
   return {
     expanded,
-    mode: r.mode || (expanded ? 'manual' : 'collapsed'),
+    mode: (typeof rawMode === 'string' && rawMode) || (expanded ? 'manual' : 'collapsed'),
     attention,
-    activeCount: nonNegInt(r.activeCount),
+    activeCount: nonNegInt(safeProp(r, 'activeCount')),
     label: CHAT_FIRST_COMPOSER_COPY.toggleLabel,
     ariaLabel,
     title: attention
@@ -372,26 +414,35 @@ export function composerToggleView(revealState) {
   };
 }
 
+function isImeComposingKey(event) {
+  return safeProp(event, 'isComposing') === true
+    || safeProp(event, 'keyCode') === 229
+    || safeProp(event, 'which') === 229
+    || safeProp(event, 'key') === 'Process';
+}
+
 export function isComposerRevealShortcut(event) {
   if (!event || typeof event !== 'object') return false;
-  if (event.isComposing === true || event.keyCode === 229 || event.repeat === true) return false;
-  const key = typeof event.key === 'string' ? event.key : '';
-  const code = typeof event.code === 'string' ? event.code : '';
-  const isAltPeriod = event.altKey === true
-    && event.ctrlKey !== true
-    && event.metaKey !== true
-    && event.shiftKey !== true
+  if (isImeComposingKey(event) || safeProp(event, 'repeat') === true) return false;
+  const rawKey = safeProp(event, 'key');
+  const rawCode = safeProp(event, 'code');
+  const key = typeof rawKey === 'string' ? rawKey : '';
+  const code = typeof rawCode === 'string' ? rawCode : '';
+  const isAltPeriod = safeProp(event, 'altKey') === true
+    && safeProp(event, 'ctrlKey') !== true
+    && safeProp(event, 'metaKey') !== true
+    && safeProp(event, 'shiftKey') !== true
     && (code === 'Period' || key === '.');
-  const isModShiftO = (event.ctrlKey === true || event.metaKey === true)
-    && event.shiftKey === true
-    && event.altKey !== true
+  const isModShiftO = (safeProp(event, 'ctrlKey') === true || safeProp(event, 'metaKey') === true)
+    && safeProp(event, 'shiftKey') === true
+    && safeProp(event, 'altKey') !== true
     && (code === 'KeyO' || key.toLowerCase() === 'o');
   return isAltPeriod || isModShiftO;
 }
 
 export function isComposerCollapseKey(event) {
   if (!event || typeof event !== 'object') return false;
-  if (event.isComposing === true || event.keyCode === 229 || event.repeat === true) return false;
-  if (event.altKey === true || event.ctrlKey === true || event.metaKey === true || event.shiftKey === true) return false;
-  return event.key === 'Escape';
+  if (isImeComposingKey(event) || safeProp(event, 'repeat') === true) return false;
+  if (safeProp(event, 'altKey') === true || safeProp(event, 'ctrlKey') === true || safeProp(event, 'metaKey') === true || safeProp(event, 'shiftKey') === true) return false;
+  return safeProp(event, 'key') === 'Escape';
 }

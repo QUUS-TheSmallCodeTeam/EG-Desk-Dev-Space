@@ -20,24 +20,32 @@ const NOTES = Object.freeze({
   'review-unavailable': '현재 파일을 열지 못했습니다. 보존된 기록은 유지됩니다. 실행의 현재 연결을 확인해 주세요.',
 })
 
+const PROTO_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+const CONTROL_BIDI_RE = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/
 const validId = value => typeof value === 'string' && Boolean(value.trim()) && value.length <= 300
-  && !/[\u0000-\u001f\u007f]/.test(value) && value.isWellFormed()
+  && !PROTO_KEYS.has(value) && !CONTROL_BIDI_RE.test(value) && value.isWellFormed()
+const validPath = value => typeof value === 'string' && Boolean(value) && value.length <= 2048
+  && !CONTROL_BIDI_RE.test(value) && value.isWellFormed()
 function targetOf(value) {
   try {
     if (!value || typeof value !== 'object') return null
-    if (!['conversationId', 'runId', 'itemId'].every(key => validId(value[key]))) return null
-    return Object.freeze({ conversationId: value.conversationId, runId: value.runId, itemId: value.itemId })
+    const conversationId = value.conversationId
+    const runId = value.runId
+    const itemId = value.itemId
+    if (!validId(conversationId) || !validId(runId) || !validId(itemId)) return null
+    return Object.freeze({ conversationId, runId, itemId })
   } catch {
     return null
   }
 }
 
 function clipWellFormedDiff(text, limit) {
+  const safeLimit = Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : DIFF_VIEW_LIMITS.maxRawChars
   const wf = text.toWellFormed()
-  if (wf.length <= limit) return wf
-  const last = wf.charCodeAt(limit - 1)
-  const next = wf.charCodeAt(limit)
-  const end = (last >= 0xd800 && last <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) ? limit - 1 : limit
+  if (wf.length <= safeLimit) return wf
+  const last = wf.charCodeAt(safeLimit - 1)
+  const next = wf.charCodeAt(safeLimit)
+  const end = (last >= 0xd800 && last <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) ? safeLimit - 1 : safeLimit
   return `${wf.slice(0, end).toWellFormed()}\n…`
 }
 
@@ -71,19 +79,31 @@ function selectedItem(packet, target) {
   if (!matches.length) return { state: 'missing' }
   if (matches.length !== 1 || !Array.isArray(matches[0].files)) return { state: 'unavailable' }
   const source = matches[0]
-  if (!source.files.length) return { state: source.truncated ? 'omitted' : 'empty' }
-  if (source.files.some(file => !file || typeof file.path !== 'string' || !file.path)) return { state: 'unavailable' }
-  const files = source.files.slice(0, DIFF_VIEW_LIMITS.maxFiles).map(file => {
+  const rawFiles = source.files
+  if (!rawFiles.length) return { state: source.truncated ? 'omitted' : 'empty' }
+  const cap = Math.min(rawFiles.length, DIFF_VIEW_LIMITS.maxFiles)
+  const files = []
+  for (let i = 0; i < rawFiles.length; i++) {
+    if (!(i in rawFiles)) return { state: 'unavailable' }
+    const file = rawFiles[i]
+    if (!file || typeof file !== 'object') return { state: 'unavailable' }
+    const filePath = file.path
+    if (!validPath(filePath)) return { state: 'unavailable' }
+    if (i >= cap) continue
+    const rawMovePath = file.movePath
+    const movePath = rawMovePath == null ? rawMovePath : (validPath(rawMovePath) ? rawMovePath : null)
+    const rawOmitted = file.omitted
+    const rawDiff = file.diff
     // An omission takes precedence even if a malformed packet also supplies
     // text. Missing text is unavailable, not an empty/no-change document.
-    const kept = file.omitted == null && typeof file.diff === 'string'
-    return {
-      path: file.path, kind: file.kind, movePath: file.movePath,
-      diff: kept ? file.diff : null,
-      omitted: kept ? null : ['fileLimit', 'runLimit', 'turnLimit'].includes(file.omitted) ? file.omitted : 'unavailable',
-    }
-  })
-  const item = { itemId: target.itemId, status: source.status, truncated: source.truncated === true || source.files.length > files.length, files }
+    const kept = rawOmitted == null && typeof rawDiff === 'string'
+    files.push({
+      path: filePath, kind: file.kind, movePath,
+      diff: kept ? rawDiff : null,
+      omitted: kept ? null : ['fileLimit', 'runLimit', 'turnLimit'].includes(rawOmitted) ? rawOmitted : 'unavailable',
+    })
+  }
+  const item = { itemId: target.itemId, status: source.status, truncated: source.truncated === true || rawFiles.length > files.length, files }
   const model = diffViewFromRunChanges({ retained: true, items: [item], turn: null }).items[0]
   const displayedFiles = model.files.map((file, index) => retainedFileModel(file, files[index]))
   const incomplete = item.truncated || files.some(file => file.omitted) || model.files.some(file => file.truncated)
@@ -172,7 +192,10 @@ export function createChatChangeReview(options = {}) {
     }
     const openFile = (origin, sequence) => async location => {
       if (!current(sequence) || JSON.stringify(originFor(target)) !== JSON.stringify(origin)) return
-      try { await onOpenFile({ ...target, path: location.path, line: location.line, origin }) }
+      let locPath = null, locLine = null
+      try { locPath = location?.path; locLine = location?.line } catch { return }
+      if (!validPath(locPath)) return
+      try { await onOpenFile({ ...target, path: locPath, line: locLine, origin }) }
       catch { if (current(sequence)) content.append(note('open-failed')) }
     }
     // Stage 2 entry: the host receives the retained rows and the original IDs
@@ -190,7 +213,14 @@ export function createChatChangeReview(options = {}) {
         opening = true
         button.disabled = true
         hint.textContent = NOTES['review-opening']
-        const stillCurrent = candidate => current(sequence) && ['conversationId', 'runId', 'itemId'].every(key => candidate?.[key] === target[key])
+        const stillCurrent = candidate => {
+          try {
+            return current(sequence) && Boolean(candidate && typeof candidate === 'object')
+              && ['conversationId', 'runId', 'itemId'].every(key => candidate[key] === target[key])
+          } catch {
+            return false
+          }
+        }
         try {
           const opened = await onReviewApplied({ target, changes, readOrigin, isCurrent: stillCurrent })
           if (current(sequence)) hint.textContent = NOTES[opened?.status === 'opened' ? 'review-opened' : 'review-unavailable']
@@ -254,10 +284,10 @@ export function createChatChangeReview(options = {}) {
     state.retire = () => {
       state.retired = true
       state.sequence++
-      details.removeEventListener('toggle', load)
-      details.open = false
-      summary.textContent = '변경 보기'
-      showState('stale')
+      try { details.removeEventListener('toggle', load) } catch {}
+      try { details.open = false } catch {}
+      try { summary.textContent = '변경 보기' } catch {}
+      try { showState('stale') } catch {}
     }
     details.addEventListener('toggle', load)
     cards.add(state)
@@ -265,13 +295,16 @@ export function createChatChangeReview(options = {}) {
   }
 
   function invalidate() {
-    for (const card of cards) card.retire()
+    const snapshot = [...cards]
     cards.clear()
+    for (const card of snapshot) {
+      try { card.retire() } catch {}
+    }
   }
   return Object.freeze({
     renderApproval: target => render('approval', target),
     renderActivity: (target, options) => render('activity', target, options),
     invalidate,
-    dispose() { invalidate(); disposed = true },
+    dispose() { disposed = true; invalidate() },
   })
 }

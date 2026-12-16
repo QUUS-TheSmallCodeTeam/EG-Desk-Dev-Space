@@ -57,9 +57,63 @@ export const OPTION_KINDS = Object.freeze(['reuse', 'in_requester_view', 'near_r
 export const ATTENTION_KINDS = Object.freeze(['leave', 'point', 'surface_near_requester']);
 export const TASK_STATES = Object.freeze(['running', 'waiting_owner', 'finished']);
 const CREATORS = new Set(['agent', 'user', 'shared']);
-const clean = (text, max) => (typeof text === 'string' ? text.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max) : '');
+const PROTO_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const MAX_OBSTACLES = 500;
+const MAX_COORD = 1e9;
+const CONTROL_BIDI_STRIP_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+const KO_SECRET_LABELS = ['비밀번호', '패스워드', '비번', '암호', '인증번호', '토큰', '인증키', '인증 키', 'API키', 'API 키', 'api키', 'api 키'];
+const KO_COUNT_UNIT = ['만', '천', '백', '억'].flatMap(u => [u, u.normalize('NFD')]).join('|');
+const KO_SECRET_RE = new RegExp(
+  `(?<![0-9](?:[kKmM]|${KO_COUNT_UNIT})?)(?:${[...new Set(KO_SECRET_LABELS.flatMap(w => [w, w.normalize('NFD')]))].join('|')})[ \\t]{0,4}[:=][ \\t]{0,4}(?!\\[(?:token|key|url|redacted|REDACTED)\\])\\S+`,
+  'g',
+);
+const SECRET_PATTERNS = [
+  ['[key]', /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY[A-Z ]{0,20}-----[\s\S]*?(?:-----END [A-Z0-9 ]{0,40}PRIVATE KEY[A-Z ]{0,20}-----|$)/g],
+  ['[key]', /(?<![A-Za-z0-9])(?:sk|pk|rk)-[A-Za-z0-9_-]{12,}(?![A-Za-z0-9_-])/gi],
+  ['[key]', /\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})(?![A-Za-z0-9_])/g],
+  ['[key]', /\bxox[abprs]-[A-Za-z0-9-]{10,}(?![A-Za-z0-9-])/g],
+  ['[key]', /\b(?:AKIA|ASIA)[0-9A-Z]{16}(?![A-Za-z0-9_])/g],
+  ['[key]', /(?<![A-Za-z0-9])AIza[0-9A-Za-z_-]{20,}(?![0-9A-Za-z_-])/gi],
+  ['[url]', /(?<![A-Za-z0-9+.-])[a-z][a-z0-9+.-]{0,24}:\/\/[^\s/"'<>?#:@]{1,128}:[^\s/"'<>?#@]{0,256}@[^\s)"'`,]*/gi],
+  ['[token]', /(?<![A-Za-z0-9])ya29\.[A-Za-z0-9._-]{16,}(?![A-Za-z0-9._-])/gi],
+  ['[token]', /(?<![A-Za-z0-9_./-])1\/\/0[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])/g],
+  ['[token]', /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,}={0,2}(?![A-Za-z0-9_=-])/g],
+  ['[token]', /\b(?:set-)?cookie[ \t]*:[ \t]*(?:[A-Za-z0-9_.-]+=[^\s;"']*(?:;[ \t]*[A-Za-z0-9_.-]+=[^\s;"']*)*|[^\s;"'\r\n]+)/gi],
+  ['[token]', /\bBearer[ \t]{1,8}[A-Za-z0-9._~+/=-]{8,}/gi],
+  ['[token]', /\b(?:bearer|token|password|passwd|secret|api[_-]?key|cookie)[ \t]{0,4}[:=][ \t]{0,4}\S+/gi],
+  ['[token]', KO_SECRET_RE],
+];
+const safeProp = (obj, key) => {
+  if (!obj || typeof obj !== 'object') return undefined;
+  try { return obj[key]; } catch { return undefined; }
+};
+const clean = (text, max) => {
+  if (typeof text !== 'string') return '';
+  let out = text
+    .replace(/\b(Bearer|Basic)[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]+/gi, '$1 ')
+    .replace(CONTROL_BIDI_STRIP_RE, '')
+    .replace(/[\uD800-\uDFFF]/gu, '');
+  for (const [mark, re] of SECRET_PATTERNS) out = out.replace(re, mark);
+  const trimmed = out.replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (trimmed.length <= max) return trimmed;
+  let cut = max;
+  if (cut > 0) {
+    const last = trimmed.charCodeAt(cut - 1);
+    if (last >= 0xd800 && last <= 0xdbff) cut -= 1;
+  }
+  return trimmed.slice(0, cut);
+};
 
-const finite = r => !!r && [r.x, r.y, r.width, r.height].every(Number.isFinite) && r.width > 0 && r.height > 0;
+const finite = r => {
+  try {
+    if (!r || typeof r !== 'object') return false;
+    const { x, y, width, height } = r;
+    return [x, y, width, height, x + width, y + height].every(v => typeof v === 'number' && Number.isFinite(v) && Math.abs(v) <= MAX_COORD)
+      && width > 0 && height > 0;
+  } catch {
+    return false;
+  }
+};
 const rectOf = r => ({ x: r.x, y: r.y, width: r.width, height: r.height });
 const right = r => r.x + r.width, bottom = r => r.y + r.height;
 const hits = (a, b, pad = 0) => a.x < right(b) + pad && right(a) + pad > b.x && a.y < bottom(b) + pad && bottom(a) + pad > b.y;
@@ -67,6 +121,7 @@ const inside = (a, b) => a.x >= b.x && a.y >= b.y && right(a) <= right(b) && bot
 const apart = (a, b) => Math.hypot(Math.max(0, a.x - right(b), b.x - right(a)), Math.max(0, a.y - bottom(b), b.y - bottom(a)));
 const side = v => Math.max(v.width, v.height);
 const ALIAS = /^[A-Za-z0-9_.:-]{1,64}$/;
+const safeId = value => typeof value === 'string' && value.trim().length > 0 && value.length <= 256 && !PROTO_KEYS.has(value) && !/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/.test(value) && value.isWellFormed();
 
 /** The interface, checked. Rows that do not fit it are dropped; at most one self. */
 export function normalizePresence(list) {
@@ -74,29 +129,33 @@ export function normalizePresence(list) {
   let self = false;
   for (const row of Array.isArray(list) ? list : []) {
     if (out.length >= PLACEMENT_RULES.maxMembers) break;
-    if (!row || typeof row.member !== 'string' || !ALIAS.test(row.member) || seen.has(row.member) || !finite(row.viewport)) continue;
-    const isSelf = row.self === true && !self;
-    if (isSelf) self = true;
-    seen.add(row.member);
-    out.push({ member: row.member, self: isSelf, active: row.active === true, viewport: rectOf(row.viewport),
-      focusCard: typeof row.focusCard === 'string' && row.focusCard ? row.focusCard : null,
-      lastInputAgeMs: Number.isFinite(row.lastInputAgeMs) && row.lastInputAgeMs >= 0 ? row.lastInputAgeMs : 0 });
+    try {
+      if (!row || typeof row !== 'object' || typeof row.member !== 'string' || PROTO_KEYS.has(row.member) || !ALIAS.test(row.member) || seen.has(row.member) || !finite(row.viewport)) continue;
+      const isSelf = row.self === true && !self;
+      if (isSelf) self = true;
+      seen.add(row.member);
+      out.push({ member: row.member, self: isSelf, active: row.active === true, viewport: rectOf(row.viewport),
+        focusCard: safeId(row.focusCard) ? row.focusCard : null,
+        lastInputAgeMs: Number.isFinite(row.lastInputAgeMs) && row.lastInputAgeMs >= 0 ? row.lastInputAgeMs : 0 });
+    } catch {}
   }
   return out;
 }
 
 /** Single-user provider: this window's own camera/viewport and input state, in the shape the multi-user provider will have. */
-export function createSingleUserPresence({ viewport, focusCard = () => null, lastInputAt = () => null, now = Date.now, activeWithinMs = 5 * 60_000 } = {}) {
+export function createSingleUserPresence(opts = {}) {
+  const { viewport, focusCard = () => null, lastInputAt = () => null, now = Date.now, activeWithinMs = 5 * 60_000 } = opts && typeof opts === 'object' ? opts : {};
+  const activeMs = typeof activeWithinMs === 'number' && Number.isFinite(activeWithinMs) && activeWithinMs >= 0 ? activeWithinMs : 5 * 60_000;
   return Object.freeze({
     snapshot() {
-      let view = null, focus = null, at = null;
-      try { view = viewport(); } catch { view = null; }
-      try { focus = focusCard(); } catch { focus = null; }
-      try { at = lastInputAt(); } catch { at = null; }
+      let view = null, focus = null, at = null, cur = NaN;
+      try { view = typeof viewport === 'function' ? viewport() : null; } catch { view = null; }
+      try { focus = typeof focusCard === 'function' ? focusCard() : null; } catch { focus = null; }
+      try { at = typeof lastInputAt === 'function' ? lastInputAt() : null; } catch { at = null; }
+      try { cur = typeof now === 'function' ? now() : Date.now(); } catch { cur = NaN; }
       if (!finite(view)) return [];
-      const cur = now();
       const age = Number.isFinite(at) && Number.isFinite(cur) ? Math.max(0, cur - at) : 0; // unknown input time: treated as "just now" (active, not idle)
-      return [{ member: 'self', self: true, active: age <= activeWithinMs, viewport: rectOf(view), focusCard: typeof focus === 'string' && focus ? focus : null, lastInputAgeMs: age }];
+      return [{ member: 'self', self: true, active: age <= activeMs, viewport: rectOf(view), focusCard: safeId(focus) ? focus : null, lastInputAgeMs: age }];
     },
   });
 }
@@ -108,7 +167,8 @@ export function createSingleUserPresence({ viewport, focusCard = () => null, las
  *   tasks: [{ id, state, requester: member, waiting: [member], ownerMustAct, surfaces: [{ kind, cardId | null }] }]
  *   obstacles: [rect] (Board regions, shapes)
  */
-export function enumerateWorkScene({ presence = [], cards = [], tasks = [], obstacles = [] } = {}) {
+export function enumerateWorkScene(opts = {}) {
+  const { presence = [], cards = [], tasks = [], obstacles = [] } = opts && typeof opts === 'object' ? opts : {};
   const members = normalizePresence(presence).map((m, i) => ({ ...m, alias: 'M' + (i + 1), idle: m.lastInputAgeMs >= PLACEMENT_RULES.idleMs }));
   const self = members.find(m => m.self) ?? null;
   const memberOf = new Map(members.map(m => [m.member, m]));
@@ -116,39 +176,50 @@ export function enumerateWorkScene({ presence = [], cards = [], tasks = [], obst
   const cardList = [];
   for (const c of Array.isArray(cards) ? cards : []) {
     if (cardList.length >= PLACEMENT_RULES.maxCards) break;
-    if (!c || typeof c.id !== 'string' || !c.id || seenCards.has(c.id) || !finite(c.rect)) continue;
-    seenCards.add(c.id);
-    // A card's words may leave only when the host marked it maySend (the same per-card rule as every other canvas text); else it has no quote.
-    const label = c.maySend === true ? clean(c.label, PLACEMENT_RULES.labelChars) : '';
-    cardList.push({ id: c.id, alias: 'C' + (cardList.length + 1), rect: rectOf(c.rect), kind: typeof c.kind === 'string' ? c.kind : 'other',
-      creator: CREATORS.has(c.creator) ? c.creator : 'unknown', taskId: typeof c.taskId === 'string' && c.taskId ? c.taskId : null, movable: c.movable !== false,
-      resource: typeof c.resource === 'string' && c.resource && c.resource.length <= PLACEMENT_RULES.resourceChars ? c.resource : null,
-      quote: label ? { label, excerpt: clean(c.excerpt, PLACEMENT_RULES.excerptChars) } : null });
+    try {
+      if (!c || typeof c !== 'object' || !safeId(c.id) || seenCards.has(c.id) || !finite(c.rect)) continue;
+      seenCards.add(c.id);
+      // A card's words may leave only when the host marked it maySend (the same per-card rule as every other canvas text); else it has no quote.
+      const label = c.maySend === true ? clean(c.label, PLACEMENT_RULES.labelChars) : '';
+      cardList.push({ id: c.id, alias: 'C' + (cardList.length + 1), rect: rectOf(c.rect), kind: typeof c.kind === 'string' ? c.kind : 'other',
+        creator: CREATORS.has(c.creator) ? c.creator : 'unknown', taskId: safeId(c.taskId) ? c.taskId : null, movable: c.movable !== false,
+        resource: typeof c.resource === 'string' && c.resource && c.resource.length <= PLACEMENT_RULES.resourceChars ? c.resource : null,
+        quote: label ? { label, excerpt: clean(c.excerpt, PLACEMENT_RULES.excerptChars) } : null });
+    } catch {}
   }
   const cardOf = new Map(cardList.map(c => [c.id, c]));
   const taskList = [];
   for (const t of Array.isArray(tasks) ? tasks : []) {
     if (taskList.length >= PLACEMENT_RULES.maxTasks) break;
-    if (!t || typeof t.id !== 'string' || !t.id || taskList.some(x => x.id === t.id)) continue;
-    // No requester named = the local person. A named requester who is not in the presence snapshot is UNKNOWN (sharing off, gone, another
-    // Board): never taken for the local person, so the code places conservatively and protects every view, the local one included.
-    const named = typeof t.requester === 'string' && t.requester;
-    const requester = named ? memberOf.get(t.requester) ?? null : self;
-    if (!requester && !self) continue;
-    const surfaces = (Array.isArray(t.surfaces) ? t.surfaces : []).filter(s => s && SURFACE_KINDS.includes(s.kind)).slice(0, 12)
-      .map(s => ({ kind: s.kind, cardId: typeof s.cardId === 'string' && cardOf.has(s.cardId) ? s.cardId : null }));
-    taskList.push({ id: t.id, alias: 'K' + (taskList.length + 1), state: TASK_STATES.includes(t.state) ? t.state : 'running', requester: requester?.alias ?? null,
-      waiting: [...new Set((Array.isArray(t.waiting) ? t.waiting : []).map(m => memberOf.get(m)?.alias).filter(Boolean))],
-      ownerMustAct: t.ownerMustAct === true, surfaces });
+    try {
+      if (!t || typeof t !== 'object' || !safeId(t.id) || taskList.some(x => x.id === t.id)) continue;
+      // No requester named = the local person. A named requester who is not in the presence snapshot is UNKNOWN (sharing off, gone, another
+      // Board): never taken for the local person, so the code places conservatively and protects every view, the local one included.
+      const named = typeof t.requester === 'string' && t.requester;
+      const requester = named ? memberOf.get(t.requester) ?? null : self;
+      if (!requester && !self) continue;
+      const surfaces = (Array.isArray(t.surfaces) ? t.surfaces : []).filter(s => s && SURFACE_KINDS.includes(s.kind)).slice(0, 12)
+        .map(s => ({ kind: s.kind, cardId: typeof s.cardId === 'string' && cardOf.has(s.cardId) ? s.cardId : null }));
+      taskList.push({ id: t.id, alias: 'K' + (taskList.length + 1), state: TASK_STATES.includes(t.state) ? t.state : 'running', requester: requester?.alias ?? null,
+        waiting: [...new Set((Array.isArray(t.waiting) ? t.waiting : []).map(m => memberOf.get(m)?.alias).filter(Boolean))],
+        ownerMustAct: t.ownerMustAct === true, surfaces });
+    } catch {}
   }
   for (const t of taskList) for (const s of t.surfaces) { const c = s.cardId && cardOf.get(s.cardId); if (c && !c.taskId) c.taskId = t.id; }
-  const occupied = [...cardList.map(c => c.rect), ...(Array.isArray(obstacles) ? obstacles : []).filter(finite).map(rectOf)];
+  const safeObstacles = [];
+  if (Array.isArray(obstacles)) {
+    for (const o of obstacles) {
+      if (safeObstacles.length >= MAX_OBSTACLES) break;
+      if (finite(o)) safeObstacles.push(rectOf(o));
+    }
+  }
+  const occupied = [...cardList.map(c => c.rect), ...safeObstacles];
   const scene = { members, self: self?.alias ?? null, cards: cardList, tasks: taskList, occupied };
   scene.freeFrames = freeFrames(scene);
   return scene;
 }
-const memberByAlias = (scene, alias) => scene.members.find(m => m.alias === alias) ?? null;
-const activeViews = (scene, except = null) => scene.members.filter(m => m.active && m.alias !== except).map(m => m.viewport);
+const memberByAlias = (scene, alias) => (Array.isArray(scene?.members) ? scene.members.find(m => m.alias === alias) ?? null : null);
+const activeViews = (scene, except = null) => (Array.isArray(scene?.members) ? scene.members.filter(m => m.active && m.alias !== except).map(m => m.viewport) : []);
 
 /** Whole empty view-sized frames next to each active member's view (the adjacent work area lattice), nearest first. Coordinates stay local. */
 function freeFrames(scene) {
@@ -187,6 +258,7 @@ function searchSpot(size, anchor, accept) {
 
 /** Closed words for where a rectangle is relative to one member's view, and whose views it touches. */
 export function describeRect(scene, rect, viewerAlias) {
+  if (!scene || !Array.isArray(scene.members) || !finite(rect)) return { distance: 'very_far', direction: 'none', insideView: [] };
   const viewer = memberByAlias(scene, viewerAlias);
   const insideView = scene.members.filter(m => hits(m.viewport, rect)).map(m => m.alias);
   if (!viewer) return { distance: 'very_far', direction: 'none', insideView };
@@ -200,13 +272,14 @@ export function describeRect(scene, rect, viewerAlias) {
 
 /** Hard rule 1 for one rectangle: free of cards and obstacles, and outside every active view except the requester's own. */
 export function placementAllowed(scene, rect, requesterAlias) {
+  if (!scene || !Array.isArray(scene.occupied)) return false;
   return finite(rect) && !scene.occupied.some(o => hits(o, rect, PLACEMENT_RULES.gap)) && !activeViews(scene, requesterAlias).some(v => hits(v, rect));
 }
 
 // The member a task's surfaces are placed for (null: unknown), and the view the code anchors on (the requester's, else this Desk's own).
 function anchorOf(scene, task) {
-  const requester = task ? (task.requester ? memberByAlias(scene, task.requester) : null) : memberByAlias(scene, scene.self);
-  return { requester, anchor: requester ?? memberByAlias(scene, scene.self) };
+  const requester = task ? (task.requester ? memberByAlias(scene, task.requester) : null) : memberByAlias(scene, scene?.self);
+  return { requester, anchor: requester ?? memberByAlias(scene, scene?.self) };
 }
 const waitingIdle = (task, m) => !!(task && m && task.waiting.includes(m.alias) && m.idle);
 
@@ -215,11 +288,16 @@ const waitingIdle = (task, m) => !!(task && m && task.waiting.includes(m.alias) 
  * Every candidate spot of every zone, each a real rectangle that already passed the hard rules. A kind that has no such rectangle is not listed.
  * placementPlan picks among them by rule; nothing here is asked of a model.
  */
-export function placementOptions(scene, { taskId, surface } = {}) {
+export function placementOptions(scene, opts = {}) {
+  if (!scene || !Array.isArray(scene.tasks) || !Array.isArray(scene.cards)) return [];
+  const { taskId, surface } = opts && typeof opts === 'object' ? opts : {};
   const task = scene.tasks.find(t => t.id === taskId) ?? null;
   const { requester, anchor } = anchorOf(scene, task);
-  if (!anchor || !surface || !SURFACE_KINDS.includes(surface.kind) || !Number.isFinite(surface.size?.width) || !Number.isFinite(surface.size?.height) || !(surface.size.width > 0) || !(surface.size.height > 0)) return [];
-  const size = { width: Math.round(surface.size.width), height: Math.round(surface.size.height) };
+  const sw = safeProp(safeProp(surface, 'size'), 'width');
+  const sh = safeProp(safeProp(surface, 'size'), 'height');
+  if (!anchor || !surface || !SURFACE_KINDS.includes(safeProp(surface, 'kind')) || typeof sw !== 'number' || typeof sh !== 'number'
+      || !Number.isFinite(sw) || !Number.isFinite(sh) || !(sw > 0) || !(sh > 0) || sw > MAX_COORD || sh > MAX_COORD) return [];
+  const size = { width: Math.round(sw), height: Math.round(sh) };
   if (size.width <= 0 || size.height <= 0) return [];
   const view = anchor.viewport, gap = PLACEMENT_RULES.gap, unit = side(view);
   // Hard rule 1. With an unknown requester there is no "own" view: every active view is protected, this Desk's own included.
@@ -264,10 +342,12 @@ const ZONES = Object.freeze({
   unknown_presence: ['adjacent_area', 'quiet', 'near_requester'],
 });
 /** The code's rule and its pick among placementOptions: { rule, option } or null when no spot is allowed. */
-export function ruleOption(scene, { taskId } = {}, options) {
+export function ruleOption(scene, opts = {}, options) {
+  if (!scene || !Array.isArray(scene.tasks) || !Array.isArray(options)) return null;
+  const { taskId } = opts && typeof opts === 'object' ? opts : {};
   const task = scene.tasks.find(t => t.id === taskId) ?? null;
   const { requester } = anchorOf(scene, task);
-  const has = kind => options.find(o => o.kind === kind) ?? null;
+  const has = kind => options.find(o => o?.kind === kind) ?? null;
   if (has('reuse')) return { rule: 'same_resource', option: has('reuse') };
   if (has('beside_related')) return { rule: 'same_task', option: has('beside_related') };
   const rule = !requester ? 'unknown_presence' : !task?.waiting.includes(requester.alias) ? 'nobody_waiting' : requester.idle ? 'requester_idle' : 'requester_working';
@@ -276,8 +356,9 @@ export function ruleOption(scene, { taskId } = {}, options) {
 }
 /** Kept for callers of cycle 12-14: the code's own pick (now the rule's). */
 export function defaultOption(options, scene = null, request = {}) {
+  if (!Array.isArray(options)) return null;
   if (scene) return ruleOption(scene, request, options)?.option ?? null;
-  for (const kind of ['reuse', 'beside_related', 'near_requester', 'quiet', 'adjacent_area']) { const hit = options.find(o => o.kind === kind); if (hit) return hit; }
+  for (const kind of ['reuse', 'beside_related', 'near_requester', 'quiet', 'adjacent_area']) { const hit = options.find(o => o?.kind === kind); if (hit) return hit; }
   return null;
 }
 
@@ -286,7 +367,8 @@ export function defaultOption(options, scene = null, request = {}) {
  * related: up to maxRelated cards that might be about the same matter (nearest to the rule's spot first, each with a spot beside it that passes
  * the hard rules), only cards whose text the host may send, never the task's own. Only when the rule is a zone (reuse and same task are known).
  */
-export function placementPlan(scene, { taskId, surface } = {}) {
+export function placementPlan(scene, opts = {}) {
+  const { taskId, surface } = opts && typeof opts === 'object' ? opts : {};
   const options = placementOptions(scene, { taskId, surface });
   const picked = ruleOption(scene, { taskId }, options);
   if (!picked) return null;
@@ -315,9 +397,11 @@ const describeOnly = d => ({ distance: d.distance, direction: d.direction, insid
  * the related cards' quoted label and excerpt (maySend only) with where the spot beside each is, and (advisory) where the surface lands today.
  * No id, path or coordinate.
  */
-export function placementRequest(scene, { taskId, surface } = {}, { landed = null } = {}) {
+export function placementRequest(scene, reqOpts = {}, extraOpts = {}) {
+  const { taskId, surface } = reqOpts && typeof reqOpts === 'object' ? reqOpts : {};
+  const { landed = null } = extraOpts && typeof extraOpts === 'object' ? extraOpts : {};
   const plan = placementPlan(scene, { taskId, surface });
-  const task = scene.tasks.find(t => t.id === taskId);
+  const task = Array.isArray(scene?.tasks) ? scene.tasks.find(t => t.id === taskId) : null;
   if (!plan || !task) return null;
   const { anchor } = anchorOf(scene, task);
   const dto = { kind: 'placement', surface: surface.kind, members: memberRows(scene), requester: task.requester, rule: plan.rule,
@@ -335,7 +419,9 @@ export function placementRequest(scene, { taskId, surface } = {}, { landed = nul
  * Which one applies is the bridge's: still running -> nothing; the owner must act (the code knows: waiting_owner) -> the owner's; finished ->
  * the yes/no question "does this result need the owner to do something?" on the run's own request and answer.
  */
-export function attentionRequest(scene, { taskId, cardId } = {}) {
+export function attentionRequest(scene, opts = {}) {
+  if (!scene || !Array.isArray(scene.tasks) || !Array.isArray(scene.cards)) return null;
+  const { taskId, cardId } = opts && typeof opts === 'object' ? opts : {};
   const task = scene.tasks.find(t => t.id === taskId), card = scene.cards.find(c => c.id === cardId);
   const owner = memberByAlias(scene, scene.self);
   if (!task || !card || !owner) return null;
@@ -392,8 +478,13 @@ export function settle(build, pick) {
  * related: 'R#' } | null, bounded by deadlineMs), then re-checked against a freshly read scene. The caller opens the surface at rect without
  * activating it; there is nothing here that could move a camera or a focus.
  */
-export async function placeSurface({ scene, request, judge = null, deadlineMs = 6000, setTimer = setSystemTimeout, clearTimer = null } = {}) { // round j: the system scope has no setTimeout
-  const read = () => placementRequest(enumerateWorkScene(scene()), request);
+export async function placeSurface(opts = {}) { // round j: the system scope has no setTimeout
+  const { scene, request, judge = null, deadlineMs = 6000, setTimer = setSystemTimeout, clearTimer = null } = opts && typeof opts === 'object' ? opts : {};
+  if (typeof scene !== 'function') return null;
+  const read = () => {
+    try { return placementRequest(enumerateWorkScene(scene()), request); }
+    catch { return null; }
+  };
   const first = read();
   if (!first) return null;
   let decided = null;
@@ -402,7 +493,8 @@ export async function placeSurface({ scene, request, judge = null, deadlineMs = 
     const cancel = typeof clearTimer === 'function' ? clearTimer : (setTimer === setSystemTimeout ? clearSystemTimeout : null);
     let timer = null;
     try {
-      const pending = Promise.resolve(judge(first.dto));
+      const pending = Promise.resolve().then(() => judge(first.dto));
+      pending.catch(() => null);
       decided = await Promise.race([
         pending,
         new Promise(resolve => { timer = setTimer(() => resolve(null), waitMs); timer?.unref?.(); }),
@@ -411,13 +503,17 @@ export async function placeSurface({ scene, request, judge = null, deadlineMs = 
       if (timer != null && cancel) { try { cancel(timer); } catch {} }
     }
   }
-  const beside = decided?.kind === 'beside_related' ? first.plan.related.find(r => r.alias === decided.related) ?? null : null;
+  const decidedKind = safeProp(decided, 'kind');
+  const decidedRelated = safeProp(decided, 'related');
+  const beside = decidedKind === 'beside_related' ? first.plan.related.find(r => r.alias === decidedRelated) ?? null : null;
   const settled = settle(read, beside ? { kind: 'beside_related', cardId: beside.cardId, rect: beside.rect } : null);
   return settled.option ? { rect: rectOf(settled.option.rect), option: settled.option, source: settled.source, rule: settled.rule ?? first.plan.rule, dto: first.dto } : null;
 }
 
 /** Advisory: what the rule WOULD do for a surface that is being opened the usual way, in closed words, plus the request for the bridge. */
-export function advisoryPlacement({ presence, cards, tasks, obstacles, taskId, surface, landed }) {
+export function advisoryPlacement(opts = {}) {
+  if (!opts || typeof opts !== 'object') return null;
+  const { presence, cards, tasks, obstacles, taskId, surface, landed } = opts;
   const scene = enumerateWorkScene({ presence, cards, tasks, obstacles });
   const request = placementRequest(scene, { taskId, surface }, { landed });
   if (!request) return null;

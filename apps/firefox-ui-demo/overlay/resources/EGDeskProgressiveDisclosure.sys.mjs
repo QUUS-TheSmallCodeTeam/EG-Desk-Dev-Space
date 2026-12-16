@@ -68,25 +68,36 @@ function nonNegInt(value, cap = 9999) {
   return Math.min(cap, Math.floor(value));
 }
 
+function safeProp(obj, key) {
+  if (!obj || typeof obj !== 'object') return undefined;
+  try { return obj[key]; } catch { return undefined; }
+}
+
+function safeLower(value) {
+  if (typeof value !== 'string') return '';
+  return value.trim().toLowerCase();
+}
+
 export function normalizeProgressiveState(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return { ...DEFAULT_PROGRESSIVE_STATE, directUnlocked: { ...EMPTY_UNLOCKS } };
   }
-  const srcUnlocks = raw.directUnlocked && typeof raw.directUnlocked === 'object' ? raw.directUnlocked : {};
+  const rawUnlocks = safeProp(raw, 'directUnlocked');
+  const srcUnlocks = rawUnlocks && typeof rawUnlocks === 'object' ? rawUnlocks : {};
   return {
     version: 1,
-    deskEntered: nonNegInt(raw.deskEntered),
-    cardCreatedCount: nonNegInt(raw.cardCreatedCount),
-    chatTurnCount: nonNegInt(raw.chatTurnCount),
-    memoryEventCount: nonNegInt(raw.memoryEventCount),
-    settingsOpenedCount: nonNegInt(raw.settingsOpenedCount),
-    multiEngineReady: raw.multiEngineReady === true,
-    expandedAll: raw.expandedAll === true,
+    deskEntered: nonNegInt(safeProp(raw, 'deskEntered')),
+    cardCreatedCount: nonNegInt(safeProp(raw, 'cardCreatedCount')),
+    chatTurnCount: nonNegInt(safeProp(raw, 'chatTurnCount')),
+    memoryEventCount: nonNegInt(safeProp(raw, 'memoryEventCount')),
+    settingsOpenedCount: nonNegInt(safeProp(raw, 'settingsOpenedCount')),
+    multiEngineReady: safeProp(raw, 'multiEngineReady') === true,
+    expandedAll: safeProp(raw, 'expandedAll') === true,
     directUnlocked: {
-      workspaceTools: srcUnlocks.workspaceTools === true,
-      engineControl: srcUnlocks.engineControl === true,
-      ontologyMap: srcUnlocks.ontologyMap === true,
-      diagnosticsDebug: srcUnlocks.diagnosticsDebug === true,
+      workspaceTools: safeProp(srcUnlocks, 'workspaceTools') === true,
+      engineControl: safeProp(srcUnlocks, 'engineControl') === true,
+      ontologyMap: safeProp(srcUnlocks, 'ontologyMap') === true,
+      diagnosticsDebug: safeProp(srcUnlocks, 'diagnosticsDebug') === true,
     },
   };
 }
@@ -187,34 +198,34 @@ export function recordProgressiveSignal(currentState, signal, payload = null) {
 export function mergePassiveProgressiveState(currentState, snapshot = null) {
   const next = normalizeProgressiveState(currentState);
   if (!snapshot || typeof snapshot !== 'object') return next;
-  if (snapshot.existingProfile === true) {
+  if (safeProp(snapshot, 'existingProfile') === true) {
     next.expandedAll = true;
   }
-  if (snapshot.deskVisible === true) {
-    if (snapshot.deskSessionEntry === true) {
+  if (safeProp(snapshot, 'deskVisible') === true) {
+    if (safeProp(snapshot, 'deskSessionEntry') === true) {
       next.deskEntered = nonNegInt(next.deskEntered + 1);
     } else if (next.deskEntered < 1) {
       next.deskEntered = 1;
     }
   }
-  const cards = nonNegInt(snapshot.cardCount);
+  const cards = nonNegInt(safeProp(snapshot, 'cardCount'));
   if (cards > next.cardCreatedCount) next.cardCreatedCount = cards;
-  const turns = nonNegInt(snapshot.chatTurnCount);
+  const turns = nonNegInt(safeProp(snapshot, 'chatTurnCount'));
   if (turns > next.chatTurnCount) next.chatTurnCount = turns;
-  const memoryEvents = nonNegInt(snapshot.memoryEventCount);
+  const memoryEvents = nonNegInt(safeProp(snapshot, 'memoryEventCount'));
   if (memoryEvents > next.memoryEventCount) next.memoryEventCount = memoryEvents;
-  const readyEngines = nonNegInt(snapshot.readyEngineCount);
+  const readyEngines = nonNegInt(safeProp(snapshot, 'readyEngineCount'));
   if (readyEngines >= PROGRESSIVE_DISCLOSURE_MILESTONES.engineMinReadyCount) {
     next.multiEngineReady = true;
   }
-  if (snapshot.deskVisible === true
+  if (safeProp(snapshot, 'deskVisible') === true
       && next.chatTurnCount >= PROGRESSIVE_DISCLOSURE_MILESTONES.debugChatTurns
       && next.cardCreatedCount >= PROGRESSIVE_DISCLOSURE_MILESTONES.debugCardsCreated
       && next.deskEntered < PROGRESSIVE_DISCLOSURE_MILESTONES.debugDeskEntered) {
     next.deskEntered = PROGRESSIVE_DISCLOSURE_MILESTONES.debugDeskEntered;
   }
-  if (snapshot.hasTerminalOrIde === true) next.directUnlocked.workspaceTools = true;
-  if (snapshot.hasOntologyCard === true) next.directUnlocked.ontologyMap = true;
+  if (safeProp(snapshot, 'hasTerminalOrIde') === true) next.directUnlocked.workspaceTools = true;
+  if (safeProp(snapshot, 'hasOntologyCard') === true) next.directUnlocked.ontologyMap = true;
   return next;
 }
 
@@ -275,11 +286,14 @@ export function disclosureRootAttributes(disclosure, active = false) {
 }
 
 export function disclosureEscapeHatchView(disclosure) {
-  const d = disclosure || evaluateDisclosure(DEFAULT_PROGRESSIVE_STATE);
-  const expanded = d.expandedAll === true;
-  const detail = d.allRevealed
+  const d = disclosure && typeof disclosure === 'object' ? disclosure : evaluateDisclosure(DEFAULT_PROGRESSIVE_STATE);
+  const expanded = safeProp(d, 'expandedAll') === true;
+  const totalCount = nonNegInt(safeProp(d, 'totalCount')) || PROGRESSIVE_DISCLOSURE_GROUPS.length;
+  const revealedCount = Math.min(totalCount, nonNegInt(safeProp(d, 'revealedCount')));
+  const allRevealed = safeProp(d, 'allRevealed') === true || revealedCount >= totalCount;
+  const detail = allRevealed
     ? PROGRESSIVE_DISCLOSURE_COPY.escapeAllOpenDetail
-    : `${d.revealedCount}/${d.totalCount} ${PROGRESSIVE_DISCLOSURE_COPY.escapeCountSuffix}`;
+    : `${revealedCount}/${totalCount} ${PROGRESSIVE_DISCLOSURE_COPY.escapeCountSuffix}`;
   return {
     checked: expanded,
     label: expanded ? PROGRESSIVE_DISCLOSURE_COPY.escapeCollapseLabel : PROGRESSIVE_DISCLOSURE_COPY.escapeExpandLabel,
@@ -290,14 +304,16 @@ export function disclosureEscapeHatchView(disclosure) {
 }
 
 export function countReadyEngines(engines) {
-  if (!engines) return 0;
-  const list = Array.isArray(engines) ? engines : Object.values(engines);
-  return list.filter(item => item && (
-    String(item?.status || '').trim().toLowerCase() === 'ready'
-    || item.available === true
-    || item.selectable === true
-    || item.authenticated === true
-    || item.isLoggedIn === true
+  if (!engines || typeof engines !== 'object') return 0;
+  let list = [];
+  if (Array.isArray(engines)) list = engines;
+  else { try { list = Object.values(engines); } catch { list = []; } }
+  return list.filter(item => item && typeof item === 'object' && (
+    safeLower(safeProp(item, 'status')) === 'ready'
+    || safeProp(item, 'available') === true
+    || safeProp(item, 'selectable') === true
+    || safeProp(item, 'authenticated') === true
+    || safeProp(item, 'isLoggedIn') === true
   )).length;
 }
 
@@ -326,37 +342,44 @@ const ENGINE_ERROR_STATUSES = new Set([
 // .egd-codex-engine-chip is never hidden by Stage 0 Progressive Disclosure.
 export function isEngineChipErrorState(thread, codex = null, readiness = null, chipEngineId = null) {
   if (readiness && typeof readiness === 'object') {
-    if (readiness.ready === false || readiness.permissionDenied === true || readiness.disconnected === true) return true;
+    if (safeProp(readiness, 'ready') === false || safeProp(readiness, 'permissionDenied') === true || safeProp(readiness, 'disconnected') === true) return true;
   }
   const c = codex && typeof codex === 'object' ? codex : {};
-  if (Boolean(c.bridgeError) || c.permissionDenied === true || c.connected === false) return true;
-  const engines = Array.isArray(c.engines)
-    ? c.engines
-    : (c.engines && typeof c.engines === 'object' ? Object.values(c.engines) : []);
-  const engineId = (typeof readiness?.engineId === 'string' && readiness.engineId)
+  if (Boolean(safeProp(c, 'bridgeError')) || safeProp(c, 'permissionDenied') === true || safeProp(c, 'connected') === false) return true;
+  const rawEngines = safeProp(c, 'engines');
+  let engines = [];
+  if (Array.isArray(rawEngines)) engines = rawEngines;
+  else if (rawEngines && typeof rawEngines === 'object') { try { engines = Object.values(rawEngines); } catch { engines = []; } }
+  const rEngId = safeProp(readiness, 'engineId');
+  const tEngId = safeProp(thread, 'engineId');
+  const recEngId = safeProp(c, 'recentEngineId');
+  const engineId = (typeof rEngId === 'string' && rEngId)
     || (typeof chipEngineId === 'string' && chipEngineId)
-    || (typeof thread?.engineId === 'string' && thread.engineId)
-    || (typeof c.recentEngineId === 'string' && c.recentEngineId)
+    || (typeof tEngId === 'string' && tEngId)
+    || (typeof recEngId === 'string' && recEngId)
     || 'codex';
   if (engineId === 'codex') {
-    if (Boolean(c.error)) return true;
-    if (c.authStatus && typeof c.authStatus === 'object') {
-      if (c.authStatus.isLoggedIn === false) return true;
-      const accessState = String(c.authStatus.access?.state || '').trim().toLowerCase();
+    if (Boolean(safeProp(c, 'error'))) return true;
+    const authStatus = safeProp(c, 'authStatus');
+    if (authStatus && typeof authStatus === 'object') {
+      if (safeProp(authStatus, 'isLoggedIn') === false) return true;
+      const accessState = safeLower(safeProp(safeProp(authStatus, 'access'), 'state'));
       if (accessState && ['authfailed', 'permissiondenied', 'loginrequired'].includes(accessState)) return true;
     }
   }
-  const row = engines.find(item => item && item.id === engineId) || null;
+  const row = engines.find(item => item && safeProp(item, 'id') === engineId) || null;
   if (!row) return false;
-  if (row.statusReason || row.error || row.permissionDenied === true || row.disconnected === true) return true;
-  const status = String(row.status || '').trim().toLowerCase();
+  if (safeProp(row, 'statusReason') || safeProp(row, 'error') || safeProp(row, 'permissionDenied') === true || safeProp(row, 'disconnected') === true) return true;
+  const status = safeLower(safeProp(row, 'status'));
   if (status && ENGINE_ERROR_STATUSES.has(status)) return true;
-  if (Array.isArray(row.profiles)) {
-    const active = row.profiles.filter(p => p && p.active === true);
-    if (active.some(p => p.auth && typeof p.auth === 'object'
-      && ['signedout', 'error', 'expired', 'permissiondenied', 'unauthorized'].includes(
-        String(p.auth.status || '').trim().toLowerCase()
-      ))) {
+  const profiles = safeProp(row, 'profiles');
+  if (Array.isArray(profiles)) {
+    const active = profiles.filter(p => p && safeProp(p, 'active') === true);
+    if (active.some(p => {
+      const auth = safeProp(p, 'auth');
+      return auth && typeof auth === 'object'
+        && ['signedout', 'error', 'expired', 'permissiondenied', 'unauthorized'].includes(safeLower(safeProp(auth, 'status')));
+    })) {
       return true;
     }
   }
@@ -369,19 +392,25 @@ export function countThreadsTurns(threads) {
   let memoryEventCount = 0;
   for (const thread of threads) {
     if (!thread || typeof thread !== 'object') continue;
-    const msgs = Array.isArray(thread.messages) ? thread.messages : [];
+    const rawMsgs = safeProp(thread, 'messages');
+    const msgs = Array.isArray(rawMsgs) ? rawMsgs : [];
     for (const msg of msgs) {
       if (!msg || typeof msg !== 'object') continue;
-      if (msg.role === 'user') chatTurnCount += 1;
-      if ((Array.isArray(msg.memoryReceipts) && msg.memoryReceipts.length > 0)
-          || (Array.isArray(msg.ontologyReceipts) && msg.ontologyReceipts.length > 0)
-          || (msg.memoryUsed && (msg.memoryUsed.count > 0 || msg.memoryUsed.used === true))) {
+      if (safeProp(msg, 'role') === 'user') chatTurnCount += 1;
+      const memRec = safeProp(msg, 'memoryReceipts');
+      const ontoRec = safeProp(msg, 'ontologyReceipts');
+      const memUsed = safeProp(msg, 'memoryUsed');
+      if ((Array.isArray(memRec) && memRec.length > 0)
+          || (Array.isArray(ontoRec) && ontoRec.length > 0)
+          || (memUsed && typeof memUsed === 'object' && (safeProp(memUsed, 'count') > 0 || safeProp(memUsed, 'used') === true))) {
         memoryEventCount += 1;
       }
     }
-    if (typeof thread.turnCount === 'number' && Number.isFinite(thread.turnCount) && thread.turnCount > 0) {
-      chatTurnCount = Math.max(chatTurnCount, Math.floor(thread.turnCount));
-    }
+    try {
+      if (typeof thread.turnCount === 'number' && Number.isFinite(thread.turnCount) && thread.turnCount > 0) {
+        chatTurnCount = Math.max(chatTurnCount, Math.floor(thread.turnCount));
+      }
+    } catch {}
   }
   return { chatTurnCount, memoryEventCount };
 }
@@ -419,20 +448,21 @@ export const PROGRESSIVE_GROUP_TARGETS = Object.freeze({
 // Returns only groups that transitioned from hidden (false) to visible (true).
 // Returns [] on initial/passive derivation (prevDisclosure == null) so returning
 // users never see spurious unlock flashes on startup.
-export function diffNewlyUnlockedGroups(prevDisclosure, nextDisclosure, { allowExpandedAll = false } = {}) {
+export function diffNewlyUnlockedGroups(prevDisclosure, nextDisclosure, opts = {}) {
+  const { allowExpandedAll = false } = opts && typeof opts === 'object' ? opts : {};
   if (!prevDisclosure || !nextDisclosure) return [];
-  if (!allowExpandedAll && nextDisclosure.expandedAll === true && prevDisclosure.expandedAll !== true) {
+  if (!allowExpandedAll && safeProp(nextDisclosure, 'expandedAll') === true && safeProp(prevDisclosure, 'expandedAll') !== true) {
     return [];
   }
   return PROGRESSIVE_DISCLOSURE_GROUPS.filter(
-    group => prevDisclosure[group] === false && nextDisclosure[group] === true,
+    group => safeProp(prevDisclosure, group) === false && safeProp(nextDisclosure, group) === true,
   );
 }
 
 const DRAW_TOOL_IDS = new Set(['draw', 'pencil', 'highlighter', 'line', 'arrow', 'rect', 'ellipse', 'text']);
 
 export function disclosureSignalForToolAction(toolId) {
-  const id = String(toolId || '').trim().toLowerCase();
+  const id = safeLower(toolId);
   if (!id) return null;
   if (id === 'terminal' || id === 'ide' || id === 'minimap' || DRAW_TOOL_IDS.has(id)) {
     const kind = DRAW_TOOL_IDS.has(id) ? 'draw' : id;
@@ -455,11 +485,18 @@ export function disclosureSignalForToolAction(toolId) {
 
 // Non-colliding direct tool shortcuts (Ctrl/Cmd+Alt+T/I/M/O/D) for natural
 // unlock when invoking hidden tools via keyboard while outside text fields.
-export function shortcutToolActionFromKeyEvent(ev, { isEditable = false } = {}) {
-  if (!ev || isEditable === true || ev.isComposing === true || ev.repeat === true) return null;
-  if (!(ev.metaKey || ev.ctrlKey) || !ev.altKey || ev.shiftKey) return null;
-  const code = String(ev.code || '');
-  const key = String(ev.key || '').toLowerCase();
+export function shortcutToolActionFromKeyEvent(ev, opts = {}) {
+  const isEditable = safeProp(opts, 'isEditable') === true;
+  if (!ev || typeof ev !== 'object' || isEditable) return null;
+  const isComposing = safeProp(ev, 'isComposing') === true
+    || safeProp(ev, 'keyCode') === 229
+    || safeProp(ev, 'which') === 229
+    || safeProp(ev, 'key') === 'Process';
+  if (isComposing || safeProp(ev, 'repeat') === true) return null;
+  if (!(safeProp(ev, 'metaKey') || safeProp(ev, 'ctrlKey')) || !safeProp(ev, 'altKey') || safeProp(ev, 'shiftKey')) return null;
+  const rawCode = safeProp(ev, 'code');
+  const code = typeof rawCode === 'string' ? rawCode : '';
+  const key = safeLower(safeProp(ev, 'key'));
   if (code === 'KeyT' || key === 't') return 'terminal';
   if (code === 'KeyI' || key === 'i') return 'ide';
   if (code === 'KeyM' || key === 'm') return 'minimap';
@@ -470,33 +507,35 @@ export function shortcutToolActionFromKeyEvent(ev, { isEditable = false } = {}) 
 
 // Unified P7 fact-exception evaluator for Stage 0 protection: engine errors,
 // recovery needed, connection loss, and permission denial are never hidden.
-export function evaluateP7FactExceptions({
-  thread = null,
-  codex = null,
-  readiness = null,
-  chipEngineId = null,
-  recoveryRecordCount = 0,
-  recoveryProtected = false,
-  recoveryBackupKey = null,
-  recoveryAcknowledged = false,
-  bridgeDisconnected = false,
-  permissionDenied = false,
-} = {}) {
+export function evaluateP7FactExceptions(opts = {}) {
+  const safeOpts = opts && typeof opts === 'object' ? opts : {};
+  const thread = safeProp(safeOpts, 'thread') ?? null;
+  const codex = safeProp(safeOpts, 'codex') ?? null;
+  const readiness = safeProp(safeOpts, 'readiness') ?? null;
+  const chipEngineId = safeProp(safeOpts, 'chipEngineId') ?? null;
+  const recoveryRecordCount = safeProp(safeOpts, 'recoveryRecordCount') ?? 0;
+  const recoveryProtected = safeProp(safeOpts, 'recoveryProtected') === true;
+  const recoveryBackupKey = safeProp(safeOpts, 'recoveryBackupKey') ?? null;
+  const recoveryAcknowledged = safeProp(safeOpts, 'recoveryAcknowledged') === true;
+  const bridgeDisconnected = safeProp(safeOpts, 'bridgeDisconnected') === true;
+  const permissionDenied = safeProp(safeOpts, 'permissionDenied') === true;
+
   const c = codex && typeof codex === 'object' ? codex : {};
   const engineError = isEngineChipErrorState(thread, c, readiness, chipEngineId);
+  const threadEngineId = safeProp(thread, 'engineId');
   const connectionLost = Boolean(
     bridgeDisconnected === true
-    || c.bridgeError
-    || (c.connected === false && (!thread?.engineId || thread.engineId === 'codex')),
+    || safeProp(c, 'bridgeError')
+    || (safeProp(c, 'connected') === false && (!threadEngineId || threadEngineId === 'codex')),
   );
   const permissionMissing = Boolean(
     permissionDenied === true
-    || c.permissionDenied === true
-    || readiness?.permissionDenied === true
-    || String(c.authStatus?.access?.state || '').trim().toLowerCase() === 'permissiondenied',
+    || safeProp(c, 'permissionDenied') === true
+    || safeProp(readiness, 'permissionDenied') === true
+    || safeLower(safeProp(safeProp(safeProp(c, 'authStatus'), 'access'), 'state')) === 'permissiondenied',
   );
   const recoveryNeeded = Boolean(
-    (Number.isFinite(recoveryRecordCount) && recoveryRecordCount > 0)
+    (typeof recoveryRecordCount === 'number' && Number.isFinite(recoveryRecordCount) && recoveryRecordCount > 0)
     || ((Boolean(recoveryProtected) || Boolean(recoveryBackupKey)) && recoveryAcknowledged !== true),
   );
   return {

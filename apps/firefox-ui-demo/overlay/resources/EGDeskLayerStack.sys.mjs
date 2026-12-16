@@ -28,11 +28,13 @@
 
 export const LAYER_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,159}$/;
 const KIND_PATTERN = /^[a-z][a-z0-9-]{0,31}$/;
+const PROTO_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const MAX_LAYERS = 256;
 
 const layerKind = value => typeof value === 'string' && KIND_PATTERN.test(value) ? value : 'layer';
 const publicLayer = layer => layer ? { id: layer.id, kind: layer.kind } : null;
-// keyCode 229 is the key event an IME sends while composing (Korean input).
-const composing = event => !!event && (event.isComposing === true || event.keyCode === 229);
+// keyCode/which 229 or Process is the key event an IME sends while composing (Korean input).
+const composing = event => !!event && (event.isComposing === true || event.keyCode === 229 || event.which === 229 || event.key === 'Process');
 
 // One Escape closes one thing, in this order (UX-06): small menus and lists,
 // then a confirmation, then search and panels, then a peeked Chat, and last a
@@ -68,11 +70,24 @@ export function escapeRank(kind) {
 // the key. Search, panels, a peeked Chat and a fullscreen View wait for bubble,
 // so whatever has focus and handles its own Escape closes first.
 export function escapeRoute(options = {}) {
-  const {
-    key, composing: imeComposing = false, defaultPrevented = false, repeat = false,
-    phase = 'capture', zone = 'chrome', fieldEnded = false, kind = null, inside = false,
-  } = options && typeof options === 'object' ? options : {};
   const no = reason => ({ act: false, reason });
+  let key, imeComposing = false, defaultPrevented = false, repeat = false;
+  let phase = 'capture', zone = 'chrome', fieldEnded = false, kind = null, inside = false;
+  try {
+    if (options && typeof options === 'object') {
+      key = options.key;
+      if (options.composing !== undefined) imeComposing = options.composing;
+      if (options.defaultPrevented !== undefined) defaultPrevented = options.defaultPrevented;
+      if (options.repeat !== undefined) repeat = options.repeat;
+      if (options.phase !== undefined) phase = options.phase;
+      if (options.zone !== undefined) zone = options.zone;
+      if (options.fieldEnded !== undefined) fieldEnded = options.fieldEnded;
+      if (options.kind !== undefined) kind = options.kind;
+      if (options.inside !== undefined) inside = options.inside;
+    }
+  } catch {
+    return no('not-escape');
+  }
   if (key !== 'Escape') return no('not-escape');
   if (imeComposing) return no('composing');
   if (zone === 'content') return no('content-owns-key');
@@ -108,7 +123,13 @@ export function escapeRoute(options = {}) {
 // rank(kind): optional close order, lower first (escapeRank). Without it the
 // newest layer is the top one.
 export function createLayerStack(options = {}) {
-  const { onChange = null, rank = null } = options && typeof options === 'object' ? options : {};
+  let onChange = null, rank = null;
+  try {
+    if (options && typeof options === 'object') {
+      if (typeof options.onChange === 'function') onChange = options.onChange;
+      if (typeof options.rank === 'function') rank = options.rank;
+    }
+  } catch {}
   let seq = 0;
   let layers = [];
   const claimed = new WeakSet();
@@ -180,7 +201,7 @@ export function createLayerStack(options = {}) {
         if (id == null) {
           do { seq += 1; id = `layer-${seq}`; } while (index(id) >= 0);
         }
-        if (typeof id !== 'string' || !LAYER_ID_PATTERN.test(id)) return null;
+        if (typeof id !== 'string' || PROTO_KEYS.has(id) || !LAYER_ID_PATTERN.test(id)) return null;
         const entry = {
           id, kind: layerKind(layer.kind),
           dismiss: typeof layer.dismiss === 'function' ? layer.dismiss : null,
@@ -190,6 +211,7 @@ export function createLayerStack(options = {}) {
           isOpen: typeof layer.isOpen === 'function' ? layer.isOpen : null,
         };
         const at = index(id);
+        if (at < 0 && layers.length >= MAX_LAYERS) return null;
         if (at >= 0) layers.splice(at, 1);
         layers.push(entry);
         changed();

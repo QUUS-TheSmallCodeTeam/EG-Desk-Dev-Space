@@ -22,14 +22,70 @@ export const TOOL_GRACE_MS = 10000;
 export const FRAME_MAX_PIXELS = 1500000;   // snapshot budget per sleeping card
 export const FRAME_REMOVE_DELAY_MS = 150;  // keep the frame until the live page has repainted
 
+const PROTO_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const CONTROL_BIDI_STRIP_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+const KO_SECRET_LABELS = ['비밀번호', '패스워드', '비번', '암호', '인증번호', '토큰', '인증키', '인증 키', 'API키', 'API 키', 'api키', 'api 키'];
+const KO_COUNT_UNIT = ['만', '천', '백', '억'].flatMap(u => [u, u.normalize('NFD')]).join('|');
+const KO_SECRET_RE = new RegExp(
+  `(?<![0-9](?:[kKmM]|${KO_COUNT_UNIT})?)(?:${[...new Set(KO_SECRET_LABELS.flatMap(w => [w, w.normalize('NFD')]))].join('|')})[ \\t]{0,4}[:=][ \\t]{0,4}(?!\\[(?:token|key|url|redacted|REDACTED)\\])\\S+`,
+  'g',
+);
+const SECRET_PATTERNS = [
+  ['[key]', /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY[A-Z ]{0,20}-----[\s\S]*?(?:-----END [A-Z0-9 ]{0,40}PRIVATE KEY[A-Z ]{0,20}-----|$)/g],
+  ['[key]', /(?<![A-Za-z0-9])(?:sk|pk|rk)-[A-Za-z0-9_-]{12,}(?![A-Za-z0-9_-])/gi],
+  ['[key]', /\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})(?![A-Za-z0-9_])/g],
+  ['[key]', /\bxox[abprs]-[A-Za-z0-9-]{10,}(?![A-Za-z0-9-])/g],
+  ['[key]', /\b(?:AKIA|ASIA)[0-9A-Z]{16}(?![A-Za-z0-9_])/g],
+  ['[key]', /(?<![A-Za-z0-9])AIza[0-9A-Za-z_-]{20,}(?![0-9A-Za-z_-])/gi],
+  ['[url]', /(?<![A-Za-z0-9+.-])[a-z][a-z0-9+.-]{0,24}:\/\/[^\s/"'<>?#:@]{1,128}:[^\s/"'<>?#@]{0,256}@[^\s)"'`,]*/gi],
+  ['[token]', /(?<![A-Za-z0-9])ya29\.[A-Za-z0-9._-]{16,}(?![A-Za-z0-9._-])/gi],
+  ['[token]', /(?<![A-Za-z0-9_./-])1\/\/0[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])/g],
+  ['[token]', /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,}={0,2}(?![A-Za-z0-9_=-])/g],
+  ['[token]', /\b(?:set-)?cookie[ \t]*:[ \t]*(?:[A-Za-z0-9_.-]+=[^\s;"']*(?:;[ \t]*[A-Za-z0-9_.-]+=[^\s;"']*)*|[^\s;"'\r\n]+)/gi],
+  ['[token]', /\bBearer[ \t]{1,8}[A-Za-z0-9._~+/=-]{8,}/gi],
+  ['[token]', /\b(?:bearer|token|password|passwd|secret|api[_-]?key|cookie)[ \t]{0,4}[:=][ \t]{0,4}\S+/gi],
+  ['[token]', KO_SECRET_RE],
+];
+const safeProp = (obj, key) => {
+  if (!obj || typeof obj !== 'object') return undefined;
+  try { return obj[key]; } catch { return undefined; }
+};
+const safeStr = value => {
+  if (typeof value === 'string') return value;
+  if (value == null || typeof value === 'symbol') return '';
+  try { return String(value); } catch { return ''; }
+};
+const redactErrMsg = value => {
+  let out = safeStr(value)
+    .replace(/\b(Bearer|Basic)[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]+/gi, '$1 ')
+    .replace(CONTROL_BIDI_STRIP_RE, '')
+    .replace(/[\uD800-\uDFFF]/gu, '');
+  for (const [mark, re] of SECRET_PATTERNS) out = out.replace(re, mark);
+  const cleaned = out.replace(/[\r\n\t]+/g, ' ').trim();
+  if (cleaned.length <= 120) return cleaned;
+  let cut = 120;
+  if (cut > 0) {
+    const last = cleaned.charCodeAt(cut - 1);
+    if (last >= 0xd800 && last <= 0xdbff) cut -= 1;
+  }
+  return cleaned.slice(0, cut);
+};
+
 export function visibleSize(rect, viewport) {
-  if (!rect || !viewport) return { width: 0, height: 0 };
-  if (![rect.left, rect.right, rect.top, rect.bottom, viewport.width, viewport.height].every(Number.isFinite) || viewport.width <= 0 || viewport.height <= 0) {
+  try {
+    if (!rect || !viewport || typeof rect !== 'object' || typeof viewport !== 'object') return { width: 0, height: 0 };
+    const { left, right, top, bottom } = rect;
+    const { width: vw, height: vh } = viewport;
+    if (![left, right, top, bottom, vw, vh].every(v => typeof v === 'number' && Number.isFinite(v)) || vw <= 0 || vh <= 0) {
+      return { width: 0, height: 0 };
+    }
+    const width = Math.min(right, vw) - Math.max(left, 0);
+    const height = Math.min(bottom, vh) - Math.max(top, 0);
+    if (!Number.isFinite(width) || !Number.isFinite(height)) return { width: 0, height: 0 };
+    return { width: Math.max(0, width), height: Math.max(0, height) };
+  } catch {
     return { width: 0, height: 0 };
   }
-  const width = Math.min(rect.right, viewport.width) - Math.max(rect.left, 0);
-  const height = Math.min(rect.bottom, viewport.height) - Math.max(rect.top, 0);
-  return { width: Math.max(0, width), height: Math.max(0, height) };
 }
 
 // scale: canvas zoom, or null/undefined when unknown (then ignored).
@@ -38,9 +94,19 @@ export function visibleSize(rect, viewport) {
 // (>= WAKE_SCALE_AT) whenever it would stay awake at that zoom (not small, or area >= SLEEP_AREA_BELOW),
 // avoiding a low-resolution snapshot trap after a 100% -> 20% -> 100% round-trip while keeping
 // fixed-zoom panning hysteresis intact.
-export function sleepVerdict({ rect, viewport, asleep, scale = null, sleptScale = null }) {
+export function sleepVerdict(opts = {}) {
+  if (!opts || typeof opts !== 'object') return 'keep';
+  const rect = safeProp(opts, 'rect');
+  const viewport = safeProp(opts, 'viewport');
+  const asleep = safeProp(opts, 'asleep') === true;
+  const scale = safeProp(opts, 'scale') ?? null;
+  const sleptScale = safeProp(opts, 'sleptScale') ?? null;
   const v = visibleSize(rect, viewport);
-  const area = viewport && viewport.width > 0 && viewport.height > 0 ? (v.width * v.height) / (viewport.width * viewport.height) : 0;
+  const vw = safeProp(viewport, 'width');
+  const vh = safeProp(viewport, 'height');
+  const rawArea = typeof vw === 'number' && typeof vh === 'number' && Number.isFinite(vw) && Number.isFinite(vh) && vw > 0 && vh > 0
+    ? (v.width * v.height) / (vw * vh) : 0;
+  const area = Number.isFinite(rawArea) ? rawArea : 0;
   const known = typeof scale === 'number' && Number.isFinite(scale) && scale > 0;
   const small = v.width < SLEEP_BELOW.width || v.height < SLEEP_BELOW.height;
   if (asleep) {
@@ -57,8 +123,9 @@ export function sleepVerdict({ rect, viewport, asleep, scale = null, sleptScale 
 
 // Firefox switches: docShellIsActive (BrowsingContext.isActive: timers/rAF/visibility) and renderLayers (painting).
 export function setBrowserAwake(browser, awake) {
-  if (!browser || typeof browser.docShellIsActive !== 'boolean') return false;
+  if (!browser || typeof browser !== 'object') return false;
   try {
+    if (typeof browser.docShellIsActive !== 'boolean') return false;
     if (awake) { browser.renderLayers = true; browser.docShellIsActive = true; }
     else { browser.docShellIsActive = false; browser.renderLayers = false; }
     return true;
@@ -69,59 +136,102 @@ export function setBrowserAwake(browser, awake) {
 // Returns { bitmap, width, height } or { error: string } (then the card sleeps blank after CAPTURE_GRACE_MS of retries).
 // rect null = the currently visible viewport of the top document, in CSS px times scale (Gecko WindowGlobalParent.drawSnapshot(DOMRect? ...)).
 // DOMRect is an interface, not a dictionary: a plain {x,y,w,h} throws TypeError, so no rect is passed.
-export async function captureSleepFrame(browser, { dpr = 1, maxPixels = FRAME_MAX_PIXELS, background = 'white' } = {}) {
+export async function captureSleepFrame(browser, opts = {}) {
   try {
+    const safeOpts = opts && typeof opts === 'object' ? opts : {};
+    const rawDpr = safeProp(safeOpts, 'dpr');
+    const rawMaxPixels = safeProp(safeOpts, 'maxPixels');
+    const rawBackground = safeProp(safeOpts, 'background');
+    const dpr = typeof rawDpr === 'number' && Number.isFinite(rawDpr) && rawDpr > 0 ? Math.min(rawDpr, 16) : 1;
+    const maxPixels = typeof rawMaxPixels === 'number' && Number.isFinite(rawMaxPixels) && rawMaxPixels > 0 ? rawMaxPixels : FRAME_MAX_PIXELS;
+    const background = rawBackground === undefined ? 'white' : rawBackground;
+
     const wgp = browser?.browsingContext?.currentWindowGlobal;
     const cw = browser?.clientWidth, ch = browser?.clientHeight; // layout px of the page area
     if (!wgp || typeof wgp.drawSnapshot !== 'function') return { error: 'no-window-global' };
-    if (!(cw > 0) || !(ch > 0)) return { error: 'no-size' };
+    if (typeof cw !== 'number' || typeof ch !== 'number' || !Number.isFinite(cw) || !Number.isFinite(ch) || !(cw > 0) || !(ch > 0)) return { error: 'no-size' };
     if (browser.webProgress?.isLoadingDocument === true) return { error: 'loading' };
     const onScreen = browser.getBoundingClientRect();
-    let scale = Math.min(1, (onScreen.width * dpr) / cw);
+    const screenW = onScreen?.width;
+    if (typeof screenW !== 'number' || !Number.isFinite(screenW) || !(screenW > 0)) return { error: 'scale-too-small' };
+    let scale = Math.min(1, (screenW * dpr) / cw);
     scale = Math.min(scale, Math.sqrt(maxPixels / (cw * ch)));
-    if (!(scale > 0.02)) return { error: 'scale-too-small' };
+    if (!Number.isFinite(scale) || !(scale > 0.02)) return { error: 'scale-too-small' };
     const bg = typeof background === 'string' && background.trim() ? background.trim() : 'white';
     const bitmap = await wgp.drawSnapshot(null, scale, bg);
     if (!bitmap) return { error: 'empty-bitmap' };
-    if (!(bitmap.width > 0) || !(bitmap.height > 0)) { try { bitmap.close?.(); } catch {} return { error: 'empty-bitmap' }; }
+    if (!Number.isFinite(bitmap.width) || !Number.isFinite(bitmap.height) || !(bitmap.width > 0) || !(bitmap.height > 0)) {
+      try { bitmap.close?.(); } catch {}
+      return { error: 'empty-bitmap' };
+    }
     return { bitmap, width: bitmap.width, height: bitmap.height };
-  } catch (error) { return { error: String(error?.name || 'Error') + ': ' + String(error?.message || error).slice(0, 120) }; }
+  } catch (error) {
+    const errName = redactErrMsg(safeProp(error, 'name')) || 'Error';
+    const errMsg = redactErrMsg(safeProp(error, 'message') ?? error) || 'unknown';
+    return { error: `${errName}: ${errMsg}` };
+  }
 }
 
 export function showSleepFrame(browser, frame) {
+  let canvas = null;
   try {
+    if (!browser || typeof browser !== 'object' || !frame || typeof frame !== 'object') return false;
+    if (!Number.isFinite(frame.width) || !Number.isFinite(frame.height) || frame.width <= 0 || frame.height <= 0 || !frame.bitmap) return false;
     const doc = browser.ownerDocument;
+    if (!doc || typeof doc.createElementNS !== 'function' || !browser.parentNode?.appendChild) return false;
     removeSleepFrame(browser);
-    const canvas = doc.createElementNS('http://www.w3.org/1999/xhtml', 'canvas');
+    canvas = doc.createElementNS('http://www.w3.org/1999/xhtml', 'canvas');
     canvas.width = frame.width; canvas.height = frame.height;
-    canvas.getContext('2d').drawImage(frame.bitmap, 0, 0);
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('no-2d-context');
+    ctx.drawImage(frame.bitmap, 0, 0);
     try { frame.bitmap.close?.(); } catch {}
     canvas.setAttribute('data-egd-sleep-frame', '');
+    const ol = Number.isFinite(browser.offsetLeft) ? browser.offsetLeft : 0;
+    const ot = Number.isFinite(browser.offsetTop) ? browser.offsetTop : 0;
+    const ow = Number.isFinite(browser.offsetWidth) && browser.offsetWidth >= 0 ? browser.offsetWidth : 0;
+    const oh = Number.isFinite(browser.offsetHeight) && browser.offsetHeight >= 0 ? browser.offsetHeight : 0;
     canvas.style.cssText = 'position:absolute;pointer-events:none;z-index:2;'
-      + 'left:' + browser.offsetLeft + 'px;top:' + browser.offsetTop + 'px;width:' + browser.offsetWidth + 'px;height:' + browser.offsetHeight + 'px;';
+      + 'left:' + ol + 'px;top:' + ot + 'px;width:' + ow + 'px;height:' + oh + 'px;';
     browser.parentNode.appendChild(canvas);
     browser._egdSleepFrame = canvas;
     return true;
-  } catch (error) { try { frame.bitmap?.close?.(); } catch {} browser._egdSleepError = 'show: ' + String(error?.message || error).slice(0, 120); return false; }
+  } catch (error) {
+    try { safeProp(frame, 'bitmap')?.close?.(); } catch {}
+    if (canvas) { try { canvas.width = 0; canvas.height = 0; canvas.remove?.(); } catch {} }
+    if (browser && typeof browser === 'object') {
+      try { browser._egdSleepError = 'show: ' + (redactErrMsg(safeProp(error, 'message') ?? error) || 'unknown'); } catch {}
+    }
+    return false;
+  }
 }
 
 export function removeSleepFrame(browser) {
-  const canvas = browser?._egdSleepFrame;
-  if (!canvas) return false;
-  browser._egdSleepFrame = null;
-  try { canvas.width = 0; canvas.height = 0; canvas.remove(); } catch {} // width 0 frees the backing store at once
-  return true;
+  try {
+    const canvas = browser?._egdSleepFrame;
+    if (!canvas) return false;
+    browser._egdSleepFrame = null;
+    try { canvas.width = 0; canvas.height = 0; canvas.remove(); } catch {} // width 0 frees the backing store at once
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 // Sleep = capture, show the frame, then deactivate. Wake = activate, then drop the frame after the page repainted.
 export async function sleepBrowserWithFrame(browser, opts = {}) {
   const frame = await captureSleepFrame(browser, opts);
   if (frame.bitmap) {
-    if (showSleepFrame(browser, frame)) { browser._egdSleepError = ''; return { framed: true }; }
-    return { framed: false, error: browser._egdSleepError || 'show-failed' };
+    if (showSleepFrame(browser, frame)) {
+      if (browser && typeof browser === 'object') { try { browser._egdSleepError = ''; } catch {} }
+      return { framed: true };
+    }
+    const err = safeProp(browser, '_egdSleepError') || 'show-failed';
+    return { framed: false, error: err };
   }
-  browser._egdSleepError = frame.error || 'unknown';
-  return { framed: false, error: browser._egdSleepError };
+  const err = frame.error || 'unknown';
+  if (browser && typeof browser === 'object') { try { browser._egdSleepError = err; } catch {} }
+  return { framed: false, error: err };
 }
 /**
  * systemTimer(scope?) → setTimeout-like function or null. A .sys.mjs loaded by ChromeUtils.importESModule has no window, and a bare setTimeout
@@ -133,68 +243,94 @@ export function systemTimer(scope = globalThis) {
   try { return scope?.ChromeUtils?.importESModule?.('resource://gre/modules/Timer.sys.mjs')?.setTimeout ?? null; } catch { return null; }
 }
 const defaultSetTimer = (fn, ms) => { const timer = systemTimer(); if (!timer) throw new Error('no timer'); return timer(fn, ms); };
-export function wakeBrowserWithFrame(browser, { setTimer = defaultSetTimer, delay = FRAME_REMOVE_DELAY_MS } = {}) {
-  const canvas = browser?._egdSleepFrame;
+export function wakeBrowserWithFrame(browser, opts = {}) {
+  const { setTimer = defaultSetTimer, delay = FRAME_REMOVE_DELAY_MS } = opts && typeof opts === 'object' ? opts : {};
+  const canvas = safeProp(browser, '_egdSleepFrame');
   if (!canvas) return;
-  try { setTimer(() => { if (browser._egdSleepFrame === canvas) removeSleepFrame(browser); }, delay); } catch { removeSleepFrame(browser); }
+  const safeDelay = typeof delay === 'number' && Number.isFinite(delay) && delay >= 0 && delay <= 60_000 ? delay : FRAME_REMOVE_DELAY_MS;
+  try { setTimer(() => { if (safeProp(browser, '_egdSleepFrame') === canvas) removeSleepFrame(browser); }, safeDelay); } catch { removeSleepFrame(browser); }
 }
 
 // cards(): [{ id, rect, scale?(), excluded(): boolean, setAwake(boolean), prepareSleep?(): Promise }]
 // prepareSleep runs before the card is deactivated (snapshot); failure or a changed mind (woken/removed meanwhile) is handled here.
 // onForget(id): a card that vanished while asleep (closed) -> release what was kept for it.
-export function createCardSleeper({ cards, viewport, now = () => Date.now(), onForget = null }) {
+export function createCardSleeper(opts = {}) {
+  const { cards = () => [], viewport = () => null, now = () => Date.now(), onForget = null } = opts && typeof opts === 'object' ? opts : {};
   const known = new Map(); // id -> { asleep, since, verdict, sleptScale }
+  const safeNow = () => {
+    try { const t = typeof now === 'function' ? now() : Date.now(); return typeof t === 'number' && Number.isFinite(t) ? t : NaN; }
+    catch { return NaN; }
+  };
   const wake = (id, entry, card) => { entry.token = (entry.token || 0) + 1; entry.preparing = false; entry.failedAt = 0; entry.sleptScale = null; if (entry.asleep) { entry.asleep = false; try { card.setAwake(true); } catch {} } entry.since = 0; entry.verdict = 'keep'; };
   return {
     tick() {
-      const list = cards() || [], t = now(), vp = viewport();
+      let list = [], vp = null;
+      try { list = typeof cards === 'function' ? (cards() || []) : []; } catch { list = []; }
+      if (!Array.isArray(list)) list = [];
+      const t = safeNow();
+      try { vp = typeof viewport === 'function' ? viewport() : null; } catch { vp = null; }
       const live = new Set();
       for (const card of list) {
-        live.add(card.id);
-        const entry = known.get(card.id) || { asleep: false, since: 0, verdict: 'keep', sleptScale: null };
-        known.set(card.id, entry);
-        if (card.excluded()) { wake(card.id, entry, card); continue; }
-        const scale = card.scale ? card.scale() : null;
-        const verdict = sleepVerdict({ rect: card.rect(), viewport: vp, asleep: entry.asleep, scale, sleptScale: entry.sleptScale });
-        if (entry.preparing) {
-          if (verdict !== 'sleep') {
-            entry.token = (entry.token || 0) + 1; entry.preparing = false; entry.failedAt = 0; entry.since = 0; entry.verdict = 'keep';
+        if (!card || typeof card !== 'object') continue;
+        const cardId = safeProp(card, 'id');
+        if (cardId == null || (typeof cardId === 'string' && (!cardId || PROTO_KEYS.has(cardId)))) continue;
+        live.add(cardId);
+        const entry = known.get(cardId) || { asleep: false, since: 0, verdict: 'keep', sleptScale: null };
+        known.set(cardId, entry);
+        try {
+          if (typeof card.excluded === 'function' && card.excluded()) { wake(cardId, entry, card); continue; }
+          const scale = typeof card.scale === 'function' ? card.scale() : null;
+          const rect = typeof card.rect === 'function' ? card.rect() : null;
+          const verdict = sleepVerdict({ rect, viewport: vp, asleep: entry.asleep, scale, sleptScale: entry.sleptScale });
+          if (entry.preparing) {
+            if (verdict !== 'sleep') {
+              entry.token = (entry.token || 0) + 1; entry.preparing = false; entry.failedAt = 0; entry.since = 0; entry.verdict = 'keep';
+            }
+            continue;
           }
-          continue;
-        }
-        if (verdict === 'keep') { entry.since = 0; entry.verdict = 'keep'; entry.failedAt = 0; continue; }
-        if (entry.verdict !== verdict) { entry.verdict = verdict; entry.since = t; }
-        const need = verdict === 'sleep' ? SLEEP_DELAY_MS : WAKE_DELAY_MS;
-        if (t - entry.since < need) continue;
-        if (verdict === 'sleep') {
-          const sleepScale = typeof scale === 'number' && Number.isFinite(scale) && scale > 0 ? scale : null;
-          const doSleep = () => { entry.asleep = true; entry.sleptScale = sleepScale; try { card.setAwake(false); } catch {} };
-          if (typeof card.prepareSleep === 'function') {
-            const token = entry.token = (entry.token || 0) + 1; entry.preparing = true;
-            const finish = (r) => {
-              if (entry.token !== token || known.get(card.id) !== entry) {
-                if (r && r.framed === true && known.get(card.id) === entry && !entry.asleep) {
-                  try { card.setAwake(true); } catch {}
+          if (verdict === 'keep') { entry.since = 0; entry.verdict = 'keep'; entry.failedAt = 0; continue; }
+          if (!Number.isFinite(t)) continue;
+          if (entry.verdict !== verdict || (entry.since !== -Infinity && t < entry.since)) { entry.verdict = verdict; entry.since = t; }
+          const need = verdict === 'sleep' ? SLEEP_DELAY_MS : WAKE_DELAY_MS;
+          if (entry.since !== -Infinity && t - entry.since < need) continue;
+          if (verdict === 'sleep') {
+            const sleepScale = typeof scale === 'number' && Number.isFinite(scale) && scale > 0 ? scale : null;
+            const doSleep = () => { entry.asleep = true; entry.sleptScale = sleepScale; try { card.setAwake(false); } catch {} };
+            if (typeof card.prepareSleep === 'function') {
+              const token = entry.token = (entry.token || 0) + 1; entry.preparing = true;
+              const finish = (r) => {
+                if (entry.token !== token || known.get(cardId) !== entry) {
+                  if (r && r.framed === true && known.get(cardId) === entry && !entry.asleep) {
+                    try { card.setAwake(true); } catch {}
+                  }
+                  return;
                 }
-                return;
-              }
-              entry.preparing = false;
-              if (r && r.framed === false) { // not painted yet or capture failed: stay awake and retry on the next tick, up to CAPTURE_GRACE_MS
-                entry.failedAt = entry.failedAt || now();
-                if (now() - entry.failedAt < CAPTURE_GRACE_MS) { entry.verdict = 'sleep'; entry.since = -Infinity; return; }
-              }
-              entry.failedAt = 0; doSleep();
-            };
-            let p; try { p = Promise.resolve(card.prepareSleep()); } catch { p = Promise.resolve(); }
-            p.then(finish, finish);
-          } else doSleep();
-        }
-        else wake(card.id, entry, card);
-        entry.since = 0; entry.verdict = 'keep';
+                entry.preparing = false;
+                if (r && r.framed === false) { // not painted yet or capture failed: stay awake and retry on the next tick, up to CAPTURE_GRACE_MS
+                  const cur = safeNow();
+                  if (!Number.isFinite(cur)) { entry.verdict = 'sleep'; entry.since = -Infinity; return; }
+                  entry.failedAt = entry.failedAt || cur;
+                  if (cur < entry.failedAt) entry.failedAt = cur;
+                  if (cur - entry.failedAt < CAPTURE_GRACE_MS) { entry.verdict = 'sleep'; entry.since = -Infinity; return; }
+                }
+                entry.failedAt = 0; doSleep();
+              };
+              let p; try { p = Promise.resolve(card.prepareSleep()); } catch { p = Promise.resolve(); }
+              p.then(finish, finish);
+            } else doSleep();
+          }
+          else wake(cardId, entry, card);
+          entry.since = 0; entry.verdict = 'keep';
+        } catch {}
       }
       for (const id of [...known.keys()]) if (!live.has(id)) { known.delete(id); if (onForget) { try { onForget(id); } catch {} } }
     },
-    wakeNow(card) { const entry = known.get(card.id); if (entry) wake(card.id, entry, card); },
+    wakeNow(card) {
+      const cardId = safeProp(card, 'id');
+      if (cardId == null) return;
+      const entry = known.get(cardId);
+      if (entry) wake(cardId, entry, card);
+    },
     isAsleep: (id) => known.get(id)?.asleep === true,
     states: () => [...known.entries()].map(([id, e]) => ({ id, asleep: e.asleep === true, preparing: e.preparing === true })),
   };
