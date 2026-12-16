@@ -791,15 +791,26 @@ export function createOntologyZone(deps) {
   function ontoSinceWatch(card, stage) {
     if (card._ontoSinceWatch || typeof stage?.ownerDocument?.defaultView?.IntersectionObserver !== 'function') return;
     let timer = null;
+    let watchDisposed = false;
     const view = stage.ownerDocument.defaultView;
     const observer = new view.IntersectionObserver(() => {
-      if (!ontoSinceActive(stage)) return;
+      if (watchDisposed || !ontoSinceActive(stage)) return;
       if (timer) clearTimeout(timer);
       let wait = 420;
       try { const ms = recordLinks?.settleMs?.(); if (Number.isFinite(ms)) wait = ms; } catch { /* the default */ }
-      timer = setTimeout(() => { timer = null; try { if (card.isConnected && card._ontologyGraph) ontoSinceCheck(card, stage, card._ontologyGraph, getOntologyModel(card._ontologyGraph)); } catch { /* display only */ } }, wait + 10);
+      timer = setTimeout(() => { timer = null; if (watchDisposed) return; try { if (card.isConnected && card._ontologyGraph) ontoSinceCheck(card, stage, card._ontologyGraph, getOntologyModel(card._ontologyGraph)); } catch { /* display only */ } }, wait + 10);
     }, { threshold: [0, 0.25, 0.5, 0.75, 1] });
-    try { observer.observe(card); Object.defineProperty(card, '_ontoSinceWatch', { enumerable: false, value: observer }); } catch { /* no watch */ }
+    const cleanupWatch = () => {
+      if (watchDisposed) return;
+      watchDisposed = true;
+      if (timer) { clearTimeout(timer); timer = null; }
+      try { observer.disconnect(); } catch { /* no watch */ }
+    };
+    try {
+      observer.observe(card);
+      Object.defineProperty(card, '_ontoSinceWatch', { enumerable: false, configurable: true, value: observer });
+      Object.defineProperty(card, '_ontoSinceWatchCleanup', { enumerable: false, configurable: true, value: cleanupWatch });
+    } catch { /* no watch */ }
   }
   function ontoSinceDraw(stage, graph, model) {
     if (!ontoSinceRegistered) { ontoSinceRegistered = true; try { recordLinks?.registerSinceSettled?.(ontoSinceSettled); } catch { /* the draw still checks */ } }
@@ -5376,40 +5387,42 @@ export function createOntologyZone(deps) {
               ...(topicActions.length ? [el('div', { class: 'egd-ontology-human-topic-actions' }, ...topicActions)] : []),
             ),
           );
-          const mergePeers = Array.isArray(listFocused?.nearDuplicatePeers) ? listFocused.nearDuplicatePeers : [];
-          const mergePeer = graph?.windowLog === true && mergePeers.length > 0 ? mergePeers[0] : null;
-          if (mergePeer && A?.mergeSuggestionPrefix && A?.mergeAction) {
-            const mergeTargetId = listFocused.mergeNodeId || listFocused.id;
-            listPanelChildren.push(
-              el('div', {
-                class: 'egd-ontology-human-merge-hint',
-                role: 'status',
-                data: {
-                  testid: 'ontology-merge-suggestion',
-                  targetId: mergeTargetId,
-                  sourceId: mergePeer.id,
+          {
+            const hvm = listModel;
+            const mergePeers = Array.isArray(hvm.focusedTopic?.nearDuplicatePeers) ? hvm.focusedTopic.nearDuplicatePeers : [];
+            const mergePeer = graph?.windowLog === true && mergePeers.length > 0 ? mergePeers[0] : null;
+            if (mergePeer && A?.mergeSuggestionPrefix && A?.mergeAction) {
+              const mergeTargetId = hvm.focusedTopic.mergeNodeId || hvm.focusedTopic.id;
+              listPanelChildren.push(
+                el('div', {
+                  class: 'egd-ontology-human-merge-hint',
+                  role: 'status',
+                  data: {
+                    testid: 'ontology-merge-suggestion',
+                    targetId: mergeTargetId,
+                    sourceId: mergePeer.id,
+                  },
+                  style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexShrink: '0', flexWrap: 'wrap' },
                 },
-                style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexShrink: '0', flexWrap: 'wrap' },
-              },
-                el('span', { class: 'egd-ontology-human-merge-hint-text' }, A.mergeSuggestionPrefix(mergePeer.label)),
-                createMergeSubjectButton({
-                  stage,
-                  localState,
-                  v2,
-                  mapV2,
-                  humanRerender,
-                  targetId: mergeTargetId,
-                  focusSubjectId: listFocused.id,
-                  targetLabel: listFocused.label,
-                  sourceId: mergePeer.id,
-                  sourceLabel: mergePeer.label,
-                  className: 'egd-ontology-human-merge-btn egd-ontology-human-ghost-btn',
-                  testid: 'ontology-merge-subject-btn',
-                }),
-              ),
-            );
+                  el('span', { class: 'egd-ontology-human-merge-hint-text' }, A.mergeSuggestionPrefix(mergePeer.label)),
+                  createMergeSubjectButton({
+                    stage,
+                    localState,
+                    v2,
+                    mapV2,
+                    humanRerender,
+                    targetId: mergeTargetId,
+                    focusSubjectId: hvm.focusedTopic.id,
+                    targetLabel: hvm.focusedTopic.label,
+                    sourceId: mergePeer.id,
+                    sourceLabel: mergePeer.label,
+                    className: 'egd-ontology-human-merge-btn egd-ontology-human-ghost-btn',
+                    testid: 'ontology-merge-subject-btn',
+                  }),
+                ),
+              );
           }
-          const sliceNodes = listFocused.slices.map((sl) => {
+          const sliceNodes = hvm.focusedTopic.slices.map((sl) => {
             const entryNodes = sl.entries.map((entry) => {
               if (entry.parts && entry.parts.length) {
                 const groupHl = worldLoopOn && Boolean(entry.highlighted || v2.worldLoopHighlightedKeys?.has?.(entry.itemKey)); // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
@@ -5521,6 +5534,7 @@ export function createOntologyZone(deps) {
             ));
           } else {
             listPanelChildren.push(el('div', { class: 'egd-ontology-human-timeline', data: { testid: 'ontology-human-timeline' } }, ...sliceNodes));
+          }
           }
           if (listFocused.extras.length) {
             listPanelChildren.push(el('section', { class: 'egd-ontology-human-extras', data: { testid: 'ontology-human-extras' } },
@@ -9302,7 +9316,7 @@ export function createOntologyZone(deps) {
     card._ontologyReload = loadGraph;
     stage._ontologyReloadLog = loadGraph;
     card._renderUnifiedOntologyDebug = (host, nextGraph) => { if (!host) return false; host._unifiedDebugDrawerHost = true; const g = nextGraph || card._ontologyGraph; if (!g) return false; const dState = { ...localState, _mapV2: { ...(localState._mapV2 || {}), debugMode: true } }; return renderOntologyMapV2(host, g, dState); }; // EGDESK_UNIFIED_DEBUG_DRAWER (default off)
-    deskWindow.registerCleanup(() => { disposed = true; loadGeneration += 1; retireTimelineRead(); clearBootRetry(); card._mapV2Cleanup?.(); });
+    deskWindow.registerCleanup(() => { disposed = true; loadGeneration += 1; retireTimelineRead(); clearBootRetry(); card._ontoSinceWatchCleanup?.(); card._mapV2Cleanup?.(); });
     void loadGraph();
 
     return card;

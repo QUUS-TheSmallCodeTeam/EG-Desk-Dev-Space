@@ -533,6 +533,8 @@ export function computeQuickbarPlacement(cardRect, {
   bottomSafeMargin = CARD_CHROME_BOTTOM_SAFE_MARGIN_PX,
   dockRect = null,
   topNoticeRect = null,
+  neighborBoxes = null,
+  allowHideOnNeighborCollision = false,
 } = {}) {
   if (!cardRect || cardRect.width <= 0 || cardRect.height <= 0) return null;
   const vpW = Math.max(1, parseNum(viewportWidth, 1280));
@@ -555,28 +557,49 @@ export function computeQuickbarPlacement(cardRect, {
       && y + h > box.top - pad;
   };
   const overlapsDock = (x, y) => overlapsBox(dockRect, x, y, 4);
+  const hasNeighbors = Array.isArray(neighborBoxes) && neighborBoxes.length > 0;
+  const overlapsNeighbor = (x, y) => {
+    if (!hasNeighbors) return false;
+    for (let i = 0; i < neighborBoxes.length; i += 1) {
+      if (overlapsBox(neighborBoxes[i], x, y, 2)) return true;
+    }
+    return false;
+  };
+  let blockedByNeighbor = false;
 
   const anchorTop = hasChromeBar ? (cardRect.top - chromeBarHeight) : cardRect.top;
   const aboveY = Math.round(anchorTop - gap - h);
   if (aboveY >= topSafeY && aboveY + h <= safeBottom
     && !overlapsDock(centeredLeft, aboveY)
     && !overlapsBox(topNoticeRect, centeredLeft, aboveY, 4)) {
-    return { left: centeredLeft, top: aboveY, placement: 'above' };
+    if (!overlapsNeighbor(centeredLeft, aboveY)) {
+      return { left: centeredLeft, top: aboveY, placement: 'above' };
+    }
+    blockedByNeighbor = true;
   }
 
   const belowY = Math.round(cardRect.bottom + gap);
   if (belowY >= topSafeY && belowY + h <= safeBottom) {
     if (!overlapsDock(centeredLeft, belowY)) {
-      return { left: centeredLeft, top: belowY, placement: 'below' };
+      if (!overlapsNeighbor(centeredLeft, belowY)) {
+        return { left: centeredLeft, top: belowY, placement: 'below' };
+      }
+      blockedByNeighbor = true;
     }
     if (dockRect) {
       const leftOfDock = clampX(dockRect.left - w - 8);
       if (!overlapsDock(leftOfDock, belowY) && leftOfDock + w > visLeft) {
-        return { left: leftOfDock, top: belowY, placement: 'below' };
+        if (!overlapsNeighbor(leftOfDock, belowY)) {
+          return { left: leftOfDock, top: belowY, placement: 'below' };
+        }
+        blockedByNeighbor = true;
       }
       const rightOfDock = clampX(dockRect.right + 8);
       if (!overlapsDock(rightOfDock, belowY) && rightOfDock < visRight) {
-        return { left: rightOfDock, top: belowY, placement: 'below' };
+        if (!overlapsNeighbor(rightOfDock, belowY)) {
+          return { left: rightOfDock, top: belowY, placement: 'below' };
+        }
+        blockedByNeighbor = true;
       }
     }
   }
@@ -587,6 +610,10 @@ export function computeQuickbarPlacement(cardRect, {
     if (belowNoticeY >= pinnedY && !overlapsDock(centeredLeft, belowNoticeY)) {
       pinnedY = belowNoticeY;
     }
+  }
+  if (allowHideOnNeighborCollision && blockedByNeighbor
+    && (overlapsNeighbor(centeredLeft, pinnedY) || overlapsBox(cardRect, centeredLeft, pinnedY, 0))) {
+    return null;
   }
   return { left: centeredLeft, top: pinnedY, placement: 'pinned-top' };
 }
@@ -1056,6 +1083,53 @@ export function createCardChromeOverlaysController({
     const activeVisibleForQuickbar = Boolean(
       activeQuickbarTarget && isCardVisibleEnoughForQuickbar(activeQuickbarTarget.screenRect, vpW, vpH),
     );
+    // 임시 이름(승인 대기): Wave 6 — 활성 카드와 겹치지 않는 이웃 카드·크롬 바 충돌 사각형을 모은다.
+    // 극저배율(<= 0.35x)에서는 이웃 카드+크롬 바 전체와 겹치지 않게 피하거나 숨기고,
+    // 일반/확대 배율(> 0.35x)에서는 활성 카드 아래/동층(z <= activeZ) 이웃 카드의 크롬 바를 가리지 않도록 피하거나 숨긴다(앞 카드 P1FE 가림 유지).
+    const neighborBoxes = [];
+    if (activeQuickbarTarget && activeVisibleForQuickbar && directCards.length > 1) {
+      const tr = activeQuickbarTarget.screenRect;
+      const activeZ = activeQuickbarTarget.zIndex;
+      const extremeLowZoom = camera.zoom <= 0.35;
+      for (const other of directCards) {
+        if (!other || other === activeQuickbarTarget.card || other.hidden) continue;
+        if (other.classList?.contains?.('egd-side-dock-card') || other.dataset?.sideDockPinned === 'true') continue;
+        const r = (sharedRects && sharedRects.get(other.id)) || computeOverlayCardScreenRect(other, vpRect, camera);
+        if (!r || !(r.width > 0 && r.height > 0) || !isVisibleInViewport(r, vpW, vpH)) continue;
+        const overlapsTarget = r.left < tr.right && r.right > tr.left && r.top < tr.bottom && r.bottom > tr.top;
+        if (overlapsTarget) continue;
+        if (extremeLowZoom) {
+          let left = r.left;
+          let top = r.top;
+          let right = r.right;
+          let bottom = r.bottom;
+          if (hasBarForCard(other)) {
+            const barH = barHeightForCard(other);
+            const clamped = typeof sharedChromeBarClampedBounds?.get === 'function'
+              ? sharedChromeBarClampedBounds.get(other.id) || null
+              : null;
+            const barRect = resolveFrontChromeBarRect(r, barH, barMinWidthForCard(other, barH), clamped);
+            left = Math.min(left, barRect.left);
+            top = Math.min(top, barRect.top);
+            right = Math.max(right, barRect.right);
+            bottom = Math.max(bottom, barRect.bottom);
+          }
+          neighborBoxes.push({ left, top, right, bottom, width: right - left, height: bottom - top });
+        } else if (hasBarForCard(other)) {
+          const otherZVal = parseInt(other.style?.zIndex, 10);
+          const otherZ = Number.isFinite(otherZVal) ? otherZVal : 1;
+          if (otherZ > activeZ) continue;
+          const barH = barHeightForCard(other);
+          const clamped = typeof sharedChromeBarClampedBounds?.get === 'function'
+            ? sharedChromeBarClampedBounds.get(other.id) || null
+            : null;
+          const barRect = resolveFrontChromeBarRect(r, barH, barMinWidthForCard(other, barH), clamped);
+          if (barRect.width > 0 && barRect.height > 0) {
+            neighborBoxes.push(barRect);
+          }
+        }
+      }
+    }
     const showQuickbar = Boolean(
       activeQuickbarTarget && activeVisibleForQuickbar && quickbarLookAllowed() && !blocked && !quickbarHiddenByZoom && !quickbarHiddenByChromeBar && !activeIsFullscreen,
     );
@@ -1150,6 +1224,10 @@ export function createCardChromeOverlaysController({
         topSafeY: quickbarTopSafeY,
         dockRect,
         topNoticeRect,
+        neighborBoxes,
+        allowHideOnNeighborCollision: Boolean(
+          camera.zoom <= 0.35 || (activeQuickbarTarget.hasChromeBar && barHeightForCard(activeQuickbarTarget.card) >= 20),
+        ),
       })
       : null;
 

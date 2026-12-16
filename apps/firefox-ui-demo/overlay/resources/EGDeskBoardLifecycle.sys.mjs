@@ -61,13 +61,28 @@ export function trashedBoardEntries(store) {
   })).sort((a, b) => b.deletedAt - a.deletedAt);
 }
 
-export function trashBoard(store, boardId, now = Date.now()) {
+export const TRASH_BOARD_MAX_ENTRIES = 8;
+
+export function trashBoard(store, boardId, now = Date.now(), { maxTrashed = TRASH_BOARD_MAX_ENTRIES } = {}) {
   if (typeof boardId !== 'string' || !boardId || !boardIds(store).includes(boardId) || isBoardTrashed(own(store?.meta, boardId))) return { ok: false, store };
   const ts = validTime(now);
   const next = copyStore(store);
-  setOwn(next.meta, boardId, { ...(own(next.meta, boardId) || {}), id: boardId, title: titleIn(store, boardId), deletedAt: ts });
+  const title = titleIn(store, boardId);
+  setOwn(next.meta, boardId, { ...(own(next.meta, boardId) || {}), id: boardId, title, deletedAt: ts });
   if (next.activeAgendaId === boardId) next.activeAgendaId = null;
-  return { ok: true, store: next, title: titleIn(store, boardId) };
+  const evictedIds = [];
+  const cap = Number.isFinite(maxTrashed) && maxTrashed > 0 ? Math.floor(maxTrashed) : TRASH_BOARD_MAX_ENTRIES;
+  const trashed = trashedBoardEntries(next);
+  if (trashed.length > cap) {
+    for (const entry of trashed.slice(cap)) {
+      if (entry.id === boardId) continue;
+      delete next.agendas[entry.id];
+      delete next.meta[entry.id];
+      if (next.activeAgendaId === entry.id) next.activeAgendaId = null;
+      evictedIds.push(entry.id);
+    }
+  }
+  return evictedIds.length ? { ok: true, store: next, title, evictedIds } : { ok: true, store: next, title };
 }
 
 export function uniqueBoardTitle(title, taken = []) {

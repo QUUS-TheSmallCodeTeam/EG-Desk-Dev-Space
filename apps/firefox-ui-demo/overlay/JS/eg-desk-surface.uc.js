@@ -10065,23 +10065,41 @@
     const notice = document.getElementById('egd-board-notice');
     const shown = notice?.firstChild;
     if (!shown) return;
+    notice._doneNoticeCleanup?.();
     let pointer = null;
+    let timerId = 0;
+    let stopped = false;
+    const win = (typeof window !== 'undefined' && window) || document?.defaultView || null;
     const track = (ev) => { pointer = { x: ev.clientX, y: ev.clientY }; };
-    const stop = () => window.removeEventListener('mousemove', track, true);
+    const stop = () => {
+      if (stopped) return;
+      stopped = true;
+      if (timerId) { clearTimeout(timerId); timerId = 0; }
+      try { win?.removeEventListener?.('mousemove', track, true); } catch {}
+      try { win?.removeEventListener?.('unload', stop); } catch {}
+      if (notice._doneNoticeCleanup === stop) delete notice._doneNoticeCleanup;
+    };
+    notice._doneNoticeCleanup = stop;
     const held = () => {
       if (notice.contains(document.activeElement)) return true;
       if (!pointer) return false;
       const box = notice.getBoundingClientRect();
       return pointer.x >= box.left && pointer.x <= box.right && pointer.y >= box.top && pointer.y <= box.bottom;
     };
-    const wait = (ms) => setTimeout(() => {
-      // A newer notice took this place; its own rule decides when it leaves.
-      if (!notice.isConnected || notice.firstChild !== shown) { stop(); return; }
-      if (held()) { wait(1000); return; }
-      stop();
-      notice.remove();
-    }, ms);
-    window.addEventListener('mousemove', track, true);
+    const wait = (ms) => {
+      if (stopped) return;
+      if (timerId) clearTimeout(timerId);
+      timerId = setTimeout(() => {
+        timerId = 0;
+        // A newer notice took this place; its own rule decides when it leaves.
+        if (stopped || !notice.isConnected || notice.firstChild !== shown) { stop(); return; }
+        if (held()) { wait(1000); return; }
+        stop();
+        notice.remove();
+      }, ms);
+    };
+    win?.addEventListener?.('mousemove', track, true);
+    win?.addEventListener?.('unload', stop);
     wait(Math.min(12000, 5000 + String(message || '').length * 60));
   }
 
@@ -10089,12 +10107,13 @@
     let notice = document.getElementById('egd-board-notice');
     const text = ErrorText.extractErrorText(message, { coercePrimitive: true });
     if (!text) return;
+    notice?._doneNoticeCleanup?.();
     if (!notice) {
       notice = el('div', { id: 'egd-board-notice', role: 'status', class: 'egd-edge egd-frosted' });
       document.documentElement.appendChild(notice);
     }
     notice.replaceChildren(document.createTextNode(text), el('button', {
-      'aria-label': '안내 닫기', onclick: () => notice.remove(),
+      'aria-label': '안내 닫기', onclick: () => { notice._doneNoticeCleanup?.(); notice.remove(); },
     }, deskIcon('close')));
   }
 
@@ -36211,16 +36230,21 @@
             }
           }
           if (liveSend && liveInput) {
-            const nativeSendHeld = activeThread.conversationId && !ChatState.canResumeNativeThread(activeThread, codex.authStatus, codex);
-            let invalidProject = false;
-            try { ChatState.normalizeRequestProjectTarget(activeThread.requestProjectTarget); } catch { invalidProject = true; }
-            const roomProjectBlock = chatRoomProjectSendBlock(activeThread);
-            const replyNow = (codex.replyOpen === true || codex.inRunMessageOpen === true) && !activeThread.inputSources?.length && !activeThread.briefingInputs?.length && activeThread.requestProjectTarget == null;
-            const sendingBlocked = Boolean(codex.isSending) && !replyNow;
-            liveSend.disabled = nativeSendHeld || sendingBlocked || !liveInput.value.trim() || !activeEngine.ready || invalidProject || !!roomProjectBlock;
-            liveSend.title = nativeSendHeld ? '보관된 연결을 현재 계정에 자동 연결하지 않습니다'
-              : invalidProject ? CHAT_REQUEST_PROJECT_INVALID : roomProjectBlock || activeEngine.reason
-                || (sendingBlocked ? '요청을 보내는 중입니다.' : '보내기');
+            if (typeof liveInput._egdSyncSendButton === 'function') {
+              liveInput._egdSyncSendButton();
+            } else {
+              const nativeSendHeld = activeThread.conversationId && !ChatState.canResumeNativeThread(activeThread, codex.authStatus, codex);
+              let invalidProject = false;
+              try { ChatState.normalizeRequestProjectTarget(activeThread.requestProjectTarget); } catch { invalidProject = true; }
+              const roomProjectBlock = chatRoomProjectSendBlock(activeThread);
+              const replyNow = (codex.replyOpen === true || codex.inRunMessageOpen === true) && !activeThread.inputSources?.length && !activeThread.briefingInputs?.length && activeThread.requestProjectTarget == null;
+              const liveSendingBlocked = Boolean(codex.isSending) && !replyNow;
+              liveSend.disabled = nativeSendHeld || liveSendingBlocked || !liveInput.value.trim() || !activeEngine.ready || invalidProject || !!roomProjectBlock;
+              if (!liveSendingBlocked) {
+                liveSend.title = nativeSendHeld ? '보관된 연결을 현재 계정에 자동 연결하지 않습니다'
+                  : invalidProject ? CHAT_REQUEST_PROJECT_INVALID : roomProjectBlock || activeEngine.reason || '보내기';
+              }
+            }
           }
           if (wasAtBottom) {
             liveMsgEl.scrollTop = liveMsgEl.scrollHeight;
@@ -48163,6 +48187,7 @@
     const runCleanup = () => {
       if (cleaned) return;
       cleaned = true;
+      try { if (typeof state !== 'undefined') state?.cardScrollRail?.detachCard?.(root); } catch {}
       for (let index = cleanupStack.length - 1; index >= 0; index -= 1) {
         try { cleanupStack[index](); } catch (error) { console.warn(TAG, 'Desk Window cleanup failed', error); }
       }
@@ -48953,6 +48978,12 @@
       }
     }
     root.dataset.memoExpanded = nextExpanded;
+    if (nextExpanded === 'false') {
+      const ta = root.querySelector?.('.egd-memo-text');
+      if (ta && (typeof document === 'undefined' || document.activeElement !== ta)) {
+        try { ta.scrollTop = 0; } catch {}
+      }
+    }
   }
 
   // The thin line from a memo to the window it is pinned to, drawn in the
@@ -49033,10 +49064,46 @@
   function toggleMemoLinkMenu(root, anchor) {
     const menu = root._memoLinkMenu;
     if (!menu) return;
-    if (!menu.hidden) { menu.hidden = true; anchor?.setAttribute('aria-expanded', 'false'); return; }
+    if (!menu.hidden) {
+      if (typeof root._closeMemoLinkMenu === 'function') {
+        root._closeMemoLinkMenu();
+      } else {
+        menu.hidden = true;
+        anchor?.setAttribute('aria-expanded', 'false');
+      }
+      return;
+    }
+    root._closeMemoLinkMenu?.();
     const memo = root._memoRecord;
     const titleOf = id => { const card = document.getElementById(id); return card && !card.classList.contains('egd-memo-card') ? cardLabelForViewportRail(card) : ''; };
-    const close = () => { menu.hidden = true; anchor?.setAttribute('aria-expanded', 'false'); };
+    const win = (typeof document !== 'undefined' && document?.defaultView) || (typeof window !== 'undefined' ? window : null);
+    let closed = false;
+    const onOutsidePointer = (ev) => {
+      if (closed || menu.hidden || root.isConnected === false) { close(); return; }
+      const target = ev?.target;
+      if (target && (menu.contains?.(target) || anchor?.contains?.(target))) return;
+      close();
+    };
+    const onKeydown = (ev) => {
+      if (ev.isComposing || ev.keyCode === 229 || ev.key !== 'Escape') return;
+      if (closed || menu.hidden) { close(); return; }
+      ev.preventDefault?.();
+      ev.stopPropagation?.();
+      close();
+      anchor?.focus?.();
+    };
+    const close = () => {
+      if (closed) return;
+      closed = true;
+      try { win?.removeEventListener?.('pointerdown', onOutsidePointer, true); } catch {}
+      try { win?.removeEventListener?.('mousedown', onOutsidePointer, true); } catch {}
+      try { win?.removeEventListener?.('keydown', onKeydown, true); } catch {}
+      try { win?.removeEventListener?.('unload', close); } catch {}
+      if (root._closeMemoLinkMenu === close) delete root._closeMemoLinkMenu;
+      menu.hidden = true;
+      anchor?.setAttribute('aria-expanded', 'false');
+    };
+    root._closeMemoLinkMenu = close;
     const items = MemoLink.memoUnlinkChoices(memo, { titleOf }).map(choice => el('button', {
       type: 'button', role: 'menuitem', title: choice.title, data: { testid: 'memo-unlink', kind: choice.kind, targetId: choice.targetId },
       onclick: (ev) => {
@@ -49057,6 +49124,10 @@
     menu.replaceChildren(...items);
     menu.hidden = false;
     anchor?.setAttribute('aria-expanded', 'true');
+    win?.addEventListener?.('pointerdown', onOutsidePointer, true);
+    win?.addEventListener?.('mousedown', onOutsidePointer, true);
+    win?.addEventListener?.('keydown', onKeydown, true);
+    win?.addEventListener?.('unload', close);
     items[0]?.focus?.();
   }
 
@@ -49142,6 +49213,7 @@
   // opens a list of windows to pick from; mode 'link' adds a line instead.
   function toggleMemoRelink(root, { keyboard = false, mode = 'anchor' } = {}) {
     const previous = memoRelink;
+    root?._closeMemoLinkMenu?.();
     if (previous) previous.stop();
     if (previous?.root === root || !root?.isConnected) return;
     const picking = new AbortController();
@@ -49656,7 +49728,7 @@
     shell.slots.toolbar.appendChild(shell.slots.actions);
     shell.slots.actions.appendChild(el('button', {
       type: 'button', class: 'egd-memo-resolve egd-desk-window-action', data: { testid: 'memo-resolve', noWindowDrag: 'true' },
-      onclick: (ev) => { ev.stopPropagation(); updateMemoRecord(root, MemoState.setMemoResolved(root._memoRecord, !root._memoRecord.resolved), 'memo-resolve'); },
+      onclick: (ev) => { ev.stopPropagation(); root._closeMemoLinkMenu?.(); updateMemoRecord(root, MemoState.setMemoResolved(root._memoRecord, !root._memoRecord.resolved), 'memo-resolve'); },
     }, '해결'));
     if (typeof MemoLink !== 'undefined') shell.slots.actions.appendChild(el('button', {
       type: 'button', class: 'egd-memo-links egd-desk-window-action', 'aria-haspopup': 'menu', 'aria-expanded': 'false',
@@ -49665,7 +49737,7 @@
     }, '연결'));
     shell.slots.actions.appendChild(el('button', {
       type: 'button', class: 'egd-memo-toggle egd-desk-window-action', data: { testid: 'memo-toggle', noWindowDrag: 'true' },
-      onclick: (ev) => { ev.stopPropagation(); updateMemoRecord(root, MemoState.setMemoExpanded(root._memoRecord, !root._memoRecord.expanded), 'memo-toggle'); },
+      onclick: (ev) => { ev.stopPropagation(); root._closeMemoLinkMenu?.(); updateMemoRecord(root, MemoState.setMemoExpanded(root._memoRecord, !root._memoRecord.expanded), 'memo-toggle'); },
     }, '펼치기'));
 
     // Body: the user's text. Saving it never calls an Agent.
@@ -49713,7 +49785,12 @@
           if (typeof boardDoneNotice === 'function') boardDoneNotice('메모를 저장했습니다.');
         }
       },
-      onblur: () => { if (saveTimer) { clearTimeout(saveTimer); saveText(); } },
+      onblur: () => {
+        if (saveTimer) { clearTimeout(saveTimer); saveText(); }
+        if (root.dataset?.memoExpanded !== 'true') {
+          try { textarea.scrollTop = 0; } catch {}
+        }
+      },
     });
     textarea.value = memo.text;
     textarea.addEventListener('compositionstart', () => { composingMemoBody = true; });
@@ -49817,6 +49894,7 @@
     window.addEventListener('mouseup', onDrop);
     shell.registerCleanup(() => {
       cancelMemoDrag();
+      root._closeMemoLinkMenu?.();
       shell.slots.header.removeEventListener('mousedown', onHeaderDown);
       window.removeEventListener('mouseup', onDrop);
       root._flushMemoDraft?.();
@@ -49845,8 +49923,8 @@
     if (anchorCard) {
       const rect = persistentEntityGeometry(anchorCard);
       target = { id: anchorCard.id, label: cardLabelForViewportRail(anchorCard), rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height } };
-      // Preferred spot: right of the window, level with its top.
-      near = { x: rect.x + rect.width + 24 + folded.width / 2, y: rect.y + 48 + folded.height / 2 };
+      // Preferred spot: right of the window, level with its top (44px clears the external right scroll rail).
+      near = { x: rect.x + rect.width + 44 + folded.width / 2, y: rect.y + 48 + folded.height / 2 };
     }
     const placement = SurfaceState.placeCanvasView({ size: folded, safe, occupied, anchor: near, gap: 24 });
     const point = placement ? { x: placement.x, y: placement.y }
@@ -64665,6 +64743,16 @@
         dragSnapPreview?.hide?.();
         return null;
       }
+      let topInsetPx = DragSnap.DRAG_SNAP_PREVIEW_INSET_PX;
+      const topRail = document.getElementById?.('egd-desk-rail') || null;
+      if (topRail && !topRail.hidden && !topRail.classList?.contains?.('egd-hud-hidden') && typeof topRail.getBoundingClientRect === 'function') {
+        try {
+          const rr = topRail.getBoundingClientRect();
+          if (rr && rr.width > 0 && rr.height > 0 && rr.bottom > 0) {
+            topInsetPx = Math.max(DragSnap.DRAG_SNAP_PREVIEW_INSET_PX, Math.ceil(rr.bottom) + 4);
+          }
+        } catch {}
+      }
       const nextSnap = DragSnap.resolveDragSnapZone({
         clientX,
         clientY,
@@ -64677,6 +64765,7 @@
         cardEligibleForFocus: !isCardFullscreen(activeDrag.card) && !activeDrag.card.classList?.contains?.('egd-card-collapsed'),
         cardEligibleForSideDock: !activeDrag.card.dataset?.jointManaged && !activeDrag.card.classList?.contains?.('egd-side-dock-card'),
         activeZone: activeDrag.snapZone,
+        topInsetPx,
       });
       activeDrag.snapZone = nextSnap;
       if (nextSnap) dragSnapPreview?.show?.(nextSnap);
@@ -64693,8 +64782,33 @@
     const isOverlayVisible = (node) => {
       if (!node || node.isConnected === false || node.hidden || node.getAttribute?.('hidden') !== null) return false;
       if (node.getAttribute?.('aria-hidden') === 'true' || node.style?.display === 'none' || node.classList?.contains?.('egd-hud-hidden')) return false;
+      const hiddenAncestor = node.closest?.('[hidden], .egd-hud-hidden');
+      if (hiddenAncestor) return false;
       const closedDetails = node.closest?.('details');
       if (closedDetails && !closedDetails.open) return false;
+      // Real Firefox browser.xhtml permanently mounts closed native XUL <panel>/<menupopup>/<panel-list>
+      // elements matching [role="dialog"]/[role="menu"] without a hidden attribute and with a 0x0 rect.
+      if (typeof node.state === 'string' && node.state && node.state !== 'open' && node.state !== 'showing') return false;
+      const tagName = String(node.localName || node.tagName || '').toLowerCase();
+      if ((tagName === 'panel' || tagName === 'menupopup' || tagName === 'panel-list')
+        && node.state !== 'open' && node.state !== 'showing' && !node.hasAttribute?.('open')) {
+        return false;
+      }
+      if (typeof window?.getComputedStyle === 'function') {
+        try {
+          const cs = window.getComputedStyle(node);
+          if (cs && (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse')) return false;
+        } catch {}
+      }
+      if (typeof node.getBoundingClientRect === 'function' && typeof document?.documentElement?.getBoundingClientRect === 'function') {
+        try {
+          const docRect = document.documentElement.getBoundingClientRect();
+          if (docRect && docRect.width > 0 && docRect.height > 0) {
+            const r = node.getBoundingClientRect();
+            if (!r || r.width <= 0 || r.height <= 0) return false;
+          }
+        } catch {}
+      }
       return true;
     };
     const hasBlockingOverlayOpen = () => {
