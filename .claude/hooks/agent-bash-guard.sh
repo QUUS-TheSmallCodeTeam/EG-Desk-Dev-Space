@@ -31,16 +31,49 @@ VERDICT=$(jq -r -s '
         elif $c >= 65 and $c <= 70 then $c - 55
         elif $c >= 97 and $c <= 102 then $c - 87
         else -1 end;
+      def is_oct($c): $c >= 48 and $c <= 55;
+      def parse_hex($i; $count; $acc):
+        if $count == 0 then { ok: true, val: $acc, next: $i }
+        elif $i >= $n then { ok: false, val: 0, next: $i }
+        else
+          hexval($chars[$i]) as $v
+          | if $v < 0 then { ok: false, val: 0, next: $i }
+            else parse_hex($i + 1; $count - 1; $acc * 16 + $v) end
+        end;
+      def parse_oct($i; $left; $acc):
+        if $left == 0 or $i >= $n or (is_oct($chars[$i]) | not) then { val: ($acc % 256), next: $i }
+        else parse_oct($i + 1; $left - 1; $acc * 8 + ($chars[$i] - 48))
+        end;
       def step($i; $acc):
         if $i >= $n then { out: $acc, next: $i }
         elif $chars[$i] == 39 then { out: $acc, next: ($i + 1) }
         elif $chars[$i] == 92 and ($i + 1) < $n then
           $chars[$i + 1] as $e
-          | if $e == 120 and ($i + 3) < $n and (hexval($chars[$i + 2]) >= 0) and (hexval($chars[$i + 3]) >= 0) then
-              step($i + 4; $acc + [hexval($chars[$i + 2]) * 16 + hexval($chars[$i + 3])])
+          | if $e == 120 and ($i + 2) < $n and (hexval($chars[$i + 2]) >= 0) then
+              if ($i + 3) < $n and (hexval($chars[$i + 3]) >= 0) then
+                step($i + 4; $acc + [hexval($chars[$i + 2]) * 16 + hexval($chars[$i + 3])])
+              else
+                step($i + 3; $acc + [hexval($chars[$i + 2])])
+              end
+            elif $e == 117 then
+              parse_hex($i + 2; 4; 0) as $h
+              | if $h.ok and ($h.val < 55296 or $h.val > 57343) then step($h.next; $acc + [$h.val])
+                else step($i + 2; $acc + [$e]) end
+            elif $e == 85 then
+              parse_hex($i + 2; 8; 0) as $h
+              | if $h.ok and $h.val <= 1114111 and ($h.val < 55296 or $h.val > 57343) then step($h.next; $acc + [$h.val])
+                else step($i + 2; $acc + [$e]) end
+            elif is_oct($e) then
+              parse_oct($i + 1; 3; 0) as $o
+              | step($o.next; $acc + [$o.val])
             elif $e == 110 then step($i + 2; $acc + [10])
             elif $e == 116 then step($i + 2; $acc + [9])
             elif $e == 114 then step($i + 2; $acc + [13])
+            elif $e == 97 then step($i + 2; $acc + [7])
+            elif $e == 98 then step($i + 2; $acc + [8])
+            elif $e == 101 or $e == 69 then step($i + 2; $acc + [27])
+            elif $e == 102 then step($i + 2; $acc + [12])
+            elif $e == 118 then step($i + 2; $acc + [11])
             else step($i + 2; $acc + [$e])
             end
         else step($i + 1; $acc + [$chars[$i]])
@@ -99,7 +132,11 @@ VERDICT=$(jq -r -s '
     | def flush_word:
         if .in_word then .cur += [(.word | implode)] | .word = [] | .in_word = false else . end;
       def flush_cmd:
-        flush_word | if (.cur | length) > 0 then .cmds += [.cur] | .cur = [] else . end;
+        flush_word
+        | if (.cur | length) > 0 then
+            (if .pipe_next and (.cmds | length) > 0 then .pipes += [{ from: (.cmds | last), to: .cur }] else . end)
+            | .cmds += [.cur] | .cur = [] | .pipe_next = false
+          else . end;
       def loop:
         if .i >= $n then flush_cmd
         else
@@ -124,23 +161,29 @@ VERDICT=$(jq -r -s '
             else
               # normal mode
               if ($c == 32 or $c == 9 or $c == 13) then (flush_word | .i += 1 | loop)
-              elif $c == 10 or $c == 59 then (flush_cmd | .i += 1 | loop)
+              elif $c == 10 or $c == 59 then (flush_cmd | .pipe_next = false | .i += 1 | loop)
               elif $c == 35 and (.in_word | not) then
                 # comment until newline
                 (until(.i >= $n or $chars[.i] == 10; .i += 1) | loop)
+              elif ($c == 62 or $c == 60) and $nx == 38 then
+                (.word += [$c, $nx] | .in_word = true | .i += 2 | loop)
+              elif $c == 38 and $nx == 62 then
+                (.word += [$c, $nx] | .in_word = true | .i += 2 | loop)
               elif $c == 38 then
-                (flush_cmd | .i += (if $nx == 38 then 2 else 1 end) | loop)
+                (flush_cmd | .pipe_next = false | .i += (if $nx == 38 then 2 else 1 end) | loop)
               elif $c == 124 then
-                (flush_cmd | .i += (if ($nx == 124 or $nx == 38) then 2 else 1 end) | loop)
+                if $nx == 124 then (flush_cmd | .pipe_next = false | .i += 2 | loop)
+                else (flush_cmd | .pipe_next = true | .i += (if $nx == 38 then 2 else 1 end) | loop) end
               elif $c == 40 or $c == 41 then
-                (flush_cmd | .i += 1 | loop)
+                (flush_cmd | .pipe_next = false | .i += 1 | loop)
               elif ($c == 123 or $c == 125) and (.in_word | not) and ($nx == -1 or $nx == 32 or $nx == 9 or $nx == 10 or $nx == 59) then
-                (flush_cmd | .i += 1 | loop)
+                (flush_cmd | .pipe_next = false | .i += 1 | loop)
               elif $c == 92 and $nx != -1 then
                 if $nx == 10 then (.i += 2 | loop)
                 else (.word += [$nx] | .in_word = true | .i += 2 | loop) end
               elif $c == 39 then (.mode = "single" | .in_word = true | .i += 1 | loop)
               elif $c == 34 then (.mode = "double" | .in_word = true | .i += 1 | loop)
+              elif $c == 36 and $nx == 34 then (.mode = "double" | .in_word = true | .i += 2 | loop)
               elif $c == 36 and $nx == 39 then
                 decode_ansi_c($chars; .i + 2) as $lit
                 | (.word += ($lit.text | explode) | .in_word = true | .i = $lit.next | loop)
@@ -154,7 +197,7 @@ VERDICT=$(jq -r -s '
               end
             end
         end;
-      { i: 0, mode: "normal", word: [], in_word: false, cur: [], cmds: [], subs: [] } | loop;
+      { i: 0, mode: "normal", word: [], in_word: false, cur: [], cmds: [], subs: [], pipes: [], pipe_next: false } | loop;
 
   # Skip leading short/long options taking an optional argument list; returns sliced array.
   def skip_opts($value_opts; $stop_opts):
@@ -183,9 +226,9 @@ VERDICT=$(jq -r -s '
             scan_global($i + 2; $aliases)
           elif $w == "-c" then
             (if ($i + 1) < length then .[$i + 1] else "" end) as $kv
-            | scan_global($i + 2; if ($kv | test("^alias\\.[^=]+=")) then $aliases + [$kv | sub("^alias\\.[^=]+="; "")] else $aliases end)
+            | scan_global($i + 2; if ($kv | test("^alias\\.[^=]+="; "i")) then $aliases + [$kv | sub("^alias\\.[^=]+="; ""; "i")] else $aliases end)
           elif ($w | test("^--config-env=")) or ($w | startswith("-")) then
-            scan_global($i + 1; if ($w | test("^-calias\\.[^=]+=")) then $aliases + [$w | sub("^-calias\\.[^=]+="; "")] else $aliases end)
+            scan_global($i + 1; if ($w | test("^-calias\\.[^=]+="; "i")) then $aliases + [$w | sub("^-calias\\.[^=]+="; ""; "i")] else $aliases end)
           else
             { sub: $w, rest: .[$i + 1:], aliases: $aliases }
           end
@@ -230,7 +273,7 @@ VERDICT=$(jq -r -s '
       else
         .[$i] as $w
         | if $w == "--" then null
-          elif $w == "-o" or $w == "+o" then step($i + 2)
+          elif $w == "-o" or $w == "+o" or $w == "-O" or $w == "+O" or $w == "--rcfile" or $w == "--init-file" then step($i + 2)
           elif ($w | test("^-[^-]*c")) then
             if ($i + 1) < length then .[$i + 1] else null end
           elif ($w | startswith("-")) or ($w | startswith("+")) then step($i + 1)
@@ -239,37 +282,68 @@ VERDICT=$(jq -r -s '
       end;
     step(0);
 
-  # Unwrap leading env assignments and wrapper commands (env/command/exec/xargs/sudo/etc.),
-  # returning { gitArgs, nestedScripts }.
+  def shell_herestrings:
+    def step($i; $acc):
+      if $i >= length then $acc
+      else
+        .[$i] as $w
+        | if $w == "<<<" then
+            step($i + 2; if ($i + 1) < length then $acc + [.[$i + 1]] else $acc end)
+          elif ($w | startswith("<<<")) then
+            step($i + 1; $acc + [$w[3:]])
+          else step($i + 1; $acc)
+          end
+      end;
+    step(0; []);
+
+  def is_shell_name:
+    . == "sh" or . == "bash" or . == "zsh" or . == "dash" or . == "ksh" or . == "ash" or . == "mksh";
+
+  def is_shell_keyword_prefix:
+    . == "!" or . == "if" or . == "then" or . == "elif" or . == "else" or . == "do" or . == "while" or . == "until" or . == "coproc" or . == "{" or . == "}";
+
+  def is_redir_op_only:
+    test("^[0-9]*(?:>>|<<|<<<|<>|>&|<&|&>>|&>|>|<)$");
+
+  def is_redir_with_target:
+    test("^[0-9]*(?:>>|<<|<<<|<>|>&|<&|&>>|&>|>|<).+$");
+
+  # Unwrap leading env assignments, keywords, redirections, and wrapper commands,
+  # returning { gitArgs, nested, isShell }.
   def inspect_simple_cmd:
     def unwrap($words; $nested):
-      if ($words | length) == 0 then { gitArgs: null, nested: $nested }
-      elif ($words[0] | is_env_assign) then unwrap($words[1:]; $nested)
+      if ($words | length) == 0 then { gitArgs: null, nested: $nested, isShell: false }
+      elif ($words[0] | is_env_assign) or ($words[0] | is_shell_keyword_prefix) or ($words[0] | is_redir_with_target) then
+        unwrap($words[1:]; $nested)
+      elif ($words[0] | is_redir_op_only) then
+        unwrap($words[2:]; $nested)
       else
         ($words[0] | basename) as $cmd
         | ($words[1:]) as $args
         | if $cmd == "git" or $cmd == "git.exe" then
-            { gitArgs: $args, nested: $nested }
+            { gitArgs: $args, nested: $nested, isShell: false }
           elif $cmd == "command" then
             ($args | skip_opts([]; ["-v", "-V"])) as $rest
-            | if $rest == null then { gitArgs: null, nested: $nested }
+            | if $rest == null then { gitArgs: null, nested: $nested, isShell: false }
               else unwrap($rest; $nested) end
           elif $cmd == "builtin" then
             unwrap($args | skip_opts([]; []); $nested)
           elif $cmd == "exec" then
             unwrap($args | skip_opts(["-a"]; []); $nested)
           elif $cmd == "env" then
-            # Handle env options including -S <split-string>, -u <var>, -C <dir>, and VAR=VAL
+            # Handle env options including -S/-iS/-S<arg>/--split-string, -u/-C/-P, and VAR=VAL
             def env_step($i; $ns):
               if $i >= ($args | length) then { rest: [], ns: $ns }
               else
                 $args[$i] as $a
                 | if $a == "--" then { rest: $args[$i + 1:], ns: $ns }
-                  elif $a == "-S" or $a == "--split-string" then
+                  elif $a == "-S" or $a == "--split-string" or ($a | test("^-[A-Za-z]*S$")) then
                     env_step($i + 2; if ($i + 1) < ($args | length) then $ns + [$args[$i + 1]] else $ns end)
                   elif ($a | startswith("--split-string=")) then
                     env_step($i + 1; $ns + [$a | sub("^--split-string="; "")])
-                  elif $a == "-u" or $a == "--unset" or $a == "-C" or $a == "--chdir" then
+                  elif ($a | test("^-[A-Za-z]*S.+$")) then
+                    env_step($i + 1; $ns + [$a | sub("^-[A-Za-z]*S"; "")])
+                  elif $a == "-u" or $a == "--unset" or $a == "-C" or $a == "--chdir" or $a == "-P" or ($a | test("^-[A-Za-z]*[uCP]$")) then
                     env_step($i + 2; $ns)
                   elif ($a | startswith("-")) or ($a | is_env_assign) then
                     env_step($i + 1; $ns)
@@ -284,21 +358,45 @@ VERDICT=$(jq -r -s '
             unwrap($args | skip_opts(["-n"]; []); $nested)
           elif $cmd == "timeout" then
             ($args | skip_opts(["-k", "-s", "--kill-after", "--signal"]; [])) as $r
-            | if ($r | length) > 1 then unwrap($r[1:]; $nested) else { gitArgs: null, nested: $nested } end
+            | if ($r | length) > 1 then unwrap($r[1:]; $nested) else { gitArgs: null, nested: $nested, isShell: false } end
           elif $cmd == "sudo" or $cmd == "doas" then
             unwrap($args | skip_opts(["-u", "-g", "-C", "-D", "-h", "-p", "-r", "-t", "-T", "-U"]; []); $nested)
           elif $cmd == "xargs" then
             unwrap($args | skip_opts(["-a", "-d", "-E", "-I", "-L", "-n", "-P", "-R", "-s"]; []); $nested)
           elif $cmd == "eval" then
-            { gitArgs: null, nested: ($nested + [$args | join(" ")]) }
-          elif ($cmd == "sh" or $cmd == "bash" or $cmd == "zsh" or $cmd == "dash" or $cmd == "ksh" or $cmd == "ash" or $cmd == "mksh") then
+            { gitArgs: null, nested: ($nested + [$args | join(" ")]), isShell: false }
+          elif ($cmd | is_shell_name) then
             ($args | shell_c_script) as $script
-            | { gitArgs: null, nested: (if $script != null then $nested + [$script] else $nested end) }
+            | ($args | shell_herestrings) as $hs
+            | { gitArgs: null, nested: ($nested + (if $script != null then [$script] else [] end) + $hs), isShell: true }
           else
-            { gitArgs: null, nested: $nested }
+            { gitArgs: null, nested: $nested, isShell: false }
           end
       end;
     unwrap(.; []);
+
+  def extract_pipe_shell_payloads($from):
+    def strip_prefixes($w):
+      if ($w | length) == 0 then []
+      elif ($w[0] | is_env_assign) or ($w[0] | is_shell_keyword_prefix) or ($w[0] | is_redir_with_target) then strip_prefixes($w[1:])
+      elif ($w[0] | is_redir_op_only) then strip_prefixes($w[2:])
+      else $w end;
+    strip_prefixes($from) as $w
+    | if ($w | length) < 2 then []
+      else
+        ($w[0] | basename) as $cmd
+        | ($w[1:]) as $args
+        | if $cmd == "echo" then
+            ($args | skip_opts([]; [])) as $a
+            | if ($a | length) > 0 then [$a | join(" ")] else [] end
+          elif $cmd == "printf" then
+            ($args | skip_opts(["-v"]; [])) as $a
+            | if ($a | length) == 1 then [$a[0] | gsub("\\\\n"; "\n") | gsub("\\\\t"; "\t")]
+              elif ($a | length) > 1 then $a + [($a[1:] | join(" "))]
+              else [] end
+          else []
+          end
+      end;
 
   def check_command($cmd; $depth):
     if $depth > 8 then "nesting-limit"
@@ -327,6 +425,11 @@ VERDICT=$(jq -r -s '
                 $info.nested[]
                 | check_command(.; $depth + 1)
               )
+          ] + [
+            $lex.pipes[]
+            | select((.to | inspect_simple_cmd).isShell == true)
+            | extract_pipe_shell_payloads(.from)[]
+            | check_command(.; $depth + 1)
           ] + [
             $lex.subs[]
             | check_command(.; $depth + 1)

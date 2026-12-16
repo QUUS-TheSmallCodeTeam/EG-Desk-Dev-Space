@@ -14,7 +14,7 @@
 //   egdesk-brief-cli.mjs setup [--agent claude-code|antigravity|all]
 
 import { randomBytes } from 'node:crypto'
-import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { resolveBriefBridgeOrigin } from '../helper/egdesk-brief-mcp-core.mjs'
@@ -30,12 +30,17 @@ const MCP_STDIO_PATH = path.resolve(HERE, '..', 'helper', 'egdesk-brief-mcp-stdi
 const CANONICAL_SKILL_PATH = path.resolve(HERE, '..', 'docs', 'skills', 'egdesk-visual-brief', 'SKILL.md')
 const DEFAULT_TIMEOUT_MS = 5000
 const MAX_BODY_BYTES = 10 * 1024 * 1024
+const MAX_JSON_DEPTH = 64
 const FORBIDDEN_FLAG_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
 const PORT_DECIMAL_RE = /^\d{4,5}$/
 const SECRET_PATTERNS = [
   /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g,
   /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi,
   /\b(Authorization\s*:\s*)[^\r\n]+/gi,
+  /\b((?:x-api-key|x-egdesk-ontology-token|x-auth-token)\s*:\s*)[^\s\r\n]+/gi,
+  /\b((?:access_token|refresh_token|api_key|apikey|token|secret|password)\s*=\s*)[^\s&;\r\n"']+/gi,
+  /(https?:\/\/[^/\s:@]+:)([^/\s@]+)(@)/gi,
+  /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g,
   /\b(?:sk-ant-[A-Za-z0-9_-]{8,}|sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{12,}|github_pat_[A-Za-z0-9_]{12,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,}|xox[baprs]-[0-9A-Za-z-]{10,})\b/g,
 ]
 
@@ -44,13 +49,51 @@ const isPlainObject = v => !!v && typeof v === 'object' && !Array.isArray(v)
 export function redactCliSecrets(value) {
   let text = typeof value === 'string' ? value : String(value ?? '')
   for (const re of SECRET_PATTERNS) {
-    text = text.replace(re, (match, prefix) => {
-      if (/^Authorization\s*:/i.test(match)) return `${prefix}[REDACTED]`
-      if (/^(Bearer|Basic)\s+/i.test(match)) return `${prefix} [REDACTED]`
+    text = text.replace(re, (match, g1, g2, g3) => {
+      if (/^https?:\/\//i.test(match) && g1 && g3) return `${g1}[REDACTED]${g3}`
+      if (/^(?:Authorization|x-api-key|x-egdesk-ontology-token|x-auth-token)\s*:/i.test(match)) return `${g1}[REDACTED]`
+      if (/^(?:access_token|refresh_token|api_key|apikey|token|secret|password)\s*=/i.test(match)) return `${g1}[REDACTED]`
+      if (/^(Bearer|Basic)\s+/i.test(match)) return `${g1} [REDACTED]`
       return '[REDACTED]'
     })
   }
   return text
+}
+
+function assertJsonDepthBounded(raw, maxDepth = MAX_JSON_DEPTH) {
+  let depth = 0
+  let inString = false
+  let escaped = false
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw.charCodeAt(i)
+    if (inString) {
+      if (escaped) {
+        escaped = false
+      } else if (ch === 92) { // \
+        escaped = true
+      } else if (ch === 34) { // "
+        inString = false
+      }
+      continue
+    }
+    if (ch === 34) {
+      inString = true
+    } else if (ch === 123 || ch === 91) { // { or [
+      depth += 1
+      if (depth > maxDepth) {
+        throw new Error(`JSON nesting depth exceeded maximum limit (${maxDepth})`)
+      }
+    } else if (ch === 125 || ch === 93) { // } or ]
+      if (depth > 0) depth -= 1
+    }
+  }
+}
+
+function parseJsonObjectBounded(raw, maxDepth = MAX_JSON_DEPTH) {
+  assertJsonDepthBounded(raw, maxDepth)
+  const parsed = JSON.parse(raw)
+  if (!isPlainObject(parsed)) throw new Error('JSON payload must be an object')
+  return parsed
 }
 
 function parsePortValue(raw) {
@@ -75,7 +118,44 @@ function hasUnsafePathChars(raw) {
   return typeof raw !== 'string' || !raw.trim() || /[\0\r\n]/.test(raw)
 }
 
+function isDarwinSystemRootSymlink(candidate) {
+  if (process.platform !== 'darwin') return false
+  if (candidate !== '/tmp' && candidate !== '/var' && candidate !== '/etc') return false
+  try {
+    const target = readlinkSync(candidate)
+    return target === `private${candidate}` || target === `/private${candidate}`
+  } catch {
+    return false
+  }
+}
+
+function assertNoSymlinkAncestors(targetPath) {
+  const resolved = path.resolve(targetPath)
+  const { root } = path.parse(resolved)
+  const rel = resolved.slice(root.length)
+  const parts = rel ? rel.split(path.sep).filter(Boolean) : []
+  let current = root
+  for (let i = 0; i < parts.length; i++) {
+    current = path.join(current, parts[i])
+    let stat = null
+    try {
+      stat = lstatSync(current)
+    } catch (error) {
+      if (error?.code === 'ENOENT') return
+      throw error
+    }
+    const isLast = i === parts.length - 1
+    if (stat.isSymbolicLink() && !isDarwinSystemRootSymlink(current)) {
+      throw new Error(`Refusing symlink or symlinked ancestor path: ${targetPath}`)
+    }
+    if (!isLast && !stat.isDirectory() && !isDarwinSystemRootSymlink(current)) {
+      throw new Error(`Refusing non-directory ancestor path: ${targetPath}`)
+    }
+  }
+}
+
 function assertSafeOutputPath(outPath) {
+  assertNoSymlinkAncestors(outPath)
   let stat = null
   try { stat = lstatSync(outPath) } catch (error) {
     if (error?.code !== 'ENOENT') throw error
@@ -158,6 +238,9 @@ export function parseCliArgs(argv = []) {
 }
 
 async function readStreamText(stream, maxBytes = MAX_BODY_BYTES) {
+  if (stream?.isTTY === true) {
+    throw new Error('No piped input on stdin (interactive TTY is not supported with --stdin)')
+  }
   const chunks = []
   let total = 0
   for await (const chunk of stream) {
@@ -269,8 +352,10 @@ export function buildInstallPlan({
   if (typeof existingText === 'string' && existingText.trim()) {
     let parsed
     try {
+      assertJsonDepthBounded(existingText)
       parsed = JSON.parse(existingText)
-    } catch {
+    } catch (error) {
+      if (/nesting depth/i.test(error?.message || '')) throw error
       throw new Error('Existing target JSON file could not be parsed; aborting safe merge')
     }
     if (!isPlainObject(parsed)) {
@@ -357,6 +442,7 @@ export async function runBriefCli(argv = process.argv.slice(2), {
     : p => {
       if (hasUnsafePathChars(p)) throw new Error('Invalid file path')
       const resolved = path.resolve(p)
+      assertNoSymlinkAncestors(resolved)
       const stat = lstatSync(resolved)
       if (!stat.isFile()) throw new Error('Input path must be a regular file')
       if (stat.size > MAX_BODY_BYTES) throw new Error(`Input file exceeded ${MAX_BODY_BYTES} byte limit`)
@@ -397,8 +483,8 @@ export async function runBriefCli(argv = process.argv.slice(2), {
   if (command === 'setup') {
     const agent = typeof flags.agent === 'string' ? flags.agent.toLowerCase() : 'all'
     if (flags.install === true) {
-      if (flags.out !== undefined && (typeof flags.out !== 'string' || hasUnsafePathChars(flags.out))) {
-        writeErr('Invalid --out path (empty, NUL, or control characters are not allowed).')
+      if (flags.out !== undefined && (typeof flags.out !== 'string' || hasUnsafePathChars(flags.out) || /[\\/]+$/.test(flags.out.trim()))) {
+        writeErr('Invalid --out path (empty, directory-trailing slash, NUL, or control characters are not allowed).')
         return 1
       }
       const outPath = typeof flags.out === 'string' ? path.resolve(flags.out.trim()) : null
@@ -487,9 +573,37 @@ export async function runBriefCli(argv = process.argv.slice(2), {
     return 0
   }
 
+  if (flags.url !== undefined && (typeof flags.url !== 'string' || !flags.url.trim())) {
+    writeErr('Invalid --url value (expected loopback http://127.0.0.1:<port>)')
+    return 1
+  }
+  if (flags['base-url'] !== undefined && (typeof flags['base-url'] !== 'string' || !flags['base-url'].trim())) {
+    writeErr('Invalid --base-url value (expected loopback http://127.0.0.1:<port>)')
+    return 1
+  }
+  const rawBaseUrl = typeof flags.url === 'string'
+    ? flags.url
+    : (typeof flags['base-url'] === 'string'
+      ? flags['base-url']
+      : (typeof env?.EGDESK_BRIEF_URL === 'string' && env.EGDESK_BRIEF_URL.trim()
+        ? env.EGDESK_BRIEF_URL
+        : (typeof env?.EGDESK_BRIDGE_URL === 'string' && env.EGDESK_BRIDGE_URL.trim()
+          ? env.EGDESK_BRIDGE_URL
+          : null)))
+  if (rawBaseUrl === null && parsedPort === null) {
+    const rawEnvPort = env?.EGDESK_BRIEF_PORT ?? env?.EGDESK_BRIDGE_PORT
+    if (rawEnvPort !== undefined && String(rawEnvPort).trim() !== '') {
+      const checkedEnvPort = parsePortValue(String(rawEnvPort))
+      if (!Number.isInteger(checkedEnvPort)) {
+        writeErr(`Invalid bridge port environment value: ${String(rawEnvPort)} (expected integer 1024..65535)`)
+        return 1
+      }
+    }
+  }
+
   let origin
   try {
-    origin = resolveBriefBridgeOrigin({ port: parsedPort, env })
+    origin = resolveBriefBridgeOrigin({ baseUrl: rawBaseUrl, port: parsedPort, env })
   } catch (error) {
     writeErr(error.message)
     return 1
@@ -672,18 +786,14 @@ export async function runBriefCli(argv = process.argv.slice(2), {
         return 1
       }
       try {
-        const parsed = JSON.parse(safeReadFile(flags.file))
-        if (!isPlainObject(parsed)) throw new Error('JSON payload must be an object')
-        patch = parsed
+        patch = parseJsonObjectBounded(safeReadFile(flags.file))
       } catch (error) {
         writeErr(`Failed to read JSON file '${flags.file}': ${error.message}`)
         return 1
       }
     } else if (flags.stdin) {
       try {
-        const parsed = JSON.parse(await readStreamText(stdin))
-        if (!isPlainObject(parsed)) throw new Error('JSON payload must be an object')
-        patch = parsed
+        patch = parseJsonObjectBounded(await readStreamText(stdin))
       } catch (error) {
         writeErr(`Failed to parse JSON from stdin: ${error.message}`)
         return 1
@@ -740,9 +850,7 @@ export async function runBriefCli(argv = process.argv.slice(2), {
         return 1
       }
       try {
-        const parsed = JSON.parse(safeReadFile(flags.file))
-        if (!isPlainObject(parsed)) throw new Error('JSON payload must be an object')
-        rawPayload = parsed
+        rawPayload = parseJsonObjectBounded(safeReadFile(flags.file))
       } catch (error) {
         writeErr(`Failed to read JSON file '${flags.file}': ${error.message}`)
         return 1
@@ -750,9 +858,7 @@ export async function runBriefCli(argv = process.argv.slice(2), {
     } else if (flags.stdin) {
       try {
         const text = await readStreamText(stdin)
-        const parsed = JSON.parse(text)
-        if (!isPlainObject(parsed)) throw new Error('JSON payload must be an object')
-        rawPayload = parsed
+        rawPayload = parseJsonObjectBounded(text)
       } catch (error) {
         writeErr(`Failed to parse JSON from stdin: ${error.message}`)
         return 1

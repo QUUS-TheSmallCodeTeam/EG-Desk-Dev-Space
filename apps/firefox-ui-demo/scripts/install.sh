@@ -8,7 +8,7 @@ echo
 echo "=== EG-Desk firefox-ui-demo installer ==="
 echo
 
-SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(dirname -- "$SCRIPT_DIR")"
 OVERLAY_DIR="$REPO_ROOT/overlay"
 TMP_CLONE=""
@@ -70,27 +70,45 @@ sha256_of() {
   fi
 }
 
+validate_fxac_url() {
+  local url="$1"
+  if [[ -z "$url" || "$url" == -* ]]; then
+    return 1
+  fi
+  case "$url" in
+    ext::*|fd::*) return 1 ;;
+  esac
+  if [[ "$url" == *$'\n'* || "$url" == *$'\r'* || "$url" == *[[:space:]]* ]]; then
+    return 1
+  fi
+  return 0
+}
+
+safe_git() {
+  git -c protocol.ext.allow=never -c core.fsmonitor=false -c core.hooksPath=/dev/null "$@"
+}
+
 # 지정 커밋만 얕게 받는다. 서버가 커밋 지정 받기를 거절하면 전체 기록을 받은 뒤 그 커밋으로 간다.
 # core.autocrlf=false 로 받아 저장소의 바이트 그대로 둔다(해시 비교가 OS 설정에 흔들리지 않게).
 fetch_pinned_loader() {
   local dest="$1" actual
-  if [[ -z "$FXAC_URL" || "$FXAC_URL" == -* ]]; then
+  if ! validate_fxac_url "$FXAC_URL"; then
     echo "[ERROR] 잘못된 EGDESK_FX_AUTOCONFIG_URL 값입니다: $FXAC_URL" >&2
     return 1
   fi
   command -v git >/dev/null 2>&1 || { echo "[ERROR] git 이 PATH 에 없습니다." >&2; return 1; }
-  git -c init.defaultBranch=main init -q -- "$dest" || { echo "[ERROR] 임시 저장소를 만들 수 없습니다: $dest" >&2; return 1; }
-  git -C "$dest" config core.autocrlf false
-  git -C "$dest" remote add origin -- "$FXAC_URL"
+  safe_git -c init.defaultBranch=main init -q -- "$dest" || { echo "[ERROR] 임시 저장소를 만들 수 없습니다: $dest" >&2; return 1; }
+  safe_git -C "$dest" config core.autocrlf false
+  safe_git -C "$dest" remote add origin -- "$FXAC_URL"
   echo "[step] Fetching MrOtherGuy/fx-autoconfig at ${FXAC_COMMIT:0:7} ..."
-  if ! GIT_TERMINAL_PROMPT=0 git -C "$dest" fetch -q --depth=1 origin "$FXAC_COMMIT" >/dev/null 2>&1; then
+  if ! GIT_TERMINAL_PROMPT=0 safe_git -C "$dest" fetch -q --depth=1 origin "$FXAC_COMMIT" >/dev/null 2>&1; then
     echo "[info] 커밋 지정 받기를 쓸 수 없어 전체 기록을 받습니다 ..."
-    GIT_TERMINAL_PROMPT=0 git -C "$dest" fetch -q origin >/dev/null 2>&1 \
+    GIT_TERMINAL_PROMPT=0 safe_git -C "$dest" fetch -q origin >/dev/null 2>&1 \
       || { echo "[ERROR] fx-autoconfig 를 받지 못했습니다 (네트워크 또는 $FXAC_URL 확인)." >&2; return 1; }
   fi
-  git -C "$dest" -c advice.detachedHead=false checkout -q "$FXAC_COMMIT" >/dev/null 2>&1 \
+  safe_git -C "$dest" -c advice.detachedHead=false checkout -q "$FXAC_COMMIT" >/dev/null 2>&1 \
     || { echo "[ERROR] 고정 커밋 $FXAC_COMMIT 을 찾을 수 없습니다." >&2; return 1; }
-  actual="$(git -C "$dest" rev-parse HEAD)"
+  actual="$(safe_git -C "$dest" rev-parse HEAD)"
   if [[ "$actual" != "$FXAC_COMMIT" ]]; then
     echo "[ERROR] fx-autoconfig 커밋이 고정값과 다릅니다: $actual (기대값 $FXAC_COMMIT)" >&2
     return 1
@@ -141,7 +159,7 @@ fi
 case "${1:-}" in
   "") ;;
   --check-loader)
-    if [[ -z "$FXAC_URL" || "$FXAC_URL" == -* ]]; then
+    if ! validate_fxac_url "$FXAC_URL"; then
       echo "[ERROR] 잘못된 EGDESK_FX_AUTOCONFIG_URL 값입니다: $FXAC_URL" >&2
       exit 1
     fi
@@ -172,6 +190,18 @@ refuse_symlink_or_non_dir() {
     echo "[ERROR] 디렉터리가 아닌 경로입니다: $target" >&2
     exit 1
   fi
+}
+
+refuse_symlink_chain_under() {
+  local base="$1" rel="$2" cur="$1" rest="$2" seg=""
+  refuse_symlink_or_non_dir "$base"
+  while [[ -n "$rest" ]]; do
+    seg="${rest%%/*}"
+    if [[ "$seg" == "$rest" ]]; then rest=""; else rest="${rest#*/}"; fi
+    [[ -z "$seg" ]] && continue
+    cur="${cur}/${seg}"
+    refuse_symlink_or_non_dir "$cur"
+  done
 }
 
 refuse_symlink_entry() {
@@ -232,9 +262,13 @@ case "$CURRENT_OS" in
   Darwin)
     if [[ -d "/Applications/Firefox.app/Contents/Resources" && ! -L "/Applications/Firefox.app/Contents/Resources" ]]; then
       FF_INSTALL="/Applications/Firefox.app/Contents/Resources"
+      refuse_symlink_or_non_dir "$(dirname -- "$FF_INSTALL")"
+      refuse_symlink_or_non_dir "$(dirname -- "$(dirname -- "$FF_INSTALL")")"
     elif [[ -d "$TARGET_HOME/Applications/Firefox.app/Contents/Resources" && ! -L "$TARGET_HOME/Applications/Firefox.app/Contents/Resources" ]]; then
+      refuse_symlink_chain_under "$TARGET_HOME" "Applications/Firefox.app/Contents/Resources"
       FF_INSTALL="$TARGET_HOME/Applications/Firefox.app/Contents/Resources"
     fi
+    refuse_symlink_chain_under "$TARGET_HOME" "Library/Application Support/Firefox/Profiles"
     FF_PROFILES_ROOT="$TARGET_HOME/Library/Application Support/Firefox/Profiles"
     ;;
   Linux)
@@ -245,6 +279,7 @@ case "$CURRENT_OS" in
     elif [[ -d "/usr/lib64/firefox" && ! -L "/usr/lib64/firefox" ]]; then
       FF_INSTALL="/usr/lib64/firefox"
     fi
+    refuse_symlink_chain_under "$TARGET_HOME" ".mozilla/firefox"
     FF_PROFILES_ROOT="$TARGET_HOME/.mozilla/firefox"
     ;;
   *)

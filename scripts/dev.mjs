@@ -81,8 +81,27 @@ const viteProcess = spawn(
 )
 pipeLogs(viteProcess, 'vite')
 
-viteProcess.stdout?.on('data', (chunk) => {
-  const text = chunk.toString()
+const MAX_LINE_BUFFER_CHARS = 64 * 1024
+
+function watchOutputLines(stream, onLine) {
+  let buffer = ''
+  stream?.on('data', (chunk) => {
+    buffer += chunk.toString()
+    const lines = buffer.split(/\r?\n/)
+    buffer = lines.pop() ?? ''
+    if (buffer.length > MAX_LINE_BUFFER_CHARS) {
+      buffer = buffer.slice(-MAX_LINE_BUFFER_CHARS)
+    }
+    for (const line of lines) {
+      onLine(line)
+    }
+    if (buffer) {
+      onLine(buffer)
+    }
+  })
+}
+
+watchOutputLines(viteProcess.stdout, (text) => {
   if (!viteReady && (text.includes('Local:') || text.includes('ready in'))) {
     viteReady = true
     launchElectron()
@@ -100,8 +119,7 @@ const tscProcess = spawn(
 )
 pipeLogs(tscProcess, 'tsc')
 
-tscProcess.stdout?.on('data', (chunk) => {
-  const text = chunk.toString()
+watchOutputLines(tscProcess.stdout, (text) => {
   if (!text.includes('Found 0 errors. Watching for file changes.')) return
   electronBuildReady = true
   launchElectron()
@@ -139,6 +157,6 @@ tscProcess.on('exit', (code) => {
   if (!shuttingDown) shutdown(code ?? 1)
 })
 
-for (const signal of ['SIGINT', 'SIGTERM']) {
+for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
   process.on(signal, () => shutdown(0))
 }

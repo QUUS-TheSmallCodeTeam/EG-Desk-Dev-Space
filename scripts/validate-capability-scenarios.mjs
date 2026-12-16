@@ -13,13 +13,46 @@ const documentPath = path.join(
 );
 const failures = [];
 
-if (!fs.existsSync(documentPath)) {
-  failures.push(`missing file: ${path.relative(root, documentPath)}`);
+function resolveContainedTarget(targetPath) {
+  let canonical;
+  try {
+    canonical = fs.realpathSync(targetPath);
+  } catch {
+    return null;
+  }
+  const rootPrefix = realRoot === path.sep ? path.sep : `${realRoot}${path.sep}`;
+  if (canonical !== realRoot && !canonical.startsWith(rootPrefix)) {
+    return null;
+  }
+  return canonical;
 }
 
-const text = fs.existsSync(documentPath)
-  ? fs.readFileSync(documentPath, "utf8")
-  : "";
+let text = "";
+let documentStat = null;
+try {
+  documentStat = fs.lstatSync(documentPath);
+} catch (error) {
+  if (error?.code !== "ENOENT") {
+    failures.push(`cannot access file: ${path.relative(root, documentPath)}`);
+  } else {
+    failures.push(`missing file: ${path.relative(root, documentPath)}`);
+  }
+}
+if (documentStat) {
+  const canonicalDoc = resolveContainedTarget(documentPath);
+  if (!canonicalDoc) {
+    failures.push(`document escapes repository root: ${path.relative(root, documentPath)}`);
+  } else {
+    const resolvedStat = fs.statSync(canonicalDoc);
+    if (!resolvedStat.isFile()) {
+      failures.push(`document is not a regular file: ${path.relative(root, documentPath)}`);
+    } else if (resolvedStat.size > MAX_LINK_TARGET_BYTES) {
+      failures.push(`document exceeds size limit: ${path.relative(root, documentPath)}`);
+    } else {
+      text = fs.readFileSync(canonicalDoc, "utf8");
+    }
+  }
+}
 
 function duplicates(values) {
   const seen = new Set();
@@ -59,20 +92,6 @@ function safeDecodeURIComponent(value) {
   } catch {
     return null;
   }
-}
-
-function resolveContainedTarget(targetPath) {
-  let canonical;
-  try {
-    canonical = fs.realpathSync(targetPath);
-  } catch {
-    return null;
-  }
-  const rootPrefix = realRoot === path.sep ? path.sep : `${realRoot}${path.sep}`;
-  if (canonical !== realRoot && !canonical.startsWith(rootPrefix)) {
-    return null;
-  }
-  return canonical;
 }
 
 function validateLinks(file, value) {

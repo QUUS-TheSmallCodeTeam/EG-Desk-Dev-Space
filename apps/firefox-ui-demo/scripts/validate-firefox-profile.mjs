@@ -37,7 +37,15 @@ export function validateFirefoxProfile(input) {
   }
 
   const realHome = fs.realpathSync.native(os.userInfo().homedir);
-  const runtimeHome = fs.realpathSync.native(os.homedir());
+  let runtimeHome = realHome;
+  const rawRuntimeHome = os.homedir();
+  if (typeof rawRuntimeHome === 'string' && path.isAbsolute(rawRuntimeHome)) {
+    try {
+      runtimeHome = fs.realpathSync.native(rawRuntimeHome);
+    } catch {
+      runtimeHome = path.resolve(rawRuntimeHome);
+    }
+  }
   const isAncestorOf = (candidate, target) =>
     candidate === target || target.startsWith(candidate + path.sep);
   if (
@@ -56,6 +64,8 @@ export function validateFirefoxProfile(input) {
     }
     const markerStat = fs.lstatSync(marker);
     if (!markerStat.isFile() || markerStat.isSymbolicLink() ||
+        markerStat.nlink !== 1 ||
+        markerStat.size !== Buffer.byteLength(markerContents) ||
         !isOwnedAndPrivate(marker, markerStat) ||
         fs.readFileSync(marker, 'utf8') !== markerContents) {
       reject(`alternate profile needs a user-owned ${markerName} with the exact V1 marker`);

@@ -21,21 +21,70 @@ cleanup_temp() {
     rm -rf -- "$dir"
   fi
 }
+trap 'cleanup_temp; exit 2' INT TERM HUP
+is_macos_system_root_link() {
+  local p="$1" target=""
+  case "$p" in
+    /tmp|/var|/etc)
+      target="$(readlink "$p" 2>/dev/null || true)"
+      [ "$target" = "private${p}" ] || [ "$target" = "/private${p}" ]
+      return
+      ;;
+  esac
+  return 1
+}
+check_no_symlink_ancestors() {
+  local target="$1" cur="" rest="" seg=""
+  while [ "$target" != "/" ] && [[ "$target" == */ ]]; do
+    target="${target%/}"
+  done
+  if [[ "$target" == /* ]]; then
+    cur=""
+    rest="${target#/}"
+  else
+    cur="."
+    rest="$target"
+  fi
+  while [ -n "$rest" ]; do
+    seg="${rest%%/*}"
+    if [ "$seg" = "$rest" ]; then
+      rest=""
+    else
+      rest="${rest#*/}"
+    fi
+    [ -z "$seg" ] || [ "$seg" = "." ] && continue
+    if [ "$cur" = "." ]; then
+      cur="$seg"
+    else
+      cur="${cur}/${seg}"
+    fi
+    if [ -L "$cur" ] && ! is_macos_system_root_link "$cur"; then
+      return 1
+    fi
+    if [ -n "$rest" ] && [ -e "$cur" ] && [ ! -d "$cur" ]; then
+      return 1
+    fi
+  done
+  return 0
+}
 if [ "$#" -eq 2 ]; then
   dir="$2"
   if [ -z "$dir" ]; then
     printf 'invalid work-dir: empty\n' >&2
     exit 2
   fi
+  while [ "$dir" != "/" ] && [[ "$dir" == */ ]]; do
+    dir="${dir%/}"
+  done
   case "$dir" in
     -*) dir="./$dir" ;;
   esac
-  if [ -L "$dir" ] || { [ -e "$dir" ] && [ ! -d "$dir" ]; }; then
+  if ! check_no_symlink_ancestors "$dir" || [ -L "$dir" ] || { [ -e "$dir" ] && [ ! -d "$dir" ]; }; then
     printf 'refusing unsafe work-dir: %s\n' "$dir" >&2
     exit 2
   fi
   mkdir -p -- "$dir" || { printf 'failed to create work-dir: %s\n' "$dir" >&2; exit 2; }
-  if [ -L "$dir" ] || [ ! -d "$dir" ]; then
+  if ! check_no_symlink_ancestors "$dir" || [ -L "$dir" ] || [ ! -d "$dir" ]; then
     printf 'refusing unsafe work-dir: %s\n' "$dir" >&2
     exit 2
   fi
