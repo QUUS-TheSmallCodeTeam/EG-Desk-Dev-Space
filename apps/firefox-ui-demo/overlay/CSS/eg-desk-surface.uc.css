@@ -42712,6 +42712,42 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   box-sizing: border-box;
 }
 /* -- Wave 14 Overlay Fixes END -- */
+/* -- Wave 15 Overlay Fixes BEGIN -- */
+/* 임시 이름(승인 대기): W15-03 render Entity Frames and expanded Spatial Briefs distinctly in Minimap (below cards so unfolded cards remain crisp while macro-folded clusters stay visible). */
+:root.egd-design-virtual #egd-desk-minimap .egd-minimap-entity-frame {
+  z-index: 1;
+  border-style: dashed;
+  border-color: var(--egd-primary);
+  background: color-mix(in srgb, var(--egd-primary) 16%, transparent);
+}
+:root.egd-design-virtual #egd-desk-minimap .egd-minimap-entity-brief {
+  z-index: 1;
+  border-color: var(--egd-info, var(--egd-primary));
+  background: color-mix(in srgb, var(--egd-info, var(--egd-primary)) 22%, transparent);
+}
+:root.egd-design-virtual #egd-desk-minimap .egd-minimap-entity-card {
+  z-index: 2;
+}
+/* 임시 이름(승인 대기): W15-06 keep #egd-board-notice strictly clear of both #egd-desk-minimap (up to 390px wide at right:72px) and top-center #egd-first-entry-notice. */
+:root.egd-design-virtual:has(#egd-desk-minimap:not([hidden])) #egd-board-notice#egd-board-notice {
+  top: 112px;
+  right: 478px;
+  max-width: min(400px, calc(100vw - 500px));
+}
+/* 임시 이름(승인 대기): W15-07 inverse-zoom legibility floor for Entity Frame titles at low zoom (0.25x..0.45x) so effective height stays >=10px without overflowing frame headers. */
+:root.egd-design-virtual .egd-entity-frame.egd-entity-frame-macro-folded .egd-entity-frame-title {
+  font-size: clamp(22px, calc(12px / max(0.25, var(--egd-camera-zoom, 1))), 48px);
+  line-height: 1.2;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+:root.egd-design-virtual .egd-entity-frame:not(.egd-entity-frame-macro-folded) .egd-entity-frame-title {
+  font-size: clamp(13px, calc(10px / max(0.25, var(--egd-camera-zoom, 1))), 36px);
+  line-height: 1.25;
+}
+/* -- Wave 15 Overlay Fixes END -- */
 /* EGD-DESIGN-V9-VISQAFIX-END */
 
 /* ==== EGD-DESIGN-VIRTUAL-END ==== */

@@ -2371,7 +2371,7 @@ export function createEntityFrameController(doc, options = {}) {
       return { id: cardId, kind, title, active };
     };
 
-    const syncZoomLod = (zoom, { resolveMemberCards = null } = {}) => {
+    const syncZoomLod = (zoom, { resolveMemberCards = null, force = false } = {}) => {
       const priorScale = flowLabelScale(lastZoom);
       if (Number.isFinite(Number(zoom)) && Number(zoom) > 0) lastZoom = Number(zoom);
       const summary = [];
@@ -2428,7 +2428,9 @@ export function createEntityFrameController(doc, options = {}) {
           const nextFolded = new Set(frame.cardIds);
           for (const cid of nextFolded) {
             desiredHiddenByCard.set(cid, frame);
-            if (!prevFolded || !prevFolded.has(cid)) {
+            const liveCardEl = doc?.getElementById?.(cid) || null;
+            const stillVisibleInDom = Boolean(liveCardEl && liveCardEl.hidden !== true);
+            if (force || !prevFolded || !prevFolded.has(cid) || stillVisibleInDom) {
               membershipFoldChanged = true;
               newlyHiddenByCard.set(cid, frame);
             }
