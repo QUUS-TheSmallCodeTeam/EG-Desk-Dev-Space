@@ -1090,7 +1090,12 @@ export function createVisualBriefHost({
       collapseFromSpatialCanvas(spatialExpandedBriefId, { restoreSideDock: false });
     }
     if (mounted && isSpatialAutoExpand) {
-      expandToSpatialCanvas(normalized, isSameExpandedBrief ? { isUpdate: true } : null);
+      const expandExtra = {
+        ...(isSameExpandedBrief ? { isUpdate: true } : {}),
+        ...(options?.skipCamera ? { skipCamera: true } : {}),
+        ...(options?.isHydrate ? { isHydrate: true } : {}),
+      };
+      expandToSpatialCanvas(normalized, Object.keys(expandExtra).length ? expandExtra : null);
     } else if (spatialExpandedBriefId === normalized.id) {
       try { view?.setSpatialExpanded?.(true); } catch {}
     } else {
@@ -2350,7 +2355,7 @@ export function createVisualBriefHost({
     return false;
   }
 
-  async function syncFromBridge() {
+  async function syncFromBridge(options = {}) {
     if (disposed || !enabled || typeof fetchJson !== 'function') return false;
     const requested = new Map();
     const ordinaryAtStart = new Map();
@@ -2414,7 +2419,12 @@ export function createVisualBriefHost({
           applyInPlaceBriefUpdate(res.brief, { seq, approvalOnly: true });
         } else {
           lastSyncedSeq = Math.max(lastSyncedSeq, seq);
-          const shown = renderBrief(res.brief, { replaceActive: !activeBrief || activeBrief.id === id, history });
+          const shown = renderBrief(res.brief, {
+            replaceActive: !activeBrief || activeBrief.id === id,
+            history,
+            ...(options?.skipCamera ? { skipCamera: true } : {}),
+            ...(options?.isHydrate ? { isHydrate: true } : {}),
+          });
           trackBridgePresentation(shown, res.seq);
         }
         const cached = briefCache.get(id);

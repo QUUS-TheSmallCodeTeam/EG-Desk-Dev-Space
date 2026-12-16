@@ -42458,6 +42458,136 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   left: auto;
 }
 /* -- Wave 9 Collab, Attachments, Activity Panel, Stacked Modals & Design-Bar Clearance Fixes END -- */
+/* -- Wave 10 Responsive & Cold-Restart Fixes BEGIN -- */
+/* 임시 이름(승인 대기): Wave 10 Live Gecko Fixes (W10-01 #egd-focus-capsule stage-width containment & compact wrap,
+   W10-08 #egd-canvas-design-bar minimap-aware offsets & left-edge avoidance at 640x720,
+   W10-09b Side-Dock [초대] button nowrap pill + narrow File/Browser split toolbar wrap,
+   W10-09c top-clamped Layer-2 chrome bar inner card header inset clearance). */
+/* [W10-01] Keep #egd-focus-capsule and all child buttons strictly inside Focus stage width without overlapping Side-Dock or Chat composer. */
+:root.egd-design-virtual #egd-focus-capsule {
+  box-sizing: border-box;
+  flex-wrap: wrap;
+  justify-content: center;
+  row-gap: 3px;
+  column-gap: 2px;
+  max-width: calc(var(--egd-focus-stage-w, 100vw) - 16px);
+  overflow: hidden;
+}
+:root.egd-design-virtual.egd-side-dock-open:not(.egd-side-dock-collapsed, .egd-side-dock-left) #egd-focus-capsule {
+  right: calc(18px + var(--egd-side-dock-right-offset, clamp(320px, var(--egd-side-dock-width, 420px), 50vw)));
+}
+:root.egd-design-virtual #egd-focus-capsule[data-egd-capsule-compact="1"] {
+  border-radius: var(--egdv-radius-card);
+  padding: 4px 6px;
+}
+:root.egd-design-virtual #egd-focus-capsule[data-egd-capsule-compact="1"] > :is(#egd-focus-split-swap, #egd-focus-split-toggle, #egd-focus-switcher-btn, #egd-focus-side-dock-toggle, #egd-focus-view-exit) {
+  min-height: 26px;
+  padding: 0 8px;
+  font-size: 11px;
+}
+:root.egd-design-virtual #egd-focus-capsule > #egd-focus-switcher-btn {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: min(196px, calc(100% - 8px));
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+:root.egd-design-virtual #egd-focus-capsule[data-egd-capsule-compact="1"] > #egd-focus-switcher-btn {
+  max-width: 132px;
+}
+/* [W10-08] #egd-canvas-design-bar minimap-aware & narrow left-edge avoidance (omits display so all display:none yield rules stay authoritative). */
+:root.egd-design-virtual #egd-canvas-design-bar#egd-canvas-design-bar[data-egd-avoid="top-row"] {
+  top: 60px;
+  bottom: auto;
+  right: 14px;
+  left: auto;
+  transform: none;
+  flex-direction: row;
+  align-items: center;
+}
+:root.egd-design-virtual #egd-canvas-design-bar#egd-canvas-design-bar[data-egd-avoid="bottom-row"] {
+  top: auto;
+  bottom: var(--egd-design-bar-avoid-bottom, 14px);
+  right: 14px;
+  left: auto;
+  transform: none;
+  flex-direction: row;
+  align-items: center;
+}
+:root.egd-design-virtual #egd-canvas-design-bar#egd-canvas-design-bar[data-egd-avoid="top-right"] {
+  top: 60px;
+  bottom: auto;
+  right: 14px;
+  left: auto;
+  transform: none;
+  flex-direction: column;
+}
+:root.egd-design-virtual #egd-canvas-design-bar#egd-canvas-design-bar[data-egd-avoid="bottom-right"] {
+  top: auto;
+  bottom: 86px;
+  right: 14px;
+  left: auto;
+  transform: none;
+  flex-direction: column;
+}
+:root.egd-design-virtual #egd-canvas-design-bar#egd-canvas-design-bar[data-egd-avoid="left-edge"] {
+  top: var(--egd-design-bar-avoid-top, 270px);
+  bottom: auto;
+  left: 10px;
+  right: auto;
+  transform: none;
+  flex-direction: column;
+}
+:root.egd-design-virtual #egd-canvas-design-bar[data-egd-avoid="left-edge"] #egd-canvas-widget-menu {
+  left: calc(100% + 8px);
+  right: auto;
+  top: 0;
+  bottom: auto;
+}
+/* [W10-09b] Prevent Side-Dock narrow [초대] button oval squish and narrow split File/Browser toolbar clipping. */
+:root.egd-design-virtual .egd-codex-thread-active-head .egd-codex-thread-members-row > button.egd-codex-thread-invite-trigger,
+:root.egd-design-virtual #egd-side-dock .egd-codex-thread-active-head .egd-codex-thread-members-row > button.egd-codex-thread-invite-trigger {
+  flex: 0 0 auto;
+  flex-shrink: 0;
+  width: auto;
+  min-width: max-content;
+  height: 26px;
+  min-height: 26px;
+  padding: 0 10px;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+:root.egd-design-virtual .egd-file-card .egd-file-card-mount.egd-file-card-narrow .egdesk-file-toolbar .egdesk-file-connections {
+  flex-wrap: wrap;
+  min-width: 0;
+  max-width: 100%;
+  gap: 4px;
+}
+:root.egd-design-virtual .egd-file-card .egd-file-card-mount.egd-file-card-narrow .egdesk-file-toolbar button {
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding-inline: 8px;
+  font-size: 11px;
+}
+:root.egd-design-virtual.egd-card-focus-split .egd-browser-card > .egd-card-header > :is(.egd-card-toolbar, .egd-desk-window-toolbar) {
+  padding-inline: 6px;
+  gap: 4px;
+}
+:root.egd-design-virtual.egd-card-focus-split .egd-browser-card .egd-card-omnibox {
+  min-width: 0;
+  flex: 1 1 0;
+  padding-inline: 6px;
+}
+/* [W10-09c] Shift inner card header/body below top-clamped Layer-2 chrome bar without changing outer card box geometry. */
+:root.egd-design-virtual[data-egd-card-chrome-layer="1"]:not(.egd-initial-browser-focus) #egd-canvas-layer > .egd-canvas-card[data-egd-hud-chrome-inset="1"]:not(.egd-card-collapsed, .egd-card-fullscreen, .egd-side-dock-card) > .egd-card-header:first-child,
+:root.egd-design-virtual[data-egd-card-chrome-layer="1"]:not(.egd-initial-browser-focus) #egd-canvas-layer > .egd-chat-card[data-egd-hud-chrome-inset="1"]:not(.egd-card-collapsed, .egd-card-fullscreen, .egd-side-dock-card) > .egd-chat-card-head:first-child {
+  margin-top: var(--egd-hud-chrome-inset, 0px);
+}
+/* -- Wave 10 Responsive & Cold-Restart Fixes END -- */
 /* EGD-DESIGN-V9-VISQAFIX-END */
 
 /* ==== EGD-DESIGN-VIRTUAL-END ==== */

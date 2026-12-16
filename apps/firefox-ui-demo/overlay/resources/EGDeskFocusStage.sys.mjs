@@ -116,14 +116,20 @@ export function computeFocusCapsuleLayout(viewportWidth = 1440, { left = 0, righ
   const vw = Math.max(360, Math.round(Number.isFinite(viewportWidth) ? viewportWidth : 1440));
   const leftOff = Number.isFinite(left) ? Math.max(0, Math.round(left)) : 0;
   const rightOff = Number.isFinite(right) ? Math.max(0, Math.round(right)) : 0;
-  const maxWidthPx = Math.max(200, vw - leftOff - rightOff - 36);
-  const safeRightPx = vw - rightOff - 18;
-  const safeLeftPx = Math.max(leftOff + 18, safeRightPx - maxWidthPx);
+  const availW = Math.max(0, vw - leftOff - rightOff);
+  const tight = availW > 0 && availW - 36 < 200;
+  const marginPx = tight ? 8 : 18;
+  const maxWidthPx = tight
+    ? Math.max(120, availW - marginPx * 2)
+    : Math.max(200, availW - 36);
+  const safeRightPx = vw - rightOff - marginPx;
+  const safeLeftPx = Math.max(leftOff + marginPx, safeRightPx - maxWidthPx);
   return {
     rightPx: 18 + rightOff,
     maxWidthPx,
     safeLeftPx,
     safeRightPx,
+    compact: availW > 0 && availW < 460,
   };
 }
 
@@ -137,11 +143,13 @@ export function computeCrispFocusSplitFrames(worldOrigin, safeRect, ratio = FOCU
   const y = Number.isFinite(worldOrigin?.y) ? worldOrigin.y : 0;
   const left = Number.isFinite(safeRect?.left) ? safeRect.left : 0;
   const top = Number.isFinite(safeRect?.top) ? safeRect.top : 0;
-  const totalW = Math.max(360, Math.round(Number.isFinite(safeRect?.width) ? safeRect.width : 1280));
-  const totalH = Math.max(240, Math.round(Number.isFinite(safeRect?.height) ? safeRect.height : 720));
-  const gap = Math.max(0, Math.round(Number.isFinite(dividerPx) ? dividerPx : FOCUS_SPLIT_DIVIDER_PX));
+  const hasFiniteWidth = Number.isFinite(safeRect?.width) && safeRect.width > 0;
+  const totalW = hasFiniteWidth ? Math.max(120, Math.round(safeRect.width)) : 1280;
+  const hasFiniteHeight = Number.isFinite(safeRect?.height) && safeRect.height > 0;
+  const totalH = hasFiniteHeight ? Math.max(120, Math.round(safeRect.height)) : 720;
+  const gap = Math.max(0, Math.min(Math.max(0, totalW - 2), Math.round(Number.isFinite(dividerPx) ? dividerPx : FOCUS_SPLIT_DIVIDER_PX)));
   const clampedRatio = clampFocusSplitRatio(ratio);
-  const availW = Math.max(320, totalW - gap);
+  const availW = Math.max(2, totalW - gap);
   const minPaneW = Math.min(240, Math.floor(availW / 2));
   const primaryW = Math.max(minPaneW, Math.min(availW - minPaneW, Math.round(availW * clampedRatio)));
   const secondaryW = Math.max(minPaneW, availW - primaryW);
@@ -942,7 +950,9 @@ export function buildFocusLookOffCss() {
   const MENU_ITEMS = ':is(.egd-focus-switcher-item, .egd-focus-menu-item)';
   return [
     // 집중 보기 알약: 화면 아래 가운데 고정(가로 자리는 기존 인라인 left/transform 이 정한다).
-    `${P} #egd-focus-capsule { position: fixed; top: auto; right: auto; bottom: 14px; left: 50%; transform: translateX(-50%); z-index: 100125; display: inline-flex; align-items: center; gap: 2px; max-width: calc(100vw - 36px); box-sizing: border-box; padding: 4px; border: 1px solid var(--egd-outline); border-radius: 999px; background: var(--egd-surface-elevated); color: var(--egd-on-surface); box-shadow: var(--egd-shadow); opacity: .88; }`,
+    `${P} #egd-focus-capsule { position: fixed; top: auto; right: auto; bottom: 14px; left: 50%; transform: translateX(-50%); z-index: 100125; display: inline-flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 2px; max-width: calc(100vw - 36px); box-sizing: border-box; overflow: hidden; padding: 4px; border: 1px solid var(--egd-outline); border-radius: 999px; background: var(--egd-surface-elevated); color: var(--egd-on-surface); box-shadow: var(--egd-shadow); opacity: .88; }`,
+    `${P} #egd-focus-capsule[data-egd-capsule-compact="1"] { border-radius: var(--egd-radius-md); }`,
+    `${P} #egd-focus-capsule > #egd-focus-switcher-btn { flex: 0 1 auto; min-width: 0; max-width: min(196px, calc(100% - 8px)); overflow: hidden; text-overflow: ellipsis; }`,
     `${P} #egd-focus-capsule:is(:hover, :focus-within) { opacity: 1; }`,
     `${P}:not(.egd-card-focus-active) #egd-focus-capsule, ${P}.egd-initial-browser-focus #egd-focus-capsule, ${P} #egd-focus-capsule[hidden] { display: none; }`,
     // 알약 안 단추: 각자의 고정 위치를 풀고 알약 안에 나란히 둔다(종료 단추의 기본 fixed/left 50%/translateX 포함).

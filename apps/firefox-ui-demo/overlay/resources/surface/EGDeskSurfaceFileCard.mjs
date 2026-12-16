@@ -347,9 +347,12 @@ export function createFileCardZone(deps) {
       if (existing) { focusCanvasCard(existing); return existing; }
     }
     const placement = (runFile && options.workPlacement) || resolveCanvasCardPlacement('file', runFile ? { workSurface: { kind: 'file', runId: runFile.target?.runId, conversationId: runFile.target?.conversationId } } : {});
+    const initialPlacement = (!runFile && options.placement) ? options.placement : placement;
     const shell = spawnDeskWindowShell({ id: `egd-file-card-${allocCardSeq()}`, kind: 'file', className: 'egd-file-card',
-      activate: !options.restore && !options.deferPresentation && !placement.quiet, sourceRef: { kind: 'file-surface', id: `file-view-${chatBindingNonce()}`, scope: 'local-files' },
-      style: { left: `${placement.x}px`, top: `${placement.y}px`, width: `${placement.width}px`, height: `${placement.height}px` } });
+      activate: !options.restore && !options.deferPresentation && !placement.quiet,
+      quietDirty: !!options.restore || !!options.quietDirty,
+      sourceRef: { kind: 'file-surface', id: `file-view-${chatBindingNonce()}`, scope: 'local-files' },
+      style: { left: `${initialPlacement.x}px`, top: `${initialPlacement.y}px`, width: `${initialPlacement.width}px`, height: `${initialPlacement.height}px` } });
     const card = shell.root;
     // L1 c17: a run's file viewer carries which run opened it (pref egdesk.workPlacement not "off"), for the attention trigger when that run finishes
     if (runFile && !options.restore) { try { Object.assign(card.dataset, state.workSurfaceMark?.(runFile.target) || {}); } catch { /* the mark is optional */ } }
@@ -409,7 +412,7 @@ export function createFileCardZone(deps) {
     // The retained-run grant belongs to the root opened from that run, not
     // to a different folder later chosen explicitly in this same File Card.
     let watcherRunBinding = runFile;
-    let restoring = !!options.record || !!runFile;
+    let restoring = !!options.record || !!runFile || !!options.restore;
     let openingCancelled = false, originOpened = false, runFileOrigin = null;
     let fileViewDisposed = false;
     const disposeFileViewFallback = () => {
@@ -480,13 +483,17 @@ export function createFileCardZone(deps) {
       // explicit ordinary-folder selection, use normal File refresh behavior.
       return boundView.onFileChanged(change, { isCurrent: current, isAuthorized: authorized, refreshGit: !boundRun }) === true;
     });
-    const publish = snapshot => {
+    let lastPublishedRecordJson = null;
+    const publish = (snapshot, publishOptions = null) => {
       if (!card.isConnected || restoring) return;
+      const prevRecordJson = lastPublishedRecordJson;
       const failedOriginal = preserveRestoreRecord && (!snapshot.fileId || (snapshot.fileId === options.record?.fileId && options.record?.draftId && !snapshot.draftId));
       if (!failedOriginal) {
         card._fileRecord = FileCardState.fileCardRecord(rootHandle, snapshot, projectReference);
         preserveRestoreRecord = false;
       }
+      const nextRecordJson = JSON.stringify(card._fileRecord || null);
+      lastPublishedRecordJson = nextRecordJson;
       const connectedName = rootHandle?.name || snapshot?.rootName || '';
       const isRootConnected = Boolean(connectedName || snapshot?.rootId);
       badge.textContent = failedOriginal ? '복구 확인 필요' : rootNeedsReconnect || snapshot.sourceConnection === 'reconnect-required' ? '보관 사본 · 원본 재연결 필요' : snapshot.dirty ? '작업사본 · 미저장'
@@ -506,7 +513,10 @@ export function createFileCardZone(deps) {
       title.textContent = connectedName || '파일';
       title.title = title.textContent;
       attachButton.disabled = !snapshot.fileId || !snapshot.draftId;
-      markAgendaDirty('file-view-state', card);
+      const recordChanged = prevRecordJson === null || nextRecordJson !== prevRecordJson;
+      if (!publishOptions?.quietDirty && (!(options.restore || options.quietDirty) || recordChanged)) {
+        markAgendaDirty('file-view-state', card);
+      }
     };
     const ready = (async () => {
       try {
@@ -744,12 +754,55 @@ export function createFileCardZone(deps) {
                 && (!options.record.draftId || result.draftRestored)
                 && (!restored.fileId || (restoredDraft?.rootId === project.rootId && restoredDraft.fileId === restored.fileId));
               const target = { boardId: projectReference.boardId, title: project.title };
-              if (!contentBound && (options.record.fileId || options.record.draftId)) {
+              const hasManagedDraft = Boolean(options.record.draftId || restored.draftId || restored.dirty);
+              if (!contentBound && hasManagedDraft) {
                 // A helper restart can issue a new opaque root for the same
                 // verified project. Open that project separately; never relabel
                 // or reconnect an old managed draft by trusting a saved path.
-                const next = spawnFileCard({ restore: true, project, projectTarget: target });
-                if (!await next._fileReady) throw new Error('검증된 프로젝트를 다시 열지 못했습니다.');
+                const existingProjectCard = Array.from(document.querySelectorAll?.('.egd-file-card') || []).find(other => {
+                  if (!other || other === card || !other.isConnected || other.dataset?.closeState) return false;
+                  const snap = other._fileView?.snapshot?.();
+                  return snap?.projectId === project.projectId && snap?.rootId === project.rootId;
+                });
+                if (!existingProjectCard) {
+                  let recoveryPlacement = null;
+                  const cx = Number.parseFloat(card.style?.left);
+                  const cy = Number.parseFloat(card.style?.top);
+                  const cw = Number.parseFloat(card.style?.width);
+                  const ch = Number.parseFloat(card.style?.height);
+                  if (Number.isFinite(cx) && Number.isFinite(cy) && Number.isFinite(cw) && Number.isFinite(ch) && cw > 0 && ch > 0) {
+                    const rw = Math.max(320, Math.min(440, Math.round(cw)));
+                    const rh = Math.max(220, Math.min(340, Math.round(ch)));
+                    const gap = 48;
+                    const occupied = [];
+                    for (const node of Array.from(document.querySelectorAll?.('.egd-canvas-card, [data-testid="spatial-brief-frame"]') || [])) {
+                      if (!node || !node.isConnected || node.hidden) continue;
+                      const nx = Number.parseFloat(node.style?.left);
+                      const ny = Number.parseFloat(node.style?.top);
+                      const nw = Math.max(Number.parseFloat(node.style?.width) || 0, Number(node.offsetWidth) || 0);
+                      const nh = Math.max(Number.parseFloat(node.style?.height) || 0, Number(node.offsetHeight) || 0);
+                      if (Number.isFinite(nx) && Number.isFinite(ny) && nw > 0 && nh > 0) {
+                        occupied.push({ x: nx, y: ny - 36, width: nw, height: nh + 36 });
+                      }
+                    }
+                    const overlapsAny = (r) => occupied.some(o => (
+                      r.x < o.x + o.width + 12 && r.x + r.width + 12 > o.x
+                      && (r.y - 36) < o.y + o.height + 12 && r.y + r.height + 12 > o.y
+                    ));
+                    const maxBottom = occupied.reduce((m, o) => Math.max(m, o.y + o.height), cy + ch);
+                    const cands = [
+                      { x: cx, y: cy + ch + gap, width: rw, height: rh },
+                      { x: Math.max(40, cx - rw - 30), y: cy + ch + gap, width: rw, height: rh },
+                      { x: cx + cw + gap, y: cy, width: rw, height: rh },
+                      { x: cx, y: Math.round(maxBottom + gap), width: rw, height: rh },
+                      { x: Math.max(40, cx - rw - gap), y: cy, width: rw, height: rh },
+                    ];
+                    recoveryPlacement = cands.find(c => !overlapsAny(c)) || cands[3];
+                  }
+                  const next = spawnFileCard({ restore: true, quietDirty: true, project, projectTarget: target, ...(recoveryPlacement ? { placement: recoveryPlacement } : {}) });
+                  if (next?.dataset) next.dataset.egdRecoveryReopened = 'true';
+                  if (!await next._fileReady) throw new Error('검증된 프로젝트를 다시 열지 못했습니다.');
+                }
                 projectReference = null; projectTarget = null; projectConnection = null;
                 // The previous content record remains recoverable, but only the
                 // new project Card owns automatic project hydration next time.
@@ -785,7 +838,7 @@ export function createFileCardZone(deps) {
           }
           return false;
         }
-        publish(view.snapshot());
+        publish(view.snapshot(), { quietDirty: !!options.restore || !!options.quietDirty });
         return true;
       } catch (error) {
         restoring = false;

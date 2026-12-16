@@ -722,12 +722,15 @@ export function resolveConnectorPillClearOfObstacles(pillPlacement, geom, {
     const hh = probeCenter.halfHeight;
     const pad = 10 / safeZoom;
     const chromeTopPad = 36 / safeZoom;
+    const sideBackPenalty = facingHoriz ? (160 / safeZoom) : 0;
     const outerPoints = [
       { x: gapMidX, y: uMaxY + hh + pad, side: 'bottom', penalty: 0 },
       { x: gapMidX, y: uMinY - hh - pad, side: 'top', penalty: 24 / safeZoom },
       { x: gapMidX, y: uMinY - chromeTopPad - hh - pad, side: 'top', penalty: 36 / safeZoom },
-      { x: uMaxX + hw + pad, y: gapMidY, side: 'right', penalty: 0 },
-      { x: uMinX - hw - pad, y: gapMidY, side: 'left', penalty: 0 },
+      { x: gapMidX, y: uMinY - chromeTopPad * 2 - hh - pad, side: 'top', penalty: 56 / safeZoom },
+      { x: gapMidX, y: uMinY - chromeTopPad * 2.8 - hh - pad, side: 'top', penalty: 72 / safeZoom },
+      { x: uMaxX + hw + pad, y: gapMidY, side: 'right', penalty: sideBackPenalty },
+      { x: uMinX - hw - pad, y: gapMidY, side: 'left', penalty: sideBackPenalty },
     ];
     let bestOuter = null;
     let bestScore = Infinity;
@@ -2191,7 +2194,10 @@ export function createCanvasConnectorController({
       return [];
     }
     const l2 = doc.getElementById('egd-card-chrome-layer');
-    if (!l2 || l2.hidden) return [];
+    const efLayer = doc.getElementById('egd-entity-frames-layer');
+    const hasL2 = Boolean(l2 && !l2.hidden);
+    const hasFrames = Boolean(efLayer && !efLayer.hidden && ((efLayer.children?.length || 0) > 0 || typeof efLayer.querySelectorAll === 'function'));
+    if (!hasL2 && !hasFrames) return [];
     const safeZoom = Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
     const out = [];
     let layerRect = undefined;
@@ -2206,28 +2212,29 @@ export function createCanvasConnectorController({
       ? (el) => { try { return win.getComputedStyle(el); } catch { return null; } }
       : null;
     const pushMeasuredNode = (el) => {
-      if (!el || el.hidden || typeof el.getBoundingClientRect !== 'function') return;
-      if (el.style?.display === 'none' || el.style?.visibility === 'hidden' || el.style?.opacity === '0') return;
+      if (!el || el.hidden || typeof el.getBoundingClientRect !== 'function') return false;
+      if (el.style?.display === 'none' || el.style?.visibility === 'hidden' || el.style?.opacity === '0') return false;
       const parentItem = el.closest?.('.egd-card-chrome-item');
-      if (parentItem && (parentItem.hidden || parentItem.style?.display === 'none' || parentItem.style?.visibility === 'hidden')) return;
+      if (parentItem && (parentItem.hidden || parentItem.style?.display === 'none' || parentItem.style?.visibility === 'hidden')) return false;
       const lr = readLayerRect();
-      if (!lr) return;
+      if (!lr) return false;
       if (readComputed) {
         const cs = readComputed(el);
-        if (cs && (cs.display === 'none' || cs.visibility === 'hidden' || Number.parseFloat(cs.opacity) === 0)) return;
+        if (cs && (cs.display === 'none' || cs.visibility === 'hidden' || Number.parseFloat(cs.opacity) === 0)) return false;
       }
       let r;
-      try { r = el.getBoundingClientRect(); } catch { return; }
-      if (!r || !(r.width > 1 && r.height > 1) || !Number.isFinite(r.left) || !Number.isFinite(r.top)) return;
+      try { r = el.getBoundingClientRect(); } catch { return false; }
+      if (!r || !(r.width > 1 && r.height > 1) || !Number.isFinite(r.left) || !Number.isFinite(r.top)) return false;
       out.push({
         x: (r.left - lr.left) / safeZoom,
         y: (r.top - lr.top) / safeZoom,
         width: r.width / safeZoom,
         height: r.height / safeZoom,
       });
+      return true;
     };
 
-    try {
+    if (hasL2) try {
       const children = Array.from(l2.children || []);
       let usedFastScan = false;
       if (children.length > 0) {
@@ -2300,6 +2307,28 @@ export function createCanvasConnectorController({
       if (!usedFastScan && typeof l2.querySelectorAll === 'function') {
         for (const el of Array.from(l2.querySelectorAll('.egd-card-chrome-bar, .egd-card-chrome-subbar, .egd-card-chrome-minimized-tile, #egd-card-scroll-rail[data-visible="1"]') || [])) {
           pushMeasuredNode(el);
+        }
+      }
+    } catch {}
+    if (hasFrames) try {
+      const frameNodes = Array.from(efLayer.children || []);
+      for (let i = 0; i < frameNodes.length; i += 1) {
+        const frameEl = frameNodes[i];
+        if (!frameEl || frameEl.hidden || frameEl.style?.display === 'none' || frameEl.style?.visibility === 'hidden') continue;
+        const headerEl = frameEl.querySelector?.('.egd-entity-frame-header') || null;
+        if (!headerEl || headerEl.hidden) continue;
+        if (!pushMeasuredNode(headerEl)) {
+          const fx = Number.parseFloat(frameEl.style?.left);
+          const fy = Number.parseFloat(frameEl.style?.top);
+          const fw = Number.parseFloat(frameEl.style?.width);
+          if (Number.isFinite(fx) && Number.isFinite(fy) && Number.isFinite(fw) && fw > 0) {
+            out.push({
+              x: fx,
+              y: fy - (34 / safeZoom),
+              width: Math.min(fw, 340 / safeZoom),
+              height: 36 / safeZoom,
+            });
+          }
         }
       }
     } catch {}
