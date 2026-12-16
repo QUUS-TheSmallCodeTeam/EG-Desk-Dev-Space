@@ -6761,10 +6761,28 @@ export function matchCanvasCardsForSubject(subjectModel, openCards = [], { minSc
   };
 }
 
+const ONTO_GRAPHEME_SEGMENTER = (typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function')
+  ? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+  : null;
+
+function splitVisualGraphemes(text) {
+  const nfc = str(text).normalize('NFC');
+  if (!nfc) return [];
+  if (ONTO_GRAPHEME_SEGMENTER) {
+    const out = [];
+    for (const seg of ONTO_GRAPHEME_SEGMENTER.segment(nfc)) out.push(seg.segment);
+    return out;
+  }
+  return Array.from(nfc);
+}
+
 function clipVisualGraphLabel(value, max = 18) {
-  const clean = str(value).replace(/\s+/g, ' ');
-  if (!clean || clean.length <= max) return clean;
-  return `${clean.slice(0, max - 1)}\u2026`;
+  const clean = str(value).normalize('NFC').replace(/\s+/g, ' ');
+  if (!clean) return clean;
+  const graphemes = splitVisualGraphemes(clean);
+  if (graphemes.length <= max) return clean;
+  const clipped = graphemes.slice(0, Math.max(1, max - 1)).join('').trimEnd();
+  return `${clipped}\u2026`;
 }
 
 function readNodeOffset(nodeOffsets, id) {
@@ -6870,11 +6888,14 @@ function visualGraphInputStamp(g) {
 }
 
 function estimateVisualGraphLabelPx(text, fontSize) {
-  const s = str(text);
+  const s = str(text).normalize('NFC');
   let total = 0;
-  for (let i = 0; i < s.length; i += 1) {
-    const code = s.charCodeAt(i);
-    if ((code >= 0x1100 && code <= 0x11FF) || (code >= 0x3000 && code <= 0x9FFF) || (code >= 0xAC00 && code <= 0xD7AF)) {
+  for (const ch of s) {
+    const code = ch.codePointAt(0) || 0;
+    if ((code >= 0x0300 && code <= 0x036F) || code === 0x200D || code === 0xFE0F || code === 0xFE0E) {
+      continue;
+    }
+    if ((code >= 0x1100 && code <= 0x11FF) || (code >= 0x3000 && code <= 0x9FFF) || (code >= 0xAC00 && code <= 0xD7AF) || code >= 0x1F300) {
       total += fontSize * 1.02;
     } else if ((code >= 65 && code <= 90) || (code >= 48 && code <= 57) || code === 37) {
       total += fontSize * 0.78;

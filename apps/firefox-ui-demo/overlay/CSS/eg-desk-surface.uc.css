@@ -41982,6 +41982,229 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   }
 }
 /* -- Wave 6 Live Gecko & Leak Endurance Fixes END -- */
+/* -- Wave 7 Extreme A11y, Forced-Colors, Large-Font Modal & BiDi Fixes BEGIN -- */
+/* 임시 이름(승인 대기): Wave 7 Extreme A11y Fixes (W7-01 sticky modal footer at 20px, W7-04 expanded Memo unclipped bottom controls,
+   W7-07 switch thumb forced-colors border + Chat resume notice unclipped 새 방 + narrow 346px Chat header badge layout + project chip fit,
+   W7-10 crisp focus-visible ring on rail search & chat composer, W7-11 forced-colors icon borders & quickbar 닫기/disabled send contrast,
+   W7-13 BiDi/RTL unicode-bidi isolate, W7-14 File CodeMirror right padding & Spatial Brief 0px horizontal overflow). */
+:root.egd-design-virtual .egd-store-panel {
+  padding-bottom: 0;
+  scroll-padding-bottom: 64px;
+  scrollbar-width: thin;
+}
+:root.egd-design-virtual .egd-store-panel > .egd-store-actions {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  flex: 0 0 auto;
+  margin: 6px -16px 0;
+  padding: 10px 16px 14px;
+  background: var(--egd-surface-elevated);
+  border-top: 1px solid var(--egdv-edge-soft);
+}
+:root.egd-design-virtual .egd-memo-card[data-memo-expanded="true"]:not(.egd-side-dock-card, .egd-card-fullscreen) > .egd-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 6px 10px 8px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  min-height: 0;
+}
+:root.egd-design-virtual .egd-memo-card[data-memo-expanded="true"]:not(.egd-side-dock-card, .egd-card-fullscreen) .egd-memo-body {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  gap: 5px;
+}
+:root.egd-design-virtual .egd-memo-card[data-memo-expanded="true"]:not(.egd-side-dock-card, .egd-card-fullscreen) .egd-memo-text {
+  flex: 0 1 auto;
+  min-height: 52px;
+  max-height: 76px;
+  padding: 6px 9px;
+  line-height: 1.45;
+}
+:root.egd-design-virtual .egd-memo-card[data-memo-expanded="true"]:not(.egd-side-dock-card, .egd-card-fullscreen) .egd-memo-detail {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-bottom: 2px;
+}
+:root.egd-design-virtual .egd-memo-card[data-memo-expanded="true"]:not(.egd-side-dock-card, .egd-card-fullscreen) .egd-memo-thread:has(> .egd-memo-thread-empty) {
+  min-height: 0;
+  padding: 2px 4px;
+}
+:root.egd-design-virtual .egd-memo-card[data-memo-expanded="true"]:not(.egd-side-dock-card, .egd-card-fullscreen) .egd-memo-thread > .egd-memo-thread-empty {
+  min-height: 14px;
+  padding: 2px 4px;
+}
+:root.egd-design-virtual .egd-memo-card[data-memo-expanded="true"]:not(.egd-side-dock-card, .egd-card-fullscreen) .egd-memo-ask {
+  flex: 0 0 auto;
+  gap: 5px;
+  padding-top: 2px;
+}
+:root.egd-design-virtual .egd-codex-notices {
+  max-height: 44%;
+  padding-bottom: 4px;
+}
+:root.egd-design-virtual .egd-codex-notices > .egd-codex-error[data-testid="chat-binding-held"] {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  margin: 3px 10px 6px;
+  padding: 6px 9px;
+}
+:root.egd-design-virtual .egd-codex-notices > .egd-codex-error[data-testid="chat-binding-held"] > p {
+  margin: 0;
+  flex: 1 1 180px;
+}
+:root.egd-design-virtual .egd-codex-notices > .egd-codex-error[data-testid="chat-binding-held"] > button {
+  flex: 0 0 auto;
+  margin: 0;
+}
+:root.egd-design-virtual .egd-codex-footer .egd-chat-input-tray {
+  align-items: center;
+  min-height: 26px;
+}
+:root.egd-design-virtual .egd-codex-footer .egd-chat-input-chip > button.egd-chat-project-open {
+  box-sizing: border-box;
+  min-height: 20px;
+  height: 20px;
+  max-height: 22px;
+  padding: 0 6px;
+}
+:root.egd-design-virtual .egd-chat-card .egd-codex-conversation-hud-head .egd-codex-conversation-hud-center,
+:root.egd-design-virtual[data-egd-card-chrome-subbar="1"] .egd-card-chrome-subbar > .egd-codex-conversation-hud-head .egd-codex-conversation-hud-center {
+  flex: 1 1 0;
+  min-width: 0;
+  gap: 6px;
+}
+:root.egd-design-virtual .egd-chat-card .egd-codex-conversation-hud-head .egd-codex-conversation-hud-title,
+:root.egd-design-virtual[data-egd-card-chrome-subbar="1"] .egd-card-chrome-subbar > .egd-codex-conversation-hud-head .egd-codex-conversation-hud-title {
+  flex: 1 1 60px;
+  min-width: 44px;
+}
+:root.egd-design-virtual .egd-chat-card .egd-codex-conversation-hud-head .egd-codex-conversation-hud-badges,
+:root.egd-design-virtual[data-egd-card-chrome-subbar="1"] .egd-card-chrome-subbar > .egd-codex-conversation-hud-head .egd-codex-conversation-hud-badges {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 48%;
+  gap: 4px;
+  overflow: hidden;
+}
+:root.egd-design-virtual .egd-chat-card .egd-codex-conversation-hud-head .egd-codex-conversation-hud-badges > span,
+:root.egd-design-virtual[data-egd-card-chrome-subbar="1"] .egd-card-chrome-subbar > .egd-codex-conversation-hud-head .egd-codex-conversation-hud-badges > span {
+  display: block;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  text-align: left;
+  line-height: 18px;
+}
+:root.egd-design-virtual .egd-chat-card:not(:hover, :focus-within) .egd-codex-conversation-hud-head[data-kind="dm"] .egd-codex-conversation-hud-badges > :is(span.egd-codex-thread-kind-dm, span.egd-codex-session-badge-resumed, span.egd-codex-session-badge-fresh, span.egd-codex-conversation-recipient),
+:root.egd-design-virtual[data-egd-card-chrome-subbar="1"] .egd-card-chrome-subbar > .egd-codex-conversation-hud-head[data-kind="dm"]:not(:hover, :focus-within) .egd-codex-conversation-hud-badges > :is(span.egd-codex-thread-kind-dm, span.egd-codex-session-badge-resumed, span.egd-codex-session-badge-fresh, span.egd-codex-conversation-recipient) {
+  display: none;
+}
+:root.egd-design-virtual .egd-chat-card .egd-codex-conversation-hud-head > button.egd-codex-engine-chip,
+:root.egd-design-virtual[data-egd-card-chrome-subbar="1"] .egd-card-chrome-subbar > .egd-codex-conversation-hud-head > button.egd-codex-engine-chip {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+:root.egd-design-virtual .egd-rail-search-input:focus-visible,
+:root.egd-design-virtual .egd-codex-input:focus-visible {
+  outline: var(--egd-focus-outline);
+  outline-offset: var(--egd-focus-outline-offset);
+  border-radius: 6px;
+}
+:root.egd-design-virtual .egd-memo-card .egd-memo-text,
+:root.egd-design-virtual .egd-memo-card .egd-memo-reply-text,
+:root.egd-design-virtual .egd-file-card .egdesk-file-code-editor .cm-line,
+:root.egd-design-virtual .egd-file-card .egdesk-file-code-editor .cm-line span,
+:root.egd-design-virtual .egd-codex-bubble :is(p, li, td, th, blockquote, h1, h2, h3, h4),
+:root.egd-design-virtual .egd-ontology-graph-node-card :is(.egd-ontology-graph-node-card-title, .egd-ontology-graph-node-card-snippet),
+:root.egd-design-virtual .egd-card-chrome-title,
+:root.egd-design-virtual .egd-codex-conversation-hud-title {
+  unicode-bidi: isolate;
+}
+:root.egd-design-virtual .egd-file-card .egdesk-file-code-editor .cm-content {
+  padding-inline-end: 14px;
+  padding-bottom: 6px;
+  box-sizing: border-box;
+}
+:root.egd-design-virtual .egd-file-card .egdesk-file-code-editor .cm-line {
+  padding-inline-end: 12px;
+  box-sizing: border-box;
+}
+:root.egd-design-virtual .egd-file-card .egdesk-file-code-editor .cm-scroller {
+  scrollbar-width: thin;
+}
+:root.egd-design-virtual .egd-brief-spatial-node:not(:hover, :focus-within, [data-port-dragging="true"], [data-connecting="true"]) .egd-brief-spatial-port[data-port-side="right"] {
+  right: 0;
+}
+:root.egd-design-virtual .egd-brief-spatial-node:not(:hover, :focus-within, [data-port-dragging="true"], [data-connecting="true"]) .egd-brief-spatial-port[data-port-side="left"] {
+  left: 0;
+}
+:root.egd-design-virtual .egd-brief-spatial-node .egd-brief-spatial-node-body {
+  overflow-x: hidden;
+  overflow-wrap: anywhere;
+  box-sizing: border-box;
+}
+:root.egd-design-virtual .egd-brief-spatial-node .egd-brief-spatial-node-body > * {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+@media (prefers-contrast: more), (forced-colors: active) {
+  :root.egd-design-virtual .egd-store-panel > .egd-store-actions {
+    border-top-color: var(--egd-outline);
+  }
+  :root.egd-design-virtual .egd-settings-switch .egd-settings-switch-track {
+    border: 1px solid var(--egd-outline);
+  }
+  :root.egd-design-virtual .egd-settings-switch .egd-settings-switch-thumb {
+    box-sizing: border-box;
+    border: 2px solid var(--egd-on-surface);
+    background: var(--egd-surface-elevated);
+  }
+  :root.egd-design-virtual .egd-settings-switch.egd-settings-switch-on .egd-settings-switch-thumb {
+    border-color: var(--egd-on-surface);
+    background: var(--egd-surface-elevated);
+  }
+  :root.egd-design-virtual #egd-card-chrome-layer .egd-card-chrome-btn,
+  :root.egd-design-virtual #egd-desk-rail .egd-rail-icon,
+  :root.egd-design-virtual #egd-desk-rail .egd-resource-button,
+  :root.egd-design-virtual #egd-dock button,
+  :root.egd-design-virtual #egd-canvas-design-bar button,
+  :root.egd-design-virtual #egd-zoom-indicator button,
+  :root.egd-design-virtual .egd-codex-conversation-back,
+  :root.egd-design-virtual .egd-codex-conversation-menu-trigger {
+    box-sizing: border-box;
+    border: 1px solid var(--egd-outline);
+  }
+  :root.egd-design-virtual #egd-card-chrome-quickbar .egd-card-chrome-quickbar-btn[data-tone="danger"] {
+    border: 1px solid var(--egd-danger-ink);
+    color: var(--egd-danger-ink);
+  }
+  :root.egd-design-virtual .egd-codex-send:disabled {
+    color: var(--egd-on-surface-variant);
+    border: 1px solid var(--egd-outline);
+    background: var(--egd-surface-elevated);
+    opacity: var(--egd-opacity-disabled);
+  }
+  :root.egd-design-virtual .egd-rail-search-input:focus-visible,
+  :root.egd-design-virtual .egd-codex-input:focus-visible {
+    outline: var(--egd-focus-outline);
+    outline-offset: var(--egd-focus-outline-offset);
+  }
+}
+/* -- Wave 7 Extreme A11y, Forced-Colors, Large-Font Modal & BiDi Fixes END -- */
 /* EGD-DESIGN-V9-VISQAFIX-END */
 
 /* ==== EGD-DESIGN-VIRTUAL-END ==== */
