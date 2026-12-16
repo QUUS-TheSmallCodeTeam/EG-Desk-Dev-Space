@@ -26,7 +26,7 @@
 // sender (helper/egdesk-decision-real-runner.mjs runPlan: fixed endpoint, no redirects, no retries, the key only in the Authorization header, the
 // first failure stops the run). Steps after a stop are not run. Synthetic harness only: no Firefox, no engine binary, no socket but the sender's.
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { chmodSync, closeSync, constants, fstatSync, lstatSync, mkdtempSync, openSync, readFileSync, readlinkSync, realpathSync, rmSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { Readable } from 'node:stream'
@@ -62,6 +62,115 @@ const sha256 = bytes => createHash('sha256').update(bytes).digest('hex')
 const r = (x, y, width, height) => ({ x, y, width, height })
 const hits = (a, b) => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height
 const gapTo = (a, b) => Math.hypot(Math.max(0, a.x - (b.x + b.width), b.x - (a.x + a.width)), Math.max(0, a.y - (b.y + b.height), b.y - (a.y + a.height)))
+const SYNTHETIC_PORT = 49218
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+const CTRL = /[\u0000-\u001f\u007f]/
+const POS_DEC = /^[1-9][0-9]*$/
+const setOwn = (obj, k, v) => Object.defineProperty(obj, k, { value: v, enumerable: true, writable: true, configurable: true })
+
+function redactSecrets(text, secret) {
+  let s = String(text ?? '')
+  if (typeof secret === 'string' && secret.length >= 6) s = s.split(secret).join('[REDACTED_KEY]')
+  return s
+    .replace(/\bBearer\s+\S+/gi, 'Bearer [REDACTED]')
+    .replace(/\bsk-[A-Za-z0-9_-]{8,}/g, '[REDACTED_KEY]')
+    .replace(/\bAIza[0-9A-Za-z_-]{16,}/g, '[REDACTED_KEY]')
+    .replace(/\bya29\.[0-9A-Za-z._-]{16,}/g, '[REDACTED_TOKEN]')
+}
+
+function canonicalNearest(target) {
+  let current = path.resolve(target)
+  const tail = []
+  let hops = 0
+  for (;;) {
+    let st = null
+    try { st = lstatSync(current) } catch (error) { if (error?.code !== 'ENOENT') throw error }
+    if (st) {
+      if (st.isSymbolicLink()) {
+        if (++hops > 40) throw new Error('too many symbolic links')
+        current = path.resolve(path.dirname(current), readlinkSync(current))
+        continue
+      }
+      return path.join(realpathSync.native(current), ...tail)
+    }
+    const parent = path.dirname(current)
+    if (parent === current) return path.join(current, ...tail)
+    tail.unshift(path.basename(current))
+    current = parent
+  }
+}
+
+function isLiveUserDataPath(rawPath, homeDir = os.homedir()) {
+  const norm = p => (process.platform === 'darwin' || process.platform === 'win32' ? p.toLowerCase() : p)
+  const inside = (c, p) => norm(c) === norm(p) || norm(c).startsWith(norm(p) + path.sep)
+  const resolved = path.resolve(rawPath)
+  const canonical = canonicalNearest(resolved)
+  const roots = [
+    path.join(homeDir, 'Library', 'Application Support', 'eg-desk'),
+    path.join(homeDir, 'Library', 'Application Support', 'Firefox'),
+    path.join(homeDir, '.config', 'eg-desk'),
+    path.join(homeDir, '.mozilla', 'firefox'),
+  ].flatMap(root => {
+    try { return [path.resolve(root), canonicalNearest(root)] } catch { return [path.resolve(root)] }
+  })
+  return roots.some(root => inside(resolved, root) || inside(canonical, root))
+}
+
+function assertSafeFilePath(rawPath, { mustExist = true } = {}) {
+  if (typeof rawPath !== 'string' || !rawPath || CTRL.test(rawPath) || /[\\/]+$/.test(rawPath)) {
+    throw new Error('invalid file path')
+  }
+  const resolved = path.resolve(rawPath)
+  if (isLiveUserDataPath(resolved)) throw new Error('refusing live EG-Desk or Firefox user data path')
+  let cur = resolved
+  for (;;) {
+    let st = null
+    try { st = lstatSync(cur) } catch (error) { if (error?.code !== 'ENOENT') throw error }
+    if (st) {
+      const darwinRootLink = process.platform === 'darwin' && (cur === '/tmp' || cur === '/var')
+      if (st.isSymbolicLink() && !darwinRootLink) throw new Error(`refusing symbolic link: ${cur}`)
+      if (cur === resolved && !st.isFile()) throw new Error(`not a regular file: ${resolved}`)
+    } else if (mustExist && cur === resolved) {
+      throw new Error(`not found: ${resolved}`)
+    }
+    const parent = path.dirname(cur)
+    if (parent === cur) break
+    cur = parent
+  }
+  if (!mustExist) {
+    const parentDir = path.dirname(resolved)
+    const pst = lstatSync(parentDir)
+    const darwinParent = process.platform === 'darwin' && (parentDir === '/tmp' || parentDir === '/var')
+    if ((pst.isSymbolicLink() && !darwinParent) || (!darwinParent && !pst.isDirectory())) {
+      throw new Error(`output directory invalid: ${parentDir}`)
+    }
+  }
+  return resolved
+}
+
+function readFileNoFollow(filePath) {
+  const resolved = assertSafeFilePath(filePath, { mustExist: true })
+  const fd = openSync(resolved, constants.O_RDONLY | (constants.O_NOFOLLOW || 0))
+  try {
+    const st = fstatSync(fd)
+    if (!st.isFile()) throw new Error(`not a regular file: ${resolved}`)
+    return readFileSync(fd)
+  } finally {
+    closeSync(fd)
+  }
+}
+
+function parseSafeJson(text) {
+  let forbidden = false
+  const parsed = JSON.parse(text, (k, v) => {
+    if (FORBIDDEN_KEYS.has(k)) forbidden = true
+    return v
+  })
+  if (forbidden || !parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('invalid or unsafe JSON')
+  }
+  return parsed
+}
 
 // ---- the people and their words (synthetic) ----
 export const A_VIEW = r(0, 0, 1280, 800)              // the owner, working here
@@ -103,7 +212,7 @@ const bad = message => { throw new PlanError(message) }
 const posInt = value => Number.isSafeInteger(value) && value > 0
 export function loadScenarioPlan(file = PLAN_FILE) {
   let bytes, raw
-  try { bytes = readFileSync(file); raw = JSON.parse(bytes.toString('utf8')) } catch { bad('cannot read the plan file') }
+  try { bytes = readFileNoFollow(file); raw = parseSafeJson(bytes.toString('utf8')) } catch { bad('cannot read the plan file') }
   if (typeof raw?.set !== 'string' || !raw.set || typeof raw.registered !== 'string' || !raw.registered) bad('the plan needs a set name and its registration time')
   // the steps of the version the plan was registered for (v1: five steps; v2: with the follow-up)
   const versions = [STEPS_V1, STEPS_V2], ids = Array.isArray(raw.steps) ? raw.steps.map(step => step?.id).join(',') : ''
@@ -125,6 +234,7 @@ export function loadScenarioPlan(file = PLAN_FILE) {
       if (!['A', 'B', 'ledger', 'system'].includes(e.who)) bad(`${e.id}: who must be A, B, ledger or system (whose view the expectation is about)`)
       if (typeof e.text !== 'string' || !e.text.trim()) bad(`${e.id}: text is required`)
       if (!Object.hasOwn(CHECKS, e.check)) bad(`${e.id}: unknown check ${e.check}`)
+      if (e.args !== undefined && (!e.args || typeof e.args !== 'object' || Array.isArray(e.args))) bad(`${e.id}: args must be an object`)
       return { id: e.id, severity: e.severity, owner: e.owner, who: e.who, text: e.text, check: e.check, args: e.args ?? {} }
     })
     return { id: def.id, title: def.title, caps: { maxRequests: step.caps.maxRequests, maxEstTokens: step.caps.maxEstTokens }, expect }
@@ -136,13 +246,16 @@ export function loadScenarioPlan(file = PLAN_FILE) {
 // ---- checks: each judges one expectation from what the step recorded ----
 const ALIAS = /m-[0-9a-f]{16}/
 const famCount = (step, family) => step.requests.filter(q => q.family === family).length
-const range = (n, { equals, min, max }) => (equals === undefined || n === equals) && (min === undefined || n >= min) && (max === undefined || n <= max)
+const range = (n, { equals, min, max }) => Number.isFinite(n) && (equals === undefined || n === equals) && (min === undefined || n >= min) && (max === undefined || n <= max)
 export const CHECKS = {
   // how many Decision requests (of a family, or all) the step made
   requests: ({ step, args }) => { const n = args.family ? famCount(step, args.family) : step.requests.length; return { pass: range(n, args), observed: { count: n, families: step.requests.map(q => q.family) } } },
   // who is listed on a person's Desk (their presence snapshot), by role
-  presence: ({ step, args }) => { const rows = step.seen[args.person].presence; const others = rows.filter(row => !row.self); const withView = others.filter(row => row.viewport).length
-    return { pass: range(others.length, args.others ?? {}) && (args.withView === undefined || withView === args.withView), observed: { others: others.length, withView } } },
+  presence: ({ step, args }) => {
+    if ((args.person !== 'A' && args.person !== 'B') || !Object.hasOwn(step.seen ?? {}, args.person)) return { pass: false, observed: null }
+    const rows = step.seen[args.person].presence; const others = rows.filter(row => !row.self); const withView = others.filter(row => row.viewport).length
+    return { pass: range(others.length, args.others ?? {}) && (args.withView === undefined || withView === args.withView), observed: { others: others.length, withView } }
+  },
   // the requester as each layer holds it: the window resolved it, the bridge's audience names it, the placement hook received it
   requester: ({ step, args }) => { const id = step.seen.identity
     const pass = args.present ? id.resolved === true && id.bridgeAudience === 'member' && id.windowFor === 'member' : id.resolved === false && id.windowFor === null && id.bridgeRefusesNew === true
@@ -182,11 +295,11 @@ export const CHECKS = {
       // v3: the answering model's own sentences of the answer A saw (the posted answer without the draft check's appended copy), and none of that copy
       if (args.quotesOwnAnswer) {
         const posted = step.seen.newMessages.filter(m => m.by === 'agent').map(m => m.text)
-        const own = posted.length === 1 ? oneLine(posted[0] === DRAFT_CHECK_COPY.askUser ? '' : posted[0].replace(DRAFT_CHECK_COPY.partial, '')) : null
+        const own = posted.length === 1 ? oneLine(typeof DRAFT_CHECK_COPY.askUser === 'string' && posted[0] === DRAFT_CHECK_COPY.askUser ? '' : typeof DRAFT_CHECK_COPY.partial === 'string' && DRAFT_CHECK_COPY.partial ? posted[0].replace(DRAFT_CHECK_COPY.partial, '') : posted[0]) : null
         if (own === null || (own && !oneLine(shared).includes(own))) failed.push('own_answer')
-        if (Object.values(DRAFT_CHECK_COPY).some(copy => oneLine(shared).includes(oneLine(copy)))) failed.push('check_copy_quoted')
+        if (Object.values(DRAFT_CHECK_COPY).some(copy => typeof copy === 'string' && copy.trim() && oneLine(shared).includes(oneLine(copy)))) failed.push('check_copy_quoted')
       }
-      ;(args.cards ?? []).forEach((label, i) => { if (!(w.questions[i]?.instructions.includes(label) && args.cards.every((other, j) => j === i || !w.questions[i].instructions.includes(other)) && !shared.includes(label))) failed.push(`card:${i + 1}`) })
+      ;(args.cards ?? []).forEach((label, i) => { if (!(typeof w.questions[i]?.instructions === 'string' && w.questions[i].instructions.includes(label) && args.cards.every((other, j) => j === i || !w.questions[i].instructions.includes(other)) && !shared.includes(label))) failed.push(`card:${i + 1}`) })
     }
     return { pass: failed.length === 0, observed: { requests: all.length, questions: all.map(b => JSON.parse(b.text).questions.map(q => q.name)), failed } } },
   // v4: A's window sent the attention scene itself (its trigger on the run's run.completed): one entry, sent as expected, with the code's outcome words
@@ -198,31 +311,32 @@ export const CHECKS = {
     return { pass: agent.length === 1 && found.length === 0, observed: { found } } },
   // a request of this family answered within the product's budget for it (the turn's Decision context: 800 ms)
   answeredWithin: ({ step, args }) => { const rows = step.requests.filter(q => q.family === args.family)
-    return { pass: rows.length > 0 && rows.every(q => q.status === 200 && Number.isFinite(q.elapsedMs) && q.elapsedMs <= args.maxMs), observed: { elapsedMs: rows.map(q => q.elapsedMs), budgetMs: args.maxMs } } },
+    return { pass: Number.isFinite(args.maxMs) && args.maxMs > 0 && rows.length > 0 && rows.every(q => q.status === 200 && Number.isFinite(q.elapsedMs) && q.elapsedMs <= args.maxMs), observed: { elapsedMs: rows.map(q => q.elapsedMs), budgetMs: args.maxMs } } },
   // the Agent's answer A saw is the one the subjective model wrote (the draft check did not replace it)
-  answerAsWritten: ({ step, args }) => { const agent = step.seen.newMessages.filter(m => m.by === 'agent').map(m => m.text)
-    return { pass: agent.length === 1 && agent[0] === { decision: ANSWER, info: ANSWER_INFO }[args.said], observed: { agent } } },
+  answerAsWritten: ({ step, args }) => { const agent = step.seen.newMessages.filter(m => m.by === 'agent').map(m => m.text), expectedAnswers = { decision: ANSWER, info: ANSWER_INFO }
+    return { pass: Object.hasOwn(expectedAnswers, args.said) && agent.length === 1 && agent[0] === expectedAnswers[args.said], observed: { agent } } },
   // a predicate answer of this step's work_placement request
   answer: ({ step, args }) => { const row = step.requests.find(q => q.family === 'work_placement' && (!args.select || (q.answers ?? []).some(x => x.name === args.name))); const a = (row?.answers ?? []).find(x => x.name === args.name)
-    const p = a?.type === 'predicate' ? a.probability : null
+    const p = a?.type === 'predicate' && typeof a.probability === 'number' && Number.isFinite(a.probability) ? a.probability : null
     return { pass: p !== null && (args.min === undefined || p >= args.min) && (args.max === undefined || p <= args.max), observed: { probability: p } } },
   // messages a person sees in A's own conversation after the step (by: person | agent | system_flow)
   messages: ({ step, args }) => { const list = step.seen.newMessages.filter(m => args.by === undefined || m.by === args.by)
     return { pass: range(list.length, args) && (args.text === undefined || list.every(m => m.text === args.text)), observed: { count: list.length, texts: list.map(m => `${m.by}: ${m.text}`) } } },
   // the placement record of the step (rule, branch, pointer)
-  placementRecord: ({ step, args }) => { const rec = step.seen.placementRecords.at(-1) ?? null
-    return { pass: !!rec && Object.entries(args).every(([k, v]) => rec[k] === v), observed: rec } },
+  placementRecord: ({ step, args }) => { const rec = step.seen.placementRecords.at(-1) ?? null, entries = args && typeof args === 'object' ? Object.entries(args) : []
+    return { pass: !!rec && entries.length > 0 && entries.every(([k, v]) => Object.hasOwn(rec, k) && rec[k] === v), observed: rec } },
 }
 export const CHECK_NAMES = Object.freeze(Object.keys(CHECKS))
 
 // ---- the world: L2's bridge world, a joint Board with its presence service, two Desks, and A's surface ----
 const surfaceSource = readFileSync(new URL('../overlay/JS/eg-desk-surface.uc.js', import.meta.url), 'utf8')
-const decl = name => { const at = surfaceSource.indexOf(`  function ${name}(`), atAsync = surfaceSource.indexOf(`  async function ${name}(`); const s = at >= 0 ? at : atAsync; if (s < 0) throw new Error(`surface function ${name} not found`); return surfaceSource.slice(s, surfaceSource.indexOf('\n  }', s) + 4) }
+const decl = name => { const at = surfaceSource.indexOf(`  function ${name}(`), atAsync = surfaceSource.indexOf(`  async function ${name}(`); const s = at >= 0 ? at : atAsync; if (s < 0) throw new Error(`surface function ${name} not found`); const end = surfaceSource.indexOf('\n  }', s); if (end <= s) throw new Error(`surface function ${name} closing brace not found`); return surfaceSource.slice(s, end + 4) }
 // A product route called the way the bridge calls it (loopback request and response objects, no socket).
 async function route(handler, pathname, body) {
-  const req = Object.assign(Readable.from([Buffer.from(JSON.stringify(body))]), { method: 'POST', url: pathname, socket: { remoteAddress: '127.0.0.1' }, headers: { host: '127.0.0.1:39218', origin: 'chrome://browser', 'content-type': 'application/json' } })
+  const originHost = `127.0.0.1:${SYNTHETIC_PORT}`
+  const req = Object.assign(Readable.from([Buffer.from(JSON.stringify(body))]), { method: 'POST', url: pathname, socket: { remoteAddress: '127.0.0.1' }, headers: { host: originHost, origin: 'chrome://browser', 'content-type': 'application/json' } })
   const res = Object.assign(new EventEmitter(), { destroyed: false, writableEnded: false, setHeader() {}, writeHead(status) { this.status = status }, end(raw) { this.body = raw ? JSON.parse(raw) : null; this.writableEnded = true } })
-  await handler(req, res, new URL(pathname, 'http://127.0.0.1:39218'))
+  await handler(req, res, new URL(pathname, `http://${originHost}`))
   return { status: res.status, body: res.body }
 }
 
@@ -234,7 +348,11 @@ const SCENARIO_ENV = Object.freeze({ EGDESK_DRAFT_CHECK: 'on', EGDESK_BROWSER_EN
 export function scenarioWorld(t, { transport = null } = {}) {
   const w = allOnWorld(t, { transport, env: SCENARIO_ENV, settleLimitMs: 60_000 })
   w.state.wording.pointer = POINTER
-  const dir = mkdtempSync(path.join(os.tmpdir(), 'egd-multiuser-')); t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const tmpRoot = realpathSync.native(os.tmpdir())
+  if (isLiveUserDataPath(tmpRoot)) throw new Error('TMPDIR must not point inside live user app data')
+  const dir = mkdtempSync(path.join(tmpRoot, 'egd-multiuser-'))
+  chmodSync(dir, 0o700)
+  t.after(() => { if (/^egd-multiuser-/.test(path.basename(dir))) rmSync(dir, { recursive: true, force: true }) })
   const ledgerFile = path.join(dir, 'joint.sqlite')
   const store = createJointStore(ledgerFile, { now: () => w.clock() }); t.after(() => { try { store.close() } catch { /* closed */ } })
   const keys = { a: store.issueAccount('a', 'synthetic owner A'), b: store.issueAccount('b', 'synthetic member B') }
@@ -253,8 +371,8 @@ export function scenarioWorld(t, { transport = null } = {}) {
     return d
   }
   const A = desk('a', { offset: { x: 0, y: 0 }, view: A_VIEW }), B = desk('b', { offset: B_OFFSET, view: B_SEES })
-  const mirrorHttp = createPresenceMirrorHttpHandler({ mirror: w.presenceMirror, enabled: () => true })
-  const requesterHttp = createRunRequesterHttpHandler({ requesters: w.runRequesters, enabled: () => true })
+  const mirrorHttp = createPresenceMirrorHttpHandler({ mirror: w.presenceMirror, enabled: () => true, port: SYNTHETIC_PORT })
+  const requesterHttp = createRunRequesterHttpHandler({ requesters: w.runRequesters, enabled: () => true, port: SYNTHETIC_PORT })
   // A's surface: the surface's own functions over a synthetic canvas (nodes with rects; Board regions; one camera; the active card).
   const canvas = { pan: { x: 0, y: 0 }, zoom: 1, active: 'a-memo', cameraCalls: 0, revealTimers: 0,
     nodes: A_CARDS.map(c => ({ id: c.id, isConnected: true, dataset: {}, _rect: { ...c.rect }, _kind: c.kind, ...(c.record ? { _resultRecord: c.record } : {}) })), regions: [{ id: 'region-1', _rect: { ...BOARD_REGION } }] }
@@ -445,7 +563,12 @@ export async function runScenario({ plan, send = false, key = null, fetchImpl = 
 }
 
 // ---- output: the step table, the results file, the re-run diff ----
-const familyCounts = requests => requests.reduce((m, q) => (m[q.family] = (m[q.family] || 0) + 1, m), {})
+const familyCounts = requests => requests.reduce((m, q) => {
+  const fam = String(q?.family ?? '')
+  const prev = Object.hasOwn(m, fam) ? m[fam] : 0
+  setOwn(m, fam, prev + 1)
+  return m
+}, {})
 export function stepTable(outcome) {
   return outcome.steps.map(st => ({ step: st.id, state: st.state, requests: st.requests?.length ?? 0, families: st.requests ? familyCounts(st.requests) : {},
     estInputTokens: (st.requests ?? []).reduce((n, q) => n + (q.estInputTokens ?? 0), 0),
@@ -475,18 +598,31 @@ export function diffScenarios(previous, current) {
 
 const plausibleKey = key => typeof key === 'string' && key.length >= 20 && !/\s/.test(key)
 export async function main(argv, { env = {}, fetchImpl = globalThis.fetch, print = line => console.log(line), printError = line => console.error(line), now = null } = {}) {
-  const args = [...argv], valued = new Set(['--out', '--plan', '--token-ceiling', '--max-requests', '--rerun']), known = new Set([...valued, '--send'])
-  const valueOf = name => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] ?? null : null }
-  const unknown = args.find((arg, i) => !known.has(arg) && !valued.has(args[i - 1]))
-  const int = (name, fallback, max) => { const v = valueOf(name); if (v === null) return fallback; const n = Number(v); return Number.isSafeInteger(n) && n > 0 && n <= max ? n : NaN }
+  const args = [...argv], valued = new Set(['--out', '--plan', '--token-ceiling', '--max-requests', '--rerun'])
+  const parsed = new Map()
+  let send = false, badArgs = false
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]
+    if (typeof arg !== 'string' || CTRL.test(arg)) { badArgs = true; break }
+    if (arg === '--send') { if (send) { badArgs = true; break } send = true; continue }
+    if (!valued.has(arg) || parsed.has(arg)) { badArgs = true; break }
+    const next = args[i + 1]
+    if (typeof next !== 'string' || !next || next.startsWith('--') || CTRL.test(next)) { badArgs = true; break }
+    parsed.set(arg, next)
+    i++
+  }
+  const valueOf = name => parsed.get(name) ?? null
+  const int = (name, fallback, max) => { const v = valueOf(name); if (v === null) return fallback; if (!POS_DEC.test(v)) return NaN; const n = Number(v); return Number.isSafeInteger(n) && n > 0 && n <= max ? n : NaN }
   const caps = { tokenCeiling: int('--token-ceiling', DEFAULT_CAPS.tokenCeiling, LIMITS.tokenCeilingMax), maxRequests: int('--max-requests', DEFAULT_CAPS.maxRequests, LIMITS.maxRequestsMax) }
-  if (unknown || [...valued].some(name => args.includes(name) && !valueOf(name)) || Number.isNaN(caps.tokenCeiling) || Number.isNaN(caps.maxRequests)) {
+  if (badArgs || Number.isNaN(caps.tokenCeiling) || Number.isNaN(caps.maxRequests)) {
     printError('usage: egdesk-multiuser-live-measure.mjs [--send] [--out results.json] [--plan plan.json] [--token-ceiling n<=20000] [--max-requests n<=20] [--rerun earlier.json]   (dry run unless --send; the key is read from OPENAI_API_KEY only)')
     return EXIT.usage
   }
-  const rerun = valueOf('--rerun'), send = args.includes('--send')
+  const out = valueOf('--out')
+  if (out) { try { assertSafeFilePath(out, { mustExist: false }) } catch (error) { printError(redactSecrets(error?.message ?? 'invalid --out path')); return EXIT.usage } }
+  const rerun = valueOf('--rerun')
   let earlier = null
-  if (rerun) { try { const bytes = readFileSync(rerun); const run = JSON.parse(bytes.toString('utf8')); if (Array.isArray(run?.steps)) earlier = { run, sha256: sha256(bytes), file: path.basename(rerun) } } catch { earlier = null } if (!earlier) { printError('the earlier results file cannot be read'); return EXIT.usage } }
+  if (rerun) { try { const bytes = readFileNoFollow(rerun); const run = parseSafeJson(bytes.toString('utf8')); if (Array.isArray(run?.steps)) earlier = { run, sha256: sha256(bytes), file: path.basename(rerun) } } catch { earlier = null } if (!earlier) { printError('the earlier results file cannot be read'); return EXIT.usage } }
   let plan
   try { plan = loadScenarioPlan(valueOf('--plan') ?? PLAN_FILE) } catch (error) { printError(error?.name === 'PlanError' ? `plan refused: ${error.message}` : 'plan refused'); return EXIT.usage }
   const key = send ? env.OPENAI_API_KEY ?? null : null
@@ -494,16 +630,31 @@ export async function main(argv, { env = {}, fetchImpl = globalThis.fetch, print
   const replaying = !!earlier && !send
   print(JSON.stringify({ set: plan.set, mode: send ? 'send' : replaying ? 'replay' : 'dry_run', endpoint: DECISIONS_ENDPOINT, plan: plan.sha256.slice(0, 16), registered: plan.registered, tokenCeiling: caps.tokenCeiling, maxRequests: caps.maxRequests,
     note: send ? 'sending: one request at a time as the product asks' : replaying ? `replay: the answers recorded in ${earlier.file} drive the scenario; nothing is sent` : 'dry run: the pre-registered answers (and lane L2\'s scripted model for everything else) drive the scenario; nothing is sent' }))
-  const outcome = await runScenario({ plan, send, key, fetchImpl: send ? stampingFetch(fetchImpl, { file: sendStampPath(env), runner: `multiuser-live-measure ${plan.set}` }) : fetchImpl, caps, now, replay: replaying ? replayAnswers(earlier.run) : null })
+  let outcome
+  try {
+    outcome = await runScenario({ plan, send, key, fetchImpl: send ? stampingFetch(fetchImpl, { file: sendStampPath(env), runner: `multiuser-live-measure ${plan.set}` }) : fetchImpl, caps, now, replay: replaying ? replayAnswers(earlier.run) : null })
+  } catch (error) {
+    printError(redactSecrets(error?.message ?? 'scenario run failed', key))
+    return EXIT.stopped
+  }
   for (const row of stepTable(outcome)) print(JSON.stringify(row))
   const payload = resultsPayload({ outcome, plan, send, caps, replayOf: replaying ? { file: earlier.file, sha256: earlier.sha256, at: earlier.run.at ?? null } : null })
   if (earlier) { payload.diffAgainst = { file: earlier.file, sha256: earlier.sha256, at: earlier.run.at ?? null }; payload.diff = diffScenarios(earlier.run, payload) }
   print(JSON.stringify({ requests: payload.totals.requests, sent: payload.totals.sent, inputTokens: payload.totals.inputTokensCounted, stoppedBecause: payload.stoppedBecause, stoppedAt: payload.stoppedAt,
     hardPassed: payload.scorecard.hard.passed, hardFailed: payload.scorecard.hard.failed, softMissed: payload.scorecard.soft.missed }))
   if (payload.diff) for (const line of formatDiff(payload.diff)) print(line)
-  const out = valueOf('--out')
-  if (out) writeJourneyResults(out, payload)
+  if (out) {
+    try { writeJourneyResults(out, payload) } catch (error) { printError(redactSecrets(error?.message ?? 'cannot write results', key)); return EXIT.usage }
+  }
   return payload.stoppedBecause ? EXIT.stopped : EXIT.ok
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) process.exitCode = await main(process.argv.slice(2), { env: process.env })
+function isDirectEntry() {
+  const arg = process.argv[1]
+  if (!arg) return false
+  try { return realpathSync.native(arg) === realpathSync.native(fileURLToPath(import.meta.url)) } catch {
+    return path.resolve(arg) === path.resolve(fileURLToPath(import.meta.url))
+  }
+}
+
+if (isDirectEntry()) process.exitCode = await main(process.argv.slice(2), { env: process.env })
