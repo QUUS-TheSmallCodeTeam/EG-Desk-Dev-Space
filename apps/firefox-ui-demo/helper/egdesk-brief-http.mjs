@@ -13,6 +13,7 @@
 //   POST   /v1/brief/:id/dismiss   -> dismiss/remove brief (Firefox overlay; preserves pinned OPTIONS header!)
 
 import { guardBridgeRequest, readJsonBody, sendJson } from './codex-bridge-http.mjs'
+import { publicText } from './codex-chat-values.mjs'
 import { extractErrorText } from './egdesk-error-text.mjs'
 import {
   VISUAL_BRIEF_AGENTS,
@@ -93,7 +94,7 @@ export function createVisualBriefHttpHandler({
       reply(res, validErrorStatus(error?.httpStatus, 400), {
         ok: false,
         code: typeof error?.code === 'string' && error.code ? error.code : 'INVALID_BODY',
-        error: extractErrorText(error) || 'Invalid JSON body',
+        error: publicText(extractErrorText(error), 2000) || 'Invalid JSON body',
       })
       return { ok: false, body: null }
     }

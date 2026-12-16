@@ -1,5 +1,8 @@
 // A separate collaboration authority. Never reads the local Desk, Agent, or browser store.
+import { lstatSync } from 'node:fs';
+import nodePath from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { hasSymlinkAncestorSync } from './egdesk-private-files.mjs';
 import { enableSqliteWalMode } from './egdesk-sqlite-runtime.mjs';
 import {teamAppTypes,appLabels,nextAppStates,isAppState,isAppRef} from '../overlay/resources/EGDeskJointMiniappSchema.sys.mjs';
 import { randomUUID, randomBytes, createHash } from 'node:crypto';
@@ -67,6 +70,25 @@ CREATE INDEX IF NOT EXISTS invites_dst ON invites(dst,state);CREATE INDEX IF NOT
 export function createJointStore(path, { now = Date.now, teamApps=null } = {}) {
   let db
   try {
+    if (path !== ':memory:') {
+      if (typeof path !== 'string' || !path.trim() || path.includes('\0') || path.startsWith('file:') || /[\\/]$/.test(path)) {
+        throw new JointError(400, 'invalid-path');
+      }
+      const cleanPath = nodePath.resolve(path);
+      const parentDir = nodePath.dirname(cleanPath);
+      if (hasSymlinkAncestorSync(parentDir)) {
+        throw new JointError(400, 'invalid-path');
+      }
+      for (const suffix of ['', '-wal', '-shm', '-journal']) {
+        let st = null;
+        try { st = lstatSync(`${cleanPath}${suffix}`); } catch (err) {
+          if (err?.code !== 'ENOENT') throw err;
+        }
+        if (st && (st.isSymbolicLink() || !st.isFile() || (suffix === '' ? st.nlink !== 1 : st.nlink > 1))) {
+          throw new JointError(400, 'invalid-path');
+        }
+      }
+    }
     db = new DatabaseSync(path);
     db.exec('PRAGMA busy_timeout=4000; PRAGMA foreign_keys=ON;');
     if (path !== ':memory:') {

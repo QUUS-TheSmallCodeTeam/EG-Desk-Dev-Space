@@ -5,7 +5,7 @@ import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { crc32, inflateSync } from 'node:zlib'
 import { DEFAULT_ENGINE_PROFILE_IDS, PROFILE_ENGINES } from './egdesk-engine-profiles.mjs'
-import { isOwnedAndPrivate, isPrivateSqliteFile } from './egdesk-private-files.mjs'
+import { hasSymlinkAncestorSync, isOwnedAndPrivate, isPrivateSqliteFile } from './egdesk-private-files.mjs'
 import { enableSqliteWalMode } from './egdesk-sqlite-runtime.mjs'
 
 // Local Agent Profile store. A profile has a stable ID and an append-only
@@ -813,10 +813,14 @@ export function openProfileStore({ dataDir, ownerHash, defaultToolPreset = DEFAU
   const defaultPreset = toolPreset(defaultToolPreset, 'defaultToolPreset')
   const owner = digest(ownerHash)
   const targetDir = path.resolve(dataDir)
+  if (hasSymlinkAncestorSync(targetDir)) fail('INVALID_STORE_SCOPE', 'Profile directory must be private and not a symlink')
   let existing = null
   try { existing = lstatSync(targetDir) } catch (error) { if (error?.code !== 'ENOENT') fail('INVALID_STORE_SCOPE', 'Profile directory must be private and not a symlink') }
   if (existing && (!existing.isDirectory() || existing.isSymbolicLink())) fail('INVALID_STORE_SCOPE', 'Profile directory must be private and not a symlink')
-  if (!existing) mkdirSync(targetDir, { recursive: true, mode: 0o700 })
+  if (!existing) {
+    mkdirSync(targetDir, { recursive: true, mode: 0o700 })
+    if (hasSymlinkAncestorSync(targetDir)) fail('INVALID_STORE_SCOPE', 'Profile directory must be private and not a symlink')
+  }
   const stat = lstatSync(targetDir)
   const canonical = realpathSync.native(targetDir)
   if (!stat.isDirectory() || stat.isSymbolicLink() || !isOwnedAndPrivate(canonical, stat, 0o077)) fail('INVALID_STORE_SCOPE', 'Profile directory must be private and not a symlink')

@@ -2,7 +2,7 @@ import { createHash, randomBytes } from 'node:crypto'
 import { constants, closeSync, lstatSync, mkdirSync, openSync, realpathSync } from 'node:fs'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { isOwnedAndPrivate, isPrivateSqliteFile } from './egdesk-private-files.mjs'
+import { hasSymlinkAncestorSync, isOwnedAndPrivate, isPrivateSqliteFile } from './egdesk-private-files.mjs'
 import { assertPatchedSqliteRuntime, enableSqliteWalMode } from './egdesk-sqlite-runtime.mjs'
 
 export const MEMORY_FRAGMENT_LEDGER_SCHEMA_VERSION = 1
@@ -557,12 +557,20 @@ export function openMemoryFragmentLedger({ dbPath, now = Date.now } = {}) {
 
   assertPatchedSqliteRuntime()
 
+  if (hasSymlinkAncestorSync(parentDir)) {
+    throw ledgerError('MEMORY_FRAGMENT_INVALID_PATH', 'Ledger directory must be a real, private (0700) directory owned by this user')
+  }
   let existingParent = null
   try { existingParent = lstatSync(parentDir) } catch (error) { if (error?.code !== 'ENOENT') throw ledgerError('MEMORY_FRAGMENT_INVALID_PATH', 'Ledger directory must be a real, private (0700) directory owned by this user', error) }
   if (existingParent && (!existingParent.isDirectory() || existingParent.isSymbolicLink())) {
     throw ledgerError('MEMORY_FRAGMENT_INVALID_PATH', 'Ledger directory must be a real, private (0700) directory owned by this user')
   }
-  if (!existingParent) mkdirSync(parentDir, { recursive: true, mode: 0o700 })
+  if (!existingParent) {
+    mkdirSync(parentDir, { recursive: true, mode: 0o700 })
+    if (hasSymlinkAncestorSync(parentDir)) {
+      throw ledgerError('MEMORY_FRAGMENT_INVALID_PATH', 'Ledger directory must be a real, private (0700) directory owned by this user')
+    }
+  }
   const dirStat = lstatSync(parentDir)
   const canonicalDir = dirStat.isDirectory() && !dirStat.isSymbolicLink() ? realpathSync.native(parentDir) : null
   if (!canonicalDir || !isOwnedAndPrivate(canonicalDir, dirStat, 0o077)) {

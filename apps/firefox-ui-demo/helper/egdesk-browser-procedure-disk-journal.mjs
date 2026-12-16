@@ -12,6 +12,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { publicText } from './codex-chat-values.mjs'
 import { authOpaqueOn, isAuthOpaqueUrl } from './egdesk-auth-opaque.mjs'
 import { fieldDisplaySafe } from './egdesk-browser-reflex.mjs'
+import { hasSymlinkAncestorSync } from './egdesk-private-files.mjs'
 import { enableSqliteWalMode } from './egdesk-sqlite-runtime.mjs'
 
 export const JOURNAL_RETENTION_DAYS = 14
@@ -73,6 +74,9 @@ export function openDiskActJournal({ filename, now = Date.now, retentionDays = J
   const baseName = path.basename(cleanPath)
   if (!baseName || baseName === '.' || baseName === '..') {
     throw new TypeError('A journal file is required')
+  }
+  if (hasSymlinkAncestorSync(parentDir)) {
+    throw new TypeError('Journal directory must not be a symbolic link')
   }
   let parentStat
   try { parentStat = lstatSync(parentDir) } catch { throw new TypeError('Journal directory must be a real directory') }

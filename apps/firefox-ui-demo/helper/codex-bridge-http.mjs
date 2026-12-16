@@ -50,6 +50,13 @@ export function setBridgeCors(req, res, port) {
 }
 
 export async function readJsonBody(req, { maxBytes = 65536 } = {}) {
+  const declaredLength = req?.headers?.['content-length']
+  if (typeof declaredLength === 'string' && /^\d+$/.test(declaredLength.trim())) {
+    const parsedLength = Number(declaredLength.trim())
+    if (Number.isSafeInteger(parsedLength) && parsedLength > maxBytes) {
+      throw chatError('BODY_TOO_LARGE', `Request body exceeds ${maxBytes} bytes`, 413)
+    }
+  }
   let size = 0
   const chunks = []
   for await (const chunk of req) {
@@ -73,11 +80,15 @@ export async function readJsonBody(req, { maxBytes = 65536 } = {}) {
 export function sendJson(res, statusCode, data) {
   if (!res || res.destroyed === true || res.writableEnded === true || res.headersSent === true) return false
   const body = JSON.stringify(data) ?? 'null'
-  res.writeHead(statusCode, {
+  const headers = {
     'Content-Type': 'application/json; charset=utf-8',
     'Content-Length': Buffer.byteLength(body),
     'Cache-Control': 'no-store',
-  })
+  }
+  if (statusCode === 413 || (res.req && res.req.complete === false)) {
+    headers.Connection = 'close'
+  }
+  res.writeHead(statusCode, headers)
   res.end(body)
   return true
 }

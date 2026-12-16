@@ -4,7 +4,7 @@ import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { PLACE_TOPIC_LIMIT, mergeTopics, normalizeTopics } from "./egdesk-place-topics.mjs"
 import { PRIVATE_KEYS } from './egdesk-chat-store.mjs'
-import { isOwnedAndPrivate, isPrivateSqliteFile } from './egdesk-private-files.mjs'
+import { hasSymlinkAncestorSync, isOwnedAndPrivate, isPrivateSqliteFile } from './egdesk-private-files.mjs'
 import { enableSqliteWalMode } from './egdesk-sqlite-runtime.mjs'
 import { DAY_MS, DESK_AUTOSAVE_MERGE_MS, DESK_RETENTION, autosaveWindowMerges, planDeskRetention } from './egdesk-recovery-journal.mjs'
 
@@ -580,10 +580,14 @@ export function openDeskStore({ dataDir, ownerScope, now = Date.now, utcOffsetMi
   const rule = retentionRule(retention)
   const owner = digest(ownerScope)
   const targetDir = path.resolve(dataDir)
+  if (hasSymlinkAncestorSync(targetDir)) fail('INVALID_STORE_SCOPE', 'Desk directory must be private and not a symlink')
   let existing = null
   try { existing = lstatSync(targetDir) } catch (error) { if (error?.code !== 'ENOENT') fail('INVALID_STORE_SCOPE', 'Desk directory must be private and not a symlink') }
   if (existing && (!existing.isDirectory() || existing.isSymbolicLink())) fail('INVALID_STORE_SCOPE', 'Desk directory must be private and not a symlink')
-  if (!existing) mkdirSync(targetDir, { recursive: true, mode: 0o700 })
+  if (!existing) {
+    mkdirSync(targetDir, { recursive: true, mode: 0o700 })
+    if (hasSymlinkAncestorSync(targetDir)) fail('INVALID_STORE_SCOPE', 'Desk directory must be private and not a symlink')
+  }
   const stat = lstatSync(targetDir)
   const canonicalDir = realpathSync.native(targetDir)
   if (!stat.isDirectory() || stat.isSymbolicLink() || !isOwnedAndPrivate(canonicalDir, stat, 0o077)) fail('INVALID_STORE_SCOPE', 'Desk directory must be private and not a symlink')

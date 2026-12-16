@@ -5,6 +5,7 @@
 import { randomBytes } from 'node:crypto'
 import { closeSync, constants, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, unlinkSync, writeSync } from 'node:fs'
 import path from 'node:path'
+import { hasSymlinkAncestorSync, withPrivateFileLockSync } from './egdesk-private-files.mjs'
 import {
   VISUAL_BRIEF_CHECK_STATUSES,
   VISUAL_BRIEF_LIMITS,
@@ -14,6 +15,18 @@ import {
   summarizeVisualBrief,
   validateVisualBrief,
 } from './egdesk-brief-schema.mjs'
+
+function sanitizeWellFormed(value, depth = 0) {
+  if (depth > 32 || value === null || value === undefined) return value
+  if (typeof value === 'string') return value.isWellFormed() ? value : value.toWellFormed()
+  if (Array.isArray(value)) return value.map(item => sanitizeWellFormed(item, depth + 1))
+  if (typeof value === 'object') {
+    const out = {}
+    for (const [k, v] of Object.entries(value)) out[k] = sanitizeWellFormed(v, depth + 1)
+    return out
+  }
+  return value
+}
 
 const NOTE_TOKEN_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,95}$/
 const USER_NOTE_BLOCK_ID_RE = /^user-note-[A-Za-z0-9_.:-]{1,64}$/
@@ -33,12 +46,14 @@ export function createVisualBriefStore({
   function resolveSafeBriefFile({ create = false } = {}) {
     if (!cleanDataDir) return null
     try {
+      if (hasSymlinkAncestorSync(cleanDataDir)) return null
       let rootStat = null
       try { rootStat = lstatSync(cleanDataDir) } catch (error) { if (error?.code !== 'ENOENT') return null }
       if (rootStat && (rootStat.isSymbolicLink() || !rootStat.isDirectory())) return null
       if (!rootStat) {
         if (!create) return null
         mkdirSync(cleanDataDir, { recursive: true, mode: 0o700 })
+        if (hasSymlinkAncestorSync(cleanDataDir)) return null
         rootStat = lstatSync(cleanDataDir)
         if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) return null
       }
@@ -49,7 +64,7 @@ export function createVisualBriefStore({
       if (briefsStat && (briefsStat.isSymbolicLink() || !briefsStat.isDirectory())) return null
       if (!briefsStat) {
         if (!create) return null
-        mkdirSync(briefsDir, { recursive: false, mode: 0o700 })
+        try { mkdirSync(briefsDir, { recursive: false, mode: 0o700 }) } catch (error) { if (error?.code !== 'EEXIST') return null }
         briefsStat = lstatSync(briefsDir)
         if (briefsStat.isSymbolicLink() || !briefsStat.isDirectory()) return null
       }
@@ -60,7 +75,7 @@ export function createVisualBriefStore({
   }
 
   let initialDirSafe = false
-  if (cleanDataDir) {
+  if (cleanDataDir && !hasSymlinkAncestorSync(cleanDataDir)) {
     try {
       const rootStat = lstatSync(cleanDataDir)
       initialDirSafe = !rootStat.isSymbolicLink() && rootStat.isDirectory()
@@ -76,6 +91,17 @@ export function createVisualBriefStore({
   let items = []
   let seq = 0
   let unsupportedVersion = false
+  let lastDiskSig = null
+
+  const statSignature = targetFile => {
+    try {
+      const st = lstatSync(targetFile, { bigint: true })
+      if (!st.isFile() || st.isSymbolicLink()) return null
+      return `${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}`
+    } catch {
+      return null
+    }
+  }
 
   const safeTs = value => (Number.isSafeInteger(value) && value > 0 ? value : 0)
   const nextMonotonicTs = brief => Math.max(now(), Math.max(safeTs(brief?.updatedAt), safeTs(brief?.createdAt)) + 1)
@@ -130,12 +156,32 @@ export function createVisualBriefStore({
         seen.add(res.brief.id)
         loaded.push(res.brief)
       }
-      items = loaded
+      items = loaded.map(item => sanitizeWellFormed(item))
       seq = Number.isSafeInteger(parsed.seq) && parsed.seq >= 0 ? parsed.seq : loaded.length
+      lastDiskSig = statSignature(safeFile)
     } catch {
       // Corrupted file is set aside and store starts cleanly empty; never crash bridge boot.
       quarantineCorruptFile(safeFile)
+      lastDiskSig = null
     }
+  }
+
+  function syncFromDiskIfChanged() {
+    if (!filePath || unsupportedVersion) return
+    const safeFile = resolveSafeBriefFile({ create: false })
+    if (!safeFile) return
+    const sig = statSignature(safeFile)
+    if (sig && sig !== lastDiskSig) loadFromDisk()
+  }
+
+  function withMutationLock(fn) {
+    if (!filePath || unsupportedVersion) return fn()
+    const safeFile = resolveSafeBriefFile({ create: true })
+    if (!safeFile) return fn()
+    return withPrivateFileLockSync(`${safeFile}.lock`, () => {
+      syncFromDiskIfChanged()
+      return fn()
+    })
   }
 
   function persistToDisk() {
@@ -154,6 +200,7 @@ export function createVisualBriefStore({
       closeSync(fd)
       fd = null
       renameSync(tmp, safeFile)
+      lastDiskSig = statSignature(safeFile)
     } catch {
       if (fd !== null) { try { closeSync(fd) } catch {} }
       try {
@@ -170,168 +217,181 @@ export function createVisualBriefStore({
     maxBriefs: cap,
 
     present(rawInput, { replaceActive = true } = {}) {
-      const ts = now()
-      const res = validateVisualBrief(rawInput, { now: ts, assignId: true })
-      if (!res.ok) return { ok: false, errors: res.errors }
+      return withMutationLock(() => {
+        const ts = now()
+        const res = validateVisualBrief(sanitizeWellFormed(rawInput), { now: ts, assignId: true })
+        if (!res.ok) return { ok: false, errors: res.errors }
 
-      const brief = res.brief
-      // If updating an existing id, preserve its original createdAt and move to top.
-      const existingIdx = items.findIndex(item => item.id === brief.id)
-      if (existingIdx >= 0) {
-        brief.createdAt = items[existingIdx].createdAt
-        brief.updatedAt = ts
-        items.splice(existingIdx, 1)
-      }
-      items.unshift(brief)
-      if (items.length > cap) items.length = cap
-      seq += 1
-      persistToDisk()
-      return {
-        ok: true,
-        brief: structuredClone(brief),
-        warnings: res.warnings,
-        seq,
-        replaceActive: replaceActive !== false,
-      }
+        const brief = sanitizeWellFormed(res.brief)
+        // If updating an existing id, preserve its original createdAt and move to top.
+        const existingIdx = items.findIndex(item => item.id === brief.id)
+        if (existingIdx >= 0) {
+          brief.createdAt = items[existingIdx].createdAt
+          brief.updatedAt = ts
+          items.splice(existingIdx, 1)
+        }
+        items.unshift(brief)
+        if (items.length > cap) items.length = cap
+        seq += 1
+        persistToDisk()
+        return {
+          ok: true,
+          brief: structuredClone(brief),
+          warnings: res.warnings,
+          seq,
+          replaceActive: replaceActive !== false,
+        }
+      })
     },
 
     latest() {
+      syncFromDiskIfChanged()
       return items.length > 0 ? structuredClone(items[0]) : null
     },
 
     get(id) {
+      syncFromDiskIfChanged()
       if (typeof id !== 'string' || !id) return null
       const found = items.find(item => item.id === id)
       return found ? structuredClone(found) : null
     },
 
     list({ limit = 20, full = false } = {}) {
+      syncFromDiskIfChanged()
       const n = Number.isSafeInteger(limit) && limit > 0 ? Math.min(limit, cap) : 20
       const slice = items.slice(0, n)
       return full ? slice.map(item => structuredClone(item)) : slice.map(summarizeVisualBrief)
     },
 
     dismiss(id) {
-      if (typeof id !== 'string' || !id) return false
-      const idx = items.findIndex(item => item.id === id)
-      if (idx < 0) return false
-      items.splice(idx, 1)
-      seq += 1
-      persistToDisk()
-      return true
+      return withMutationLock(() => {
+        if (typeof id !== 'string' || !id) return false
+        const idx = items.findIndex(item => item.id === id)
+        if (idx < 0) return false
+        items.splice(idx, 1)
+        seq += 1
+        persistToDisk()
+        return true
+      })
     },
 
     updateChecklistItem(id, { blockId, itemIndex, status } = {}) {
-      if (typeof id !== 'string' || !id) {
-        return { ok: false, code: 'INVALID_BRIEF_ID', error: 'Brief id is required' }
-      }
-      if (typeof blockId !== 'string' || !blockId.trim()) {
-        return { ok: false, code: 'INVALID_CHECKLIST_UPDATE', error: 'blockId is required' }
-      }
-      if (!Number.isSafeInteger(itemIndex) || itemIndex < 0) {
-        return { ok: false, code: 'INVALID_CHECKLIST_UPDATE', error: 'itemIndex must be a non-negative integer' }
-      }
-      if (typeof status !== 'string' || !VISUAL_BRIEF_CHECK_STATUSES.includes(status)) {
-        return { ok: false, code: 'INVALID_CHECKLIST_UPDATE', error: `status must be one of ${VISUAL_BRIEF_CHECK_STATUSES.join(', ')}` }
-      }
-      const brief = items.find(item => item.id === id)
-      if (!brief) {
-        return { ok: false, code: 'BRIEF_NOT_FOUND', error: `Brief '${id}' not found` }
-      }
-      const block = (brief.blocks || []).find(b => b.id === blockId && b.type === 'checklist' && b.variant !== 'matrix')
-      if (!block || !Array.isArray(block.items) || itemIndex >= block.items.length) {
-        return { ok: false, code: 'CHECKLIST_ITEM_NOT_FOUND', error: `Checklist item ${blockId}[${itemIndex}] not found` }
-      }
-      block.items[itemIndex] = { ...block.items[itemIndex], status }
-      brief.updatedAt = now()
-      seq += 1
-      persistToDisk()
-      return { ok: true, brief: structuredClone(brief), seq }
+      return withMutationLock(() => {
+        if (typeof id !== 'string' || !id) {
+          return { ok: false, code: 'INVALID_BRIEF_ID', error: 'Brief id is required' }
+        }
+        if (typeof blockId !== 'string' || !blockId.trim()) {
+          return { ok: false, code: 'INVALID_CHECKLIST_UPDATE', error: 'blockId is required' }
+        }
+        if (!Number.isSafeInteger(itemIndex) || itemIndex < 0) {
+          return { ok: false, code: 'INVALID_CHECKLIST_UPDATE', error: 'itemIndex must be a non-negative integer' }
+        }
+        if (typeof status !== 'string' || !VISUAL_BRIEF_CHECK_STATUSES.includes(status)) {
+          return { ok: false, code: 'INVALID_CHECKLIST_UPDATE', error: `status must be one of ${VISUAL_BRIEF_CHECK_STATUSES.join(', ')}` }
+        }
+        const brief = items.find(item => item.id === id)
+        if (!brief) {
+          return { ok: false, code: 'BRIEF_NOT_FOUND', error: `Brief '${id}' not found` }
+        }
+        const block = (brief.blocks || []).find(b => b.id === blockId && b.type === 'checklist' && b.variant !== 'matrix')
+        if (!block || !Array.isArray(block.items) || itemIndex >= block.items.length) {
+          return { ok: false, code: 'CHECKLIST_ITEM_NOT_FOUND', error: `Checklist item ${blockId}[${itemIndex}] not found` }
+        }
+        block.items[itemIndex] = { ...block.items[itemIndex], status }
+        brief.updatedAt = now()
+        seq += 1
+        persistToDisk()
+        return { ok: true, brief: structuredClone(brief), seq }
+      })
     },
 
     setApprovalReceiptStatus(id, { blockId = null, requestId = null, decision } = {}) {
-      if (typeof id !== 'string' || !id) {
-        return { ok: false, code: 'INVALID_BRIEF_ID', error: 'Brief id is required' }
-      }
-      const normalizedDecision = decision === 'approve' ? 'approved'
-        : decision === 'cancel' ? 'cancelled'
-        : decision
-      if (normalizedDecision !== 'approved' && normalizedDecision !== 'cancelled') {
-        return {
-          ok: false,
-          code: 'INVALID_APPROVAL_DECISION',
-          error: 'decision must be approved or cancelled',
+      return withMutationLock(() => {
+        if (typeof id !== 'string' || !id) {
+          return { ok: false, code: 'INVALID_BRIEF_ID', error: 'Brief id is required' }
         }
-      }
-      const cleanBlockId = typeof blockId === 'string' && blockId.trim() ? blockId.trim() : null
-      const cleanRequestId = typeof requestId === 'string' && requestId.trim() ? requestId.trim() : null
-      if (!cleanBlockId && !cleanRequestId) {
-        return {
-          ok: false,
-          code: 'INVALID_APPROVAL_TARGET',
-          error: 'blockId or requestId is required',
-        }
-      }
-      const brief = items.find(item => item.id === id)
-      if (!brief) {
-        return { ok: false, code: 'BRIEF_NOT_FOUND', error: `Brief '${id}' not found` }
-      }
-      const block = (brief.blocks || []).find(b => b && b.type === 'approval-receipt' && (
-        (cleanBlockId && b.id === cleanBlockId)
-        || (cleanRequestId && b.requestId === cleanRequestId)
-      ))
-      if (!block) {
-        return {
-          ok: false,
-          code: 'APPROVAL_BLOCK_NOT_FOUND',
-          error: `Approval receipt '${cleanBlockId || cleanRequestId}' not found`,
-        }
-      }
-      if (block.status && block.status !== 'pending') {
-        if (block.status === normalizedDecision) {
+        const normalizedDecision = decision === 'approve' ? 'approved'
+          : decision === 'cancel' ? 'cancelled'
+          : decision
+        if (normalizedDecision !== 'approved' && normalizedDecision !== 'cancelled') {
           return {
-            ok: true,
-            alreadySettled: true,
-            brief: structuredClone(brief),
-            blockId: block.id,
-            requestId: block.requestId || null,
-            status: block.status,
-            decidedAt: block.decidedAt || brief.updatedAt || null,
-            seq,
+            ok: false,
+            code: 'INVALID_APPROVAL_DECISION',
+            error: 'decision must be approved or cancelled',
           }
         }
-        return {
-          ok: false,
-          code: 'ALREADY_DECIDED',
-          error: `Approval receipt '${block.id}' was already settled as '${block.status}'`,
-          status: block.status,
+        const cleanBlockId = typeof blockId === 'string' && blockId.trim() ? blockId.trim() : null
+        const cleanRequestId = typeof requestId === 'string' && requestId.trim() ? requestId.trim() : null
+        if (!cleanBlockId && !cleanRequestId) {
+          return {
+            ok: false,
+            code: 'INVALID_APPROVAL_TARGET',
+            error: 'blockId or requestId is required',
+          }
         }
-      }
-      const ts = nextMonotonicTs(brief)
-      block.status = normalizedDecision
-      block.decidedAt = ts
-      brief.updatedAt = ts
-      seq += 1
-      persistToDisk()
-      return {
-        ok: true,
-        alreadySettled: false,
-        brief: structuredClone(brief),
-        blockId: block.id,
-        requestId: block.requestId || null,
-        status: normalizedDecision,
-        decidedAt: ts,
-        seq,
-      }
+        const brief = items.find(item => item.id === id)
+        if (!brief) {
+          return { ok: false, code: 'BRIEF_NOT_FOUND', error: `Brief '${id}' not found` }
+        }
+        const block = (brief.blocks || []).find(b => b && b.type === 'approval-receipt' && (
+          (cleanBlockId && b.id === cleanBlockId)
+          || (cleanRequestId && b.requestId === cleanRequestId)
+        ))
+        if (!block) {
+          return {
+            ok: false,
+            code: 'APPROVAL_BLOCK_NOT_FOUND',
+            error: `Approval receipt '${cleanBlockId || cleanRequestId}' not found`,
+          }
+        }
+        if (block.status && block.status !== 'pending') {
+          if (block.status === normalizedDecision) {
+            return {
+              ok: true,
+              alreadySettled: true,
+              brief: structuredClone(brief),
+              blockId: block.id,
+              requestId: block.requestId || null,
+              status: block.status,
+              decidedAt: block.decidedAt || brief.updatedAt || null,
+              seq,
+            }
+          }
+          return {
+            ok: false,
+            code: 'ALREADY_DECIDED',
+            error: `Approval receipt '${block.id}' was already settled as '${block.status}'`,
+            status: block.status,
+          }
+        }
+        const ts = nextMonotonicTs(brief)
+        block.status = normalizedDecision
+        block.decidedAt = ts
+        brief.updatedAt = ts
+        seq += 1
+        persistToDisk()
+        return {
+          ok: true,
+          alreadySettled: false,
+          brief: structuredClone(brief),
+          blockId: block.id,
+          requestId: block.requestId || null,
+          status: normalizedDecision,
+          decidedAt: ts,
+          seq,
+        }
+      })
     },
 
     upsertBriefUserNote(id, { nodeId, blockIndex, blockId, text } = {}) {
+      return withMutationLock(() => {
       if (typeof id !== 'string' || !id) {
         return { ok: false, code: 'INVALID_BRIEF_ID', error: 'Brief id is required' }
       }
       if (typeof text !== 'string') {
         return { ok: false, code: 'INVALID_NOTE_TEXT', error: 'text must be a string' }
       }
+      text = text.isWellFormed() ? text : text.toWellFormed()
       const cleanNodeId = typeof nodeId === 'string' && NOTE_TOKEN_RE.test(nodeId.trim()) ? nodeId.trim() : null
       const cleanBlockId = typeof blockId === 'string' && NOTE_TOKEN_RE.test(blockId.trim()) ? blockId.trim() : null
       let cleanBlockIndex = null
@@ -432,9 +492,11 @@ export function createVisualBriefStore({
         userNotesCount: normalizedNotes.length,
         seq,
       }
+      })
     },
 
     appendBriefUserCard(id, { blockId, title, body } = {}) {
+      return withMutationLock(() => {
       if (typeof id !== 'string' || !id) {
         return { ok: false, code: 'INVALID_BRIEF_ID', error: 'Brief id is required' }
       }
@@ -461,8 +523,8 @@ export function createVisualBriefStore({
         chosenBlockId = `user-note-${counter}`
       }
 
-      const cleanTitle = sanitizeBriefUserNoteText(typeof title === 'string' ? title : '', 120).replace(/\n+/g, ' ').trim() || '내 메모'
-      const cleanBody = sanitizeBriefUserNoteText(typeof body === 'string' ? body : '', 600) || '새 메모'
+      const cleanTitle = sanitizeBriefUserNoteText(typeof title === 'string' ? (title.isWellFormed() ? title : title.toWellFormed()) : '', 120).replace(/\n+/g, ' ').trim() || '내 메모'
+      const cleanBody = sanitizeBriefUserNoteText(typeof body === 'string' ? (body.isWellFormed() ? body : body.toWellFormed()) : '', 600) || '새 메모'
       const ts = nextMonotonicTs(existing)
 
       const candidate = structuredClone(existing)
@@ -501,9 +563,11 @@ export function createVisualBriefStore({
         userNotesCount: userNotes.length,
         seq,
       }
+      })
     },
 
     removeBriefUserCard(id, blockIdOrOpts) {
+      return withMutationLock(() => {
       if (typeof id !== 'string' || !id) {
         return { ok: false, code: 'INVALID_BRIEF_ID', error: 'Brief id is required' }
       }
@@ -588,15 +652,18 @@ export function createVisualBriefStore({
         userNotesCount: userNotes.length,
         seq,
       }
+      })
     },
 
     updateBrief(id, patch = {}) {
+      return withMutationLock(() => {
       if (typeof id !== 'string' || !id) {
         return { ok: false, code: 'INVALID_BRIEF_ID', error: 'Brief id is required' }
       }
       if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
         return { ok: false, code: 'INVALID_BRIEF_PATCH', error: 'Update patch must be a JSON object' }
       }
+      patch = sanitizeWellFormed(patch)
       const existingIdx = items.findIndex(item => item.id === id)
       if (existingIdx < 0) {
         return { ok: false, code: 'BRIEF_NOT_FOUND', error: `Brief '${id}' not found` }
@@ -652,6 +719,7 @@ export function createVisualBriefStore({
       if (!checked.ok) {
         return { ok: false, code: 'INVALID_BRIEF', error: 'Visual Brief update validation failed', errors: checked.errors }
       }
+      checked.brief = sanitizeWellFormed(checked.brief)
       checked.brief.createdAt = existing.createdAt
       checked.brief.updatedAt = ts
 
@@ -665,18 +733,22 @@ export function createVisualBriefStore({
         warnings: checked.warnings,
         seq,
       }
+      })
     },
 
     clear() {
-      const count = items.length
-      if (!count) return 0
-      items = []
-      seq += 1
-      persistToDisk()
-      return count
+      return withMutationLock(() => {
+        const count = items.length
+        if (!count) return 0
+        items = []
+        seq += 1
+        persistToDisk()
+        return count
+      })
     },
 
     stats() {
+      syncFromDiskIfChanged()
       return { count: items.length, maxBriefs: cap, seq }
     },
   }

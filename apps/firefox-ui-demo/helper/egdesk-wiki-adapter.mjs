@@ -782,7 +782,7 @@ function normalizeOptionalSourceRef(value, label = 'sourceRef') {
   if (typeof value !== 'string') {
     throw agentWikiError('AGENT_WIKI_INVALID_INPUT', `${label} is invalid`)
   }
-  const trimmed = value.trim()
+  const trimmed = value.normalize('NFC').trim()
   if (UPPER_REF_RE.test(trimmed)) {
     throw agentWikiError('AGENT_WIKI_UPPER_MODE_FORBIDDEN', `Upper-mode chat ${label} cannot be promoted into Agent wiki storage`)
   }
@@ -833,6 +833,35 @@ function hasMeaningfulEventPayload(value, depth = 0) {
   return false
 }
 
+const AGENT_WIKI_DARWIN_SYSTEM_SYMLINKS = new Set(['/tmp', '/var', '/etc'])
+
+function hasAgentWikiSymlinkAncestorSync(dirPath) {
+  if (typeof dirPath !== 'string' || !dirPath || dirPath.includes('\0') || !path.isAbsolute(dirPath)) return true
+  const pathImpl = /^[A-Za-z]:[\\/]/.test(dirPath) ? path.win32 : path.posix
+  const cleanDir = pathImpl.resolve(dirPath)
+  const root = pathImpl.parse(cleanDir).root
+  const rel = cleanDir.slice(root.length)
+  if (!rel) return false
+  const parts = rel.split(/[\\/]+/).filter(Boolean)
+  let cur = root
+  for (const part of parts) {
+    cur = pathImpl.join(cur, part)
+    let st
+    try { st = lstatSync(cur) } catch (err) {
+      if (err?.code === 'ENOENT') break
+      return true
+    }
+    if (st.isSymbolicLink()) {
+      if (process.platform === 'darwin' && AGENT_WIKI_DARWIN_SYSTEM_SYMLINKS.has(cur) && st.uid === 0) {
+        try { if (realpathSync.native(cur) === `/private${cur}`) continue } catch {}
+      }
+      return true
+    }
+    if (!st.isDirectory()) return true
+  }
+  return false
+}
+
 /**
  * Isolated W0 minimal storage factory (not wired into production bridge/turn paths).
  * openAgentWikiStore({ dbPath, agentId, ownership?, now? }) -> frozen Agent-scoped SQLite store handle.
@@ -861,12 +890,20 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
 
   assertPatchedSqliteRuntime()
 
+  if (hasAgentWikiSymlinkAncestorSync(parentDir)) {
+    throw agentWikiError('AGENT_WIKI_INVALID_PATH', 'Agent wiki directory must be a real, private (0700) directory owned by this user')
+  }
   let existingParent = null
   try { existingParent = lstatSync(parentDir) } catch (error) { if (error?.code !== 'ENOENT') throw agentWikiError('AGENT_WIKI_INVALID_PATH', 'Agent wiki directory must be a real, private (0700) directory owned by this user', error) }
   if (existingParent && (!existingParent.isDirectory() || existingParent.isSymbolicLink())) {
     throw agentWikiError('AGENT_WIKI_INVALID_PATH', 'Agent wiki directory must be a real, private (0700) directory owned by this user')
   }
-  if (!existingParent) mkdirSync(parentDir, { recursive: true, mode: 0o700 })
+  if (!existingParent) {
+    mkdirSync(parentDir, { recursive: true, mode: 0o700 })
+    if (hasAgentWikiSymlinkAncestorSync(parentDir)) {
+      throw agentWikiError('AGENT_WIKI_INVALID_PATH', 'Agent wiki directory must be a real, private (0700) directory owned by this user')
+    }
+  }
   const dirStat = lstatSync(parentDir)
   const canonicalDir = dirStat.isDirectory() && !dirStat.isSymbolicLink() ? realpathSync.native(parentDir) : null
   if (!canonicalDir || !isOwnedAndPrivate(canonicalDir, dirStat, 0o077)) {
@@ -885,14 +922,19 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
   for (const suffix of ['-wal', '-shm', '-journal']) {
     const sidecar = `${filename}${suffix}`
     let ok = false
-    for (let attempt = 0; attempt < 2; attempt += 1) {
+    for (let attempt = 0; attempt < 8; attempt += 1) {
       let sidecarInfo
       try { sidecarInfo = lstatSync(sidecar) } catch (error) {
         if (error.code === 'ENOENT') { ok = true; break }
         throw error
       }
-      if (!sidecarInfo.isFile() || sidecarInfo.isSymbolicLink() || sidecarInfo.nlink !== 1) break
+      if (!sidecarInfo.isFile() || sidecarInfo.isSymbolicLink() || sidecarInfo.nlink > 1) break
+      if (sidecarInfo.nlink === 0) continue
       if (isPrivateFileAt(sidecar, sidecarInfo)) { ok = true; break }
+      if (process.platform !== 'win32'
+          && (sidecarInfo.uid !== process.getuid() || (sidecarInfo.mode & 0o077) !== 0)) {
+        break
+      }
     }
     if (!ok) {
       throw agentWikiError('AGENT_WIKI_INVALID_PATH', `Agent wiki ${suffix.slice(1).toUpperCase()} sidecar must be a private, unlinked regular file`)
@@ -1625,9 +1667,12 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
     ensureOpen()
     let rows
     if (typeof sourceRef === 'string') {
-      const trimmedRef = sourceRef.trim()
+      const trimmedRef = sourceRef.normalize('NFC').trim()
       if (!trimmedRef) return []
       rows = q.listEventsBySourceRef.all(agentId, trimmedRef)
+      if (rows.length === 0 && /[^\x00-\x7F]/.test(trimmedRef)) {
+        rows = q.listEventsAll.all(agentId).filter(r => typeof r.source_ref === 'string' && nfc(r.source_ref) === trimmedRef)
+      }
     } else {
       rows = q.listEventsAll.all(agentId)
     }

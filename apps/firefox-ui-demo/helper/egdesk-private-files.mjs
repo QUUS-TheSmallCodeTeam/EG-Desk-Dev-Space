@@ -109,3 +109,147 @@ export function isPrivateSqliteFile(target, { ephemeral = false } = {}) {
   }
   return false;
 }
+
+const DARWIN_SYSTEM_SYMLINKS = new Set(['/tmp', '/var', '/etc']);
+
+function isAllowedDarwinSystemSymlinkSync(cur, st) {
+  if (process.platform !== 'darwin' || !DARWIN_SYSTEM_SYMLINKS.has(cur) || st.uid !== 0) return false;
+  try { return fs.realpathSync.native(cur) === `/private${cur}`; } catch { return false; }
+}
+
+async function isAllowedDarwinSystemSymlinkAsync(cur, st) {
+  if (process.platform !== 'darwin' || !DARWIN_SYSTEM_SYMLINKS.has(cur) || st.uid !== 0) return false;
+  try { return (await fs.promises.realpath(cur)) === `/private${cur}`; } catch { return false; }
+}
+
+// Walk every path segment from root to `dirPath` and return true if any
+// existing ancestor (or the target itself) is a symlink or non-directory.
+// Permits only macOS root-owned /tmp, /var, /etc -> /private/* aliases.
+export function hasSymlinkAncestorSync(dirPath) {
+  if (typeof dirPath !== 'string' || !dirPath || dirPath.includes('\0') || !path.isAbsolute(dirPath)) return true;
+  const pathImpl = /^[A-Za-z]:[\\/]/.test(dirPath) ? path.win32 : path.posix;
+  const cleanDir = pathImpl.resolve(dirPath);
+  const root = pathImpl.parse(cleanDir).root;
+  const rel = cleanDir.slice(root.length);
+  if (!rel) return false;
+  const parts = rel.split(/[\\/]+/).filter(Boolean);
+  let cur = root;
+  for (const part of parts) {
+    cur = pathImpl.join(cur, part);
+    let st;
+    try { st = fs.lstatSync(cur); } catch (err) {
+      if (err?.code === 'ENOENT') break;
+      return true;
+    }
+    if (st.isSymbolicLink()) {
+      if (isAllowedDarwinSystemSymlinkSync(cur, st)) continue;
+      return true;
+    }
+    if (!st.isDirectory()) return true;
+  }
+  return false;
+}
+
+export async function hasSymlinkAncestor(dirPath) {
+  if (typeof dirPath !== 'string' || !dirPath || dirPath.includes('\0') || !path.isAbsolute(dirPath)) return true;
+  const pathImpl = /^[A-Za-z]:[\\/]/.test(dirPath) ? path.win32 : path.posix;
+  const cleanDir = pathImpl.resolve(dirPath);
+  const root = pathImpl.parse(cleanDir).root;
+  const rel = cleanDir.slice(root.length);
+  if (!rel) return false;
+  const parts = rel.split(/[\\/]+/).filter(Boolean);
+  let cur = root;
+  for (const part of parts) {
+    cur = pathImpl.join(cur, part);
+    let st;
+    try { st = await fs.promises.lstat(cur); } catch (err) {
+      if (err?.code === 'ENOENT') break;
+      return true;
+    }
+    if (st.isSymbolicLink()) {
+      if (await isAllowedDarwinSystemSymlinkAsync(cur, st)) continue;
+      return true;
+    }
+    if (!st.isDirectory()) return true;
+  }
+  return false;
+}
+
+const LOCK_WAIT_BUF = new Int32Array(new SharedArrayBuffer(4));
+
+function isLockHolderDead(lockPath, staleMs) {
+  let st;
+  try { st = fs.lstatSync(lockPath, { bigint: true }); } catch { return { dead: false, st: null }; }
+  if (!st.isFile() || st.isSymbolicLink()) return { dead: false, st: null };
+  const ageMs = Date.now() - Number(st.mtimeMs);
+  if (ageMs >= staleMs) return { dead: true, st };
+  try {
+    const fd = fs.openSync(lockPath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
+    let raw = '';
+    try { raw = fs.readFileSync(fd, 'utf8'); } finally { fs.closeSync(fd); }
+    const parsed = JSON.parse(raw);
+    const pid = parsed?.pid;
+    if (Number.isInteger(pid) && pid > 1 && pid !== process.pid) {
+      try {
+        process.kill(pid, 0);
+        return { dead: false, st };
+      } catch (err) {
+        if (err?.code === 'ESRCH') return { dead: true, st };
+      }
+    }
+  } catch {
+    // Lock file may still be mid-write by holder; treat as live unless aged out.
+  }
+  return { dead: false, st };
+}
+
+// Cross-process advisory lockfile using atomic O_CREAT|O_EXCL|O_NOFOLLOW (0600).
+// Safely reaps locks left by SIGKILLed peers (ESRCH) or older than staleMs.
+export function withPrivateFileLockSync(lockPath, fn, { maxWaitMs = 5000, staleMs = 15000 } = {}) {
+  const deadline = Date.now() + maxWaitMs;
+  let heldStat = null;
+  let attempt = 0;
+  for (;;) {
+    let fd = null;
+    try {
+      fd = fs.openSync(lockPath, fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY | (fs.constants.O_NOFOLLOW || 0), 0o600);
+      heldStat = fs.fstatSync(fd, { bigint: true });
+      const payload = Buffer.from(JSON.stringify({ pid: process.pid, at: Date.now() }) + '\n', 'utf8');
+      fs.writeSync(fd, payload, 0, payload.length);
+      fs.closeSync(fd);
+      fd = null;
+      break;
+    } catch (err) {
+      if (fd !== null) { try { fs.closeSync(fd); } catch {} }
+      if (err?.code !== 'EEXIST') throw err;
+      const { dead, st } = isLockHolderDead(lockPath, staleMs);
+      if (dead && st) {
+        try {
+          const cur = fs.lstatSync(lockPath, { bigint: true });
+          if (cur.dev === st.dev && cur.ino === st.ino && !cur.isSymbolicLink() && cur.isFile()) {
+            fs.unlinkSync(lockPath);
+            continue;
+          }
+        } catch {}
+      }
+      if (Date.now() >= deadline) {
+        throw Object.assign(new Error(`Timed out waiting for private file lock`), { code: 'LOCK_TIMEOUT' });
+      }
+      const delay = Math.min(40, 4 + attempt * 2) + Math.floor(Math.random() * 6);
+      attempt += 1;
+      Atomics.wait(LOCK_WAIT_BUF, 0, 0, delay);
+    }
+  }
+  try {
+    return fn();
+  } finally {
+    if (heldStat) {
+      try {
+        const cur = fs.lstatSync(lockPath, { bigint: true });
+        if (cur.dev === heldStat.dev && cur.ino === heldStat.ino && !cur.isSymbolicLink() && cur.isFile()) {
+          fs.unlinkSync(lockPath);
+        }
+      } catch {}
+    }
+  }
+}
