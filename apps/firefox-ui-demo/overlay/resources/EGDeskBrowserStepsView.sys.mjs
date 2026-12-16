@@ -34,17 +34,63 @@ const HANDOFF_STATUSES = new Set(['handoff', 'needs_value', 'value_needed', 'low
 const ENGINE_NAMES = Object.freeze({ claude: 'Claude', codex: 'Codex' });
 const SCROLL_WORDS = Object.freeze({ down: '아래로', up: '위로', bottom: '맨 아래로', top: '맨 위로' });
 
+const CONTROL_BIDI_RE = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/;
+const CONTROL_BIDI_STRIP_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+const PROTO_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const KO_SECRET_LABELS = ['비밀번호', '패스워드', '비번', '암호', '인증번호', '토큰', '인증키', '인증 키', 'API키', 'API 키', 'api키', 'api 키'];
+const KO_COUNT_UNIT = ['만', '천', '백', '억'].flatMap(u => [u, u.normalize('NFD')]).join('|');
+const KO_SECRET_RE = new RegExp(
+  `(?<![0-9](?:[kKmM]|${KO_COUNT_UNIT})?)(?:${[...new Set(KO_SECRET_LABELS.flatMap(w => [w, w.normalize('NFD')]))].join('|')})[ \\t]{0,4}[:=][ \\t]{0,4}(?!\\[(?:token|key|url|redacted|REDACTED)\\])\\S+`,
+  'g',
+);
+const SECRET_PATTERNS = [
+  ['[key]', /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY[A-Z ]{0,20}-----[\s\S]*?(?:-----END [A-Z0-9 ]{0,40}PRIVATE KEY[A-Z ]{0,20}-----|$)/g],
+  ['[key]', /(?<![A-Za-z0-9])(?:sk|pk|rk)-[A-Za-z0-9_-]{12,}(?![A-Za-z0-9_-])/gi],
+  ['[key]', /\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})(?![A-Za-z0-9_])/g],
+  ['[key]', /\bxox[abprs]-[A-Za-z0-9-]{10,}(?![A-Za-z0-9-])/g],
+  ['[key]', /\b(?:AKIA|ASIA)[0-9A-Z]{16}(?![A-Za-z0-9_])/g],
+  ['[key]', /(?<![A-Za-z0-9])AIza[0-9A-Za-z_-]{20,}(?![0-9A-Za-z_-])/gi],
+  ['[url]', /(?<![A-Za-z0-9+.-])[a-z][a-z0-9+.-]{0,24}:\/\/[^\s/"'<>?#:@]{1,128}:[^\s/"'<>?#@]{0,256}@[^\s)"'`,]*/gi],
+  ['[token]', /(?<![A-Za-z0-9])ya29\.[A-Za-z0-9._-]{16,}(?![A-Za-z0-9._-])/gi],
+  ['[token]', /(?<![A-Za-z0-9_./-])1\/\/0[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])/g],
+  ['[token]', /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,}={0,2}(?![A-Za-z0-9_=-])/g],
+  ['[token]', /\b(?:set-)?cookie[ \t]*:[ \t]*(?:[A-Za-z0-9_.-]+=[^\s;"']*(?:;[ \t]*[A-Za-z0-9_.-]+=[^\s;"']*)*|[^\s;"'\r\n]+)/gi],
+  ['[token]', /\bBearer[ \t]{1,8}[A-Za-z0-9._~+/=-]{8,}/gi],
+  ['[token]', /\b(?:bearer|token|password|passwd|secret|api[_-]?key|cookie)[ \t]{0,4}[:=][ \t]{0,4}\S+/gi],
+  ['[token]', KO_SECRET_RE],
+];
+const safeProp = (obj, key) => {
+  if (!obj || typeof obj !== 'object') return undefined;
+  try { return obj[key]; } catch { return undefined; }
+};
+const safeStr = value => {
+  if (typeof value === 'string') return value;
+  if (value == null || typeof value === 'symbol') return '';
+  try { return String(value); } catch { return ''; }
+};
 function plain(value, max) {
-  const text = String(value ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim();
+  let out = safeStr(value)
+    .replace(/\b(Bearer|Basic)[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]+/gi, '$1 ')
+    .replace(CONTROL_BIDI_STRIP_RE, '')
+    .replace(/[\uD800-\uDFFF]/gu, '');
+  for (const [mark, re] of SECRET_PATTERNS) out = out.replace(re, mark);
+  const text = out.replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim();
   const chars = [...text];
   return chars.length > max ? `${chars.slice(0, max - 1).join('')}…` : text;
 }
+function safeHostLabel(value) {
+  if (typeof value !== 'string') return '';
+  const cleaned = plain(value, 128);
+  if (!cleaned || /\s/.test(cleaned) || /^[a-z][a-z0-9+.-]*:/i.test(cleaned)) return '';
+  return /^[A-Za-z0-9.\-_[\]:]{1,128}$/.test(cleaned) ? cleaned : '';
+}
 const word = (value, max = 40) => (typeof value === 'string' && /^[A-Za-z][A-Za-z0-9_.:-]*$/.test(value) && value.length <= max ? value : null);
-const id = (value, max = 160) => (typeof value === 'string' && value.length > 0 && value.length <= max ? value : null);
+const id = (value, max = 160) => (typeof value === 'string' && value.trim().length > 0 && value.length <= max
+  && !PROTO_KEYS.has(value) && !CONTROL_BIDI_RE.test(value) && value.isWellFormed() ? value : null);
 
 /** 'egdesk_browser_fill', 'TYPE_TEXT', 'fill' -> 'fill'; unknown -> 'other'. */
 export function browserStepOp(value) {
-  const raw = String(value ?? '').trim().toLowerCase().replace(/^egdesk_browser_/, '').replace(/[\s-]+/g, '_');
+  const raw = safeStr(value).trim().toLowerCase().replace(/^egdesk_browser_/, '').replace(/[\s-]+/g, '_');
   return Object.hasOwn(OP_ALIASES, raw) ? OP_ALIASES[raw] : 'other';
 }
 
@@ -58,7 +104,8 @@ export function browserStepByCallId(callId) {
  * requests on the task tool's path) when it says, else the call name (browserStepByCallId). The actor comes first: a
  * conversation model's guided step still runs through the reflex scope and so has a reflex call name. */
 export function browserStepActor(request) {
-  return request?.actor === 'decision' || request?.actor === 'model' ? request.actor : browserStepByCallId(request?.callId);
+  const actor = safeProp(request, 'actor');
+  return actor === 'decision' || actor === 'model' ? actor : browserStepByCallId(safeProp(request, 'callId'));
 }
 
 export function browserEngineName(engineId) {
@@ -66,63 +113,74 @@ export function browserEngineName(engineId) {
 }
 
 /** One step as shown, or null when it cannot be placed (no room, task or order). Only an explicitly live frame keeps a classified value. */
-export function normalizeBrowserStep(raw, { ts = null, clientThreadId = null, live = false } = {}) {
-  if (!raw || typeof raw !== 'object') return null;
-  const thread = id(raw.clientThreadId, 200) || id(raw.threadId, 200) || id(clientThreadId, 200);
-  const taskId = id(raw.taskId);
-  const seq = Number.isSafeInteger(raw.seq) && raw.seq >= 0 ? raw.seq : null;
-  if (!thread || !taskId || seq === null) return null;
-  if (raw.op === 'activity') return live && id(raw.cardId) && ['start', 'stop'].includes(raw.phase)
-    ? { clientThreadId: thread, taskId, seq, cardId: raw.cardId, op: 'activity', phase: raw.phase } : null;
-  const opSource = word(raw.op, 60) || word(raw.tool, 60) || word(raw.action, 60);
-  const op = browserStepOp(opSource);
-  const target = raw.target && typeof raw.target === 'object' ? plain(raw.target.label ?? raw.target.name, 60) : plain(raw.target, 60);
-  const valueName = plain(raw.valueName, 40);
-  const status = word(raw.status) ? raw.status.toLowerCase() : null;
-  const reason = word(raw.reason) ? raw.reason.toLowerCase() : null;
-  const when = Number.isFinite(ts) ? ts : Number.isFinite(raw.ts) ? raw.ts : Date.now();
-  return {
-    clientThreadId: thread, taskId, seq, op,
-    ...(id(raw.cardId) ? { cardId: raw.cardId } : {}),
-    ...(target ? { target } : {}),
-    ...(live && ['fill', 'select'].includes(op) && typeof raw.displayValue === 'string' ? { displayValue: plain(raw.displayValue, 40) } : {}),
-    ...(valueName ? { valueName } : {}),
-    ...(typeof raw.key === 'string' && /^[A-Za-z]{1,12}$/.test(raw.key) ? { key: raw.key } : {}),
-    ...(Object.hasOwn(SCROLL_WORDS, raw.direction) ? { direction: raw.direction } : {}),
-    ok: typeof raw.ok === 'boolean' ? raw.ok : null,
-    ms: Number.isFinite(raw.ms) && raw.ms >= 0 ? Math.round(raw.ms) : null,
-    by: raw.by === 'model' ? 'model' : 'decision',
-    ...(status ? { status } : {}),
-    ...(reason ? { reason } : {}),
-    ts: when,
-  };
+export function normalizeBrowserStep(raw, opts = {}) {
+  try {
+    if (!raw || typeof raw !== 'object') return null;
+    const { ts = null, clientThreadId = null, live = false } = opts && typeof opts === 'object' ? opts : {};
+    const thread = id(raw.clientThreadId, 200) || id(raw.threadId, 200) || id(clientThreadId, 200);
+    const taskId = id(raw.taskId);
+    const seq = Number.isSafeInteger(raw.seq) && raw.seq >= 0 ? raw.seq : null;
+    if (!thread || !taskId || seq === null) return null;
+    if (raw.op === 'activity') return live && id(raw.cardId) && ['start', 'stop'].includes(raw.phase)
+      ? { clientThreadId: thread, taskId, seq, cardId: raw.cardId, op: 'activity', phase: raw.phase } : null;
+    const opSource = word(raw.op, 60) || word(raw.tool, 60) || word(raw.action, 60);
+    const op = browserStepOp(opSource);
+    const target = raw.target && typeof raw.target === 'object' ? plain(safeProp(raw.target, 'label') ?? safeProp(raw.target, 'name'), 60) : plain(raw.target, 60);
+    const valueName = plain(raw.valueName, 40);
+    const status = word(raw.status) ? raw.status.toLowerCase() : null;
+    const reason = word(raw.reason) ? raw.reason.toLowerCase() : null;
+    const when = Number.isFinite(ts) ? ts : Number.isFinite(raw.ts) ? raw.ts : Date.now();
+    const displayValue = live && ['fill', 'select'].includes(op) && typeof raw.displayValue === 'string' ? plain(raw.displayValue, 40) : undefined;
+    return {
+      clientThreadId: thread, taskId, seq, op,
+      ...(id(raw.cardId) ? { cardId: raw.cardId } : {}),
+      ...(target ? { target } : {}),
+      ...(displayValue !== undefined ? { displayValue } : {}),
+      ...(valueName ? { valueName } : {}),
+      ...(typeof raw.key === 'string' && /^[A-Za-z]{1,12}$/.test(raw.key) ? { key: raw.key } : {}),
+      ...(typeof raw.direction === 'string' && Object.hasOwn(SCROLL_WORDS, raw.direction) ? { direction: raw.direction } : {}),
+      ok: typeof raw.ok === 'boolean' ? raw.ok : null,
+      ms: Number.isFinite(raw.ms) && raw.ms >= 0 ? Math.round(raw.ms) : null,
+      by: raw.by === 'model' ? 'model' : 'decision',
+      ...(status ? { status } : {}),
+      ...(reason ? { reason } : {}),
+      ts: when,
+    };
+  } catch {
+    return null;
+  }
 }
 
 const stepKey = step => `${step.clientThreadId}\u0000${step.taskId}\u0000${step.seq}`;
 const byTime = (a, b) => a.ts - b.ts || (a.taskId < b.taskId ? -1 : a.taskId > b.taskId ? 1 : 0) || a.seq - b.seq;
+const validStepEntry = step => !!step && typeof step === 'object' && typeof step.taskId === 'string' && Number.isFinite(step.ts);
 
 /** The list with one step added (the same task and seq replaces the earlier copy), oldest dropped past the limit.
  * The same array comes back when the step is unusable, so a caller can tell "nothing changed". */
 export function addBrowserStep(list, raw, options = {}) {
-  const step = normalizeBrowserStep(raw, options);
+  const opts = options && typeof options === 'object' ? options : {};
+  const step = normalizeBrowserStep(raw, opts);
   const before = Array.isArray(list) ? list : [];
   if (!step) return before;
   const key = stepKey(step);
-  const next = before.filter(item => stepKey(item) !== key);
+  const next = before.filter(item => validStepEntry(item) && typeof item.clientThreadId === 'string' && stepKey(item) !== key);
   next.push(step);
   next.sort(byTime);
-  const limit = Number.isSafeInteger(options.limit) && options.limit > 0 ? options.limit : BROWSER_STEPS_LIMIT;
+  const limit = Number.isSafeInteger(opts.limit) && opts.limit > 0 ? opts.limit : BROWSER_STEPS_LIMIT;
   return next.length > limit ? next.slice(next.length - limit) : next;
 }
 
 /** One room's steps, from the bridge frames and from its runs' chat events, once each, in time order. */
 export function browserStepsFor(list, clientThreadId, runs = []) {
-  if (typeof clientThreadId !== 'string' || !clientThreadId) return [];
+  if (!id(clientThreadId, 200)) return [];
   const merged = new Map();
-  for (const step of Array.isArray(list) ? list : []) if (step?.clientThreadId === clientThreadId) merged.set(stepKey(step), step);
+  for (const step of Array.isArray(list) ? list : []) {
+    if (validStepEntry(step) && safeProp(step, 'clientThreadId') === clientThreadId) merged.set(stepKey(step), step);
+  }
   for (const run of Array.isArray(runs) ? runs : []) {
-    for (const step of Array.isArray(run?.browserSteps) ? run.browserSteps : []) {
-      if (step?.clientThreadId === clientThreadId) merged.set(stepKey(step), step);
+    const runSteps = safeProp(run, 'browserSteps');
+    for (const step of Array.isArray(runSteps) ? runSteps : []) {
+      if (validStepEntry(step) && safeProp(step, 'clientThreadId') === clientThreadId) merged.set(stepKey(step), step);
     }
   }
   return [...merged.values()].sort(byTime);
@@ -131,11 +189,12 @@ export function browserStepsFor(list, clientThreadId, runs = []) {
 /** Hands out the room's steps in conversation order: take(at) returns the blocks of steps up to that time not yet
  * given (one block per task between two messages), take() the rest. */
 export function browserStepPlacement(steps) {
-  const ordered = (Array.isArray(steps) ? steps : []).slice().sort(byTime);
+  const ordered = (Array.isArray(steps) ? steps : []).filter(validStepEntry).sort(byTime);
   let index = 0;
   const take = (until = Infinity) => {
+    const bound = Number.isFinite(until) || until === Infinity ? until : Infinity;
     const blocks = [];
-    while (index < ordered.length && ordered[index].ts <= until) {
+    while (index < ordered.length && ordered[index].ts <= bound) {
       const step = ordered[index++];
       const last = blocks.at(-1);
       if (last && last.taskId === step.taskId) last.steps.push(step);
@@ -153,27 +212,40 @@ function seconds(ms) {
 const subject = name => `${name}${name === '대화 모델' ? '이' : '가'}`;
 
 /** One line: "결정 모델 · 검색칸에 '검색어' 입력 · 0.3초", "Claude가 이어받음 (값 필요)". */
-export function browserStepLine(step, { engineId = null } = {}) {
+export function browserStepLine(step, opts = {}) {
+  const { engineId = null } = opts && typeof opts === 'object' ? opts : {};
+  const s = step && typeof step === 'object' ? step : {};
   const engine = browserEngineName(engineId);
-  const ownReason = typeof step.reason === 'string' && Object.hasOwn(HANDOFF_REASONS, step.reason) ? HANDOFF_REASONS[step.reason] : undefined;
-  const ownStatus = typeof step.status === 'string' && Object.hasOwn(HANDOFF_REASONS, step.status) ? HANDOFF_REASONS[step.status] : undefined;
-  const handoffWord = step.op === 'handoff' ? ownReason ?? ownStatus ?? ''
-    : HANDOFF_STATUSES.has(step.status) ? ownReason ?? ownStatus : null;
+  const sReason = safeProp(s, 'reason');
+  const sStatus = safeProp(s, 'status');
+  const sOp = safeProp(s, 'op');
+  const sOk = safeProp(s, 'ok') ?? null;
+  const sBy = safeProp(s, 'by');
+  const ownReason = typeof sReason === 'string' && Object.hasOwn(HANDOFF_REASONS, sReason) ? HANDOFF_REASONS[sReason] : undefined;
+  const ownStatus = typeof sStatus === 'string' && Object.hasOwn(HANDOFF_REASONS, sStatus) ? HANDOFF_REASONS[sStatus] : undefined;
+  const handoffWord = sOp === 'handoff' ? ownReason ?? ownStatus ?? ''
+    : HANDOFF_STATUSES.has(sStatus) ? ownReason ?? ownStatus : null;
   if (handoffWord !== null) {
     const text = `${subject(engine)} 이어받음${handoffWord ? ` (${handoffWord})` : ''}`;
-    return { kind: 'handoff', by: 'model', who: engine, text, time: '', ok: step.ok, line: text };
+    return { kind: 'handoff', by: 'model', who: engine, text, time: '', ok: sOk, line: text };
   }
-  const who = step.by === 'model' ? engine : '결정 모델';
-  const target = step.target || '';
-  const display = step.displayValue;
-  const value = typeof display === 'string' ? `‘${display}’ ` : step.valueName ? `'${step.valueName}' ` : '';
+  const who = sBy === 'model' ? engine : '결정 모델';
+  const target = typeof safeProp(s, 'target') === 'string' ? plain(safeProp(s, 'target'), 60) : '';
+  const rawDisplay = safeProp(s, 'displayValue');
+  const display = typeof rawDisplay === 'string' ? plain(rawDisplay, 40) : undefined;
+  const rawValueName = safeProp(s, 'valueName');
+  const valueName = typeof rawValueName === 'string' ? plain(rawValueName, 40) : '';
+  const value = display !== undefined ? `‘${display}’ ` : valueName ? `'${valueName}' ` : '';
+  const rawKey = safeProp(s, 'key');
+  const safeKey = typeof rawKey === 'string' && /^[A-Za-z]{1,12}$/.test(rawKey) ? rawKey : '';
+  const sDirection = safeProp(s, 'direction');
   const action = (() => {
-    switch (step.op) {
+    switch (sOp) {
       case 'fill': return target ? `${display !== undefined ? `‘${target}’` : target}에 ${value}입력` : `${value}입력`;
       case 'click': return target ? `'${target}' 누름` : '누름';
-      case 'press': return `${step.key || target || 'Enter'} 키 누름`;
+      case 'press': return `${safeKey || target || 'Enter'} 키 누름`;
       case 'select': return target ? `${display !== undefined ? `‘${target}’` : target}에서 ${value}선택` : `${value}선택`;
-      case 'scroll': return `${typeof step.direction === 'string' && Object.hasOwn(SCROLL_WORDS, step.direction) ? SCROLL_WORDS[step.direction] : ''} 스크롤`.trim();
+      case 'scroll': return `${typeof sDirection === 'string' && Object.hasOwn(SCROLL_WORDS, sDirection) ? SCROLL_WORDS[sDirection] : ''} 스크롤`.trim();
       case 'navigate': return target ? `${target} 열기` : '페이지 이동';
       case 'observe': return '화면 읽음';
       case 'wait': return '페이지 기다림';
@@ -183,42 +255,49 @@ export function browserStepLine(step, { engineId = null } = {}) {
       default: return target ? `'${target}' 동작` : '동작';
     }
   })();
-  const text = step.ok === false ? `${action} 실패` : action;
-  const time = seconds(step.ms);
-  return { kind: 'step', by: step.by === 'model' ? 'model' : 'decision', who, text, time, ok: step.ok,
+  const text = sOk === false ? `${action} 실패` : action;
+  const time = seconds(safeProp(s, 'ms'));
+  return { kind: 'step', by: sBy === 'model' ? 'model' : 'decision', who, text, time, ok: sOk,
     line: [who, text, time].filter(Boolean).join(' · ') };
 }
 
 /** One task block: its lines (folded past collapseAfter to the newest line), a summary and the toggle words. */
-export function browserStepsBlockView(block, { engineId = null, open = false, collapseAfter = BROWSER_STEPS_COLLAPSE_AFTER } = {}) {
-  const steps = Array.isArray(block?.steps) ? block.steps : [];
+export function browserStepsBlockView(block, opts = {}) {
+  const { engineId = null, open = false, collapseAfter = BROWSER_STEPS_COLLAPSE_AFTER } = opts && typeof opts === 'object' ? opts : {};
+  const limit = Number.isInteger(collapseAfter) && collapseAfter > 0 ? collapseAfter : BROWSER_STEPS_COLLAPSE_AFTER;
+  const rawSteps = safeProp(block, 'steps');
+  const steps = Array.isArray(rawSteps) ? rawSteps.filter(s => s && typeof s === 'object') : [];
   const lines = steps.map(step => browserStepLine(step, { engineId }));
-  const decided = steps.filter((step, index) => lines[index].kind === 'step' && step.by !== 'model').length;
-  const modeled = steps.filter((step, index) => lines[index].kind === 'step' && step.by === 'model').length;
-  const total = steps.reduce((sum, step) => sum + (Number.isFinite(step.ms) ? step.ms : 0), 0);
+  const decided = steps.filter((step, index) => lines[index].kind === 'step' && safeProp(step, 'by') !== 'model').length;
+  const modeled = steps.filter((step, index) => lines[index].kind === 'step' && safeProp(step, 'by') === 'model').length;
+  const total = steps.reduce((sum, step) => { const ms = safeProp(step, 'ms'); return sum + (Number.isFinite(ms) && ms >= 0 ? ms : 0); }, 0);
   const engine = browserEngineName(engineId);
   const summary = ['브라우저 작업', decided ? `결정 모델 ${decided}단계` : '', modeled ? `${engine} ${modeled}단계` : '',
     total > 0 ? seconds(total) : ''].filter(Boolean).join(' · ');
-  const foldable = lines.length > collapseAfter;
+  const foldable = lines.length > limit;
   const collapsed = foldable && !open;
   const shown = collapsed ? lines.slice(-1) : lines;
   return {
-    key: block?.key || '', summary, lines: shown, hiddenCount: lines.length - shown.length, foldable, collapsed,
+    key: typeof safeProp(block, 'key') === 'string' ? safeProp(block, 'key') : '', summary, lines: shown, hiddenCount: lines.length - shown.length, foldable, collapsed,
     toggleLabel: foldable ? (collapsed ? `${lines.length - shown.length}단계 더 보기` : '접기') : '',
   };
 }
 
 /** The Card's caption for one Agent request it carried out, or null for a reading (observe/wait). */
-export function browserActionCaption({ by = 'model', engineId = null, action = {}, target = null, outcome = null } = {}) {
-  const label = plain(target?.label, 24);
-  const type = String(action?.type || '');
+export function browserActionCaption(opts = {}) {
+  const { by = 'model', engineId = null, action = {}, target = null, outcome = null } = opts && typeof opts === 'object' ? opts : {};
+  const label = plain(safeProp(target, 'label'), 24);
+  const type = safeStr(safeProp(action, 'type'));
+  const safeKey = typeof safeProp(action, 'key') === 'string' && /^[A-Za-z0-9_+-]{1,16}$/.test(safeProp(action, 'key')) ? safeProp(action, 'key') : '';
+  const direction = safeProp(action, 'direction');
+  const host = safeHostLabel(safeProp(action, 'host'));
   const text = (() => {
     switch (type) {
       case 'click': case 'pointer-click': return label ? `'${label}' 누름` : '누름';
       case 'fill': case 'type': case 'type-text': return `${label || '입력란'}에 입력`;
-      case 'press': return `${action.key || 'Enter'} 키 누름`;
-      case 'scroll': return `${typeof action.direction === 'string' && Object.hasOwn(SCROLL_WORDS, action.direction) ? SCROLL_WORDS[action.direction] : ''} 스크롤`.trim();
-      case 'navigate': return action.host ? `${action.host} 열기` : '페이지 이동';
+      case 'press': return `${safeKey || 'Enter'} 키 누름`;
+      case 'scroll': return `${typeof direction === 'string' && Object.hasOwn(SCROLL_WORDS, direction) ? SCROLL_WORDS[direction] : ''} 스크롤`.trim();
+      case 'navigate': return host ? `${host} 열기` : '페이지 이동';
       case 'select': return label ? `${label}에서 선택` : '선택';
       default: return null;
     }
@@ -231,11 +310,12 @@ export function browserActionCaption({ by = 'model', engineId = null, action = {
 /** The target's frame in percent of the observed viewport (the Card's page wrap scales it), clipped to the page;
  * null when bounds or viewport are unreadable or the target is off the page. */
 export function browserStepHighlightBox(bounds, viewport) {
-  const width = viewport?.width, height = viewport?.height;
-  if (!bounds || ![bounds.x, bounds.y, bounds.width, bounds.height, width, height].every(Number.isFinite) ||
-      width <= 0 || height <= 0 || bounds.width <= 0 || bounds.height <= 0) return null;
-  const left = Math.max(0, bounds.x), top = Math.max(0, bounds.y);
-  const right = Math.min(width, bounds.x + bounds.width), bottom = Math.min(height, bounds.y + bounds.height);
+  const width = safeProp(viewport, 'width'), height = safeProp(viewport, 'height');
+  const bx = safeProp(bounds, 'x'), by = safeProp(bounds, 'y'), bw = safeProp(bounds, 'width'), bh = safeProp(bounds, 'height');
+  if (!bounds || ![bx, by, bw, bh, width, height].every(Number.isFinite) ||
+      width <= 0 || height <= 0 || bw <= 0 || bh <= 0) return null;
+  const left = Math.max(0, bx), top = Math.max(0, by);
+  const right = Math.min(width, bx + bw), bottom = Math.min(height, by + bh);
   if (right <= left || bottom <= top) return null;
   const pct = value => Math.round(value * 10000) / 100;
   return { left: pct(left / width), top: pct(top / height), width: pct((right - left) / width), height: pct((bottom - top) / height) };
@@ -245,34 +325,45 @@ export function browserStepHighlightBox(bounds, viewport) {
 export function browserStepReading(snapshot) {
   if (!snapshot || typeof snapshot !== 'object') return null;
   const bounds = new Map();
-  for (const item of Array.isArray(snapshot.interactiveElements) ? snapshot.interactiveElements.slice(0, 400) : []) {
-    if (typeof item?.ref === 'string' && item.bounds && typeof item.bounds === 'object') bounds.set(item.ref, { ...item.bounds });
+  const elems = safeProp(snapshot, 'interactiveElements');
+  for (const item of Array.isArray(elems) ? elems.slice(0, 400) : []) {
+    const ref = safeProp(item, 'ref');
+    const b = safeProp(item, 'bounds');
+    if (typeof ref === 'string' && b && typeof b === 'object') bounds.set(ref, { x: b.x, y: b.y, width: b.width, height: b.height });
   }
-  return { documentId: snapshot.documentId ?? null, viewport: snapshot.viewport ? { ...snapshot.viewport } : null, bounds };
+  const vp = safeProp(snapshot, 'viewport');
+  return { documentId: safeProp(snapshot, 'documentId') ?? null, viewport: vp && typeof vp === 'object' ? { width: vp.width, height: vp.height } : null, bounds };
 }
 
 /** The frame and caption one finished request gets: bounds from the request's observed target, else from the last
  * reading of the same document; no frame once the page changed. */
-export function browserStepCardView({ request, response = null, reading = null, engineId = null, outcome = null } = {}) {
-  if (request?.kind !== 'act') return null;
-  const action = request.action || {};
-  const guard = request.guard || {};
+export function browserStepCardView(opts = {}) {
+  const { request, response = null, reading = null, engineId = null, outcome = null } = opts && typeof opts === 'object' ? opts : {};
+  if (safeProp(request, 'kind') !== 'act') return null;
+  const action = safeProp(request, 'action') || {};
+  const guard = safeProp(request, 'guard') || {};
   const by = browserStepActor(request);
-  const caption = browserActionCaption({ by, engineId, action: { ...action, host: hostOf(action.url) }, target: guard.target, outcome });
+  const caption = browserActionCaption({ by, engineId, action: { ...action, host: hostOf(safeProp(action, 'url')) }, target: safeProp(guard, 'target'), outcome });
   if (!caption) return null;
-  const sameReading = reading && reading.documentId && reading.documentId === guard.documentId ? reading : null;
-  const bounds = guard.target?.ref && guard.target.ref === action.ref && guard.target.bounds ? guard.target.bounds
-    : action.ref && sameReading ? sameReading.bounds.get(action.ref) : null;
-  const viewport = guard.viewport || sameReading?.viewport || null;
-  const afterDocument = response?.receipt?.after?.documentId;
-  const pageChanged = action.type === 'navigate' || (afterDocument && guard.documentId && afterDocument !== guard.documentId);
+  const guardDocId = safeProp(guard, 'documentId');
+  const sameReading = reading && safeProp(reading, 'documentId') && safeProp(reading, 'documentId') === guardDocId ? reading : null;
+  const guardTarget = safeProp(guard, 'target');
+  const actionRef = safeProp(action, 'ref');
+  const bounds = safeProp(guardTarget, 'ref') && safeProp(guardTarget, 'ref') === actionRef && safeProp(guardTarget, 'bounds') ? safeProp(guardTarget, 'bounds')
+    : actionRef && sameReading && typeof sameReading.bounds?.get === 'function' ? sameReading.bounds.get(actionRef) : null;
+  const viewport = safeProp(guard, 'viewport') || safeProp(sameReading, 'viewport') || null;
+  const afterDocument = safeProp(safeProp(safeProp(response, 'receipt'), 'after'), 'documentId');
+  const pageChanged = safeProp(action, 'type') === 'navigate' || (afterDocument && guardDocId && afterDocument !== guardDocId);
   const box = pageChanged || outcome === 'refused' ? null : browserStepHighlightBox(bounds, viewport);
   return { by, caption, box };
 }
 
 function hostOf(value) {
   try {
-    const url = new URL(String(value || ''));
-    return ['http:', 'https:'].includes(url.protocol) ? url.hostname.replace(/^www\./, '') : '';
+    const raw = safeStr(value);
+    if (!raw || CONTROL_BIDI_RE.test(raw)) return '';
+    const url = new URL(raw);
+    if (!['http:', 'https:'].includes(url.protocol)) return '';
+    return safeHostLabel(url.hostname.replace(/^www\./, ''));
   } catch { return ''; }
 }

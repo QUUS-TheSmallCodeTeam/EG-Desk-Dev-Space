@@ -20,13 +20,39 @@ const encoder = new TextEncoder();
 const typedArrayProto = Object.getPrototypeOf(Uint8Array.prototype);
 const typedArrayBrand = Object.getOwnPropertyDescriptor(typedArrayProto, Symbol.toStringTag).get;
 const typedArrayByteLength = Object.getOwnPropertyDescriptor(typedArrayProto, 'byteLength').get;
+const PROTO_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const CONTROL_BIDI_TEST_RE = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/;
+const CONTROL_BIDI_STRIP_RE = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+const safeProp = (obj, key) => {
+  if (!obj || typeof obj !== 'object') return undefined;
+  try { return obj[key]; } catch { return undefined; }
+};
+const sanitizeUiLabel = value => (typeof value === 'string'
+  ? value.replace(CONTROL_BIDI_STRIP_RE, '').replace(/[\uD800-\uDFFF]/gu, '')
+  : '');
+function safeDisplayPath(value) {
+  if (typeof value !== 'string' || !value.startsWith('~/') || value.length > 512) return null;
+  if (CONTROL_BIDI_TEST_RE.test(value) || !value.isWellFormed() || value.includes('\\')) return null;
+  const segments = value.slice(2).split('/');
+  if (segments.some(seg => seg === '..' || seg === '.')) return null;
+  return value;
+}
+function safeFileName(value) {
+  if (typeof value !== 'string' || !value || value.length > 255) return null;
+  if (CONTROL_BIDI_TEST_RE.test(value) || !value.isWellFormed() || /[\\/]/.test(value) || value === '.' || value === '..') return null;
+  return value;
+}
 function copyReviewBytes(value) {
-  if (typedArrayBrand.call(value) !== 'Uint8Array') return null;
-  const length = typedArrayByteLength.call(value);
-  if (!length || length > REVIEW_MAX_FILE_BYTES) return null;
-  const bytes = new Uint8Array(length);
-  Uint8Array.prototype.set.call(bytes, value);
-  return bytes;
+  try {
+    if (typedArrayBrand.call(value) !== 'Uint8Array') return null;
+    const length = typedArrayByteLength.call(value);
+    if (!length || length > REVIEW_MAX_FILE_BYTES) return null;
+    const bytes = new Uint8Array(length);
+    Uint8Array.prototype.set.call(bytes, value);
+    return bytes;
+  } catch {
+    return null;
+  }
 }
 const failure = (text, field) => ({ text, field });
 
@@ -73,21 +99,32 @@ function reviewReplyDraft(request, answer) {
 // Never put unknown helper data into the UI or the local registry. Check that
 // each returned value already is canonical; do not alter inspected file text.
 function canonicalReview(raw) {
-  if (!pairValid(raw)) return null;
-  const parsed = raw.kind === 'request' ? reviewRequestDraft(raw) : raw.kind === 'reply' ? reviewReplyDraft(raw, raw.answer) : null;
-  const review = parsed?.review;
-  if (!review || Object.keys(review).some(key => raw[key] !== review[key])) return null;
-  if (Object.keys(raw).length !== (raw.kind === 'request' ? 7 + (review.askCode ? 1 : 0) : 4)) return null;
-  return Object.freeze({ ...review, ...pair(raw) });
+  try {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const keys = Object.keys(raw);
+    if (keys.some(key => PROTO_KEYS.has(key))) return null;
+    const snap = {};
+    for (const key of keys) snap[key] = raw[key];
+    if (!pairValid(snap)) return null;
+    const parsed = snap.kind === 'request' ? reviewRequestDraft(snap) : snap.kind === 'reply' ? reviewReplyDraft(snap, snap.answer) : null;
+    const review = parsed?.review;
+    if (!review || Object.keys(review).some(key => snap[key] !== review[key])) return null;
+    if (keys.length !== (snap.kind === 'request' ? 7 + (review.askCode ? 1 : 0) : 4)) return null;
+    return Object.freeze({ ...review, ...pair(snap) });
+  } catch {
+    return null;
+  }
 }
 
 // Adapters synchronously load/write one dedicated profile preference. Every
 // operation loads it again so another window cannot leave this window stale.
 // Keep the most recent bounded set and never persist file bytes or passphrases.
-export function createReviewStore({ read, write }) {
+export function createReviewStore(opts = {}) {
+  const { read, write } = opts && typeof opts === 'object' ? opts : {};
   function load() {
     const raw = read();
     if (raw === '' || raw == null) return [];
+    if (typeof raw !== 'string') throw new Error('Invalid review records');
     const parsed = JSON.parse(raw);
     if (parsed?.version !== 1 || !Array.isArray(parsed.rows) || parsed.rows.length > REVIEW_RECORD_LIMIT) throw new Error('Invalid review records');
     const seen = new Set();
@@ -123,6 +160,7 @@ export function createReviewStore({ read, write }) {
     },
     results: boardId => load().filter(row => row.boardId === boardId && row.answer !== null),
     forgetBoards(boardIds, identify = id => id) {
+      if (!Array.isArray(boardIds) || !boardIds.length) return;
       const rows = load();
       const kept = rows.filter(row => !boardIds.includes(identify(row.boardId)));
       if (kept.length !== rows.length) save(kept);
@@ -146,7 +184,8 @@ function exportError(code) {
 
 // onRequestExported(review): optional, called once after a request file that carries a Board question code was written (the review as
 // written, with its id and digest). The flow does not depend on it and ignores what it does.
-export function createReviewFlow({ request, pickFile, getContext, isContextCurrent, getBoard, isBoardCurrent, store, onState = () => {}, supported = () => true, onRequestExported = null }) {
+export function createReviewFlow(opts = {}) {
+  const { request, pickFile, getContext, isContextCurrent, getBoard, isBoardCurrent, store, onState = () => {}, supported = () => true, onRequestExported = null } = opts && typeof opts === 'object' ? opts : {};
   let active = null;
   const view = () => active?.view || null;
   function update(session, delta) {
@@ -218,7 +257,8 @@ export function createReviewFlow({ request, pickFile, getContext, isContextCurre
       s.source = { bundle: bytesToBase64(bytes) };
       await inspect(s, '', signal);
     } catch (error) {
-      if (current(s)) end(s, { step: 'choose', error: failure(error?.code === 'PORTABLE_FILE_TOO_LARGE' ? '검토 파일은 최대 256 KiB입니다.' : '고른 파일을 열지 못했습니다.') });
+      const code = safeProp(error, 'code');
+      if (current(s)) end(s, { step: 'choose', error: failure(code === 'PORTABLE_FILE_TOO_LARGE' ? '검토 파일은 최대 256 KiB입니다.' : '고른 파일을 열지 못했습니다.') });
     }
   }
   async function inspect(s, passphrase, signal) {
@@ -228,18 +268,28 @@ export function createReviewFlow({ request, pickFile, getContext, isContextCurre
     try { response = await request('POST', '/v1/portable/review/inspect', { ...s.source, ...(passphrase ? { passphrase } : {}) }, { signal }); }
     catch { response = null; }
     if (!current(s)) return;
-    const body = response?.body;
-    if (response?.status === 200 && body?.locked === true && body.encrypted === true) { end(s, { step: 'locked' }); return; }
-    const review = response?.status === 200 && body?.locked === false && typeof body.encrypted === 'boolean' ? canonicalReview(body.review) : null;
-    if (!review || (review.askCode && !body.encrypted)) {
-      const wrongPassword = body?.code === 'PORTABLE_PASSPHRASE_INVALID';
+    let status = null, body = null, locked = null, encrypted = null, bodyCode = null, bodyReview = null;
+    try {
+      status = response?.status;
+      body = response?.body;
+      locked = body?.locked;
+      encrypted = body?.encrypted;
+      bodyCode = body?.code;
+      bodyReview = body?.review;
+    } catch {
+      status = null; body = null;
+    }
+    if (status === 200 && locked === true && encrypted === true) { end(s, { step: 'locked' }); return; }
+    const review = status === 200 && locked === false && typeof encrypted === 'boolean' ? canonicalReview(bodyReview) : null;
+    if (!review || (review.askCode && !encrypted)) {
+      const wrongPassword = bodyCode === 'PORTABLE_PASSPHRASE_INVALID';
       if (!wrongPassword) s.source = null;
       end(s, { step: wrongPassword ? 'locked' : 'choose', error: failure(wrongPassword ? '암호가 맞지 않거나 파일이 손상되었습니다.' : '검토 요청 또는 회신 파일을 확인하지 못했습니다.', wrongPassword ? 'passphrase' : undefined) });
       return;
     }
     s.source = null;
     s.inspected = review;
-    if (review.kind === 'request') { end(s, { step: 'request-inspected', review, encrypted: body.encrypted }); return; }
+    if (review.kind === 'request') { end(s, { step: 'request-inspected', review, encrypted }); return; }
     let row, target, message;
     try {
       row = store.find(review);
@@ -249,7 +299,7 @@ export function createReviewFlow({ request, pickFile, getContext, isContextCurre
       else if (row.answer !== null) message = duplicate;
       else s.board = target;
     } catch { message = storeFailure; }
-    end(s, { step: 'reply-inspected', review, encrypted: body.encrypted, boardTitle: s.board?.title || null, canReturn: !!s.board, message });
+    end(s, { step: 'reply-inspected', review, encrypted, boardTitle: s.board?.title || null, canReturn: !!s.board, message });
   }
   async function unlock(passphrase) {
     const s = active;
@@ -266,9 +316,11 @@ export function createReviewFlow({ request, pickFile, getContext, isContextCurre
     update(s, { step: 'reply-draft', review: s.inspected, requestReview: s.inspected, error: null });
     return true;
   }
-  function beginAgentReply(review, board, { answer, source, screening = null }) {
+  function beginAgentReply(review, board, replyOpts = {}) {
     const s = active;
+    if (!board || typeof board !== 'object') return false;
     if (!current(s, board) || s.view.step !== 'request-inspected' || s.inspected !== review || !s.inspected?.askCode) return false;
+    const { answer, source, screening = null } = replyOpts && typeof replyOpts === 'object' ? replyOpts : {};
     s.board = board;
     const parsed = answer ? reviewReplyDraft(s.inspected, answer) : null;
     const usable = parsed?.review?.answer === answer;
@@ -292,7 +344,11 @@ export function createReviewFlow({ request, pickFile, getContext, isContextCurre
     update(s, { step: 'reply-preview', review: s.draft, error: null });
     return true;
   }
-  async function exportFile({ passphrase = '', confirm = '', passwordProtected = passphrase !== '' } = {}) {
+  async function exportFile(exportOpts = {}) {
+    const safeOpts = exportOpts && typeof exportOpts === 'object' ? exportOpts : {};
+    const passphrase = safeOpts.passphrase ?? '';
+    const confirm = safeOpts.confirm ?? '';
+    const passwordProtected = safeOpts.passwordProtected !== undefined ? safeOpts.passwordProtected : passphrase !== '';
     const s = active;
     if (!current(s) || !['request-preview', 'reply-preview'].includes(s.view.step) || !s.draft) return;
     const step = s.view.step, review = s.draft;
@@ -314,10 +370,21 @@ export function createReviewFlow({ request, pickFile, getContext, isContextCurre
     try { response = await request('POST', '/v1/portable/review/export', { review, ...(passwordProtected ? { passphrase } : {}) }, { signal }); }
     catch { response = null; }
     if (!current(s)) return;
-    const body = response?.body;
-    const returned = response?.status === 201 ? canonicalReview(body?.review) : null;
-    if (!returned || Object.keys(review).some(key => returned[key] !== review[key]) || body.encrypted !== !!passwordProtected) {
-      end(s, { step, error: failure(exportError(body?.code)) }); return;
+    let status = null, bodyCode = null, bodyEncrypted = null, bodyReview = null, bodyDisplayPath = null, bodyFileName = null;
+    try {
+      status = response?.status;
+      const body = response?.body;
+      bodyCode = body?.code;
+      bodyEncrypted = body?.encrypted;
+      bodyReview = body?.review;
+      bodyDisplayPath = body?.displayPath;
+      bodyFileName = body?.fileName;
+    } catch {
+      status = null;
+    }
+    const returned = status === 201 ? canonicalReview(bodyReview) : null;
+    if (!returned || Object.keys(review).some(key => returned[key] !== review[key]) || bodyEncrypted !== !!passwordProtected) {
+      end(s, { step, error: failure(exportError(bodyCode)) }); return;
     }
     let warning = null;
     if (review.kind === 'request') {
@@ -326,9 +393,9 @@ export function createReviewFlow({ request, pickFile, getContext, isContextCurre
     }
     s.draft = s.inspected = null;
     if (review.kind === 'request' && returned.askCode && typeof onRequestExported === 'function') { try { onRequestExported(returned); } catch { /* optional */ } }
-    end(s, { step: 'exported', review: null, encrypted: body.encrypted, warning,
-      where: typeof body.displayPath === 'string' && body.displayPath.startsWith('~/') ? body.displayPath : null,
-      fileName: typeof body.fileName === 'string' ? body.fileName : null });
+    end(s, { step: 'exported', review: null, encrypted: bodyEncrypted, warning,
+      where: safeDisplayPath(bodyDisplayPath),
+      fileName: safeFileName(bodyFileName) });
   }
   function back() {
     const s = active;
@@ -375,8 +442,16 @@ const REVIEW_MANUAL_NOTE = '파일은 이 컴퓨터에만 만듭니다. 자동�
 const REVIEW_PLAIN_NOTE = '암호 없이 만들면 파일을 가진 누구나 내용을 볼 수 있습니다.';
 
 // Rendering uses text nodes only, including angle brackets, markup, and line breaks.
-export function reviewDialogContent(el, view, flow, { typed = {}, onClose = flow.close, reveal = () => {}, askCodeEnabled = false, onBoardAgentAsk = null } = {}) {
-  const { step, review, busy, error } = view;
+export function reviewDialogContent(el, view, flow, dialogOpts = {}) {
+  const safeView = view && typeof view === 'object' ? view : {};
+  const safeOpts = dialogOpts && typeof dialogOpts === 'object' ? dialogOpts : {};
+  const typed = safeOpts.typed && typeof safeOpts.typed === 'object' ? safeOpts.typed : {};
+  const onClose = typeof safeOpts.onClose === 'function' ? safeOpts.onClose : (() => flow?.close?.());
+  const reveal = typeof safeOpts.reveal === 'function' ? safeOpts.reveal : (() => {});
+  const askCodeEnabled = safeOpts.askCodeEnabled === true;
+  const onBoardAgentAsk = safeOpts.onBoardAgentAsk ?? null;
+  const { step, review, busy, error } = safeView;
+  const safeBoardTitle = sanitizeUiLabel(safeView.boardTitle);
   const action = (id, label, run, primary = false) => el('button', { type: 'button',
     class: primary ? 'egd-store-primary' : null, data: { testid: `review-${id}`, focusKey: id }, onclick: run }, label);
   const note = (text, kind = 'copy') => el('p', { class: kind === 'warning' ? 'egd-portable-warning' : 'egd-store-panel-copy' }, text);
@@ -454,33 +529,35 @@ export function reviewDialogContent(el, view, flow, { typed = {}, onClose = flow
     const writing = step === 'reply-draft';
     content = [note(REVIEW_AUTH_NOTE), preview(writing && review.kind === 'reply' ? view.requestReview : review, requestFields),
       (writing ? view.requestReview : review)?.askCode ? note('일회용 보드 질문 코드가 들어 있습니다. 코드는 요청자의 신원을 확인하지 않습니다.') : null,
-      writing && view.answerSource ? note(`‘${view.boardTitle}’ 보드 · ${view.answerSource}`) : null,
+      writing && safeView.answerSource ? note(`‘${safeBoardTitle}’ 보드 · ${safeView.answerSource}`) : null,
       !writing && review.askCode && askCodeEnabled && !onBoardAgentAsk ? note('Agent로 답변하려면 이 컴퓨터에서 설정한 보드를 활성화한 뒤 이 파일을 다시 열어 주세요. 지금은 직접 회신을 쓸 수 있습니다.') : null, writing
       ? form(['answer'], '회신 미리보기', 'preview', values => flow.previewReply(values.answer), review.kind === 'reply' ? review : {})
       : buttons(back(), action('reply', '회신 쓰기…', () => flow.beginReply(), true),
         onBoardAgentAsk ? action('board-agent-ask', '이 보드의 Agent로 답변 준비…', onBoardAgentAsk) : null)];
   } else if (step === 'reply-inspected') {
     title = '검토 회신 내용';
-    content = [preview(review, ['answer']), note('파일만으로는 작성자를 확인할 수 없습니다.'), view.message ? status(view.message) : null,
-      view.canReturn ? note(`이 요청을 만든 ‘${view.boardTitle}’ 보드에만 회신 내용을 로컬 기록으로 남깁니다. 카드나 원본은 바뀌지 않습니다.`) : null,
-      view.canReturn && view.encrypted ? note('추가하면 회신 내용이 이 Firefox 프로필에 평문으로 저장됩니다. 파일 암호는 이 로컬 기록을 보호하지 않습니다. 원하지 않으면 뒤로 가거나 창을 닫으세요.', 'warning') : null,
-      buttons(back(), view.canReturn ? action('return', '원래 보드에 회신 추가', () => flow.confirmReturn(), true) : null)];
+    content = [preview(review, ['answer']), note('파일만으로는 작성자를 확인할 수 없습니다.'), safeView.message ? status(safeView.message) : null,
+      safeView.canReturn ? note(`이 요청을 만든 ‘${safeBoardTitle}’ 보드에만 회신 내용을 로컬 기록으로 남깁니다. 카드나 원본은 바뀌지 않습니다.`) : null,
+      safeView.canReturn && safeView.encrypted ? note('추가하면 회신 내용이 이 Firefox 프로필에 평문으로 저장됩니다. 파일 암호는 이 로컬 기록을 보호하지 않습니다. 원하지 않으면 뒤로 가거나 창을 닫으세요.', 'warning') : null,
+      buttons(back(), safeView.canReturn ? action('return', '원래 보드에 회신 추가', () => flow.confirmReturn(), true) : null)];
   } else if (step === 'returned') {
     title = '이 보드에 회신 추가됨';
-    content = [status(`‘${view.boardTitle}’ 보드에 회신 내용을 로컬로 추가했습니다. 보드 ⋯ → 검토 회신 기록에서 다시 볼 수 있습니다.`),
+    content = [status(`‘${safeBoardTitle}’ 보드에 회신 내용을 로컬로 추가했습니다. 보드 ⋯ → 검토 회신 기록에서 다시 볼 수 있습니다.`),
       preview(review, ['answer'])];
   } else if (step === 'exported') {
     title = '검토 파일을 만들었습니다';
     content = [status('이 컴퓨터에 파일을 만들었습니다. 아직 전달하지 않았습니다.'),
-      (view.where || view.fileName) ? el('strong', { class: 'egd-portable-where', dir: 'auto' }, view.where || view.fileName) : null,
-      note(view.encrypted ? '암호로 잠긴 파일입니다. 암호는 파일과 별도로 공유하세요.' : REVIEW_PLAIN_NOTE, view.encrypted ? 'copy' : 'warning'),
-      view.warning ? note(view.warning, 'warning') : null,
-      view.where ? buttons(action('reveal', '폴더에서 보기', () => reveal(view.where))) : null];
+      (safeView.where || safeView.fileName) ? el('strong', { class: 'egd-portable-where', dir: 'auto' }, safeView.where || safeView.fileName) : null,
+      note(safeView.encrypted ? '암호로 잠긴 파일입니다. 암호는 파일과 별도로 공유하세요.' : REVIEW_PLAIN_NOTE, safeView.encrypted ? 'copy' : 'warning'),
+      safeView.warning ? note(safeView.warning, 'warning') : null,
+      safeView.where ? buttons(action('reveal', '폴더에서 보기', () => reveal(safeView.where))) : null];
   } else if (step === 'results') {
     title = '검토 회신 기록';
-    content = [note(`‘${view.boardTitle}’ 보드에 추가한 이 프로필의 회신입니다. 최근 요청 ${REVIEW_RECORD_LIMIT}개의 기록만 보관합니다.`),
-      !view.results?.length ? status('추가된 회신이 없습니다.') : el('ol', { class: 'egd-review-results' }, ...view.results.map(({ at, answer }) =>
-        el('li', {}, el('time', {}, new Date(at).toLocaleString('ko-KR')), previewText('answer', answer))))];
+    content = [note(`‘${safeBoardTitle}’ 보드에 추가한 이 프로필의 회신입니다. 최근 요청 ${REVIEW_RECORD_LIMIT}개의 기록만 보관합니다.`),
+      !safeView.results?.length ? status('추가된 회신이 없습니다.') : el('ol', { class: 'egd-review-results' }, ...safeView.results.map(({ at, answer }) => {
+        const dateText = Number.isFinite(at) && Number.isFinite(new Date(at).getTime()) ? new Date(at).toLocaleString('ko-KR') : '';
+        return el('li', {}, el('time', {}, dateText), previewText('answer', answer));
+      }))];
   } else if (busy) {
     title = step === 'exporting' ? '검토 파일 만들기' : '검토 파일 열기';
     content = [status(step === 'exporting' ? '이 컴퓨터에 파일을 만드는 중…' : '파일을 확인하는 중…')];
@@ -488,7 +565,7 @@ export function reviewDialogContent(el, view, flow, { typed = {}, onClose = flow
   return { title, children: [el('header', { class: 'egd-store-panel-head' }, el('strong', {}, title),
     el('button', { type: 'button', class: 'egd-store-panel-close', disabled: step === 'exporting',
       'aria-label': busy ? '검토 작업 취소' : '검토 창 닫기', data: { testid: 'review-close', focusKey: 'close' }, onclick: onClose }, '×')),
-  view.boardTitle && ['request-draft', 'request-preview'].includes(step) ? note(`요청을 기록할 보드: ${view.boardTitle}`) : null,
+  safeBoardTitle && ['request-draft', 'request-preview'].includes(step) ? note(`요청을 기록할 보드: ${safeBoardTitle}`) : null,
   error ? el('p', { role: 'alert', class: 'egd-store-panel-status egd-portable-error', data: { testid: 'review-error' } }, error.text) : null,
   ...content].filter(Boolean) };
 }

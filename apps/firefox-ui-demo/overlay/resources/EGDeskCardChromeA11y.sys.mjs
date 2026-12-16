@@ -32,10 +32,28 @@ const BUTTON_SELECTOR = '.egd-card-chrome-btn';
 const GRIP_SELECTOR = '.egd-card-chrome-grip';
 // 임시 이름 (Lane N4FIX2): 크롬 층이 옛 제목 줄에서 바로 옮겨 온 보드 메뉴(lane N4FIX). 바 안에 있을 때만 이 바의 항목이다.
 const BOARD_MENU_CLASS = 'egd-desk-window-board-menu';
+const MAX_HANDOFF_LOG = 200;
+const CONTROL_BIDI_RE = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+const safeActiveElement = (doc) => {
+  try { return doc?.activeElement || null; } catch { return null; }
+};
+const safeContains = (parent, node) => {
+  if (!parent || !node || typeof parent.contains !== 'function') return false;
+  try { return parent.contains(node) === true; } catch { return false; }
+};
+const safeQueryAll = (root, sel) => {
+  if (!root || typeof root.querySelectorAll !== 'function') return [];
+  try { return Array.from(root.querySelectorAll(sel) || []); } catch { return []; }
+};
 const isDrawnControl = (el) => {
-  if (typeof el?.checkVisibility === 'function') return el.checkVisibility();
-  if (typeof el?.getClientRects === 'function') return el.getClientRects().length > 0;
-  return true;
+  if (!el || typeof el !== 'object') return false;
+  try {
+    if (typeof el.checkVisibility === 'function') return el.checkVisibility();
+    if (typeof el.getClientRects === 'function') return el.getClientRects().length > 0;
+    return true;
+  } catch {
+    return false;
+  }
 };
 
 /**
@@ -45,8 +63,8 @@ const isDrawnControl = (el) => {
  * 그리기 정보가 없는 대역 문서(checkVisibility·getClientRects 없음)에서는 예전처럼 모두 넣는다.
  */
 export function chromeBarRovingItems(bar) {
-  const menus = Array.from(bar?.querySelectorAll?.('.' + BOARD_MENU_CLASS) || []);
-  const buttons = Array.from(bar?.querySelectorAll?.(BUTTON_SELECTOR) || []);
+  const menus = safeQueryAll(bar, '.' + BOARD_MENU_CLASS);
+  const buttons = safeQueryAll(bar, BUTTON_SELECTOR);
   return [...menus, ...buttons].filter(isDrawnControl);
 }
 
@@ -89,7 +107,12 @@ export function findNearestDrawnBarControl(bar, lostControl) {
 
 /** The toolbar name: the card title first, so several cards' bars are told apart. */
 export function chromeBarLabel(title) {
-  const clean = String(title ?? '').replace(/\s+/g, ' ').trim();
+  let raw = '';
+  if (typeof title === 'string') raw = title;
+  else if (title != null && typeof title !== 'symbol') {
+    try { raw = String(title); } catch { raw = ''; }
+  }
+  const clean = raw.replace(CONTROL_BIDI_RE, '').replace(/[\uD800-\uDFFF]/gu, '').replace(/\s+/g, ' ').trim();
   return clean ? `${clean} ${CHROME_A11Y_BAR_LABEL}` : CHROME_A11Y_BAR_LABEL;
 }
 
@@ -99,10 +122,14 @@ export function chromeBarLabel(title) {
  */
 export function cardOrderIds(layer, extraIds = []) {
   const ids = [];
-  for (const child of Array.from(layer?.children || [])) {
-    if (child?.classList?.contains?.('egd-canvas-card') && child.id) ids.push(child.id);
+  let kids = [];
+  try { kids = Array.from(layer?.children || []); } catch { kids = []; }
+  for (const child of kids) {
+    try {
+      if (child?.classList?.contains?.('egd-canvas-card') && child.id) ids.push(child.id);
+    } catch {}
   }
-  for (const id of extraIds) if (id && !ids.includes(id)) ids.push(id);
+  for (const id of Array.isArray(extraIds) ? extraIds : []) if (id && !ids.includes(id)) ids.push(id);
   return ids;
 }
 
@@ -110,34 +137,49 @@ export function cardOrderIds(layer, extraIds = []) {
  * Items sorted by card order; items of cards the order does not know keep their relative place at the end.
  * `firstId` (the card shown full screen) goes in front of all the others.
  */
-export function sortChromeItems(items, orderIds, { firstId = null } = {}) {
-  const rank = new Map(orderIds.map((id, index) => [id, index]));
-  const keyed = items.map((item, index) => ({
+export function sortChromeItems(items, orderIds, opts = {}) {
+  const { firstId = null } = opts && typeof opts === 'object' ? opts : {};
+  const list = Array.isArray(items) ? items : [];
+  const order = Array.isArray(orderIds) ? orderIds : [];
+  const rank = new Map(order.map((id, index) => [id, index]));
+  const keyed = list.map((item, index) => ({
     item,
     index,
-    rank: firstId && item.dataset?.cardId === firstId ? -1
-      : rank.has(item.dataset?.cardId) ? rank.get(item.dataset.cardId) : Number.MAX_SAFE_INTEGER,
+    rank: firstId && item?.dataset?.cardId === firstId ? -1
+      : rank.has(item?.dataset?.cardId) ? rank.get(item.dataset.cardId) : Number.MAX_SAFE_INTEGER,
   }));
   keyed.sort((a, b) => a.rank - b.rank || a.index - b.index);
   return keyed.map(entry => entry.item);
 }
 
 function shown(node) {
-  return Boolean(node) && node.isConnected !== false && !node.closest?.('[hidden], [data-chrome-soft-hidden="1"]'); // 임시 이름 (Lane PERFCHROME): 화면 밖 표시도 숨김
+  try {
+    return Boolean(node) && node.isConnected !== false && !node.closest?.('[hidden], [data-chrome-soft-hidden="1"]'); // 임시 이름 (Lane PERFCHROME): 화면 밖 표시도 숨김
+  } catch {
+    return false;
+  }
 }
 
 // 임시 이름 (Lane PERFCHROME): 크롬 층 플래그 EGDESK_CARD_CHROME_PARTIAL_SYNC 켜짐에서 화면 밖 항목은 hidden 속성 대신
 // data-chrome-soft-hidden="1" 로 숨긴다. 이 모듈의 판정에서는 hidden 과 같이 다룬다(꺼짐에서는 이 표시가 붙지 않는다).
-const isItemHiddenLike = (item) => item?.hidden === true || item?.getAttribute?.('data-chrome-soft-hidden') === '1';
+const isItemHiddenLike = (item) => {
+  try {
+    return item?.hidden === true || item?.getAttribute?.('data-chrome-soft-hidden') === '1';
+  } catch {
+    return true;
+  }
+};
 
 /**
  * True when keyboard focus has no home: nothing focused, the page body, a detached node, or the very control
  * the layer has just hidden (the layer hides before the browser moves focus away).
  */
 export function focusIsLost(doc, lastControl = null) {
-  const active = doc?.activeElement;
-  if (!active || active === doc.body || active === doc.documentElement) return true;
-  if (active.isConnected === false) return true;
+  const active = safeActiveElement(doc);
+  let body = null, docEl = null;
+  try { body = doc?.body; docEl = doc?.documentElement; } catch {}
+  if (!active || active === body || active === docEl) return true;
+  try { if (active.isConnected === false) return true; } catch { return true; }
   return Boolean(lastControl) && active === lastControl && (!shown(lastControl) || !isDrawnControl(lastControl));
 }
 
@@ -149,20 +191,22 @@ export function focusIsLost(doc, lastControl = null) {
  *   4. a card that is gone: the grip of the nearest bar that is left (the one after it first).
  * `key` is a data-chrome-action value or 'grip'. Returns { element, via, returnKey? } or null.
  */
-export function planFocusHandoff({ doc, host, cardId, key, order = [] } = {}) {
+export function planFocusHandoff(opts = {}) {
+  const { doc, host, cardId, key, order = [] } = opts && typeof opts === 'object' ? opts : {};
   if (!doc || !host || !cardId) return null;
-  const items = Array.from(host.querySelectorAll(ITEM_SELECTOR));
-  const itemOf = id => items.find(item => item.dataset?.cardId === id && !isItemHiddenLike(item) && item.getAttribute?.('data-chrome-focus-excluded') !== '1') || null;
+  const items = safeQueryAll(host, ITEM_SELECTOR);
+  const itemOf = id => items.find(item => item?.dataset?.cardId === id && !isItemHiddenLike(item) && item.getAttribute?.('data-chrome-focus-excluded') !== '1') || null;
   const own = itemOf(cardId);
   if (own) {
     const same = key === 'grip'
-      ? own.querySelector(GRIP_SELECTOR)
+      ? own.querySelector?.(GRIP_SELECTOR)
       : key === 'board-menu'
-        ? own.querySelector('.' + BOARD_MENU_CLASS)
-        : Array.from(own.querySelectorAll(BUTTON_SELECTOR)).find(btn => btn.dataset?.chromeAction === key && shown(btn) && isDrawnControl(btn) && !isDisabledControl(btn));
+        ? own.querySelector?.('.' + BOARD_MENU_CLASS)
+        : safeQueryAll(own, BUTTON_SELECTOR).find(btn => btn?.dataset?.chromeAction === key && shown(btn) && isDrawnControl(btn) && !isDisabledControl(btn));
     if (same && shown(same) && isDrawnControl(same) && !isDisabledControl(same)) return { element: same, via: 'same-control' };
   }
-  const card = doc.getElementById?.(cardId) || null;
+  let card = null;
+  try { card = doc.getElementById?.(cardId) || null; } catch { card = null; }
   if (card && card.isConnected !== false && card.hidden !== true) {
     if (card.classList?.contains?.('egd-card-collapsed')) {
       const tile = card.querySelector?.('.egd-minimized-tile') || null;
@@ -185,7 +229,9 @@ export function planFocusHandoff({ doc, host, cardId, key, order = [] } = {}) {
 }
 
 function setAttr(node, name, value) {
-  if (node.getAttribute(name) !== value) node.setAttribute(name, value);
+  try {
+    if (node?.getAttribute?.(name) !== value) node?.setAttribute?.(name, value);
+  } catch {}
 }
 
 /** Role, name and key hint of one move grip (idempotent). */
@@ -194,7 +240,9 @@ export function decorateChromeGrip(grip) {
   setAttr(grip, 'role', 'button');
   setAttr(grip, 'aria-roledescription', CHROME_A11Y_GRIP_ROLE_DESCRIPTION);
   setAttr(grip, 'aria-description', CHROME_A11Y_GRIP_KEY_HINT);
-  if (!grip.getAttribute('aria-label')) grip.setAttribute('aria-label', CHROME_A11Y_GRIP_LABEL);
+  try {
+    if (!grip.getAttribute?.('aria-label')) grip.setAttribute?.('aria-label', CHROME_A11Y_GRIP_LABEL);
+  } catch {}
 }
 
 function tryFocus(element) {
@@ -206,14 +254,15 @@ function tryFocus(element) {
  * options: window, document, host (#egd-card-chrome-layer), layer (#egd-canvas-layer),
  *          bindToolbar (test seam), now (test seam).
  */
-export function attachCardChromeA11y({
-  window: win,
-  document: doc,
-  host,
-  layer,
-  bindToolbar: bind = bindToolbar,
-  now = () => Date.now(),
-} = {}) {
+export function attachCardChromeA11y(opts = {}) {
+  const {
+    window: win,
+    document: doc,
+    host,
+    layer,
+    bindToolbar: bind = bindToolbar,
+    now = () => Date.now(),
+  } = opts && typeof opts === 'object' ? opts : {};
   if (!doc || !host || !layer) return null;
 
   let destroyed = false;
@@ -226,132 +275,153 @@ export function attachCardChromeA11y({
   let focusViewOpener = null; // { cardId } a focus view that the keyboard opened with the bar's maximize button
   const pressedByCard = new Map(); // cardId -> the maximize button was pressed at the last pass
   const handoffLog = [];
+  const pushHandoff = (entry) => {
+    handoffLog.push(entry);
+    if (handoffLog.length > MAX_HANDOFF_LOG) handoffLog.splice(0, handoffLog.length - MAX_HANDOFF_LOG);
+  };
+  const safeNow = () => {
+    try { const t = now(); return Number.isFinite(t) ? t : NaN; } catch { return NaN; }
+  };
 
   const ObserverCtor = win?.MutationObserver || (typeof globalThis.MutationObserver === 'function' ? globalThis.MutationObserver : null);
-  const itemList = () => Array.from(host.querySelectorAll(ITEM_SELECTOR));
-  const focusInHost = () => Boolean(doc.activeElement) && host.contains?.(doc.activeElement) === true;
+  const itemList = () => safeQueryAll(host, ITEM_SELECTOR);
+  const focusInHost = () => {
+    const active = safeActiveElement(doc);
+    return Boolean(active) && safeContains(host, active);
+  };
 
   const decorateHost = () => {
-    setAttr(host, 'role', 'group');
-    // The layer comes before the canvas layer in the document: bars are the first Tab stops, in card order.
-    const parent = host.parentNode;
-    if (parent && layer.parentNode === parent && !focusInHost()) {
-      const kids = Array.from(parent.children || []);
-      if (kids.indexOf(host) > kids.indexOf(layer)) parent.insertBefore(host, layer);
-    }
+    try {
+      setAttr(host, 'role', 'group');
+      // The layer comes before the canvas layer in the document: bars are the first Tab stops, in card order.
+      const parent = host.parentNode;
+      if (parent && layer.parentNode === parent && !focusInHost()) {
+        const kids = Array.from(parent.children || []);
+        if (kids.indexOf(host) > kids.indexOf(layer)) parent.insertBefore(host, layer);
+      }
+    } catch {}
   };
 
   const reorderItems = () => {
-    const items = itemList();
-    if (items.length < 2) return;
-    const fullscreenId = items.find(item => item.dataset?.fullscreen === '1')?.dataset?.cardId || null;
-    const sorted = sortChromeItems(items, cardOrderIds(layer, fullscreenId ? [fullscreenId] : []), { firstId: fullscreenId });
-    if (sorted.every((item, index) => item === items[index])) return;
-    // The item that holds focus is never moved (moving a node drops its focus): the others are put before or after it.
-    const pivot = items.find(item => item.contains?.(doc.activeElement)) || null;
-    let afterPivot = false;
-    for (const item of sorted) {
-      if (item === pivot) { afterPivot = true; continue; }
-      if (pivot && !afterPivot) host.insertBefore(item, pivot); else host.appendChild(item);
-    }
+    try {
+      const items = itemList();
+      if (items.length < 2) return;
+      const fullscreenId = items.find(item => item?.dataset?.fullscreen === '1')?.dataset?.cardId || null;
+      const sorted = sortChromeItems(items, cardOrderIds(layer, fullscreenId ? [fullscreenId] : []), { firstId: fullscreenId });
+      if (sorted.every((item, index) => item === items[index])) return;
+      // The item that holds focus is never moved (moving a node drops its focus): the others are put before or after it.
+      const active = safeActiveElement(doc);
+      const pivot = items.find(item => safeContains(item, active)) || null;
+      let afterPivot = false;
+      for (const item of sorted) {
+        if (item === pivot) { afterPivot = true; continue; }
+        if (pivot && !afterPivot) host.insertBefore(item, pivot); else host.appendChild(item);
+      }
+    } catch {}
   };
 
   const decorateItems = () => {
     for (const item of itemList()) {
-      const excluded = item.getAttribute?.('data-chrome-focus-excluded') === '1'; // 임시 이름 (Lane FOCUSTAB)
-      const grip = item.querySelector(GRIP_SELECTOR);
-      decorateChromeGrip(grip);
-      const bar = item.querySelector('.egd-card-chrome-bar');
-      if (!bar) continue;
-      const title = item.querySelector('.egd-card-chrome-title')?.textContent || '';
       try {
-        bind(bar, { label: chromeBarLabel(title), selector: BUTTON_SELECTOR, items: chromeBarRovingItems, itemKey: chromeBarRovingKey }); // 임시 이름 (Lane N4FIX2): items·itemKey
-      } catch { /* a stand-in document without what the toolbar binder needs */ }
-      if (excluded) {
-        if (grip) {
-          try { grip.tabIndex = -1; } catch {}
-          setAttr(grip, 'tabindex', '-1');
+        const excluded = item.getAttribute?.('data-chrome-focus-excluded') === '1'; // 임시 이름 (Lane FOCUSTAB)
+        const grip = item.querySelector?.(GRIP_SELECTOR);
+        decorateChromeGrip(grip);
+        const bar = item.querySelector?.('.egd-card-chrome-bar');
+        if (!bar) continue;
+        const title = item.querySelector?.('.egd-card-chrome-title')?.textContent || '';
+        try {
+          bind(bar, { label: chromeBarLabel(title), selector: BUTTON_SELECTOR, items: chromeBarRovingItems, itemKey: chromeBarRovingKey }); // 임시 이름 (Lane N4FIX2): items·itemKey
+        } catch { /* a stand-in document without what the toolbar binder needs */ }
+        if (excluded) {
+          if (grip) {
+            try { grip.tabIndex = -1; } catch {}
+            setAttr(grip, 'tabindex', '-1');
+          }
+          // 임시 이름 (FOCUSTAB 병합, N4FIX2 계약): roving 묶음에 든 옮긴 보드 메뉴도 함께 뺀다.
+          const excludedControls = new Set([...safeQueryAll(bar, BUTTON_SELECTOR), ...safeQueryAll(bar, '.' + BOARD_MENU_CLASS)]);
+          for (const btn of excludedControls) {
+            try { btn.tabIndex = -1; } catch {}
+            setAttr(btn, 'tabindex', '-1');
+          }
         }
-        // 임시 이름 (FOCUSTAB 병합, N4FIX2 계약): roving 묶음에 든 옮긴 보드 메뉴도 함께 뺀다.
-        const excludedControls = new Set([...Array.from(bar.querySelectorAll?.(BUTTON_SELECTOR) || []), ...Array.from(bar.querySelectorAll?.('.' + BOARD_MENU_CLASS) || [])]);
-        for (const btn of excludedControls) {
-          try { btn.tabIndex = -1; } catch {}
-          setAttr(btn, 'tabindex', '-1');
-        }
-      }
+      } catch {}
     }
   };
 
   // 임시 이름 (Lane A11YFOCUSKEEP): 포커스가 있던 바 단추가 밀도 변경(display:none) 등으로 그려지지 않게 되면,
   // 포커스가 그 바 안에 있었고 키보드 사용자일 때만 같은 바의 가장 가까운 그려진 단추(새 정지점)로 옮긴다.
   const keepBarFocus = () => {
-    const active = doc.activeElement;
-    let candidate = activeBarFocus;
-    if (!candidate && active && host.contains?.(active) && isRovingControl(active)) {
-      const item = active.closest?.(ITEM_SELECTOR);
-      const bar = active.closest?.('.egd-card-chrome-bar');
-      if (item && bar) candidate = { item, bar, element: active };
-    }
-    if (!candidate) return;
-    const { item, bar, element } = candidate;
-    if (!lastInputKeyboard) {
-      if (!shown(element) || !isDrawnControl(element)) activeBarFocus = null;
-      return;
-    }
-    if (!item?.isConnected || !bar?.isConnected || !host.contains?.(bar)) {
-      activeBarFocus = null;
-      return;
-    }
-    if (isItemHiddenLike(item) || item.getAttribute?.('data-chrome-focus-excluded') === '1' || !shown(bar) || !isDrawnControl(bar)) {
-      activeBarFocus = null;
-      return;
-    }
-    const stillOnElement = active === element;
-    const dropped = !active || active === doc.body || active === doc.documentElement || active.isConnected === false;
-    if (!stillOnElement && !dropped) {
-      activeBarFocus = null;
-      return;
-    }
-    if (shown(element) && isDrawnControl(element)) {
-      if (dropped) activeBarFocus = null;
-      return;
-    }
-    const next = findNearestDrawnBarControl(bar, element);
-    activeBarFocus = null;
-    if (!next) return;
-    if (isRovingControl(next)) {
-      for (const ctrl of chromeBarRovingItems(bar)) {
-        try { ctrl.tabIndex = ctrl === next ? 0 : -1; } catch {}
+    try {
+      const active = safeActiveElement(doc);
+      let candidate = activeBarFocus;
+      if (!candidate && active && safeContains(host, active) && isRovingControl(active)) {
+        const item = active.closest?.(ITEM_SELECTOR);
+        const bar = active.closest?.('.egd-card-chrome-bar');
+        if (item && bar) candidate = { item, bar, element: active };
       }
+      if (!candidate) return;
+      const { item, bar, element } = candidate;
+      if (!lastInputKeyboard) {
+        if (!shown(element) || !isDrawnControl(element)) activeBarFocus = null;
+        return;
+      }
+      if (!item?.isConnected || !bar?.isConnected || !safeContains(host, bar)) {
+        activeBarFocus = null;
+        return;
+      }
+      if (isItemHiddenLike(item) || item.getAttribute?.('data-chrome-focus-excluded') === '1' || !shown(bar) || !isDrawnControl(bar)) {
+        activeBarFocus = null;
+        return;
+      }
+      const stillOnElement = active === element;
+      const dropped = !active || active === doc.body || active === doc.documentElement || active.isConnected === false;
+      if (!stillOnElement && !dropped) {
+        activeBarFocus = null;
+        return;
+      }
+      if (shown(element) && isDrawnControl(element)) {
+        if (dropped) activeBarFocus = null;
+        return;
+      }
+      const next = findNearestDrawnBarControl(bar, element);
+      activeBarFocus = null;
+      if (!next) return;
+      if (isRovingControl(next)) {
+        for (const ctrl of chromeBarRovingItems(bar)) {
+          try { ctrl.tabIndex = ctrl === next ? 0 : -1; } catch {}
+        }
+      }
+      tryFocus(next);
+      const cardId = item.dataset?.cardId || '';
+      const fromKey = chromeBarRovingKey(element);
+      const toKey = next.classList?.contains?.('egd-card-chrome-grip') ? 'grip' : chromeBarRovingKey(next);
+      pushHandoff({ cardId, key: fromKey, to: toKey, via: 'bar-density-keep' });
+    } catch {
+      activeBarFocus = null;
     }
-    tryFocus(next);
-    const cardId = item.dataset?.cardId || '';
-    const fromKey = chromeBarRovingKey(element);
-    const toKey = next.classList?.contains?.('egd-card-chrome-grip') ? 'grip' : chromeBarRovingKey(next);
-    handoffLog.push({ cardId, key: fromKey, to: toKey, via: 'bar-density-keep' });
   };
 
   const handOffFocus = () => {
-    const t = now();
-    if (!lastInputKeyboard) return;
-    if (focusMemory && t - focusMemory.at <= CHROME_A11Y_FOCUS_MEMORY_MS && focusIsLost(doc, focusMemory.element)) {
+    const t = safeNow();
+    if (!lastInputKeyboard || !Number.isFinite(t)) return;
+    if (focusMemory && Number.isFinite(focusMemory.at) && t >= focusMemory.at && t - focusMemory.at <= CHROME_A11Y_FOCUS_MEMORY_MS && focusIsLost(doc, focusMemory.element)) {
       const memory = focusMemory;
       const plan = planFocusHandoff({ doc, host, cardId: memory.cardId, key: memory.key, order: memory.order });
       if (plan?.element) {
         focusMemory = null;
         tryFocus(plan.element);
-        handoffLog.push({ cardId: memory.cardId, key: memory.key, via: plan.via });
+        pushHandoff({ cardId: memory.cardId, key: memory.key, via: plan.via });
         returnMemory = plan.returnKey ? { cardId: memory.cardId, key: plan.returnKey, element: plan.element, at: t } : null;
         return;
       }
     }
-    if (returnMemory && t - returnMemory.at <= CHROME_A11Y_RETURN_MEMORY_MS && focusIsLost(doc, returnMemory.element)) {
+    if (returnMemory && Number.isFinite(returnMemory.at) && t >= returnMemory.at && t - returnMemory.at <= CHROME_A11Y_RETURN_MEMORY_MS && focusIsLost(doc, returnMemory.element)) {
       const memory = returnMemory;
       const plan = planFocusHandoff({ doc, host, cardId: memory.cardId, key: memory.key, order: [] });
       if (plan?.via === 'same-control') {
         returnMemory = null;
         tryFocus(plan.element);
-        handoffLog.push({ cardId: memory.cardId, key: memory.key, via: 'return-to-bar' });
+        pushHandoff({ cardId: memory.cardId, key: memory.key, via: 'return-to-bar' });
       }
     }
   };
@@ -360,22 +430,24 @@ export function attachCardChromeA11y({
   const trackFocusView = () => {
     const seen = new Set();
     for (const item of itemList()) {
-      const cardId = item.dataset?.cardId;
-      const button = item.querySelector('[data-chrome-action="maximize"]');
-      if (!cardId || !button) continue;
-      seen.add(cardId);
-      const pressed = button.getAttribute('aria-pressed') === 'true';
-      const was = pressedByCard.get(cardId) === true;
-      pressedByCard.set(cardId, pressed);
-      if (pressed && !was) {
-        focusViewOpener = lastInputKeyboard && focusMemory?.cardId === cardId && focusMemory.key === 'maximize' ? { cardId } : null;
-      } else if (!pressed && was && focusViewOpener?.cardId === cardId) {
-        focusViewOpener = null;
-        if (lastInputKeyboard && doc.activeElement !== button) {
-          tryFocus(button);
-          handoffLog.push({ cardId, key: 'maximize', via: 'focus-view-exit' });
+      try {
+        const cardId = item.dataset?.cardId;
+        const button = item.querySelector?.('[data-chrome-action="maximize"]');
+        if (!cardId || !button) continue;
+        seen.add(cardId);
+        const pressed = button.getAttribute?.('aria-pressed') === 'true';
+        const was = pressedByCard.get(cardId) === true;
+        pressedByCard.set(cardId, pressed);
+        if (pressed && !was) {
+          focusViewOpener = lastInputKeyboard && focusMemory?.cardId === cardId && focusMemory.key === 'maximize' ? { cardId } : null;
+        } else if (!pressed && was && focusViewOpener?.cardId === cardId) {
+          focusViewOpener = null;
+          if (lastInputKeyboard && safeActiveElement(doc) !== button) {
+            tryFocus(button);
+            pushHandoff({ cardId, key: 'maximize', via: 'focus-view-exit' });
+          }
         }
-      }
+      } catch {}
     }
     for (const id of Array.from(pressedByCard.keys())) if (!seen.has(id)) pressedByCard.delete(id);
   };
@@ -403,44 +475,66 @@ export function attachCardChromeA11y({
   };
 
   const onFocusIn = (ev) => {
-    const target = ev.target;
-    const item = target?.closest?.(ITEM_SELECTOR);
-    if (item && host.contains?.(target)) {
-      const bar = target.closest?.('.egd-card-chrome-bar') || null;
-      activeBarFocus = bar && isRovingControl(target) ? { item, bar, element: target } : null;
-      const cardId = item.dataset?.cardId || '';
-      const key = target.classList?.contains?.('egd-card-chrome-grip') ? 'grip' : chromeBarRovingKey(target);
-      if (cardId && key) focusMemory = { cardId, key, element: target, at: now(), order: cardOrderIds(layer) };
-      return;
-    }
-    activeBarFocus = null;
-    // Focus went somewhere that is not the layer: the way back to the bar is only for a hand-off that is still untouched.
-    if (returnMemory && target !== returnMemory.element && !returnMemory.element?.contains?.(target)) returnMemory = null;
-  };
-  // 임시 이름 (Lane A11YFOCUSKEEP): 그려지지 않게 된 단추에서 브라우저가 포커스를 먼저 뺐을 때만 바 안 포커스 기록을 유지하고 패스를 예약한다.
-  const onFocusOut = (ev) => {
-    const target = ev.target;
-    const stillVisible = shown(target) && isDrawnControl(target);
-    if (!ev.relatedTarget && stillVisible && focusMemory?.element === target) focusMemory = null;
-    if (!activeBarFocus || target !== activeBarFocus.element) return;
-    if (ev.relatedTarget || stillVisible) {
+    if (destroyed || !ev || typeof ev !== 'object') return;
+    let target;
+    try { target = ev.target; } catch { return; }
+    if (!target || typeof target !== 'object') {
       activeBarFocus = null;
       return;
     }
-    schedule();
+    try {
+      const item = target.closest?.(ITEM_SELECTOR);
+      if (item && safeContains(host, target)) {
+        const bar = target.closest?.('.egd-card-chrome-bar') || null;
+        activeBarFocus = bar && isRovingControl(target) ? { item, bar, element: target } : null;
+        const cardId = item.dataset?.cardId || '';
+        const key = target.classList?.contains?.('egd-card-chrome-grip') ? 'grip' : chromeBarRovingKey(target);
+        const t = safeNow();
+        if (cardId && key && Number.isFinite(t)) focusMemory = { cardId, key, element: target, at: t, order: cardOrderIds(layer) };
+        return;
+      }
+      activeBarFocus = null;
+      // Focus went somewhere that is not the layer: the way back to the bar is only for a hand-off that is still untouched.
+      if (returnMemory && target !== returnMemory.element && !safeContains(returnMemory.element, target)) returnMemory = null;
+    } catch {
+      activeBarFocus = null;
+    }
+  };
+  // 임시 이름 (Lane A11YFOCUSKEEP): 그려지지 않게 된 단추에서 브라우저가 포커스를 먼저 뺐을 때만 바 안 포커스 기록을 유지하고 패스를 예약한다.
+  const onFocusOut = (ev) => {
+    if (destroyed || !ev || typeof ev !== 'object') return;
+    try {
+      const target = ev.target;
+      const relatedTarget = ev.relatedTarget;
+      const stillVisible = shown(target) && isDrawnControl(target);
+      if (!relatedTarget && stillVisible && focusMemory?.element === target) focusMemory = null;
+      if (!activeBarFocus || target !== activeBarFocus.element) return;
+      if (relatedTarget || stillVisible) {
+        activeBarFocus = null;
+        return;
+      }
+      schedule();
+    } catch {
+      activeBarFocus = null;
+    }
   };
   const onKeyDown = () => {
+    if (destroyed) return;
     lastInputKeyboard = true;
     // The memory is the last use of the control, not the moment it got focus.
-    if (focusMemory && doc.activeElement === focusMemory.element) focusMemory.at = now();
+    const t = safeNow();
+    if (focusMemory && Number.isFinite(t) && safeActiveElement(doc) === focusMemory.element) focusMemory.at = t;
   };
-  const onPointer = () => { lastInputKeyboard = false; };
+  const onPointer = () => {
+    if (destroyed) return;
+    lastInputKeyboard = false;
+  };
 
-  doc.addEventListener?.('focusin', onFocusIn, true);
-  doc.addEventListener?.('focusout', onFocusOut, true);
-  win?.addEventListener?.('keydown', onKeyDown, true);
-  win?.addEventListener?.('mousedown', onPointer, true);
-  win?.addEventListener?.('pointerdown', onPointer, true);
+  try { doc.addEventListener?.('focusin', onFocusIn, true); } catch {}
+  try { doc.addEventListener?.('focusout', onFocusOut, true); } catch {}
+  try { win?.addEventListener?.('keydown', onKeyDown, true); } catch {}
+  try { win?.addEventListener?.('mousedown', onPointer, true); } catch {}
+  try { win?.addEventListener?.('pointerdown', onPointer, true); } catch {}
 
   let observer = null;
   if (typeof ObserverCtor === 'function') {
@@ -467,11 +561,11 @@ export function attachCardChromeA11y({
       focusViewOpener = null;
       pressedByCard.clear();
       try { observer?.disconnect(); } catch { /* already gone */ }
-      doc.removeEventListener?.('focusin', onFocusIn, true);
-      doc.removeEventListener?.('focusout', onFocusOut, true);
-      win?.removeEventListener?.('keydown', onKeyDown, true);
-      win?.removeEventListener?.('mousedown', onPointer, true);
-      win?.removeEventListener?.('pointerdown', onPointer, true);
+      try { doc.removeEventListener?.('focusin', onFocusIn, true); } catch {}
+      try { doc.removeEventListener?.('focusout', onFocusOut, true); } catch {}
+      try { win?.removeEventListener?.('keydown', onKeyDown, true); } catch {}
+      try { win?.removeEventListener?.('mousedown', onPointer, true); } catch {}
+      try { win?.removeEventListener?.('pointerdown', onPointer, true); } catch {}
     },
   };
 }

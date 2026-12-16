@@ -12,7 +12,52 @@ export const MENTION_LIST_LABEL = '부를 대상';
 export const MAX_MENTION_QUERY = 40;
 export const ATTACHMENT_CHIP_REMOVE_GLYPH = '×';
 const AGENT_HINT = 'Agent';
-const fold = value => String(value).toLocaleLowerCase();
+const CONTROL_BIDI_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+const KO_SECRET_LABELS = ['비밀번호', '패스워드', '비번', '암호', '인증번호', '토큰', '인증키', '인증 키', 'API키', 'API 키', 'api키', 'api 키'];
+const KO_COUNT_UNIT = ['만', '천', '백', '억'].flatMap(u => [u, u.normalize('NFD')]).join('|');
+const KO_SECRET_RE = new RegExp(
+  `(?<![0-9](?:[kKmM]|${KO_COUNT_UNIT})?)(?:${[...new Set(KO_SECRET_LABELS.flatMap(w => [w, w.normalize('NFD')]))].join('|')})[ \\t]{0,4}[:=][ \\t]{0,4}(?!\\[(?:token|key|url|redacted|REDACTED)\\])\\S+`,
+  'g',
+);
+const SECRET_PATTERNS = [
+  ['[key]', /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY[A-Z ]{0,20}-----[\s\S]*?(?:-----END [A-Z0-9 ]{0,40}PRIVATE KEY[A-Z ]{0,20}-----|$)/g],
+  ['[key]', /(?<![A-Za-z0-9])(?:sk|pk|rk)-[A-Za-z0-9_-]{12,}(?![A-Za-z0-9_-])/gi],
+  ['[key]', /\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})(?![A-Za-z0-9_])/g],
+  ['[key]', /\bxox[abprs]-[A-Za-z0-9-]{10,}(?![A-Za-z0-9-])/g],
+  ['[key]', /\b(?:AKIA|ASIA)[0-9A-Z]{16}(?![A-Za-z0-9_])/g],
+  ['[key]', /(?<![A-Za-z0-9])AIza[0-9A-Za-z_-]{20,}(?![0-9A-Za-z_-])/gi],
+  ['[url]', /(?<![A-Za-z0-9+.-])[a-z][a-z0-9+.-]{0,24}:\/\/[^\s/"'<>?#:@]{1,128}:[^\s/"'<>?#@]{0,256}@[^\s)"'`,]*/gi],
+  ['[token]', /(?<![A-Za-z0-9])ya29\.[A-Za-z0-9._-]{16,}(?![A-Za-z0-9._-])/gi],
+  ['[token]', /(?<![A-Za-z0-9_./-])1\/\/0[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])/g],
+  ['[token]', /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,}={0,2}(?![A-Za-z0-9_=-])/g],
+  ['[token]', /\b(?:set-)?cookie[ \t]*:[ \t]*(?:[A-Za-z0-9_.-]+=[^\s;"']*(?:;[ \t]*[A-Za-z0-9_.-]+=[^\s;"']*)*|[^\s;"'\r\n]+)/gi],
+  ['[token]', /\bBearer[ \t]{1,8}[A-Za-z0-9._~+/=-]{8,}/gi],
+  ['[token]', /([?&](?:code|token|access_token|refresh_token|id_token|api_key|apikey|secret|password|passwd|auth|key)=)[^&#\s"'<>]+/gi],
+  ['[token]', /\b(?:bearer|token|password|passwd|secret|api[_-]?key|cookie)[ \t]{0,4}[:=][ \t]{0,4}\S+/gi],
+  ['[token]', KO_SECRET_RE],
+];
+const safeProp = (obj, key) => {
+  if (!obj || typeof obj !== 'object') return undefined;
+  try { return obj[key]; } catch { return undefined; }
+};
+const sanitizeChipText = value => {
+  if (typeof value !== 'string') return '';
+  let out = value
+    .replace(/\b(Bearer|Basic)[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]+/gi, '$1 ')
+    .replace(CONTROL_BIDI_RE, '')
+    .replace(/[\uD800-\uDFFF]/gu, '');
+  for (const [mark, re] of SECRET_PATTERNS) {
+    out = mark === '[token]' && re.source.startsWith('([?&]')
+      ? out.replace(re, '$1[token]')
+      : out.replace(re, mark);
+  }
+  return out;
+};
+const fold = value => {
+  if (typeof value !== 'string') return '';
+  return value.normalize('NFC').toLocaleLowerCase();
+};
+const ALLOWED_SEND_SCOPE_ORIGINS = new Set(['attached', 'briefing', 'changed']);
 
 const GENERIC_ATTACHMENT_LABELS = new Set([
   '브라우저',
@@ -37,12 +82,13 @@ function isGenericAttachmentLabel(value) {
 
 function firstReadableLine(value, maxChars = 36) {
   if (typeof value !== 'string') return '';
-  const line = value
+  const line = sanitizeChipText(value.slice(0, 2048))
     .split(/\r?\n/)
     .map(part => part.replace(/\s+/g, ' ').trim())
     .find(Boolean) || '';
   if (!line) return '';
-  return [...line].length > maxChars ? `${[...line].slice(0, maxChars - 1).join('').trimEnd()}…` : line;
+  const cps = [...line];
+  return cps.length > maxChars ? `${cps.slice(0, maxChars - 1).join('').trimEnd()}…` : line;
 }
 
 function stripAttachmentNoise(label) {
@@ -60,20 +106,15 @@ function stripAttachmentNoise(label) {
 }
 
 function extractAttachmentRefTitle(source) {
-  const pathVal = typeof source?.sourceRef?.path === 'string'
-    ? source.sourceRef.path.trim()
-    : (typeof source?.path === 'string' ? source.path.trim() : '');
+  const ref = safeProp(source, 'sourceRef');
+  const rawPath = safeProp(ref, 'path') ?? safeProp(source, 'path');
+  const pathVal = typeof rawPath === 'string' ? sanitizeChipText(rawPath).trim() : '';
   if (pathVal) {
     const leaf = pathVal.split(/[\\/]/).filter(Boolean).pop();
     if (leaf && !isGenericAttachmentLabel(leaf)) return leaf;
   }
-  const uriVal = typeof source?.sourceRef?.uri === 'string'
-    ? source.sourceRef.uri.trim()
-    : (typeof source?.sourceRef?.url === 'string'
-      ? source.sourceRef.url.trim()
-      : (typeof source?.uri === 'string'
-        ? source.uri.trim()
-        : (typeof source?.url === 'string' ? source.url.trim() : '')));
+  const rawUri = safeProp(ref, 'uri') ?? safeProp(ref, 'url') ?? safeProp(source, 'uri') ?? safeProp(source, 'url');
+  const uriVal = typeof rawUri === 'string' ? rawUri.trim() : '';
   if (uriVal) {
     try {
       const parsed = new URL(uriVal);
@@ -81,18 +122,19 @@ function extractAttachmentRefTitle(source) {
         const rawLeaf = parsed.pathname.split('/').filter(Boolean).pop() || '';
         let decoded = rawLeaf;
         try { decoded = decodeURIComponent(rawLeaf); } catch {}
+        decoded = firstReadableLine(decoded, 64);
         if (decoded && !isGenericAttachmentLabel(decoded)) return decoded;
-      }
-      if (parsed.hostname) {
-        const host = parsed.hostname.replace(/^www\./i, '');
+      } else if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && parsed.hostname) {
+        const host = firstReadableLine(parsed.hostname.replace(/^www\./i, ''), 64);
         if (host === '127.0.0.1' || host === 'localhost') {
           const seg = parsed.pathname.split('/').filter(Boolean).pop() || '';
           let decodedSeg = seg;
           try { decodedSeg = decodeURIComponent(seg); } catch {}
+          decodedSeg = firstReadableLine(decodedSeg, 64);
           if (decodedSeg && !isGenericAttachmentLabel(decodedSeg)) return decodedSeg;
-          return parsed.host || host;
+          return firstReadableLine(parsed.host || host, 64);
         }
-        if (!isGenericAttachmentLabel(host)) return host;
+        if (host && !isGenericAttachmentLabel(host)) return host;
       }
     } catch {
       /* ignore unparseable uri */
@@ -102,25 +144,27 @@ function extractAttachmentRefTitle(source) {
 }
 
 function resolveAttachmentDisplayTitle(source, fallbackHint = '') {
-  const rawLabel = stripAttachmentNoise(source?.label);
+  const rawLabel = stripAttachmentNoise(safeProp(source, 'label'));
   const hint = stripAttachmentNoise(fallbackHint);
   const explicitTitle = stripAttachmentNoise(
-    source?.title || source?.pageTitle || source?.fileName || source?.memoTitle || source?.memoText || '',
+    safeProp(source, 'title') || safeProp(source, 'pageTitle') || safeProp(source, 'fileName') || safeProp(source, 'memoTitle') || safeProp(source, 'memoText') || '',
   );
   if (rawLabel && !isGenericAttachmentLabel(rawLabel)) return rawLabel;
   if (hint && !isGenericAttachmentLabel(hint)) return hint;
   if (explicitTitle && !isGenericAttachmentLabel(explicitTitle)) return explicitTitle;
   const fromRef = extractAttachmentRefTitle(source);
   if (fromRef) return fromRef;
-  if (source?.kind === 'memo') {
-    const numMatch = /(\d+)$/.exec(String(source?.sourceRef?.viewId || source?.id || ''));
+  const kind = safeProp(source, 'kind');
+  if (kind === 'memo') {
+    const viewId = safeProp(safeProp(source, 'sourceRef'), 'viewId') ?? safeProp(source, 'id');
+    const numMatch = typeof viewId === 'string' || typeof viewId === 'number' ? /(\d+)$/.exec(String(viewId)) : null;
     if (numMatch) return `메모 #${numMatch[1]}`;
     return '메모';
   }
-  if (source?.kind === 'ontology') return '기억 지도';
+  if (kind === 'ontology') return '기억 지도';
   if (rawLabel) return rawLabel;
-  if (source?.kind === 'browser') return '브라우저';
-  if (source?.kind === 'file') return '파일';
+  if (kind === 'browser') return '브라우저';
+  if (kind === 'file') return '파일';
   return '';
 }
 
@@ -128,12 +172,12 @@ function resolveAttachmentDisplayTitle(source, fallbackHint = '') {
 // on the pill while preserving unsent context for the accessible title tooltip.
 export function formatAttachmentChipLabel(source, fallbackHint = '') {
   const label = resolveAttachmentDisplayTitle(source, fallbackHint);
-  const interact = source?.kind === 'browser' && source?.browserToolPermission === 'interact';
+  const interact = safeProp(source, 'kind') === 'browser' && safeProp(source, 'browserToolPermission') === 'interact';
   return `${label}${interact ? ' · 조작 허용' : ''}`;
 }
 
 export function formatAttachmentChipTitle(source, location = '', fallbackHint = '') {
-  const loc = typeof location === 'string' ? location.trim() : '';
+  const loc = typeof location === 'string' ? sanitizeChipText(location).replace(/\s+/g, ' ').trim() : '';
   const resolved = resolveAttachmentDisplayTitle(source, fallbackHint);
   const base = loc
     ? (resolved && !isGenericAttachmentLabel(resolved) && !fold(loc).includes(fold(resolved))
@@ -145,7 +189,8 @@ export function formatAttachmentChipTitle(source, location = '', fallbackHint = 
 
 // Offer only selections that produce a single explicit profile address. The
 // room-engine fallback is not a person to call; nor are self or legacy names.
-export function mentionNames(thread, selfMember = '나', { profiles, claudeBoard = false } = {}) {
+export function mentionNames(thread, selfMember = '나', opts = {}) {
+  const { profiles, claudeBoard = false } = opts && typeof opts === 'object' ? opts : {};
   // Round k (L80, EGDESK_CLAUDE_BOARD): a Claude room offers its Agents like a Codex room; off, it offers none.
   if (thread?.type !== 'group' || (thread.engineId === 'claude' && claudeBoard !== true)) return [];
   const members = boardStoreMembers(thread, { selfName: selfMember });
@@ -159,8 +204,8 @@ export function mentionNames(thread, selfMember = '나', { profiles, claudeBoard
 
 // Names that start with the query first, then names that contain it.
 export function mentionMatches(names, query) {
-  const wanted = fold(query || '');
-  const list = (names || []).filter(Boolean);
+  const wanted = fold(typeof query === 'string' ? query : '');
+  const list = Array.isArray(names) ? names.filter(name => typeof name === 'string' && name.length > 0) : [];
   if (!wanted) return list;
   const starts = list.filter(name => fold(name).startsWith(wanted));
   return [...starts, ...list.filter(name => !starts.includes(name) && fold(name).includes(wanted))];
@@ -192,8 +237,9 @@ export const emptyMention = () => ({ open: false, start: null, end: null, query:
 // A list never opens while a Korean syllable is being composed; one already
 // open keeps narrowing with it. An '@' closed with Escape stays closed until
 // the caret leaves it.
-export function nextMention(prev, { names = [], text = '', caret = 0, selectionEnd = null, active = true, composing = false } = {}) {
-  const before = prev || emptyMention();
+export function nextMention(prev, opts = {}) {
+  const { names = [], text = '', caret = 0, selectionEnd = null, active = true, composing = false } = opts && typeof opts === 'object' ? opts : {};
+  const before = prev && typeof prev === 'object' ? prev : emptyMention();
   if (!active) return { ...before, open: false, items: [] };
   const nameList = Array.isArray(names) ? names : [];
   const collapsed = selectionEnd == null || selectionEnd === caret;
@@ -237,11 +283,17 @@ export function applyMention(text, state, name) {
 // What a key does to an open list: 'next' | 'prev' | 'pick' | 'close', or null
 // when the key is the editor's (no list, a syllable in composition, a modifier).
 export function mentionKeyAction(event, open) {
-  if (!open || !event || event.isComposing || event.keyCode === 229 || event.ctrlKey || event.metaKey || event.altKey) return null;
-  if (event.key === 'ArrowDown') return 'next';
-  if (event.key === 'ArrowUp') return 'prev';
-  if (event.key === 'Escape') return 'close';
-  if ((event.key === 'Enter' || event.key === 'Tab') && !event.shiftKey) return 'pick';
+  if (!open || !event || typeof event !== 'object') return null;
+  const isComposing = safeProp(event, 'isComposing') === true
+    || safeProp(event, 'keyCode') === 229
+    || safeProp(event, 'which') === 229
+    || safeProp(event, 'key') === 'Process';
+  if (isComposing || safeProp(event, 'ctrlKey') || safeProp(event, 'metaKey') || safeProp(event, 'altKey')) return null;
+  const key = safeProp(event, 'key');
+  if (key === 'ArrowDown') return 'next';
+  if (key === 'ArrowUp') return 'prev';
+  if (key === 'Escape') return 'close';
+  if ((key === 'Enter' || key === 'Tab') && !safeProp(event, 'shiftKey')) return 'pick';
   return null;
 }
 
@@ -250,9 +302,10 @@ export function mentionKeyAction(event, open) {
 // can be removed), and earlier sources that changed since they were sent
 // (each can be attached again). The model is EGDeskInputContext
 // sendScopePreview; the host owns removal and attaching. textContent only.
-export function renderSendScope({ document, model, open = false, onRemove, onAdd, onToggle } = {}) {
+export function renderSendScope(opts = {}) {
+  const { document, model, open = false, onRemove, onAdd, onToggle } = opts && typeof opts === 'object' ? opts : {};
   if (!document?.createElement) throw new TypeError('renderSendScope requires a document');
-  if (!model) return null;
+  if (!model || typeof model !== 'object') return null;
   const make = (tag, className, text) => {
     const node = document.createElement(tag);
     if (className) node.className = className;
@@ -264,37 +317,41 @@ export function renderSendScope({ document, model, open = false, onRemove, onAdd
   details.setAttribute('data-count', String(Number.isFinite(model.sentCount) ? model.sentCount : 0));
   details.setAttribute('data-changed', String(Number.isFinite(model.changedCount) ? model.changedCount : 0));
   if (open) details.open = true;
-  const summary = make('summary', 'egd-chat-send-scope-summary', model.summary);
+  const summary = make('summary', 'egd-chat-send-scope-summary', sanitizeChipText(model.summary));
   details.append(summary);
   if (typeof onToggle === 'function') details.addEventListener('toggle', () => onToggle(details.open === true));
   const list = make('ul', 'egd-chat-send-scope-list');
   list.setAttribute('aria-label', '이번에 볼 자료');
   for (const item of Array.isArray(model.items) ? model.items : []) {
     if (!item || typeof item !== 'object') continue;
-    const row = make('li', `egd-chat-send-scope-item egd-chat-send-scope-${item.origin}`);
+    const origin = ALLOWED_SEND_SCOPE_ORIGINS.has(item.origin) ? item.origin : 'attached';
+    const label = sanitizeChipText(item.label) || '자료';
+    const note = typeof item.note === 'string' ? sanitizeChipText(item.note) : '';
+    const row = make('li', `egd-chat-send-scope-item egd-chat-send-scope-${origin}`);
     row.setAttribute('data-testid', 'chat-send-scope-item');
-    row.setAttribute('data-origin', item.origin);
+    row.setAttribute('data-origin', origin);
     const text = make('span', 'egd-chat-send-scope-text');
-    text.append(make('span', 'egd-chat-send-scope-label', item.label));
+    text.append(make('span', 'egd-chat-send-scope-label', label));
     if (item.changed) {
       const chip = make('span', 'egd-chat-source-changed', '바뀜');
       chip.setAttribute('data-testid', 'chat-send-scope-changed');
       text.append(chip);
     }
-    if (item.note) text.append(make('span', 'egd-chat-send-scope-note', item.note));
+    if (note) text.append(make('span', 'egd-chat-send-scope-note', note));
     row.append(text);
-    const handler = item.action === 'remove' ? onRemove : item.action === 'add' ? onAdd : null;
-    if (typeof handler === 'function') {
-      const button = make('button', `egd-chat-send-scope-${item.action}`, item.action === 'remove' ? '빼기' : '다시 붙이기');
+    const action = item.action === 'remove' ? 'remove' : item.action === 'add' ? 'add' : null;
+    const handler = action === 'remove' ? onRemove : action === 'add' ? onAdd : null;
+    if (action && typeof handler === 'function') {
+      const button = make('button', `egd-chat-send-scope-${action}`, action === 'remove' ? '빼기' : '다시 붙이기');
       button.type = 'button';
-      button.setAttribute('data-testid', `chat-send-scope-${item.action}`);
-      button.setAttribute('aria-label', `${item.label} ${item.action === 'remove' ? '빼기' : '다시 붙이기'}`);
+      button.setAttribute('data-testid', `chat-send-scope-${action}`);
+      button.setAttribute('aria-label', `${label} ${action === 'remove' ? '빼기' : '다시 붙이기'}`);
       button.addEventListener('click', () => handler(item));
       row.append(button);
     }
     list.append(row);
   }
-  details.append(list, make('p', 'egd-chat-send-scope-boundary', model.boundary));
-  if (model.changedNote) details.append(make('p', 'egd-chat-send-scope-boundary', model.changedNote));
+  details.append(list, make('p', 'egd-chat-send-scope-boundary', sanitizeChipText(model.boundary)));
+  if (model.changedNote) details.append(make('p', 'egd-chat-send-scope-boundary', sanitizeChipText(model.changedNote)));
   return details;
 }

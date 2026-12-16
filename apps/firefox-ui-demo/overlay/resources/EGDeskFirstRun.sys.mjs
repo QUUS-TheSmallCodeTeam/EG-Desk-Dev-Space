@@ -22,34 +22,120 @@ export const START_PAGE_REVEAL_ATTRIBUTE = 'data-desk-reveal'; // EGDESK_DESK_RE
 // onto the start page so EG-Desk's own page follows it. Web pages are left alone.
 export const START_PAGE_THEME_ATTRIBUTE = 'data-egd-theme';
 
+const CONTROL_BIDI_TEST_RE = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/;
+const CONTROL_BIDI_STRIP_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+const KO_SECRET_LABELS = ['비밀번호', '패스워드', '비번', '암호', '인증번호', '토큰', '인증키', '인증 키', 'API키', 'API 키', 'api키', 'api 키'];
+const KO_COUNT_UNIT = ['만', '천', '백', '억'].flatMap(u => [u, u.normalize('NFD')]).join('|');
+const KO_SECRET_RE = new RegExp(
+  `(?<![0-9](?:[kKmM]|${KO_COUNT_UNIT})?)(?:${[...new Set(KO_SECRET_LABELS.flatMap(w => [w, w.normalize('NFD')]))].join('|')})[ \\t]{0,4}[:=][ \\t]{0,4}(?!\\[(?:token|key|url|redacted|REDACTED)\\])\\S+`,
+  'g',
+);
+const SECRET_PATTERNS = [
+  ['[key]', /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY[A-Z ]{0,20}-----[\s\S]*?(?:-----END [A-Z0-9 ]{0,40}PRIVATE KEY[A-Z ]{0,20}-----|$)/g],
+  ['[key]', /(?<![A-Za-z0-9])(?:sk|pk|rk)-[A-Za-z0-9_-]{12,}(?![A-Za-z0-9_-])/gi],
+  ['[key]', /\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})(?![A-Za-z0-9_])/g],
+  ['[key]', /\bxox[abprs]-[A-Za-z0-9-]{10,}(?![A-Za-z0-9-])/g],
+  ['[key]', /\b(?:AKIA|ASIA)[0-9A-Z]{16}(?![A-Za-z0-9_])/g],
+  ['[key]', /(?<![A-Za-z0-9])AIza[0-9A-Za-z_-]{20,}(?![0-9A-Za-z_-])/gi],
+  ['[url]', /(?<![A-Za-z0-9+.-])[a-z][a-z0-9+.-]{0,24}:\/\/[^\s/"'<>?#:@]{1,128}:[^\s/"'<>?#@]{0,256}@[^\s)"'`,]*/gi],
+  ['[token]', /(?<![A-Za-z0-9])ya29\.[A-Za-z0-9._-]{16,}(?![A-Za-z0-9._-])/gi],
+  ['[token]', /(?<![A-Za-z0-9_./-])1\/\/0[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])/g],
+  ['[token]', /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,}={0,2}(?![A-Za-z0-9_=-])/g],
+  ['[token]', /\b(?:set-)?cookie[ \t]*:[ \t]*(?:[A-Za-z0-9_.-]+=[^\s;"']*(?:;[ \t]*[A-Za-z0-9_.-]+=[^\s;"']*)*|[^\s;"'\r\n]+)/gi],
+  ['[token]', /\bBearer[ \t]{1,8}[A-Za-z0-9._~+/=-]{8,}/gi],
+  ['[token]', /\b(?:bearer|token|password|passwd|secret|api[_-]?key|cookie)[ \t]{0,4}[:=][ \t]{0,4}\S+/gi],
+  ['[token]', KO_SECRET_RE],
+];
+const MAX_LAYOUT_COORD = 1e6;
+const safeProp = (obj, key) => {
+  if (!obj || typeof obj !== 'object') return undefined;
+  try { return obj[key]; } catch { return undefined; }
+};
+const safeStr = value => {
+  if (typeof value === 'string') return value;
+  if (value == null || typeof value === 'symbol') return '';
+  try { return String(value); } catch { return ''; }
+};
+const redactDiagnostic = value => {
+  let out = safeStr(value)
+    .replace(/\b(Bearer|Basic)[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]+/gi, '$1 ')
+    .replace(CONTROL_BIDI_STRIP_RE, '')
+    .replace(/[\uD800-\uDFFF]/gu, '');
+  for (const [mark, re] of SECRET_PATTERNS) out = out.replace(re, mark);
+  return out;
+};
+const clipSurrogateSafe = (value, max) => {
+  if (value.length <= max) return value;
+  let cut = max;
+  if (cut > 0) {
+    const last = value.charCodeAt(cut - 1);
+    if (last >= 0xd800 && last <= 0xdbff) cut -= 1;
+  }
+  return value.slice(0, cut);
+};
+const finiteDim = (value, max = 32768) => {
+  if (value == null || value === '' || typeof value === 'boolean' || typeof value === 'symbol') return null;
+  const n = Number(value);
+  return Number.isFinite(n) && n > 0 && n <= max ? n : null;
+};
+const finitePos = value => {
+  if (value == null || value === '' || typeof value === 'boolean' || typeof value === 'symbol') return null;
+  const n = Number(value);
+  return Number.isFinite(n) && Math.abs(n) <= MAX_LAYOUT_COORD ? n : null;
+};
+const safeStartUri = value => {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > 2048 || CONTROL_BIDI_TEST_RE.test(trimmed) || !trimmed.isWellFormed()) return null;
+  if (trimmed === 'about:blank') return trimmed;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'chrome:') {
+      return parsed.hostname === 'userchrome' ? trimmed : null;
+    }
+    if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && !parsed.username && !parsed.password) {
+      return trimmed;
+    }
+  } catch {}
+  return null;
+};
+
 export function startPageEventDocument(event, startUri) {
-  const target = event?.target;
-  const doc = target?.nodeType === 9 ? target : target?.ownerDocument;
-  return startUri && doc && doc.documentURI === startUri ? doc : null;
+  if (typeof startUri !== 'string' || !startUri) return null;
+  try {
+    const target = event?.target;
+    const doc = target?.nodeType === 9 ? target : target?.ownerDocument;
+    return doc && doc.documentURI === startUri ? doc : null;
+  } catch {
+    return null;
+  }
 }
 
 // 'available' only for the first Browser while it still fills the window.
-export function startPageDeskEntry({ initialBrowserFocus, browserCardId, cardId } = {}) {
+export function startPageDeskEntry(opts = {}) {
+  const { initialBrowserFocus, browserCardId, cardId } = opts && typeof opts === 'object' ? opts : {};
   return initialBrowserFocus === true && !!cardId && cardId === browserCardId ? 'available' : '';
 }
 
 // EGDESK_DESK_REVEAL_TRANSITION (default off): 'on' while the flag is active on the first Browser.
-export function startPageDeskReveal({ initialBrowserFocus, browserCardId, cardId, deskRevealTransition } = {}) {
+export function startPageDeskReveal(opts = {}) {
+  const { initialBrowserFocus, browserCardId, cardId, deskRevealTransition } = opts && typeof opts === 'object' ? opts : {};
   return deskRevealTransition === true && initialBrowserFocus === true && !!cardId && cardId === browserCardId ? 'on' : '';
 }
 
 // 연결 필요 / 연결 중 / 연결됨 / 확인 필요. Before the bridge has answered the
 // boot default says 'not logged in', which is not a verdict: 'unknown'.
 export function codexConnectionState(codex) {
-  if (codex?.connected !== true) return 'unknown';
-  if (Array.isArray(codex.engines) && codex.engines.some(e => e && e.isDefault === true && e.id && e.id !== 'codex' && e.status === 'ready')) {
+  if (safeProp(codex, 'connected') !== true) return 'unknown';
+  const engines = safeProp(codex, 'engines');
+  if (Array.isArray(engines) && engines.some(e => e && safeProp(e, 'isDefault') === true && safeProp(e, 'id') && safeProp(e, 'id') !== 'codex' && safeProp(e, 'status') === 'ready')) {
     return 'connected';
   }
-  const auth = codex.authStatus || {};
-  const access = auth.access?.state;
+  const auth = safeProp(codex, 'authStatus') || {};
+  const access = safeProp(safeProp(auth, 'access'), 'state');
   if (access === 'authFailed') return 'check';
-  if (auth.isLoggedIn) return 'connected';
-  if (codex.isStartingLogin || auth.loginInProgress || access === 'loginInProgress') return 'connecting';
+  if (safeProp(auth, 'isLoggedIn')) return 'connected';
+  if (safeProp(codex, 'isStartingLogin') || safeProp(auth, 'loginInProgress') || access === 'loginInProgress') return 'connecting';
   return 'needed';
 }
 
@@ -60,9 +146,11 @@ const NOTICE_BY_STATE = Object.freeze({
 });
 
 // One line under the top bar after the first Desk entry. Never a window.
-export function firstEntryConnectionNotice({ entered = false, closed = false, codex = null } = {}) {
+export function firstEntryConnectionNotice(opts = {}) {
+  const { entered = false, closed = false, codex = null } = opts && typeof opts === 'object' ? opts : {};
   if (!entered || closed) return null;
-  const view = NOTICE_BY_STATE[codexConnectionState(codex)];
+  const stateKey = codexConnectionState(codex);
+  const view = Object.hasOwn(NOTICE_BY_STATE, stateKey) ? NOTICE_BY_STATE[stateKey] : null;
   return view ? { ...view } : null;
 }
 
@@ -70,8 +158,14 @@ export function firstEntryConnectionNotice({ entered = false, closed = false, co
 // The diagnostic text is what [진단 정보 복사] puts on the clipboard. It carries
 // the error and where it was thrown, nothing from the user's Desk.
 export function startFailureView(error) {
-  const message = String(error?.message || (typeof error === 'string' ? error : '')).trim().slice(0, 400) || '원인을 알 수 없습니다';
-  const stack = String(error?.stack || '').split('\n').map(line => line.trim()).filter(Boolean).slice(0, 12);
+  const rawMessage = safeProp(error, 'message') || (typeof error === 'string' ? error : '');
+  const message = clipSurrogateSafe(redactDiagnostic(rawMessage).replace(/[\r\n]+/g, ' ').trim(), 400) || '원인을 알 수 없습니다';
+  const rawStack = safeProp(error, 'stack');
+  const stack = (typeof rawStack === 'string' ? rawStack : '')
+    .split('\n')
+    .map(line => clipSurrogateSafe(redactDiagnostic(line).trim(), 400))
+    .filter(Boolean)
+    .slice(0, 12);
   return {
     title: 'EG-Desk를 시작하지 못했습니다',
     body: '다시 시도해도 같으면 진단 정보를 복사해 문의할 때 붙여 주세요.',
@@ -183,19 +277,29 @@ export const FIRST_RUN_CALM_ONBOARDING_COPY = Object.freeze({
 });
 
 export function firstRunCalmOnboardingEnabled(bridgeState) {
-  return bridgeState?.capabilities?.[FIRST_RUN_CALM_ONBOARDING_CAPABILITY] === true;
+  return safeProp(safeProp(bridgeState, 'capabilities'), FIRST_RUN_CALM_ONBOARDING_CAPABILITY) === true;
 }
 
 export function calmEmptyStateView(place, facts = {}) {
   const safePlace = CALM_EMPTY_PLACES.includes(place) ? place : 'board';
-  const state = classifyCalmPlaceholderState({ empty: true, ...(facts && typeof facts === 'object' ? facts : {}) });
+  const safeFacts = {};
+  if (facts && typeof facts === 'object') {
+    for (const key of ['empty', 'loading', 'error', 'errorMessage', 'disconnected', 'permissionDenied', 'authNeeded', 'needsLogin', 'recoveryNeeded', 'hasContent']) {
+      const val = safeProp(facts, key);
+      if (val !== undefined) safeFacts[key] = val;
+    }
+  }
+  const state = classifyCalmPlaceholderState({ empty: true, ...safeFacts });
   if (state === 'error') {
-    const custom = typeof facts?.errorMessage === 'string' ? facts.errorMessage.trim() : '';
+    const rawCustom = safeFacts.errorMessage;
+    const custom = typeof rawCustom === 'string'
+      ? clipSurrogateSafe(redactDiagnostic(rawCustom).replace(/[\r\n]+/g, ' ').trim(), 240)
+      : '';
     const factLine = custom || (
-      facts?.disconnected ? FIRST_RUN_CALM_ONBOARDING_COPY.errorFact.disconnected
-        : facts?.permissionDenied ? FIRST_RUN_CALM_ONBOARDING_COPY.errorFact.permission
-        : (facts?.authNeeded || facts?.needsLogin) ? FIRST_RUN_CALM_ONBOARDING_COPY.errorFact.auth
-        : facts?.recoveryNeeded ? FIRST_RUN_CALM_ONBOARDING_COPY.errorFact.recovery
+      safeFacts.disconnected ? FIRST_RUN_CALM_ONBOARDING_COPY.errorFact.disconnected
+        : safeFacts.permissionDenied ? FIRST_RUN_CALM_ONBOARDING_COPY.errorFact.permission
+        : (safeFacts.authNeeded || safeFacts.needsLogin) ? FIRST_RUN_CALM_ONBOARDING_COPY.errorFact.auth
+        : safeFacts.recoveryNeeded ? FIRST_RUN_CALM_ONBOARDING_COPY.errorFact.recovery
         : FIRST_RUN_CALM_ONBOARDING_COPY.errorFact.generic
     );
     return {
@@ -250,7 +354,7 @@ export function calmEmptyStateView(place, facts = {}) {
 }
 
 export function matchCalmSearchToolCommands(query) {
-  const q = String(query || '').trim().toLowerCase();
+  const q = safeStr(query).slice(0, 256).normalize('NFC').replace(CONTROL_BIDI_STRIP_RE, '').trim().toLowerCase();
   if (q.length < 2) return [];
   const out = [];
   for (const cmd of FIRST_RUN_CALM_ONBOARDING_COPY.searchCommands) {
@@ -328,56 +432,57 @@ export function isDeskSessionEmpty(deskSession = null, legacyStore = null, liveC
 
 export function isUntouchedStartBrowserOnly(deskSession = null, startUri = BROWSER_FIRST_DEFAULT_START_URI) {
   if (!deskSession || typeof deskSession !== 'object') return false;
-  if (deskSession.surface?.hasEnteredDesk === true) return false;
-  const strokes = Array.isArray(deskSession.strokes) ? deskSession.strokes.filter(Boolean) : [];
-  if (strokes.length > 0 || hasPopulatedDeskBoards(deskSession.boards)) return false;
-  const cards = Array.isArray(deskSession.cards) ? deskSession.cards.filter(Boolean) : [];
+  if (safeProp(safeProp(deskSession, 'surface'), 'hasEnteredDesk') === true) return false;
+  const rawStrokes = safeProp(deskSession, 'strokes');
+  const strokes = Array.isArray(rawStrokes) ? rawStrokes.filter(Boolean) : [];
+  if (strokes.length > 0 || hasPopulatedDeskBoards(safeProp(deskSession, 'boards'))) return false;
+  const rawCards = safeProp(deskSession, 'cards');
+  const cards = Array.isArray(rawCards) ? rawCards.filter(Boolean) : [];
   if (cards.length !== 1) return false;
   const only = cards[0];
-  const kind = String(only.type || only.kind || '').toLowerCase();
+  const kind = safeStr(safeProp(only, 'type') || safeProp(only, 'kind')).toLowerCase();
   if (kind !== 'browser') return false;
-  const url = String(only.url || only.runtimeState?.url || '').trim();
+  const url = safeStr(safeProp(only, 'url') || safeProp(safeProp(only, 'runtimeState'), 'url')).trim();
   return !url || url === startUri || url === 'about:blank';
 }
 
-export function shouldLaunchIntoBrowserFocus({
-  lifecycle = null,
-  deskSession = null,
-  legacyStore = null,
-  recoveryProtected = false,
-  liveCards = null,
-  startUri = BROWSER_FIRST_DEFAULT_START_URI,
-} = {}) {
+export function shouldLaunchIntoBrowserFocus(opts = {}) {
+  const {
+    lifecycle = null,
+    deskSession = null,
+    legacyStore = null,
+    recoveryProtected = false,
+    liveCards = null,
+    startUri = BROWSER_FIRST_DEFAULT_START_URI,
+  } = opts && typeof opts === 'object' ? opts : {};
   if (recoveryProtected === true) return false;
   if (
-    lifecycle?.mode === 'browser'
-    || deskSession?.surface?.mode === 'browser'
-    || deskSession?.surface?.initialBrowserFocus === true
+    safeProp(lifecycle, 'mode') === 'browser'
+    || safeProp(safeProp(deskSession, 'surface'), 'mode') === 'browser'
+    || safeProp(safeProp(deskSession, 'surface'), 'initialBrowserFocus') === true
   ) {
     return true;
   }
   const hasLiveCards = Array.isArray(liveCards) && liveCards.filter(Boolean).length > 0;
-  if (!hasLiveCards && !deskSession && !legacyStore && (!lifecycle || lifecycle.mode === 'desk')) return true;
+  if (!hasLiveCards && !deskSession && !legacyStore && (!lifecycle || safeProp(lifecycle, 'mode') === 'desk')) return true;
   if (isDeskSessionEmpty(deskSession, legacyStore, liveCards)) return true;
   if (!hasLiveCards && !hasNonEmptyLegacyStore(legacyStore) && isUntouchedStartBrowserOnly(deskSession, startUri)) return true;
   return false;
 }
 
-export function buildBrowserFocusLaunchPlan({
-  viewport = { width: 1440, height: 900 },
-  startUri = BROWSER_FIRST_DEFAULT_START_URI,
-  existingBrowserCardId = null,
-} = {}) {
-  const vw = Number.isFinite(Number(viewport?.width)) && Number(viewport.width) > 0
-    ? Math.max(640, Math.round(Number(viewport.width)))
-    : 1440;
-  const vh = Number.isFinite(Number(viewport?.height)) && Number(viewport.height) > 0
-    ? Math.max(480, Math.round(Number(viewport.height)))
-    : 900;
-  const resolvedStartUri = typeof startUri === 'string' && startUri.trim()
-    ? startUri.trim()
-    : BROWSER_FIRST_DEFAULT_START_URI;
+export function buildBrowserFocusLaunchPlan(opts = {}) {
+  const {
+    viewport = { width: 1440, height: 900 },
+    startUri = BROWSER_FIRST_DEFAULT_START_URI,
+    existingBrowserCardId = null,
+  } = opts && typeof opts === 'object' ? opts : {};
+  const rawVw = finiteDim(safeProp(viewport, 'width'));
+  const rawVh = finiteDim(safeProp(viewport, 'height'));
+  const vw = rawVw !== null ? Math.max(640, Math.round(rawVw)) : 1440;
+  const vh = rawVh !== null ? Math.max(480, Math.round(rawVh)) : 900;
+  const resolvedStartUri = safeStartUri(startUri) || BROWSER_FIRST_DEFAULT_START_URI;
   const reuseCardId = typeof existingBrowserCardId === 'string' && existingBrowserCardId.trim()
+    && !CONTROL_BIDI_TEST_RE.test(existingBrowserCardId) && existingBrowserCardId.isWellFormed()
     ? existingBrowserCardId.trim()
     : null;
   return {
@@ -393,28 +498,26 @@ export function buildBrowserFocusLaunchPlan({
   };
 }
 
-export function buildFirstDeskRevealPlan({
-  viewport = { width: 1440, height: 900 },
-  browserCard = null,
-  hasOtherCards = false,
-  sideDockHasTabs = false,
-  sideDockWidth = 420,
-  reducedMotion = false,
-} = {}) {
-  const vw = Number.isFinite(Number(viewport?.width)) && Number(viewport.width) > 0
-    ? Math.max(640, Math.round(Number(viewport.width)))
-    : 1440;
-  const vh = Number.isFinite(Number(viewport?.height)) && Number(viewport.height) > 0
-    ? Math.max(480, Math.round(Number(viewport.height)))
-    : 900;
+export function buildFirstDeskRevealPlan(opts = {}) {
+  const {
+    viewport = { width: 1440, height: 900 },
+    browserCard = null,
+    hasOtherCards = false,
+    sideDockHasTabs = false,
+    sideDockWidth = 420,
+    reducedMotion = false,
+  } = opts && typeof opts === 'object' ? opts : {};
+  const rawVw = finiteDim(safeProp(viewport, 'width'));
+  const rawVh = finiteDim(safeProp(viewport, 'height'));
+  const vw = rawVw !== null ? Math.max(640, Math.round(rawVw)) : 1440;
+  const vh = rawVh !== null ? Math.max(480, Math.round(rawVh)) : 900;
 
   const topRailPx = 52;
   const leftRailPx = 64;
   const bottomDockPx = 64;
   const openQuickStartSideDock = hasOtherCards !== true && sideDockHasTabs !== true && vw >= 1024;
-  const rawDockW = Number.isFinite(Number(sideDockWidth)) && Number(sideDockWidth) > 0
-    ? Math.round(Number(sideDockWidth))
-    : 420;
+  const validDockW = finiteDim(sideDockWidth);
+  const rawDockW = validDockW !== null ? Math.round(validDockW) : 420;
   const reservedRightPx = (sideDockHasTabs === true || openQuickStartSideDock)
     ? Math.min(Math.max(320, rawDockW), Math.floor(vw * 0.42))
     : 0;
@@ -426,15 +529,14 @@ export function buildFirstDeskRevealPlan({
 
   const defaultW = Math.round(Math.min(880, Math.max(480, workWidth * 0.88)));
   const defaultH = Math.round(Math.min(640, Math.max(380, workHeight * 0.88)));
-  const cardW = Number.isFinite(Number(browserCard?.width)) && Number(browserCard.width) >= 320 && Number(browserCard.width) < vw
-    ? Math.round(Number(browserCard.width))
-    : defaultW;
-  const cardH = Number.isFinite(Number(browserCard?.height)) && Number(browserCard.height) >= 240 && Number(browserCard.height) < vh
-    ? Math.round(Number(browserCard.height))
-    : defaultH;
-  const finiteCoord = (val) => val != null && val !== '' && typeof val !== 'boolean' && Number.isFinite(Number(val));
-  const cardX = finiteCoord(browserCard?.x) ? Math.round(Number(browserCard.x)) : 120;
-  const cardY = finiteCoord(browserCard?.y) ? Math.round(Number(browserCard.y)) : 80;
+  const rawCardW = finiteDim(safeProp(browserCard, 'width'));
+  const rawCardH = finiteDim(safeProp(browserCard, 'height'));
+  const cardW = rawCardW !== null && rawCardW >= 320 && rawCardW < vw ? Math.round(rawCardW) : defaultW;
+  const cardH = rawCardH !== null && rawCardH >= 240 && rawCardH < vh ? Math.round(rawCardH) : defaultH;
+  const rawCardX = finitePos(safeProp(browserCard, 'x'));
+  const rawCardY = finitePos(safeProp(browserCard, 'y'));
+  const cardX = rawCardX !== null ? Math.round(rawCardX) : 120;
+  const cardY = rawCardY !== null ? Math.round(rawCardY) : 80;
 
   const fitScale = Math.min(1, workWidth / Math.max(1, cardW), workHeight / Math.max(1, cardH));
   const zoom = Math.round(Math.max(0.75, fitScale) * 1000) / 1000;

@@ -31,23 +31,61 @@ export const RECEIPT_CARD_JUMP_COPY = Object.freeze({
 const MAX_ID_LENGTH = 200;
 const MAX_LABEL_LENGTH = 80;
 const MAX_TARGETS_PER_RECEIPT = 8;
-const CONTROL_CHARS = /[\u0000-\u001F\u007F]/;
+const CONTROL_BIDI_RE = /[\u0000-\u001F\u007F-\u009F\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/;
+const CONTROL_BIDI_STRIP_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/g;
+const PROTO_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const GENERIC_KIND_WORDS = new Set(['card', 'view', 'window']);
+const KO_SECRET_LABELS = ['비밀번호', '패스워드', '비번', '암호', '인증번호', '토큰', '인증키', '인증 키', 'API키', 'API 키', 'api키', 'api 키'];
+const KO_COUNT_UNIT = ['만', '천', '백', '억'].flatMap(u => [u, u.normalize('NFD')]).join('|');
+const KO_SECRET_RE = new RegExp(
+  `(?<![0-9](?:[kKmM]|${KO_COUNT_UNIT})?)(?:${[...new Set(KO_SECRET_LABELS.flatMap(w => [w, w.normalize('NFD')]))].join('|')})[ \\t]{0,4}[:=][ \\t]{0,4}(?!\\[(?:token|key|url|redacted|REDACTED)\\])\\S+`,
+  'g',
+);
+const SECRET_PATTERNS = [
+  ['[key]', /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY[A-Z ]{0,20}-----[\s\S]*?(?:-----END [A-Z0-9 ]{0,40}PRIVATE KEY[A-Z ]{0,20}-----|$)/g],
+  ['[key]', /(?<![A-Za-z0-9])(?:sk|pk|rk)-[A-Za-z0-9_-]{12,}(?![A-Za-z0-9_-])/gi],
+  ['[key]', /\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})(?![A-Za-z0-9_])/g],
+  ['[key]', /\bxox[abprs]-[A-Za-z0-9-]{10,}(?![A-Za-z0-9-])/g],
+  ['[key]', /\b(?:AKIA|ASIA)[0-9A-Z]{16}(?![A-Za-z0-9_])/g],
+  ['[key]', /(?<![A-Za-z0-9])AIza[0-9A-Za-z_-]{20,}(?![0-9A-Za-z_-])/gi],
+  ['[url]', /(?<![A-Za-z0-9+.-])[a-z][a-z0-9+.-]{0,24}:\/\/[^\s/"'<>?#:@]{1,128}:[^\s/"'<>?#@]{0,256}@[^\s)"'`,]*/gi],
+  ['[token]', /(?<![A-Za-z0-9])ya29\.[A-Za-z0-9._-]{16,}(?![A-Za-z0-9._-])/gi],
+  ['[token]', /(?<![A-Za-z0-9_./-])1\/\/0[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])/g],
+  ['[token]', /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,}={0,2}(?![A-Za-z0-9_=-])/g],
+  ['[token]', /\b(?:set-)?cookie[ \t]*:[ \t]*(?:[A-Za-z0-9_.-]+=[^\s;"']*(?:;[ \t]*[A-Za-z0-9_.-]+=[^\s;"']*)*|[^\s;"'\r\n]+)/gi],
+  ['[token]', /\bBearer[ \t]{1,8}[A-Za-z0-9._~+/=-]{8,}/gi],
+  ['[token]', /\b(?:bearer|token|password|passwd|secret|api[_-]?key|cookie)[ \t]{0,4}[:=][ \t]{0,4}\S+/gi],
+  ['[token]', KO_SECRET_RE],
+];
+
+function safeProp(obj, key) {
+  if (!obj || typeof obj !== 'object') return undefined;
+  try { return obj[key]; } catch { return undefined; }
+}
 
 function cleanId(raw) {
   if (typeof raw !== 'string') return '';
   const trimmed = raw.trim();
-  if (!trimmed || trimmed.length > MAX_ID_LENGTH || CONTROL_CHARS.test(trimmed)) return '';
+  if (!trimmed || trimmed.length > MAX_ID_LENGTH || PROTO_KEYS.has(trimmed) || CONTROL_BIDI_RE.test(trimmed) || !trimmed.isWellFormed()) return '';
   return trimmed;
 }
 
 function cleanLabel(raw) {
   if (typeof raw !== 'string') return '';
-  const normalized = raw.replace(/\s+/g, ' ').trim();
+  let out = raw
+    .replace(/\b(Bearer|Basic)[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]+/gi, '$1 ')
+    .replace(CONTROL_BIDI_STRIP_RE, '')
+    .replace(/[\uD800-\uDFFF]/gu, '');
+  for (const [mark, re] of SECRET_PATTERNS) out = out.replace(re, mark);
+  const normalized = out.replace(/\s+/g, ' ').trim();
   if (!normalized) return '';
-  return normalized.length > MAX_LABEL_LENGTH
-    ? `${normalized.slice(0, MAX_LABEL_LENGTH - 1).trimEnd()}…`
-    : normalized;
+  if (normalized.length <= MAX_LABEL_LENGTH) return normalized;
+  let cut = MAX_LABEL_LENGTH - 1;
+  if (cut > 0) {
+    const last = normalized.charCodeAt(cut - 1);
+    if (last >= 0xd800 && last <= 0xdbff) cut -= 1;
+  }
+  return `${normalized.slice(0, cut).trimEnd()}…`;
 }
 
 function isPlainObject(value) {
@@ -58,7 +96,7 @@ function isPlainObject(value) {
  * True only when the bridge explicitly exposes capabilities.receiptCardJump === true.
  */
 export function receiptCardJumpEnabled(bridgeState) {
-  return bridgeState?.capabilities?.[RECEIPT_CARD_JUMP_CAPABILITY] === true;
+  return safeProp(safeProp(bridgeState, 'capabilities'), RECEIPT_CARD_JUMP_CAPABILITY) === true;
 }
 
 /**
@@ -82,7 +120,8 @@ function isExcludedNonGeneralKind(raw) {
  * Default form: "<카드명> 카드로 이동" (never duplicates "카드 카드").
  * When includeCardSuffix is false: "<이름>(으)로 이동" using withRo.
  */
-export function receiptCardJumpAriaLabel({ label = '', kind = null, includeCardSuffix = true } = {}) {
+export function receiptCardJumpAriaLabel(opts = {}) {
+  const { label = '', kind = null, includeCardSuffix = true } = opts && typeof opts === 'object' ? opts : {};
   const clean = cleanLabel(label);
   const normKind = normalizeGeneralCardKind(kind);
   const kindLabel = normKind ? RECEIPT_CARD_KIND_LABELS[normKind] : '';
@@ -110,11 +149,11 @@ function readCardIdFromObject(obj, { allowGenericId = false } = {}) {
     ['memoId', 'memo'],
   ];
   for (const [field, impliedKind] of directFields) {
-    const id = cleanId(obj[field]);
+    const id = cleanId(safeProp(obj, field));
     if (id) return { cardId: id, impliedKind, holder: obj };
   }
   if (allowGenericId) {
-    const id = cleanId(obj.id);
+    const id = cleanId(safeProp(obj, 'id'));
     if (id) return { cardId: id, impliedKind: null, holder: obj };
   }
   return null;
@@ -124,7 +163,8 @@ function pickExplicitKind(...holders) {
   for (const obj of holders) {
     if (!isPlainObject(obj)) continue;
     for (const key of ['cardKind', 'kind', 'cardType', 'type']) {
-      if (typeof obj[key] === 'string' && obj[key].trim()) return obj[key].trim();
+      const val = safeProp(obj, key);
+      if (typeof val === 'string' && val.trim()) return val.trim();
     }
   }
   return '';
@@ -134,7 +174,7 @@ function pickStructuredLabel(...holders) {
   for (const obj of holders) {
     if (!isPlainObject(obj)) continue;
     for (const key of ['cardLabel', 'cardTitle', 'cardName', 'label', 'title', 'name']) {
-      const val = cleanLabel(obj[key]);
+      const val = cleanLabel(safeProp(obj, key));
       if (val) return val;
     }
   }
@@ -145,18 +185,27 @@ function pickStructuredLabel(...holders) {
  * Resolves a structured general canvas card reference from a receipt, memory evidence row,
  * or read receipt entry. Uses structured ID fields only (never guesses from free-form text).
  */
-export function resolveReceiptCardTarget(item, { cardFor = null } = {}) {
+export function resolveReceiptCardTarget(item, opts = {}) {
   if (!isPlainObject(item)) return null;
+  const { cardFor = null } = opts && typeof opts === 'object' ? opts : {};
+
+  const localSource = safeProp(item, 'localSource');
+  const cardRef = safeProp(item, 'cardRef');
+  const card = safeProp(item, 'card');
+  const sourceRef = safeProp(item, 'sourceRef');
+  const targetObj = safeProp(item, 'target');
+  const source = safeProp(item, 'source');
+  const provenance = safeProp(item, 'provenance');
 
   const candidates = [
     [item, false],
-    [item.cardRef, true],
-    [item.card, true],
-    [item.localSource?.sourceRef, false],
-    [item.sourceRef, false],
-    [item.target, false],
-    [item.source, false],
-    [item.provenance, false],
+    [cardRef, true],
+    [card, true],
+    [safeProp(localSource, 'sourceRef'), false],
+    [sourceRef, false],
+    [targetObj, false],
+    [source, false],
+    [provenance, false],
   ];
 
   let found = null;
@@ -166,7 +215,7 @@ export function resolveReceiptCardTarget(item, { cardFor = null } = {}) {
   }
   if (!found) return null;
 
-  const holders = [found.holder, item.localSource, item.cardRef, item.card, item.target, item.sourceRef, item.source, item];
+  const holders = [found.holder, localSource, cardRef, card, targetObj, sourceRef, source, item];
   const rawKind = pickExplicitKind(...holders);
   if (isExcludedNonGeneralKind(rawKind)) return null;
 
@@ -189,10 +238,10 @@ export function resolveReceiptCardTarget(item, { cardFor = null } = {}) {
 
   const label = pickStructuredLabel(
     found.holder,
-    item.localSource,
-    item.cardRef,
-    item.card,
-    item.target,
+    localSource,
+    cardRef,
+    card,
+    targetObj,
     item,
     openCard,
   ) || (kind ? RECEIPT_CARD_KIND_LABELS[kind] : RECEIPT_CARD_JUMP_COPY.fallbackCardLabel);
@@ -211,7 +260,8 @@ export function resolveReceiptCardTarget(item, { cardFor = null } = {}) {
  * Extracts deduplicated structured general card targets from a receipt item, array,
  * or composite message/run/evidence record. Never parses or guesses from plain text.
  */
-export function extractReceiptCardTargets(source, { cardFor = null, maxTargets = MAX_TARGETS_PER_RECEIPT } = {}) {
+export function extractReceiptCardTargets(source, opts = {}) {
+  const { cardFor = null, maxTargets = MAX_TARGETS_PER_RECEIPT } = opts && typeof opts === 'object' ? opts : {};
   const limit = Number.isInteger(maxTargets) && maxTargets > 0 ? maxTargets : MAX_TARGETS_PER_RECEIPT;
   const queue = [];
 
@@ -241,11 +291,12 @@ export function extractReceiptCardTargets(source, { cardFor = null, maxTargets =
       'sources',
       'targets',
     ];
-    for (const key of listKeys) enqueueList(source[key]);
-    if (Array.isArray(source.activities)) {
-      for (const act of source.activities) {
-        if (act?.kind === 'decisionContext' && Array.isArray(act.detail?.items)) {
-          enqueueList(act.detail.items);
+    for (const key of listKeys) enqueueList(safeProp(source, key));
+    const activities = safeProp(source, 'activities');
+    if (Array.isArray(activities)) {
+      for (const act of activities) {
+        if (safeProp(act, 'kind') === 'decisionContext') {
+          enqueueList(safeProp(safeProp(act, 'detail'), 'items'));
         }
       }
     }
@@ -280,24 +331,39 @@ function safeCall(fn, ...args) {
  * - When the target card is closed or missing: never throws, never moves the camera,
  *   and reports the quiet Korean status notice.
  */
-export function executeReceiptCardJump(targetOrItem, {
-  isEnabled = true,
-  findCard = null,
-  isGeneralCard = null,
-  rememberJumpBack = null,
-  selectCard = null,
-  focusCard = null,
-  panToCard = null,
-  arriveFx = null,
-  announceStatus = null,
-  clearStatus = null,
-} = {}) {
+export function executeReceiptCardJump(targetOrItem, opts = {}) {
+  const {
+    isEnabled = true,
+    findCard = null,
+    isGeneralCard = null,
+    rememberJumpBack = null,
+    selectCard = null,
+    focusCard = null,
+    panToCard = null,
+    arriveFx = null,
+    announceStatus = null,
+    clearStatus = null,
+  } = opts && typeof opts === 'object' ? opts : {};
   if (isEnabled !== true) {
     return Object.freeze({ ok: false, skipped: true, reason: 'disabled', statusText: '' });
   }
-  const target = targetOrItem && typeof targetOrItem.cardId === 'string' && targetOrItem.ariaLabel
-    ? targetOrItem
-    : resolveReceiptCardTarget(targetOrItem);
+  let target = null;
+  if (isPlainObject(targetOrItem)) {
+    const rawId = cleanId(safeProp(targetOrItem, 'cardId'));
+    const rawAria = safeProp(targetOrItem, 'ariaLabel');
+    const rawKind = safeProp(targetOrItem, 'kind');
+    if (rawId && typeof rawAria === 'string' && rawAria && !isExcludedNonGeneralKind(rawKind)) {
+      target = Object.freeze({
+        cardId: rawId,
+        kind: normalizeGeneralCardKind(rawKind),
+        label: cleanLabel(safeProp(targetOrItem, 'label')) || RECEIPT_CARD_JUMP_COPY.fallbackCardLabel,
+        ariaLabel: cleanLabel(rawAria) || receiptCardJumpAriaLabel({ kind: rawKind }),
+        title: cleanLabel(safeProp(targetOrItem, 'title')) || cleanLabel(rawAria),
+      });
+    } else if (!rawAria) {
+      target = resolveReceiptCardTarget(targetOrItem);
+    }
+  }
   if (!target) {
     return Object.freeze({ ok: false, skipped: true, reason: 'no-target', statusText: '' });
   }
@@ -342,25 +408,31 @@ export function executeReceiptCardJump(targetOrItem, {
  * Creates an accessible quiet jump link (role="link", tabindex="0", click + Enter/Space)
  * for a single resolved general card target.
  */
-export function createReceiptCardJumpControl({
-  el,
-  target,
-  onJump,
-  statusHost = null,
-  testid = RECEIPT_CARD_JUMP_LINK_TESTID,
-  text = null,
-} = {}) {
-  if (typeof el !== 'function' || !target?.cardId || typeof onJump !== 'function') return null;
-  const displayText = typeof text === 'string' && text.trim()
-    ? text.trim()
-    : `${target.label} ${RECEIPT_CARD_JUMP_COPY.openCardGlyph}`;
+export function createReceiptCardJumpControl(opts = {}) {
+  const {
+    el,
+    target,
+    onJump,
+    statusHost = null,
+    testid = RECEIPT_CARD_JUMP_LINK_TESTID,
+    text = null,
+  } = opts && typeof opts === 'object' ? opts : {};
+  const cardId = cleanId(safeProp(target, 'cardId'));
+  const rawKind = safeProp(target, 'kind');
+  if (typeof el !== 'function' || !cardId || isExcludedNonGeneralKind(rawKind) || typeof onJump !== 'function') return null;
+  const normKind = normalizeGeneralCardKind(rawKind);
+  const safeTargetLabel = cleanLabel(safeProp(target, 'label')) || (normKind ? RECEIPT_CARD_KIND_LABELS[normKind] : RECEIPT_CARD_JUMP_COPY.fallbackCardLabel);
+  const safeAria = cleanLabel(safeProp(target, 'ariaLabel')) || receiptCardJumpAriaLabel({ label: safeTargetLabel, kind: normKind });
+  const safeTitle = cleanLabel(safeProp(target, 'title')) || safeAria;
+  const safeCustomText = typeof text === 'string' ? cleanLabel(text) : '';
+  const displayText = safeCustomText || `${safeTargetLabel} ${RECEIPT_CARD_JUMP_COPY.openCardGlyph}`;
   const link = el('span', {
     class: RECEIPT_CARD_JUMP_LINK_CLASS,
     role: 'link',
     tabindex: '0',
-    title: target.title || target.ariaLabel,
-    'aria-label': target.ariaLabel,
-    data: { testid, cardId: target.cardId, cardKind: target.kind || '' },
+    title: safeTitle,
+    'aria-label': safeAria,
+    data: { testid, cardId, cardKind: normKind || '' },
   }, displayText);
   if (link.style) link.style.cursor = 'pointer';
 
@@ -382,8 +454,14 @@ export function createReceiptCardJumpControl({
 
   link.addEventListener('click', activate);
   link.addEventListener('keydown', (ev) => {
-    if (ev?.isComposing || ev?.keyCode === 229) return;
-    if (ev?.key === 'Enter' || ev?.key === ' ') activate(ev);
+    if (!ev || typeof ev !== 'object') return;
+    const isComposing = safeProp(ev, 'isComposing') === true
+      || safeProp(ev, 'keyCode') === 229
+      || safeProp(ev, 'which') === 229
+      || safeProp(ev, 'key') === 'Process';
+    if (isComposing) return;
+    const key = safeProp(ev, 'key');
+    if (key === 'Enter' || key === ' ') activate(ev);
   });
   return link;
 }
@@ -393,15 +471,16 @@ export function createReceiptCardJumpControl({
  * (or creates a .egd-codex-receipts block right after `after` when none exists).
  * Returns the receiptBlock (or null when targets is empty, with 0 DOM writes).
  */
-export function mountReceiptCardJumpRow({
-  el,
-  stack,
-  receiptBlock = null,
-  after = null,
-  answerId = '',
-  targets = [],
-  onJump,
-} = {}) {
+export function mountReceiptCardJumpRow(opts = {}) {
+  const {
+    el,
+    stack,
+    receiptBlock = null,
+    after = null,
+    answerId = '',
+    targets = [],
+    onJump,
+  } = opts && typeof opts === 'object' ? opts : {};
   if (typeof el !== 'function' || !stack || !Array.isArray(targets) || targets.length === 0 || typeof onJump !== 'function') {
     return receiptBlock;
   }

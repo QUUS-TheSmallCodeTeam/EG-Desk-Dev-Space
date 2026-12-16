@@ -16,7 +16,14 @@
 // Contract and product rules: docs/AI_CANVAS_ANNOTATION_LAYER.md.
 
 const TOKEN = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
-const token = value => typeof value === 'string' && TOKEN.test(value) ? value : null;
+const PROTO_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const CONTROL_BIDI_TEST_RE = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/;
+const CONTROL_BIDI_STRIP_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+const safeProp = (obj, key) => {
+  if (!obj || typeof obj !== 'object') return undefined;
+  try { return obj[key]; } catch { return undefined; }
+};
+const token = value => typeof value === 'string' && !PROTO_KEYS.has(value) && TOKEN.test(value) ? value : null;
 const round4 = value => Math.round(value * 10000) / 10000;
 const round1 = value => Math.round(value * 10) / 10;
 const finite = value => typeof value === 'number' && Number.isFinite(value);
@@ -45,8 +52,15 @@ export function annotationShapeType(type) {
 
 function text(value, max) {
   if (typeof value !== 'string') return null;
-  const clean = value.replace(/\r\n?/g, '\n').replace(/\s+/g, ' ').trim();
-  return clean ? clean.slice(0, max) : null;
+  const clean = value.replace(/\r\n?/g, '\n').replace(CONTROL_BIDI_STRIP_RE, '').replace(/[\uD800-\uDFFF]/gu, '').replace(/\s+/g, ' ').trim();
+  if (!clean) return null;
+  if (clean.length <= max) return clean;
+  let cut = max;
+  if (cut > 0) {
+    const last = clean.charCodeAt(cut - 1);
+    if (last >= 0xd800 && last <= 0xdbff) cut -= 1;
+  }
+  return clean.slice(0, cut) || null;
 }
 
 function bounded(value, space) {
@@ -133,7 +147,10 @@ function normItem(raw, space, index) {
 function normSource(raw) {
   if (!raw || typeof raw !== 'object') return null;
   const source = {};
-  if (typeof raw.documentId === 'string' && raw.documentId && raw.documentId.length <= 128) source.documentId = raw.documentId;
+  if (typeof raw.documentId === 'string' && raw.documentId.trim() && raw.documentId.length <= 128
+      && !PROTO_KEYS.has(raw.documentId) && !CONTROL_BIDI_TEST_RE.test(raw.documentId) && raw.documentId.isWellFormed()) {
+    source.documentId = raw.documentId;
+  }
   if (Number.isSafeInteger(raw.revision) && raw.revision >= 0) source.revision = raw.revision;
   const viewport = raw.viewport;
   if (Number.isSafeInteger(viewport?.width) && Number.isSafeInteger(viewport?.height) && viewport.width > 0 && viewport.height > 0) {
@@ -147,7 +164,9 @@ function normSource(raw) {
 // One structured set from an Agent, a user tool or a saved Board. Invalid items
 // are dropped; a set with no usable item is refused. The input is not mutated
 // and unknown fields are not carried over.
-export function normalizeAnnotationSet(input, { now = Date.now() } = {}) {
+export function normalizeAnnotationSet(input, opts = {}) {
+  const rawNow = opts && typeof opts === 'object' ? opts.now : undefined;
+  const now = msTime(rawNow) ?? Date.now();
   if (!input || typeof input !== 'object') throw new TypeError('표식 묶음이 없습니다.');
   const id = token(input.id);
   if (!id) throw new Error('표식 묶음 id가 없습니다.');
@@ -207,15 +226,18 @@ export function rectFromViewportBounds(bounds, viewport) {
 // 'revised': same document, but its content or viewport size changed since, so
 //   marks may have drifted. Shown with a hint, still acceptable.
 export function annotationFreshness(set, current) {
-  const source = set?.source;
-  if (set?.space !== 'card' || !source?.documentId) return { status: 'unbound', stale: false };
-  if (!current || typeof current.documentId !== 'string' || !current.documentId) {
+  const source = safeProp(set, 'source');
+  if (safeProp(set, 'space') !== 'card' || !safeProp(source, 'documentId')) return { status: 'unbound', stale: false };
+  const curDocId = safeProp(current, 'documentId');
+  if (!current || typeof curDocId !== 'string' || !curDocId) {
     return { status: 'unknown', stale: true, reason: '지금 카드의 페이지를 확인할 수 없어 표식 위치를 믿을 수 없습니다.' };
   }
-  if (current.documentId !== source.documentId) return { status: 'stale', stale: true, reason: '표식을 만든 뒤 카드의 페이지가 바뀌었습니다.' };
-  const viewportChanged = source.viewport && current.viewport
-    && (source.viewport.width !== current.viewport.width || source.viewport.height !== current.viewport.height);
-  const revised = Number.isSafeInteger(source.revision) && Number.isSafeInteger(current.revision) && current.revision !== source.revision;
+  if (curDocId !== source.documentId) return { status: 'stale', stale: true, reason: '표식을 만든 뒤 카드의 페이지가 바뀌었습니다.' };
+  const curVp = safeProp(current, 'viewport');
+  const viewportChanged = source.viewport && curVp
+    && (source.viewport.width !== curVp.width || source.viewport.height !== curVp.height);
+  const curRev = safeProp(current, 'revision');
+  const revised = Number.isSafeInteger(source.revision) && Number.isSafeInteger(curRev) && curRev !== source.revision;
   if (viewportChanged || revised) return { status: 'revised', stale: false, reason: '표식을 만든 뒤 페이지 내용이 바뀌어 위치가 어긋났을 수 있습니다.' };
   return { status: 'current', stale: false };
 }
@@ -224,15 +246,19 @@ export const annotationStale = (set, current) => annotationFreshness(set, curren
 // Same document scrolled since capture: shift marks by the scroll distance in
 // content-area ratios. Display only; it never changes the stored geometry.
 export function annotationScrollOffset(set, current) {
-  const source = set?.source;
-  if (!source?.scroll || !source.viewport
-      || !finite(source.scroll.x) || !finite(source.scroll.y)
-      || !finite(source.viewport.width) || source.viewport.width <= 0
-      || !finite(source.viewport.height) || source.viewport.height <= 0
-      || !finite(current?.scroll?.x) || !finite(current?.scroll?.y)) return { x: 0, y: 0 };
+  const source = safeProp(set, 'source');
+  const srcScroll = safeProp(source, 'scroll');
+  const srcVp = safeProp(source, 'viewport');
+  const curScroll = safeProp(current, 'scroll');
+  if (!srcScroll || !srcVp
+      || !finite(srcScroll.x) || !finite(srcScroll.y)
+      || !finite(srcVp.width) || srcVp.width <= 0
+      || !finite(srcVp.height) || srcVp.height <= 0
+      || !finite(curScroll?.x) || !finite(curScroll?.y)) return { x: 0, y: 0 };
   if (annotationFreshness(set, current).stale) return { x: 0, y: 0 };
-  return { x: round4((source.scroll.x - current.scroll.x) / source.viewport.width),
-    y: round4((source.scroll.y - current.scroll.y) / source.viewport.height) };
+  const x = round4((srcScroll.x - curScroll.x) / srcVp.width);
+  const y = round4((srcScroll.y - curScroll.y) / srcVp.height);
+  return finite(x) && finite(y) ? { x, y } : { x: 0, y: 0 };
 }
 
 const validRect = rect => rect && finite(rect.x) && finite(rect.y) && finite(rect.width) && finite(rect.height) && rect.width > 0 && rect.height > 0;
@@ -242,31 +268,40 @@ const overlaps = (a, b) => a.x < b.x + b.width && a.x + a.width > b.x && a.y < b
 // content box in world coordinates (it follows card move and resize); it is
 // ignored for a free-canvas set. Returns null when a card-space mark has no
 // content box to sit in.
-export function projectItem(item, contentRect, { space = 'card', offset = { x: 0, y: 0 } } = {}) {
-  if (!item || !ANNOTATION_ITEM_TYPES.includes(item.type)) return null;
+export function projectItem(item, contentRect, opts = {}) {
+  const { space = 'card', offset = { x: 0, y: 0 } } = opts && typeof opts === 'object' ? opts : {};
+  if (!item || typeof item !== 'object' || !ANNOTATION_ITEM_TYPES.includes(item.type)) return null;
   const canvas = space === 'canvas';
   if (!canvas && !validRect(contentRect)) return null;
   const dx = finite(offset?.x) ? offset.x : 0, dy = finite(offset?.y) ? offset.y : 0;
-  const point = p => canvas ? { x: round1(p.x), y: round1(p.y) }
-    : { x: round1(contentRect.x + (p.x + dx) * contentRect.width), y: round1(contentRect.y + (p.y + dy) * contentRect.height) };
+  const point = p => {
+    const out = canvas ? { x: round1(p.x), y: round1(p.y) }
+      : { x: round1(contentRect.x + (p.x + dx) * contentRect.width), y: round1(contentRect.y + (p.y + dy) * contentRect.height) };
+    return finite(out.x) && finite(out.y) ? out : null;
+  };
   const projected = { id: item.id, type: item.type, shapeType: annotationShapeType(item.type), status: item.status };
   for (const key of ['label', 'note', 'purpose', 'confidence']) if (item[key] !== undefined) projected[key] = item[key];
   let box;
   if (RECT_TYPES.has(item.type)) {
     if (!item.rect || !finite(item.rect.x) || !finite(item.rect.y) || !finite(item.rect.w) || !finite(item.rect.h) || item.rect.w <= 0 || item.rect.h <= 0) return null;
     const origin = point(item.rect);
-    projected.rect = { ...origin, width: round1(canvas ? item.rect.w : item.rect.w * contentRect.width),
-      height: round1(canvas ? item.rect.h : item.rect.h * contentRect.height) };
+    const width = round1(canvas ? item.rect.w : item.rect.w * contentRect.width);
+    const height = round1(canvas ? item.rect.h : item.rect.h * contentRect.height);
+    if (!origin || !finite(width) || !finite(height) || !finite(origin.x + width) || !finite(origin.y + height)) return null;
+    projected.rect = { ...origin, width, height };
     box = projected.rect;
   } else if (LINE_TYPES.has(item.type)) {
     if (!item.from || !item.to || !finite(item.from.x) || !finite(item.from.y) || !finite(item.to.x) || !finite(item.to.y)) return null;
     const from = point(item.from), to = point(item.to);
+    if (!from || !to) return null;
     projected.line = { x1: from.x, y1: from.y, x2: to.x, y2: to.y };
     box = { x: Math.min(from.x, to.x), y: Math.min(from.y, to.y),
       width: Math.max(Math.abs(to.x - from.x), 0.1), height: Math.max(Math.abs(to.y - from.y), 0.1) };
   } else {
     if (!item.at || !finite(item.at.x) || !finite(item.at.y)) return null;
-    projected.point = point(item.at);
+    const pt = point(item.at);
+    if (!pt) return null;
+    projected.point = pt;
     box = { ...projected.point, width: 0.1, height: 0.1 };
   }
   projected.visible = canvas || overlaps(box, contentRect);
@@ -276,7 +311,8 @@ export function projectItem(item, contentRect, { space = 'card', offset = { x: 0
 // Inverse of projectItem for a user drag or resize: a world rect back to the
 // stored geometry. Pass the same offset used for display so stored values stay
 // relative to the captured content area.
-export function unprojectRect(rect, contentRect, { space = 'card', offset = { x: 0, y: 0 } } = {}) {
+export function unprojectRect(rect, contentRect, opts = {}) {
+  const { space = 'card', offset = { x: 0, y: 0 } } = opts && typeof opts === 'object' ? opts : {};
   if (!validRect(rect)) return null;
   if (space === 'canvas') return normRect(rect, 'canvas');
   if (!validRect(contentRect)) return null;
@@ -285,7 +321,8 @@ export function unprojectRect(rect, contentRect, { space = 'card', offset = { x:
     w: rect.width / contentRect.width, h: rect.height / contentRect.height }, 'card');
 }
 
-export function unprojectPoint(point, contentRect, { space = 'card', offset = { x: 0, y: 0 } } = {}) {
+export function unprojectPoint(point, contentRect, opts = {}) {
+  const { space = 'card', offset = { x: 0, y: 0 } } = opts && typeof opts === 'object' ? opts : {};
   if (!point || !finite(point.x) || !finite(point.y)) return null;
   if (space === 'canvas') return normPoint(point, 'canvas');
   if (!validRect(contentRect)) return null;
@@ -298,15 +335,19 @@ export function unprojectPoint(point, contentRect, { space = 'card', offset = { 
 export function projectAnnotationSet(set, contentRect, current) {
   const freshness = annotationFreshness(set, current);
   const offset = annotationScrollOffset(set, current);
-  const items = (set?.items || []).filter(item => item.status !== 'dismissed')
-    .map(item => projectItem(item, contentRect, { space: set.space, offset })).filter(Boolean);
-  return { setId: set?.id ?? null, freshness, offset, items };
+  const rawItems = safeProp(set, 'items');
+  const space = safeProp(set, 'space');
+  const items = (Array.isArray(rawItems) ? rawItems : []).filter(item => item && typeof item === 'object' && item.status !== 'dismissed')
+    .map(item => projectItem(item, contentRect, { space, offset })).filter(Boolean);
+  return { setId: safeProp(set, 'id') ?? null, freshness, offset, items };
 }
 
 function decide(set, itemIds, change) {
+  if (!set || typeof set !== 'object' || !Array.isArray(set.items)) return set;
   const wanted = Array.isArray(itemIds) ? new Set(itemIds) : null;
   let changed = false;
   const items = set.items.map(item => {
+    if (!item || typeof item !== 'object') return item;
     if (wanted && !wanted.has(item.id)) return item;
     const next = change(item);
     if (next !== item) changed = true;
@@ -319,7 +360,8 @@ function decide(set, itemIds, change) {
 // the whole proposal group). A user edit stays 'edited'. A document-bound set
 // must be re-checked against the card's current identity first; a stale or
 // unconfirmable set is refused with code ANNOTATION_STALE.
-export function acceptAnnotations(set, { itemIds = null, current } = {}) {
+export function acceptAnnotations(set, opts = {}) {
+  const { itemIds = null, current } = opts && typeof opts === 'object' ? opts : {};
   const freshness = annotationFreshness(set, current);
   if (freshness.stale) throw Object.assign(new Error(freshness.reason), { code: 'ANNOTATION_STALE' });
   return decide(set, itemIds, item => item.status === 'proposed' ? { ...item, status: 'accepted' }
@@ -328,15 +370,17 @@ export function acceptAnnotations(set, { itemIds = null, current } = {}) {
 
 // Dismissing is always allowed, also on a stale set. Edit provenance is kept
 // for run history; the mark leaves the visible Canvas.
-export function dismissAnnotations(set, { itemIds = null } = {}) {
+export function dismissAnnotations(set, opts = {}) {
+  const { itemIds = null } = opts && typeof opts === 'object' ? opts : {};
   return decide(set, itemIds, item => item.status === 'dismissed' ? item : { ...item, status: 'dismissed' });
 }
 
 // A user (or Agent) moved, resized or relabelled one mark. patch holds the
 // stored geometry for its type (rect | from+to | at, as unprojectRect /
 // unprojectPoint return) and/or label. The first edit keeps the original.
-export function editAnnotationItem(set, itemId, patch = {}, { by = 'user', now = Date.now() } = {}) {
-  const index = set?.items?.findIndex(item => item.id === itemId) ?? -1;
+export function editAnnotationItem(set, itemId, patch = {}, opts = {}) {
+  const { by = 'user', now = Date.now() } = opts && typeof opts === 'object' ? opts : {};
+  const index = Array.isArray(set?.items) ? set.items.findIndex(item => item?.id === itemId) : -1;
   if (index < 0) throw new Error('고칠 표식을 찾을 수 없습니다.');
   const item = set.items[index];
   if (item.status === 'dismissed') throw new Error('지운 표식은 고칠 수 없습니다.');
@@ -357,10 +401,12 @@ export function editAnnotationItem(set, itemId, patch = {}, { by = 'user', now =
 
 export function annotationCounts(set) {
   const counts = { total: 0, proposed: 0, accepted: 0, edited: 0, dismissed: 0 };
-  for (const item of Array.isArray(set?.items) ? set.items : []) {
+  const rawItems = safeProp(set, 'items');
+  for (const item of Array.isArray(rawItems) ? rawItems : []) {
     if (!item || typeof item !== 'object') continue;
     counts.total += 1;
-    if (ANNOTATION_STATUSES.includes(item.status)) counts[item.status] += 1;
+    const status = safeProp(item, 'status');
+    if (ANNOTATION_STATUSES.includes(status)) counts[status] += 1;
   }
   return counts;
 }
@@ -385,21 +431,57 @@ export function annotationSummaryText(set) {
   return parts.join(' · ');
 }
 
+function safeCloneData(value, seen = new WeakSet(), depth = 0) {
+  if (value === null || value === undefined) return value;
+  const t = typeof value;
+  if (t === 'string' || t === 'boolean') return value;
+  if (t === 'number') return Number.isFinite(value) ? value : null;
+  if (t !== 'object' || depth > 24 || seen.has(value)) return undefined;
+  seen.add(value);
+  if (Array.isArray(value)) {
+    const out = [];
+    for (let i = 0; i < value.length; i++) {
+      let el;
+      try { el = value[i]; } catch { el = undefined; }
+      const c = safeCloneData(el, seen, depth + 1);
+      out.push(c === undefined ? null : c);
+    }
+    seen.delete(value);
+    return out;
+  }
+  const out = {};
+  let keys;
+  try { keys = Object.keys(value); } catch { seen.delete(value); return out; }
+  for (const key of keys) {
+    if (PROTO_KEYS.has(key)) continue;
+    let v;
+    try { v = value[key]; } catch { continue; }
+    const c = safeCloneData(v, seen, depth + 1);
+    if (c !== undefined) out[key] = c;
+  }
+  seen.delete(value);
+  return out;
+}
+
 // Board saved state holds only marks the user kept. Proposals stay a dirty
 // overlay and dismissed marks leave the Canvas (run history may keep them).
 // An arrow end that pointed at a mark which is not saved is dropped.
 export function annotationSetForBoard(set) {
-  const kept = (set?.items || []).filter(item => KEPT.has(item.status));
+  if (!set || typeof set !== 'object') return null;
+  const rawItems = safeProp(set, 'items');
+  const kept = (Array.isArray(rawItems) ? rawItems : []).filter(item => item && typeof item === 'object' && KEPT.has(safeProp(item, 'status')));
   if (!kept.length) return null;
   const ids = new Set(kept.map(item => item.id));
-  const copy = JSON.parse(JSON.stringify({ ...set, items: kept }));
+  const copy = safeCloneData({ ...set, items: kept });
+  if (!copy || !Array.isArray(copy.items)) return null;
   for (const item of copy.items) {
+    if (!item || typeof item !== 'object') continue;
     for (const key of ['fromItemId', 'toItemId']) if (item[key] && !ids.has(item[key])) delete item[key];
   }
   return copy;
 }
 
-export function restoreAnnotationSet(record, { now = Date.now() } = {}) {
-  try { return annotationSetForBoard(normalizeAnnotationSet(record, { now })); }
+export function restoreAnnotationSet(record, opts = {}) {
+  try { return annotationSetForBoard(normalizeAnnotationSet(record, opts)); }
   catch { return null; }
 }
