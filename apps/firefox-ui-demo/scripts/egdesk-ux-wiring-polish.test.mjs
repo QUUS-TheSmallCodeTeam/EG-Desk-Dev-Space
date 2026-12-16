@@ -830,7 +830,7 @@ for (const route of ['capture', 'panel', 'input', 'closed input']) {
     assert.equal(doc.getElementById('egd-rail-search-results'), null);
     assert.equal(winListeners.keydown.length, 1);
     assert.equal(doc.activeElement, route === 'capture' || !open ? prevBtn : searchInput);
-    assert.deepEqual([state.railSearch.query, searchInput.value, executed], open ? [query, query, []] : ['', '', []]);
+    assert.deepEqual([state.railSearch.query, searchInput.value, executed], route === 'capture' || !open ? ['', '', []] : [query, query, []]);
   });
 }
 
