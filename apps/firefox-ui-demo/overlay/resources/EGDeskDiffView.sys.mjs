@@ -57,6 +57,25 @@ const STATUS_NOTES = Object.freeze({
 })
 const NO_NEWLINE_NOTE = '파일 끝에 줄바꿈이 없습니다'
 const MINUS = '−'
+// Strip BiDi overrides and C0/C1 controls while preserving \t (0x09) and \n (0x0A) for code diffs.
+const DIFF_UNSAFE_CTRL_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069\u200e\u200f\u061c]/g
+const DIFF_LONE_SURROGATE_RE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g
+
+function sliceDiffUtf16Safe(str, max) {
+  if (typeof str !== 'string' || !str || !(max > 0)) return ''
+  if (str.length <= max) return str
+  let cut = max
+  const last = str.charCodeAt(cut - 1)
+  if (last >= 0xd800 && last <= 0xdbff) cut -= 1
+  return str.slice(0, cut)
+}
+
+function sanitizeDiffDisplayText(value) {
+  if (typeof value !== 'string' || !value) return ''
+  return value.replace(DIFF_UNSAFE_CTRL_RE, '').replace(DIFF_LONE_SURROGATE_RE, '')
+}
+
+const finiteCount = value => (typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.floor(value) : 0)
 
 // UTF-8 byte length with an early exit once `limit` is passed (no TextEncoder
 // needed, so it behaves the same in a Firefox system module and in node).
@@ -121,12 +140,13 @@ function emptyFile({ path, oldPath = null, newPath = null, change = 'update', st
 // One jsdiff hunk (parsePatch or structuredPatch) → display lines with old/new
 // line numbers. `budget.lines` caps the lines kept for one file.
 function hunkModel(hunk, budget) {
-  let oldLine = hunk.oldStart
-  let newLine = hunk.newStart
+  let oldLine = Number.isSafeInteger(hunk?.oldStart) ? hunk.oldStart : 0
+  let newLine = Number.isSafeInteger(hunk?.newStart) ? hunk.newStart : 0
   const lines = []
   let added = 0
   let removed = 0
-  for (const raw of hunk.lines) {
+  for (const raw of Array.isArray(hunk?.lines) ? hunk.lines : []) {
+    if (typeof raw !== 'string') continue
     if (budget.lines <= 0) { budget.truncated = true; break }
     const sign = raw[0]
     const text = raw.slice(1).replace(/\r$/, '')
@@ -136,10 +156,14 @@ function hunkModel(hunk, budget) {
     else { lines.push({ kind: 'context', text, oldLine, newLine }); oldLine++; newLine++ }
     budget.lines--
   }
+  const oldLines = Number.isSafeInteger(hunk?.oldLines) ? hunk.oldLines : 0
+  const newLines = Number.isSafeInteger(hunk?.newLines) ? hunk.newLines : 0
+  const oldStart = Number.isSafeInteger(hunk?.oldStart) ? hunk.oldStart : 0
+  const newStart = Number.isSafeInteger(hunk?.newStart) ? hunk.newStart : 0
   return {
     hunk: {
-      oldStart: hunk.oldStart, oldLines: hunk.oldLines, newStart: hunk.newStart, newLines: hunk.newLines,
-      header: `@@ -${hunkRange(hunk.oldStart, hunk.oldLines)} +${hunkRange(hunk.newStart, hunk.newLines)} @@`,
+      oldStart, oldLines, newStart, newLines,
+      header: `@@ -${hunkRange(oldStart, oldLines)} +${hunkRange(newStart, newLines)} @@`,
       lines,
     },
     added, removed,
@@ -148,7 +172,8 @@ function hunkModel(hunk, budget) {
 
 function withHunks(file, hunks) {
   const budget = { lines: DIFF_VIEW_LIMITS.maxLinesPerFile, truncated: false }
-  for (const source of hunks) {
+  for (const source of Array.isArray(hunks) ? hunks : []) {
+    if (!source || typeof source !== 'object') continue
     if (budget.lines <= 0) { budget.truncated = true; break }
     const { hunk, added, removed } = hunkModel(source, budget)
     file.hunks.push(hunk)
@@ -162,7 +187,8 @@ function withHunks(file, hunks) {
 
 function rawFallback(text) {
   if (typeof text !== 'string') return null
-  return text.length > DIFF_VIEW_LIMITS.maxRawChars ? `${text.slice(0, DIFF_VIEW_LIMITS.maxRawChars)}\n…` : text
+  const clean = sanitizeDiffDisplayText(text)
+  return clean.length > DIFF_VIEW_LIMITS.maxRawChars ? `${sliceDiffUtf16Safe(clean, DIFF_VIEW_LIMITS.maxRawChars)}\n…` : clean
 }
 
 function textLines(text) {
@@ -205,42 +231,48 @@ export function fileDiffFromTexts({ path = '', oldText = null, newText = '', cha
 // /chat/run-changes file row {path, kind, movePath, diff|null, omitted}
 // (omitted: 'fileLimit'|'runLimit' = too big to keep, 'unavailable').
 export function fileDiffFromCodexChange(change) {
-  const path = typeof change?.path === 'string' ? change.path : ''
-  const normalized = normalizeChangeKind(change?.kind)
-  const { type } = normalized
-  const kindMovePath = normalized.movePath || (typeof change?.movePath === 'string' && change.movePath ? change.movePath : null)
-  const diff = typeof change?.diff === 'string' ? change.diff : null
-  if (diff === null && typeof change?.omitted === 'string' && change.omitted) {
-    const movePath = type === 'update' ? kindMovePath : null
-    const newPath = type === 'delete' ? null : movePath || path
-    return emptyFile({ path: newPath || path, oldPath: type === 'add' ? null : path, newPath, change: type === 'update' ? (movePath ? 'rename' : 'update') : type, status: change.omitted === 'unavailable' ? 'unavailable' : 'omitted' })
+  try {
+    const path = typeof change?.path === 'string' ? change.path : ''
+    const normalized = normalizeChangeKind(change?.kind)
+    const { type } = normalized
+    const kindMovePath = normalized.movePath || (typeof change?.movePath === 'string' && change.movePath ? change.movePath : null)
+    const diff = typeof change?.diff === 'string' ? change.diff : null
+    if (diff === null && typeof change?.omitted === 'string' && change.omitted) {
+      const movePath = type === 'update' ? kindMovePath : null
+      const newPath = type === 'delete' ? null : movePath || path
+      return emptyFile({ path: newPath || path, oldPath: type === 'add' ? null : path, newPath, change: type === 'update' ? (movePath ? 'rename' : 'update') : type, status: change.omitted === 'unavailable' ? 'unavailable' : 'omitted' })
+    }
+    if (type === 'add') {
+      if (diff === null) return emptyFile({ path, newPath: path, change: 'add', status: 'empty' })
+      return fileDiffFromTexts({ path, oldText: null, newText: diff, change: 'add' })
+    }
+    if (type === 'delete') {
+      if (diff === null) return emptyFile({ path, oldPath: path, change: 'delete', status: 'empty' })
+      return fileDiffFromTexts({ path, oldText: diff, newText: '', change: 'delete' })
+    }
+    const { diff: body, movePath: textMovePath } = splitMovedTo(diff ?? '')
+    const movePath = kindMovePath || textMovePath
+    const file = emptyFile({ path: movePath || path, oldPath: path, newPath: movePath || path, change: movePath ? 'rename' : 'update' })
+    if (!body.trim()) { file.status = movePath ? 'ok' : 'empty'; return file }
+    if (utf8LengthExceeds(body)) { file.status = 'too-large'; return file }
+    if (looksBinary(body)) { file.status = 'binary'; return file }
+    let parsed
+    try { parsed = parsePatch(body) } catch { parsed = null }
+    if (!Array.isArray(parsed) || parsed.length !== 1) { file.status = 'unparsable'; file.raw = rawFallback(body); return file }
+    if (parsed[0].isBinary) { file.status = 'binary'; return file }
+    return withHunks(file, parsed[0].hunks)
+  } catch {
+    return emptyFile({ path: '', change: 'update', status: 'unavailable' })
   }
-  if (type === 'add') {
-    if (diff === null) return emptyFile({ path, newPath: path, change: 'add', status: 'empty' })
-    return fileDiffFromTexts({ path, oldText: null, newText: diff, change: 'add' })
-  }
-  if (type === 'delete') {
-    if (diff === null) return emptyFile({ path, oldPath: path, change: 'delete', status: 'empty' })
-    return fileDiffFromTexts({ path, oldText: diff, newText: '', change: 'delete' })
-  }
-  const { diff: body, movePath: textMovePath } = splitMovedTo(diff ?? '')
-  const movePath = kindMovePath || textMovePath
-  const file = emptyFile({ path: movePath || path, oldPath: path, newPath: movePath || path, change: movePath ? 'rename' : 'update' })
-  if (!body.trim()) { file.status = movePath ? 'ok' : 'empty'; return file }
-  if (utf8LengthExceeds(body)) { file.status = 'too-large'; return file }
-  if (looksBinary(body)) { file.status = 'binary'; return file }
-  let parsed
-  try { parsed = parsePatch(body) } catch { parsed = null }
-  if (!Array.isArray(parsed) || parsed.length !== 1) { file.status = 'unparsable'; file.raw = rawFallback(body); return file }
-  if (parsed[0].isBinary) { file.status = 'binary'; return file }
-  return withHunks(file, parsed[0].hunks)
 }
 
 // A Codex `fileChange` thread item ({changes: []}), a /chat/run-changes item
 // ({files: []}) or a plain array of changes.
 export function fileDiffsFromCodexItem(item) {
-  const changes = Array.isArray(item?.changes) ? item.changes : Array.isArray(item?.files) ? item.files : Array.isArray(item) ? item : []
-  return changes.slice(0, DIFF_VIEW_LIMITS.maxFiles).map(fileDiffFromCodexChange)
+  try {
+    const changes = Array.isArray(item?.changes) ? item.changes : Array.isArray(item?.files) ? item.files : Array.isArray(item) ? item : []
+    return changes.slice(0, DIFF_VIEW_LIMITS.maxFiles).map(fileDiffFromCodexChange)
+  } catch { return [] }
 }
 
 function gitSidePath(name, prefix) {
@@ -280,32 +312,55 @@ export function fileDiffsFromUnifiedDiff(text, { path = '' } = {}) {
 // items:[{itemId, status, truncated, files:[…]}]} → file diffs per item plus
 // the turn diff. turn is null when the response carries none.
 export function diffViewFromRunChanges(packet) {
-  const items = Array.isArray(packet?.items) ? packet.items : []
-  const turn = packet?.turn && typeof packet.turn === 'object' ? packet.turn : null
-  return {
-    retained: Boolean(packet?.retained),
-    items: items.map(item => ({
-      itemId: typeof item?.itemId === 'string' ? item.itemId : null,
-      status: typeof item?.status === 'string' ? item.status : null,
-      truncated: Boolean(item?.truncated),
-      files: fileDiffsFromCodexItem(item),
-    })),
-    turn: turn ? (typeof turn.diff === 'string' ? fileDiffsFromUnifiedDiff(turn.diff) : []) : null,
-    turnOmitted: turn && typeof turn.omitted === 'string' ? turn.omitted : null,
+  try {
+    const items = Array.isArray(packet?.items) ? packet.items.slice(0, DIFF_VIEW_LIMITS.maxFiles) : []
+    const turn = packet?.turn && typeof packet.turn === 'object' ? packet.turn : null
+    return {
+      retained: Boolean(packet?.retained),
+      items: items.filter(item => item && typeof item === 'object').map(item => {
+        try {
+          return {
+            itemId: typeof item.itemId === 'string' ? item.itemId : null,
+            status: typeof item.status === 'string' ? item.status : null,
+            truncated: Boolean(item.truncated),
+            files: fileDiffsFromCodexItem(item),
+          }
+        } catch {
+          return { itemId: null, status: null, truncated: false, files: [] }
+        }
+      }),
+      turn: turn ? (typeof turn.diff === 'string' ? fileDiffsFromUnifiedDiff(turn.diff) : []) : null,
+      turnOmitted: turn && typeof turn.omitted === 'string' ? turn.omitted : null,
+    }
+  } catch {
+    return { retained: false, items: [], turn: null, turnOmitted: null }
   }
 }
 
 export function diffStats(files) {
   const list = Array.isArray(files) ? files : []
-  return list.reduce((sum, file) => ({ files: sum.files + 1, added: sum.added + (file.added || 0), removed: sum.removed + (file.removed || 0) }), { files: 0, added: 0, removed: 0 })
+  let count = 0
+  let added = 0
+  let removed = 0
+  for (const file of list) {
+    if (!file || typeof file !== 'object') continue
+    count++
+    try {
+      added += finiteCount(file.added)
+      removed += finiteCount(file.removed)
+    } catch { /* ignore hostile file */ }
+  }
+  return { files: count, added, removed }
 }
 
 export function fileChangeLabel(file) {
-  return CHANGE_LABELS[file?.change] || CHANGE_LABELS.update
+  const ch = file?.change
+  return typeof ch === 'string' && Object.hasOwn(CHANGE_LABELS, ch) ? CHANGE_LABELS[ch] : CHANGE_LABELS.update
 }
 
 export function fileStatusNote(file) {
-  return file?.status && file.status !== 'ok' ? STATUS_NOTES[file.status] || '' : ''
+  const st = file?.status
+  return typeof st === 'string' && st !== 'ok' && Object.hasOwn(STATUS_NOTES, st) ? STATUS_NOTES[st] : ''
 }
 
 // '파일 2개 · +12 −3'
@@ -330,9 +385,11 @@ export function displayDiffPath(path, root) {
 // The File view review panel's existing hunk shape
 // [{baseStartLine, baseLines, currentStartLine, currentLines}] (egdesk-file-service lineDiff).
 export function fileViewHunks(file) {
-  return (file?.hunks || []).map(hunk => {
-    const base = hunk.lines.filter(line => line.kind === 'context' || line.kind === 'delete')
-    const current = hunk.lines.filter(line => line.kind === 'context' || line.kind === 'add')
+  const hunks = Array.isArray(file?.hunks) ? file.hunks : []
+  return hunks.filter(hunk => hunk && typeof hunk === 'object').map(hunk => {
+    const lines = Array.isArray(hunk.lines) ? hunk.lines.filter(line => line && typeof line === 'object') : []
+    const base = lines.filter(line => line.kind === 'context' || line.kind === 'delete')
+    const current = lines.filter(line => line.kind === 'context' || line.kind === 'add')
     return {
       baseStartLine: base[0]?.oldLine ?? hunk.oldStart,
       baseLines: base.map(line => line.text),
@@ -346,9 +403,11 @@ export function fileViewHunks(file) {
 // A deletion has no line of its own there; it points at the line that now
 // stands where the deleted text was.
 export function firstChangedLine(file) {
-  for (const hunk of file?.hunks || []) {
+  for (const hunk of Array.isArray(file?.hunks) ? file.hunks : []) {
+    if (!hunk || typeof hunk !== 'object') continue
     let lastNew = null
-    for (const line of hunk.lines) {
+    for (const line of Array.isArray(hunk.lines) ? hunk.lines : []) {
+      if (!line || typeof line !== 'object') continue
       if (line.kind === 'add') return line.newLine
       if (line.kind === 'delete') return lastNew != null ? lastNew + 1 : Math.max(1, hunk.newStart)
       if (line.newLine != null) lastNew = line.newLine
@@ -379,7 +438,8 @@ export function sideBySideRows(hunk) {
     adds = []
     notes = { left: null, right: null }
   }
-  for (const line of hunk?.lines || []) {
+  for (const line of Array.isArray(hunk?.lines) ? hunk.lines : []) {
+    if (!line || typeof line !== 'object') continue
     if (line.kind === 'delete') { if (adds.length) flush(); deletes.push(line) }
     else if (line.kind === 'add') adds.push(line)
     else if (line.kind === 'note') {
@@ -406,7 +466,7 @@ const LAYOUT_LABELS = Object.freeze({ unified: '한 줄로 보기', split: '나�
 // shown and both stay in the DOM, so switching back keeps what was read.
 export function renderDiffView({ document, files, root = '', openFiles = 3, onOpenFile, layout = 'unified' } = {}) {
   if (!document?.createElement) throw new TypeError('renderDiffView requires a document')
-  const list = Array.isArray(files) ? files : []
+  const list = (Array.isArray(files) ? files : []).filter(file => file && typeof file === 'object').slice(0, DIFF_VIEW_LIMITS.maxFiles)
   const el = (tag, className, text) => {
     const node = document.createElement(tag)
     if (className) node.className = className
@@ -425,7 +485,7 @@ export function renderDiffView({ document, files, root = '', openFiles = 3, onOp
     for (const [name, button] of layoutButtons) button.setAttribute('aria-pressed', String(name === next))
     for (const hunkView of hunkViews) hunkView.show(next)
   }
-  if (list.some(file => file?.hunks?.length)) {
+  if (list.some(file => Array.isArray(file?.hunks) && file.hunks.some(h => h && typeof h === 'object'))) {
     const toggle = el('div', 'egdesk-diff-layout')
     toggle.setAttribute('role', 'group')
     toggle.setAttribute('aria-label', '보기 방식')
@@ -439,54 +499,62 @@ export function renderDiffView({ document, files, root = '', openFiles = 3, onOp
     }
     view.append(toggle)
   }
+  const safeOpenFiles = Number.isFinite(openFiles) ? openFiles : 3
   list.forEach((file, index) => {
+    const safeChange = DIFF_FILE_CHANGES.includes(file.change) ? file.change : 'update'
+    const safeStatus = DIFF_FILE_STATUSES.includes(file.status) ? file.status : 'ok'
+    const safeAdded = finiteCount(file.added)
+    const safeRemoved = finiteCount(file.removed)
     const details = el('details', 'egdesk-diff-file')
-    details.setAttribute('data-change', file.change)
-    details.setAttribute('data-status', file.status)
-    if (index < openFiles) details.open = true
-    const shownPath = displayDiffPath(file.path, root)
+    details.setAttribute('data-change', safeChange)
+    details.setAttribute('data-status', safeStatus)
+    if (index < safeOpenFiles) details.open = true
+    const shownPath = sanitizeDiffDisplayText(displayDiffPath(file.path, root))
     const summary = el('summary', 'egdesk-diff-file-summary')
     summary.append(
       el('span', 'egdesk-diff-file-path', shownPath),
       el('span', 'egdesk-diff-file-change', fileChangeLabel(file)),
-      el('span', 'egdesk-diff-file-added', `+${file.added}`),
-      el('span', 'egdesk-diff-file-removed', `${MINUS}${file.removed}`))
-    summary.setAttribute('aria-label', `${shownPath} · ${fileChangeLabel(file)} · ${file.added}줄 추가 · ${file.removed}줄 삭제`)
+      el('span', 'egdesk-diff-file-added', `+${safeAdded}`),
+      el('span', 'egdesk-diff-file-removed', `${MINUS}${safeRemoved}`))
+    summary.setAttribute('aria-label', `${shownPath} · ${fileChangeLabel(file)} · ${safeAdded}줄 추가 · ${safeRemoved}줄 삭제`)
     details.append(summary)
-    if (file.change === 'rename' && file.oldPath && file.newPath) {
-      details.append(el('p', 'egdesk-diff-file-move', `${displayDiffPath(file.oldPath, root)} → ${displayDiffPath(file.newPath, root)}`))
+    if (safeChange === 'rename' && file.oldPath && file.newPath) {
+      details.append(el('p', 'egdesk-diff-file-move', `${sanitizeDiffDisplayText(displayDiffPath(file.oldPath, root))} → ${sanitizeDiffDisplayText(displayDiffPath(file.newPath, root))}`))
     }
     if (typeof onOpenFile === 'function' && file.newPath) {
       const open = el('button', 'egdesk-diff-open', '파일 열기')
       open.type = 'button'
       open.setAttribute('aria-label', `${shownPath} 열기`)
       const line = firstChangedLine(file)
-      open.addEventListener('click', () => onOpenFile({ path: file.newPath, line }))
+      open.addEventListener('click', () => { try { onOpenFile({ path: file.newPath, line }) } catch { /* ignore */ } })
       details.append(open)
     }
     const note = fileStatusNote(file)
     if (note) details.append(el('p', 'egdesk-diff-note', note))
-    if (file.raw) details.append(el('pre', 'egdesk-diff-raw', file.raw))
-    for (const hunk of file.hunks) {
+    if (typeof file.raw === 'string' && file.raw) details.append(el('pre', 'egdesk-diff-raw', sanitizeDiffDisplayText(file.raw)))
+    for (const hunk of Array.isArray(file.hunks) ? file.hunks : []) {
+      if (!hunk || typeof hunk !== 'object') continue
+      const hunkLines = Array.isArray(hunk.lines) ? hunk.lines.filter(line => line && typeof line === 'object') : []
       const block = el('div', 'egdesk-diff-hunk')
-      const firstOld = hunk.lines.find(line => line.oldLine != null)?.oldLine ?? hunk.oldStart
-      const firstNew = hunk.lines.find(line => line.newLine != null)?.newLine ?? hunk.newStart
+      const firstOld = hunkLines.find(line => line.oldLine != null)?.oldLine ?? (Number.isSafeInteger(hunk.oldStart) ? hunk.oldStart : 0)
+      const firstNew = hunkLines.find(line => line.newLine != null)?.newLine ?? (Number.isSafeInteger(hunk.newStart) ? hunk.newStart : 0)
       const header = el('p', 'egdesk-diff-hunk-header', `원본 ${firstOld}행 · 바뀐 뒤 ${firstNew}행`)
-      header.setAttribute('data-range', hunk.header)
+      if (typeof hunk.header === 'string') header.setAttribute('data-range', sanitizeDiffDisplayText(hunk.header))
       block.append(header)
       const lines = el('ol', 'egdesk-diff-lines')
-      for (const line of hunk.lines) {
-        const item = el('li', `egdesk-diff-line egdesk-diff-line-${line.kind}`)
-        item.setAttribute('data-kind', line.kind)
+      for (const line of hunkLines) {
+        const lineKind = ['add', 'delete', 'context', 'note'].includes(line.kind) ? line.kind : 'context'
+        const item = el('li', `egdesk-diff-line egdesk-diff-line-${lineKind}`)
+        item.setAttribute('data-kind', lineKind)
         const oldNo = el('span', 'egdesk-diff-ln egdesk-diff-ln-old', line.oldLine == null ? '' : String(line.oldLine))
         const newNo = el('span', 'egdesk-diff-ln egdesk-diff-ln-new', line.newLine == null ? '' : String(line.newLine))
         oldNo.setAttribute('aria-hidden', 'true')
         newNo.setAttribute('aria-hidden', 'true')
-        const sign = el('span', 'egdesk-diff-sign', line.kind === 'add' ? '+' : line.kind === 'delete' ? MINUS : ' ')
+        const sign = el('span', 'egdesk-diff-sign', lineKind === 'add' ? '+' : lineKind === 'delete' ? MINUS : ' ')
         sign.setAttribute('aria-hidden', 'true')
         // <ins>/<del> carry "added"/"removed" for assistive tech without extra words.
-        const tag = line.kind === 'add' ? 'ins' : line.kind === 'delete' ? 'del' : line.kind === 'note' ? 'em' : 'code'
-        item.append(oldNo, newNo, sign, el(tag, 'egdesk-diff-text', line.text))
+        const tag = lineKind === 'add' ? 'ins' : lineKind === 'delete' ? 'del' : lineKind === 'note' ? 'em' : 'code'
+        item.append(oldNo, newNo, sign, el(tag, 'egdesk-diff-text', sanitizeDiffDisplayText(line.text)))
         lines.append(item)
       }
       block.append(lines)
@@ -511,11 +579,12 @@ function renderSplitLines(el, hunk) {
   const rows = el('ol', 'egdesk-diff-split')
   rows.setAttribute('aria-label', '나란히 보기 · 왼쪽 원본, 오른쪽 바뀐 뒤')
   const side = (line, which) => {
-    const number = el('span', `egdesk-diff-ln egdesk-diff-ln-${which}`, line ? String(which === 'old' ? line.oldLine : line.newLine) : '')
+    const number = el('span', `egdesk-diff-ln egdesk-diff-ln-${which}`, line ? String(which === 'old' ? (line.oldLine ?? '') : (line.newLine ?? '')) : '')
     number.setAttribute('aria-hidden', 'true')
     if (!line) return [number, el('span', 'egdesk-diff-split-empty')]
-    const tag = line.kind === 'add' ? 'ins' : line.kind === 'delete' ? 'del' : 'code'
-    const text = el(tag, `egdesk-diff-text egdesk-diff-split-${line.kind}`, line.text)
+    const lineKind = ['add', 'delete', 'context'].includes(line.kind) ? line.kind : 'context'
+    const tag = lineKind === 'add' ? 'ins' : lineKind === 'delete' ? 'del' : 'code'
+    const text = el(tag, `egdesk-diff-text egdesk-diff-split-${lineKind}`, sanitizeDiffDisplayText(line.text))
     return [number, text]
   }
   for (const row of sideBySideRows(hunk)) {
@@ -523,7 +592,7 @@ function renderSplitLines(el, hunk) {
     item.setAttribute('data-kind', row.kind)
     if (row.kind === 'note') {
       const which = row.left && row.right ? '' : row.left ? '원본 · ' : '바뀐 뒤 · '
-      item.append(el('em', 'egdesk-diff-text egdesk-diff-split-note', `${which}${(row.left || row.right).text}`))
+      item.append(el('em', 'egdesk-diff-text egdesk-diff-split-note', `${which}${sanitizeDiffDisplayText((row.left || row.right)?.text)}`))
     } else item.append(...side(row.left, 'old'), ...side(row.right, 'new'))
     rows.append(item)
   }

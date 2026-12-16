@@ -12,33 +12,104 @@ export const AGENTON_STATE_ATTR = 'data-egd-agent-on';
 export const AGENTON_SIGNATURE_ATTR = 'data-egd-agent-on-face';
 export const AGENTON_RING_MS = 1200; // the CSS block's ring time (kept equal by the lane test)
 
+const AGENT_UNSAFE_CTRL_RE = /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069\u200e\u200f\u061c]+/g;
+const AGENT_LONE_SURROGATE_RE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
+const AGENT_SECRET_QUICK_RE = /(?:PRIVATE KEY|Bearer|Basic|Cookie|Set-Cookie|eyJ|sk-|sk_|pk_|rk_|gh[pousr]_|github_pat_|xox[abprs]-|AKIA|ASIA|AIza|ya29\.|1\/\/0|:\/\/[^\s@]*:[^\s@]*@|(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|secret[_-]?key|client[_-]?secret|password|passwd|pwd)\s*[:=]|\uBE44\uBC00\uBC88\uD638|\uD328\uC2A4\uC6CC\uB4DC|\uC554\uD638|\uC2DC\uD06C\uB9BF|\uD1A0\uD070|\uD0A4|[\u1100-\u11ff])/i;
+const AGENT_SECRET_PEM_RE = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----|$)/g;
+const AGENT_SECRET_URL_CREDS_RE = /\b([a-z][a-z0-9+.-]{1,20}:\/\/)[^\s/"'<>?#]+:[^\s/"'<>?#]*@/gi;
+const AGENT_SECRET_BEARER_RE = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi;
+const AGENT_SECRET_COOKIE_RE = /\b((?:set-)?cookie)\s*([:=])\s*(?:"[^"\n]+"|'[^'\n]+'|[^\s,;]+(?:;\s*(?:[A-Za-z0-9_.-]+(?:=[^\s,;]*)?))*)/gi;
+const AGENT_SECRET_JWT_RE = /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\b/g;
+const AGENT_SECRET_TOKEN_RE = /\b(?:sk-[A-Za-z0-9_-]{12,}|(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9_-]{10,}|AIza[0-9A-Za-z_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|(?:AKIA|ASIA)[0-9A-Z]{16}|ya29\.[A-Za-z0-9._-]{20,}|1\/\/0[A-Za-z0-9._-]{20,})\b/gi;
+const AGENT_SECRET_KV_RE = /\b(api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|secret[_-]?key|client[_-]?secret|password|passwd|pwd)\s*([:=])\s*(?:"[^"\n]+"|'[^'\n]+'|[^\s,;]+)/gi;
+const AGENT_SECRET_KO_KV_RE = /(?<![0-9.,kKmM\uB9CC\uCC9C\uBC31\uC5B5\p{L}])(\uBE44\uBC00\uBC88\uD638|\uD328\uC2A4\uC6CC\uB4DC|\uC554\uD638|\uC778\uC99D\s*\uD1A0\uD070|\uC561\uC138\uC2A4\s*\uD1A0\uD070|\uB9AC\uD504\uB808\uC2DC\s*\uD1A0\uD070|API\s*\uD0A4|\uC2DC\uD06C\uB9BF\s*\uD0A4|\uBE44\uBC00\s*\uD0A4)\s*([:=])\s*(?:"[^"\n]+"|'[^'\n]+'|[^\s,;]+)/giu;
+
+const safeToString = value => {
+  if (value === null || value === undefined) return '';
+  if (typeof value === 'string') return value;
+  if (typeof value === 'symbol') return '';
+  try { return String(value); } catch { return ''; }
+};
+
+function redactAgentSecrets(value, placeholder = '[REDACTED]') {
+  if (typeof value !== 'string' || !value || !AGENT_SECRET_QUICK_RE.test(value)) return typeof value === 'string' ? value : '';
+  let out = value
+    .replace(AGENT_SECRET_PEM_RE, placeholder)
+    .replace(AGENT_SECRET_URL_CREDS_RE, `$1${placeholder}@`)
+    .replace(AGENT_SECRET_BEARER_RE, `$1 ${placeholder}`)
+    .replace(AGENT_SECRET_COOKIE_RE, `$1$2 ${placeholder}`)
+    .replace(AGENT_SECRET_JWT_RE, placeholder)
+    .replace(AGENT_SECRET_TOKEN_RE, placeholder)
+    .replace(AGENT_SECRET_KV_RE, `$1$2${placeholder}`);
+  if (/[\u1100-\u11ff]/.test(out)) {
+    const nfc = out.normalize('NFC');
+    const replaced = nfc.replace(AGENT_SECRET_KO_KV_RE, `$1$2 ${placeholder}`);
+    if (replaced !== nfc) out = replaced;
+  } else {
+    out = out.replace(AGENT_SECRET_KO_KV_RE, `$1$2 ${placeholder}`);
+  }
+  return out;
+}
+
+function sanitizeAgentLine(value, max = 0) {
+  const raw = safeToString(value);
+  if (!raw) return '';
+  const clean = redactAgentSecrets(raw.replace(AGENT_UNSAFE_CTRL_RE, ' ').replace(AGENT_LONE_SURROGATE_RE, ''))
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!clean) return '';
+  if (max > 0) {
+    const chars = [...clean];
+    return chars.length > max ? `${chars.slice(0, max - 1).join('')}…` : clean;
+  }
+  return clean;
+}
+
+const finiteOr = (value, fallback) => {
+  const n = Number(value);
+  return Number.isFinite(n) ? n : fallback;
+};
+
+const safeConnected = card => {
+  try { return card?.isConnected !== false; } catch { return false; }
+};
+
 const nameOf = value => (typeof value === 'string' && value.trim() ? value.trim() : '');
+const displayNameOf = value => (typeof value === 'string' ? sanitizeAgentLine(value, 80) : '');
 
 /** Browser card: working only while the badge is 'operating' and the bindings resolved an Agent ('recent' shows a remembered one: not working). */
 export function browserFact(badgeView, identityView) {
-  const name = nameOf(identityView?.name);
-  if (badgeView?.mode !== 'operating' || identityView?.shown !== true || !name) return null;
-  return { working: true, name, avatar: identityView.avatar || null };
+  try {
+    const name = displayNameOf(identityView?.name);
+    if (badgeView?.mode !== 'operating' || identityView?.shown !== true || !name) return null;
+    return { working: true, name, avatar: identityView.avatar || null };
+  } catch { return null; }
 }
 
 /** File card: working only while the badge's run is in progress. */
 export function fileFact(badge) {
-  const name = nameOf(badge?.name);
-  if (badge?.busy !== true || !name) return null;
-  return { working: true, name, avatar: badge.avatar || null };
+  try {
+    const name = displayNameOf(badge?.name);
+    if (badge?.busy !== true || !name) return null;
+    return { working: true, name, avatar: badge.avatar || null };
+  } catch { return null; }
 }
 
 /**
- * createAgentOn({ isOn, setTimer, clearTimer, face, make }) → { sync }.
+ * createAgentOn({ isOn, setTimer, clearTimer, face, make }) → { sync, clearAll, dispose }.
  * - face(avatar, name) → { text, photo, toneClass }: the chat's own face view.
  * - make({ className, name, text, photo }) → a new element (the surface builds it; nothing is looked up here).
  * - sync(card, fact): fact from browserFact / fileFact (null: no work). True while a mark is on the card.
  */
 export function createAgentOn({ isOn, setTimer, clearTimer, face, make } = {}) {
-  const on = () => { try { return typeof isOn === 'function' && isOn() === true; } catch { return false; } };
+  let disposed = false;
+  const on = () => { if (disposed) return false; try { return typeof isOn === 'function' && isOn() === true; } catch { return false; } };
   const leaving = new WeakMap(); // mark → timer id
+  const activeMarks = new Set(); // mounted marks (for clearAll/dispose)
   const find = card => { try { return [...(card?.children || [])].find(child => child?.classList?.contains(AGENTON_CLASS)) || null; } catch { return null; } };
   const drop = mark => {
+    if (!mark) return;
+    activeMarks.delete(mark);
     const timer = leaving.get(mark);
     if (timer !== undefined) {
       leaving.delete(mark);
@@ -46,28 +117,46 @@ export function createAgentOn({ isOn, setTimer, clearTimer, face, make } = {}) {
     }
     try { mark.remove(); } catch { /* the mark is gone */ }
   };
+  const clearAll = () => {
+    for (const mark of [...activeMarks]) drop(mark);
+    activeMarks.clear();
+  };
   return {
     sync(card, fact) {
       const mark = find(card);
       if (!on()) { if (mark) drop(mark); return false; }
-      if (!card || typeof card.appendChild !== 'function') return false;
-      if (fact?.working === true && nameOf(fact.name)) {
+      if (!card || !safeConnected(card) || typeof card.appendChild !== 'function') return false;
+      let working = false;
+      let cleanName = '';
+      let avatar = null;
+      try {
+        working = fact?.working === true;
+        cleanName = working ? displayNameOf(fact.name) : '';
+        avatar = working ? (fact.avatar || null) : null;
+      } catch {
+        return false;
+      }
+      if (working && cleanName) {
         if (typeof face !== 'function' || typeof make !== 'function') return false;
         let view = null;
-        try { view = face(fact.avatar || null, fact.name); } catch { return false; }
+        try { view = face(avatar, cleanName); } catch { return false; }
         const text = typeof view?.text === 'string' ? view.text : '';
         const photo = typeof view?.photo === 'string' && view.photo ? view.photo : null;
         const toneClass = typeof view?.toneClass === 'string' ? view.toneClass : '';
         if (!text && !photo) return false;
-        const signature = [fact.name, photo || text, toneClass].join('\u0000');
-        if (mark && mark.getAttribute(AGENTON_STATE_ATTR) === 'working' && mark.getAttribute(AGENTON_SIGNATURE_ATTR) === signature) return true;
+        const signature = [cleanName, photo || text, toneClass].join('\u0000');
+        if (mark && mark.getAttribute(AGENTON_STATE_ATTR) === 'working' && mark.getAttribute(AGENTON_SIGNATURE_ATTR) === signature) {
+          activeMarks.add(mark);
+          return true;
+        }
         try {
-          const next = make({ className: `${AGENTON_AVATAR_CLASS} ${AGENTON_CLASS}${toneClass}`, name: fact.name, text, photo });
+          const next = make({ className: `${AGENTON_AVATAR_CLASS} ${AGENTON_CLASS}${toneClass}`, name: cleanName, text, photo });
           if (!next || typeof next.setAttribute !== 'function') return false;
           next.setAttribute(AGENTON_STATE_ATTR, 'working');
           next.setAttribute(AGENTON_SIGNATURE_ATTR, signature);
           if (mark) drop(mark);
           card.appendChild(next);
+          activeMarks.add(next);
           return true;
         } catch { return false; }
       }
@@ -76,9 +165,20 @@ export function createAgentOn({ isOn, setTimer, clearTimer, face, make } = {}) {
       if (typeof setTimer !== 'function') { drop(mark); return false; } // without a timer the ring could never be taken off
       try {
         mark.setAttribute(AGENTON_STATE_ATTR, 'done');
-        leaving.set(mark, setTimer(() => { leaving.delete(mark); try { mark.remove(); } catch { /* gone */ } }, AGENTON_RING_MS));
+        activeMarks.add(mark);
+        leaving.set(mark, setTimer(() => {
+          if (disposed) return;
+          leaving.delete(mark);
+          activeMarks.delete(mark);
+          try { mark.remove(); } catch { /* gone */ }
+        }, AGENTON_RING_MS));
         return true;
       } catch { drop(mark); return false; }
+    },
+    clearAll,
+    dispose() {
+      disposed = true;
+      clearAll();
     },
   };
 }
@@ -135,21 +235,20 @@ export function agentOnsiteEnabled(bridgeState) {
 export function trimOnsiteLine(value, max = 36) {
   const limit = Number.isFinite(Number(max)) ? Math.floor(Number(max)) : 36;
   if (limit <= 0) return '';
-  const clean = String(value ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim();
-  if (!clean) return '';
-  const chars = [...clean];
-  return chars.length > limit ? `${chars.slice(0, limit - 1).join('')}…` : clean;
+  return sanitizeAgentLine(value, limit);
 }
 
 export function agentColorSlot(identity) {
-  const key = nameOf(typeof identity === 'string' ? identity : (identity?.agentKey || identity?.profileId || identity?.agentId || identity?.name));
-  if (!key) return 0;
-  let hash = 2166136261;
-  for (let i = 0; i < key.length; i += 1) {
-    hash ^= key.charCodeAt(i);
-    hash = Math.imul(hash, 16777619);
-  }
-  return (hash >>> 0) % AGENT_ONSITE_COLOR_SLOTS;
+  try {
+    const key = nameOf(typeof identity === 'string' ? identity : (identity?.agentKey || identity?.profileId || identity?.agentId || identity?.name));
+    if (!key) return 0;
+    let hash = 2166136261;
+    for (let i = 0; i < key.length; i += 1) {
+      hash ^= key.charCodeAt(i);
+      hash = Math.imul(hash, 16777619);
+    }
+    return (hash >>> 0) % AGENT_ONSITE_COLOR_SLOTS;
+  } catch { return 0; }
 }
 
 function latestRunActivityLine(run, preferredKind = null) {
@@ -178,33 +277,35 @@ function isBusyRunStatus(status) {
 }
 
 export function mapRunPresenceState(run, { connected = true, kind = 'chat', line = '' } = {}) {
-  if (!run || typeof run !== 'object') return null;
-  const status = String(run.status || '');
-  const fallbackWork = kind === 'terminal' ? AGENT_ONSITE_TEXT.terminalWorking
-    : kind === 'browser' ? AGENT_ONSITE_TEXT.browserWorking
-    : kind === 'file' ? AGENT_ONSITE_TEXT.fileWorking
-    : kind === 'memo' ? AGENT_ONSITE_TEXT.memoWorking
-    : AGENT_ONSITE_TEXT.chatWorking;
-  if (run.error?.code === 'RUNTIME_LOST' || status === 'unavailable') {
-    return Object.freeze({ state: AGENT_ONSITE_STATES.interrupted, statusText: AGENT_ONSITE_TEXT.disconnected });
-  }
-  if (status === 'failed') {
-    return Object.freeze({ state: AGENT_ONSITE_STATES.failed, statusText: AGENT_ONSITE_TEXT.failed });
-  }
-  if (status === 'interrupted' || status === 'cancelled' || status === 'blocked') {
-    return Object.freeze({ state: AGENT_ONSITE_STATES.interrupted, statusText: AGENT_ONSITE_TEXT.interrupted });
-  }
-  if (status === 'completed') {
-    return Object.freeze({ state: AGENT_ONSITE_STATES.done, statusText: AGENT_ONSITE_TEXT.done });
-  }
-  if (isBusyRunStatus(status) || run.busy === true) {
-    if (connected === false || run.stopUnconfirmed === true) {
+  try {
+    if (!run || typeof run !== 'object') return null;
+    const status = safeToString(run.status || '');
+    const fallbackWork = kind === 'terminal' ? AGENT_ONSITE_TEXT.terminalWorking
+      : kind === 'browser' ? AGENT_ONSITE_TEXT.browserWorking
+      : kind === 'file' ? AGENT_ONSITE_TEXT.fileWorking
+      : kind === 'memo' ? AGENT_ONSITE_TEXT.memoWorking
+      : AGENT_ONSITE_TEXT.chatWorking;
+    if (run.error?.code === 'RUNTIME_LOST' || status === 'unavailable') {
       return Object.freeze({ state: AGENT_ONSITE_STATES.interrupted, statusText: AGENT_ONSITE_TEXT.disconnected });
     }
-    const detail = trimOnsiteLine(line) || latestRunActivityLine(run, kind === 'terminal' ? 'commandExecution' : null) || fallbackWork;
-    return Object.freeze({ state: AGENT_ONSITE_STATES.working, statusText: detail });
-  }
-  return null;
+    if (status === 'failed') {
+      return Object.freeze({ state: AGENT_ONSITE_STATES.failed, statusText: AGENT_ONSITE_TEXT.failed });
+    }
+    if (status === 'interrupted' || status === 'cancelled' || status === 'blocked') {
+      return Object.freeze({ state: AGENT_ONSITE_STATES.interrupted, statusText: AGENT_ONSITE_TEXT.interrupted });
+    }
+    if (status === 'completed') {
+      return Object.freeze({ state: AGENT_ONSITE_STATES.done, statusText: AGENT_ONSITE_TEXT.done });
+    }
+    if (isBusyRunStatus(status) || run.busy === true) {
+      if (connected === false || run.stopUnconfirmed === true) {
+        return Object.freeze({ state: AGENT_ONSITE_STATES.interrupted, statusText: AGENT_ONSITE_TEXT.disconnected });
+      }
+      const detail = trimOnsiteLine(line) || latestRunActivityLine(run, kind === 'terminal' ? 'commandExecution' : null) || fallbackWork;
+      return Object.freeze({ state: AGENT_ONSITE_STATES.working, statusText: detail });
+    }
+    return null;
+  } catch { return null; }
 }
 
 function normalizedState(value) {
@@ -219,111 +320,115 @@ function fileBasename(filePath) {
 }
 
 export function onsiteCardFact(kind, input = {}) {
-  if (!AGENT_ONSITE_CARD_KINDS.includes(kind) || !input || typeof input !== 'object') return null;
-  if (kind === 'browser') {
-    const badgeView = input.badgeView || null;
-    const identityView = input.identityView || null;
-    const name = nameOf(identityView?.name || input.name);
-    if (!name) return null;
-    const explicit = normalizedState(input.state);
-    if (explicit) {
-      const statusText = trimOnsiteLine(input.statusText)
-        || (explicit === 'done' ? AGENT_ONSITE_TEXT.done
-          : explicit === 'failed' ? AGENT_ONSITE_TEXT.failed
-          : explicit === 'interrupted' ? AGENT_ONSITE_TEXT.interrupted
-          : AGENT_ONSITE_TEXT.browserWorking);
+  try {
+    if (!AGENT_ONSITE_CARD_KINDS.includes(kind) || !input || typeof input !== 'object') return null;
+    if (kind === 'browser') {
+      const badgeView = input.badgeView || null;
+      const identityView = input.identityView || null;
+      const name = displayNameOf(identityView?.name || input.name);
+      if (!name) return null;
+      const explicit = normalizedState(input.state);
+      if (explicit) {
+        const statusText = trimOnsiteLine(input.statusText)
+          || (explicit === 'done' ? AGENT_ONSITE_TEXT.done
+            : explicit === 'failed' ? AGENT_ONSITE_TEXT.failed
+            : explicit === 'interrupted' ? AGENT_ONSITE_TEXT.interrupted
+            : AGENT_ONSITE_TEXT.browserWorking);
+        const agentKey = nameOf(identityView?.profileId || input.agentKey || name);
+        return Object.freeze({ kind, state: explicit, name, agentKey, avatar: identityView?.avatar || input.avatar || null, colorSlot: agentColorSlot(agentKey), statusText });
+      }
+      if (badgeView?.mode !== 'operating' || identityView?.shown !== true) return null;
+      const reading = badgeView.reading === true || badgeView.compactLabel === 'read';
+      const statusText = trimOnsiteLine(input.stepLine) || (reading ? AGENT_ONSITE_TEXT.browserReading : AGENT_ONSITE_TEXT.browserWorking);
       const agentKey = nameOf(identityView?.profileId || input.agentKey || name);
-      return Object.freeze({ kind, state: explicit, name, agentKey, avatar: identityView?.avatar || input.avatar || null, colorSlot: agentColorSlot(agentKey), statusText });
+      return Object.freeze({ kind, state: AGENT_ONSITE_STATES.working, name, agentKey, avatar: identityView.avatar || null, colorSlot: agentColorSlot(agentKey), statusText });
     }
-    if (badgeView?.mode !== 'operating' || identityView?.shown !== true) return null;
-    const reading = badgeView.reading === true || badgeView.compactLabel === 'read';
-    const statusText = trimOnsiteLine(input.stepLine) || (reading ? AGENT_ONSITE_TEXT.browserReading : AGENT_ONSITE_TEXT.browserWorking);
-    const agentKey = nameOf(identityView?.profileId || input.agentKey || name);
-    return Object.freeze({ kind, state: AGENT_ONSITE_STATES.working, name, agentKey, avatar: identityView.avatar || null, colorSlot: agentColorSlot(agentKey), statusText });
-  }
-  if (kind === 'file') {
-    const badge = input.badge || input;
-    const name = nameOf(badge?.name);
-    if (!name) return null;
-    const explicit = normalizedState(input.state);
-    if (!explicit && badge?.busy !== true) return null;
-    const state = explicit || AGENT_ONSITE_STATES.working;
-    const firstFile = Array.isArray(badge?.files) && badge.files.length ? fileBasename(badge.files[0]) : '';
-    const statusText = trimOnsiteLine(input.statusText)
-      || (state === 'done' ? AGENT_ONSITE_TEXT.done
-        : state === 'failed' ? AGENT_ONSITE_TEXT.failed
-        : state === 'interrupted' ? AGENT_ONSITE_TEXT.interrupted
-        : firstFile ? trimOnsiteLine(`${firstFile} · ${AGENT_ONSITE_TEXT.fileWorking}`) : AGENT_ONSITE_TEXT.fileWorking);
-    const agentKey = nameOf(badge?.profileId || input.agentKey || name);
-    return Object.freeze({ kind, state, name, agentKey, avatar: badge?.avatar || null, colorSlot: agentColorSlot(agentKey), statusText });
-  }
-  if (kind === 'chat') {
-    const name = nameOf(input.name || input.agent?.name || input.run?.authorName);
-    if (!name) return null;
-    const mapped = normalizedState(input.state)
-      ? { state: input.state, statusText: trimOnsiteLine(input.statusText) || AGENT_ONSITE_TEXT[input.state] || AGENT_ONSITE_TEXT.chatWorking }
-      : mapRunPresenceState(input.run, { connected: input.connected !== false, kind: 'chat', line: input.statusText });
-    if (!mapped) return null;
-    const agentKey = nameOf(input.agentKey || input.agent?.profileId || input.run?.agentProfileId || name);
-    return Object.freeze({ kind, state: mapped.state, name, agentKey, avatar: input.avatar || input.agent?.avatar || input.run?.authorAvatar || null, colorSlot: agentColorSlot(agentKey), statusText: mapped.statusText });
-  }
-  if (kind === 'terminal') {
-    const name = nameOf(input.name || input.agent?.name || input.run?.authorName);
-    if (!name) return null;
-    const explicit = normalizedState(input.state);
-    const mapped = explicit
-      ? { state: explicit, statusText: trimOnsiteLine(input.statusText || input.command) || AGENT_ONSITE_TEXT[explicit] || AGENT_ONSITE_TEXT.terminalWorking }
-      : input.run ? mapRunPresenceState(input.run, { connected: input.connected !== false, kind: 'terminal', line: input.command || input.statusText })
-      : input.busy === true ? { state: AGENT_ONSITE_STATES.working, statusText: trimOnsiteLine(input.command || input.statusText) || AGENT_ONSITE_TEXT.terminalWorking }
-      : null;
-    if (!mapped) return null;
-    const agentKey = nameOf(input.agentKey || input.agent?.profileId || input.run?.agentProfileId || name);
-    return Object.freeze({ kind, state: mapped.state, name, agentKey, avatar: input.avatar || input.agent?.avatar || input.run?.authorAvatar || null, colorSlot: agentColorSlot(agentKey), statusText: mapped.statusText });
-  }
-  if (kind === 'memo') {
-    const pending = Array.isArray(input.pending) ? input.pending : [];
-    const failed = Array.isArray(input.failed) ? input.failed : [];
-    const explicit = normalizedState(input.state);
-    if (explicit) {
-      const name = nameOf(input.name);
+    if (kind === 'file') {
+      const badge = input.badge || input;
+      const name = displayNameOf(badge?.name);
       if (!name) return null;
-      const agentKey = nameOf(input.agentKey || name);
-      const statusText = trimOnsiteLine(input.statusText) || AGENT_ONSITE_TEXT[explicit] || AGENT_ONSITE_TEXT.memoWorking;
-      return Object.freeze({ kind, state: explicit, name, agentKey, avatar: input.avatar || null, colorSlot: agentColorSlot(agentKey), statusText });
+      const explicit = normalizedState(input.state);
+      if (!explicit && badge?.busy !== true) return null;
+      const state = explicit || AGENT_ONSITE_STATES.working;
+      const firstFile = Array.isArray(badge?.files) && badge.files.length ? fileBasename(badge.files[0]) : '';
+      const statusText = trimOnsiteLine(input.statusText)
+        || (state === 'done' ? AGENT_ONSITE_TEXT.done
+          : state === 'failed' ? AGENT_ONSITE_TEXT.failed
+          : state === 'interrupted' ? AGENT_ONSITE_TEXT.interrupted
+          : firstFile ? trimOnsiteLine(`${firstFile} · ${AGENT_ONSITE_TEXT.fileWorking}`) : AGENT_ONSITE_TEXT.fileWorking);
+      const agentKey = nameOf(badge?.profileId || input.agentKey || name);
+      return Object.freeze({ kind, state, name, agentKey, avatar: badge?.avatar || null, colorSlot: agentColorSlot(agentKey), statusText });
     }
-    const lookupMemoAgent = agentId => {
-      if (typeof input.agentOf !== 'function') return null;
-      try { return input.agentOf(agentId) || null; } catch { return null; }
-    };
-    const firstPending = pending.find(item => item && typeof item === 'object');
-    if (firstPending) {
-      const profile = lookupMemoAgent(firstPending.agentId);
-      const name = nameOf(profile?.name || firstPending.agentName || input.fallbackName);
+    if (kind === 'chat') {
+      const name = displayNameOf(input.name || input.agent?.name || input.run?.authorName);
       if (!name) return null;
-      const agentKey = nameOf(profile?.id || firstPending.agentId || name);
-      return Object.freeze({ kind, state: AGENT_ONSITE_STATES.working, name, agentKey, avatar: profile?.avatar || null, colorSlot: agentColorSlot(agentKey), statusText: AGENT_ONSITE_TEXT.memoWorking });
+      const mapped = normalizedState(input.state)
+        ? { state: input.state, statusText: trimOnsiteLine(input.statusText) || AGENT_ONSITE_TEXT[input.state] || AGENT_ONSITE_TEXT.chatWorking }
+        : mapRunPresenceState(input.run, { connected: input.connected !== false, kind: 'chat', line: input.statusText });
+      if (!mapped) return null;
+      const agentKey = nameOf(input.agentKey || input.agent?.profileId || input.run?.agentProfileId || name);
+      return Object.freeze({ kind, state: mapped.state, name, agentKey, avatar: input.avatar || input.agent?.avatar || input.run?.authorAvatar || null, colorSlot: agentColorSlot(agentKey), statusText: mapped.statusText });
     }
-    const firstFailed = failed.find(item => item && typeof item === 'object');
-    if (firstFailed) {
-      const profile = lookupMemoAgent(firstFailed.agentId);
-      const name = nameOf(profile?.name || firstFailed.agentName || input.fallbackName);
+    if (kind === 'terminal') {
+      const name = displayNameOf(input.name || input.agent?.name || input.run?.authorName);
       if (!name) return null;
-      const agentKey = nameOf(profile?.id || firstFailed.agentId || name);
-      return Object.freeze({ kind, state: AGENT_ONSITE_STATES.failed, name, agentKey, avatar: profile?.avatar || null, colorSlot: agentColorSlot(agentKey), statusText: AGENT_ONSITE_TEXT.failed });
+      const explicit = normalizedState(input.state);
+      const mapped = explicit
+        ? { state: explicit, statusText: trimOnsiteLine(input.statusText || input.command) || AGENT_ONSITE_TEXT[explicit] || AGENT_ONSITE_TEXT.terminalWorking }
+        : input.run ? mapRunPresenceState(input.run, { connected: input.connected !== false, kind: 'terminal', line: input.command || input.statusText })
+        : input.busy === true ? { state: AGENT_ONSITE_STATES.working, statusText: trimOnsiteLine(input.command || input.statusText) || AGENT_ONSITE_TEXT.terminalWorking }
+        : null;
+      if (!mapped) return null;
+      const agentKey = nameOf(input.agentKey || input.agent?.profileId || input.run?.agentProfileId || name);
+      return Object.freeze({ kind, state: mapped.state, name, agentKey, avatar: input.avatar || input.agent?.avatar || input.run?.authorAvatar || null, colorSlot: agentColorSlot(agentKey), statusText: mapped.statusText });
+    }
+    if (kind === 'memo') {
+      const pending = Array.isArray(input.pending) ? input.pending : [];
+      const failed = Array.isArray(input.failed) ? input.failed : [];
+      const explicit = normalizedState(input.state);
+      if (explicit) {
+        const name = displayNameOf(input.name);
+        if (!name) return null;
+        const agentKey = nameOf(input.agentKey || name);
+        const statusText = trimOnsiteLine(input.statusText) || AGENT_ONSITE_TEXT[explicit] || AGENT_ONSITE_TEXT.memoWorking;
+        return Object.freeze({ kind, state: explicit, name, agentKey, avatar: input.avatar || null, colorSlot: agentColorSlot(agentKey), statusText });
+      }
+      const lookupMemoAgent = agentId => {
+        if (typeof input.agentOf !== 'function') return null;
+        try { return input.agentOf(agentId) || null; } catch { return null; }
+      };
+      const firstPending = pending.find(item => item && typeof item === 'object');
+      if (firstPending) {
+        const profile = lookupMemoAgent(firstPending.agentId);
+        const name = displayNameOf(profile?.name || firstPending.agentName || input.fallbackName);
+        if (!name) return null;
+        const agentKey = nameOf(profile?.id || firstPending.agentId || name);
+        return Object.freeze({ kind, state: AGENT_ONSITE_STATES.working, name, agentKey, avatar: profile?.avatar || null, colorSlot: agentColorSlot(agentKey), statusText: AGENT_ONSITE_TEXT.memoWorking });
+      }
+      const firstFailed = failed.find(item => item && typeof item === 'object');
+      if (firstFailed) {
+        const profile = lookupMemoAgent(firstFailed.agentId);
+        const name = displayNameOf(profile?.name || firstFailed.agentName || input.fallbackName);
+        if (!name) return null;
+        const agentKey = nameOf(profile?.id || firstFailed.agentId || name);
+        return Object.freeze({ kind, state: AGENT_ONSITE_STATES.failed, name, agentKey, avatar: profile?.avatar || null, colorSlot: agentColorSlot(agentKey), statusText: AGENT_ONSITE_TEXT.failed });
+      }
+      return null;
     }
     return null;
-  }
-  return null;
+  } catch { return null; }
 }
 
 export function onsiteEdgeLabel(baseLabel, entry) {
-  const suffix = entry?.state === AGENT_ONSITE_STATES.done ? AGENT_ONSITE_TEXT.edgeDoneSuffix
-    : entry?.state === AGENT_ONSITE_STATES.failed ? AGENT_ONSITE_TEXT.edgeFailedSuffix
-    : entry?.state === AGENT_ONSITE_STATES.interrupted ? AGENT_ONSITE_TEXT.edgeInterruptedSuffix
-    : AGENT_ONSITE_TEXT.edgeWorkingSuffix;
-  const who = nameOf(entry?.name);
-  const head = trimOnsiteLine(baseLabel, 80);
-  return [head, who ? `${who} ${suffix}` : suffix].filter(Boolean).join(' · ');
+  try {
+    const suffix = entry?.state === AGENT_ONSITE_STATES.done ? AGENT_ONSITE_TEXT.edgeDoneSuffix
+      : entry?.state === AGENT_ONSITE_STATES.failed ? AGENT_ONSITE_TEXT.edgeFailedSuffix
+      : entry?.state === AGENT_ONSITE_STATES.interrupted ? AGENT_ONSITE_TEXT.edgeInterruptedSuffix
+      : AGENT_ONSITE_TEXT.edgeWorkingSuffix;
+    const who = displayNameOf(entry?.name);
+    const head = trimOnsiteLine(baseLabel, 80);
+    return [head, who ? `${who} ${suffix}` : suffix].filter(Boolean).join(' · ');
+  } catch { return ''; }
 }
 
 export const AGENT_ONSITE_EDGE_LAYOUT = Object.freeze({
@@ -359,8 +464,10 @@ function estimateDotSize(dot, measured, isOnsite, opts = null) {
   const topOnsite = isOnsite && dot?.side === 'top';
   const tightFit = isOnsite && (dot?.fit === 'tight' || dot?.fit === 'tight-compact');
   const compactFit = isOnsite && (dot?.fit === 'compact' || dot?.fit === 'tight-compact');
-  const tightH = Number(opts?.tightTopHeight) > 0 ? Math.ceil(Number(opts.tightTopHeight)) : AGENT_ONSITE_EDGE_LAYOUT.tightTopOnsiteHeight;
-  const compactW = Number(opts?.compactWidth) > 0 ? Math.ceil(Number(opts.compactWidth)) : AGENT_ONSITE_EDGE_LAYOUT.compactOnsiteWidth;
+  const rawTight = Number(opts?.tightTopHeight);
+  const rawCompact = Number(opts?.compactWidth);
+  const tightH = Number.isFinite(rawTight) && rawTight > 0 ? Math.ceil(rawTight) : AGENT_ONSITE_EDGE_LAYOUT.tightTopOnsiteHeight;
+  const compactW = Number.isFinite(rawCompact) && rawCompact > 0 ? Math.ceil(rawCompact) : AGENT_ONSITE_EDGE_LAYOUT.compactOnsiteWidth;
   if (Number.isFinite(mw) && mw > 0 && Number.isFinite(mh) && mh > 0) {
     const rawW = Math.max(isOnsite ? 28 : AGENT_ONSITE_EDGE_LAYOUT.defaultRegularWidth, Math.ceil(mw));
     const rawH = Math.max(
@@ -379,7 +486,7 @@ function estimateDotSize(dot, measured, isOnsite, opts = null) {
     };
   }
   if (dot?.type === 'more' || Number(dot?.count) > 1) {
-    const labelLen = String(dot?.text || '+9').length;
+    const labelLen = safeToString(dot?.text || '+9').length;
     return {
       width: Math.max(AGENT_ONSITE_EDGE_LAYOUT.defaultMoreMinWidth, 16 + labelLen * 8),
       height: AGENT_ONSITE_EDGE_LAYOUT.defaultRegularHeight,
@@ -393,8 +500,8 @@ function estimateDotSize(dot, measured, isOnsite, opts = null) {
 
 export function onsiteEdgeDotRect(dot, size = null, isOnsite = false, opts = null) {
   const s = estimateDotSize(dot, size, isOnsite, opts);
-  const x = Math.round(Number(dot?.x) || 0);
-  const y = Math.round(Number(dot?.y) || 0);
+  const x = Math.round(finiteOr(dot?.x, 0));
+  const y = Math.round(finiteOr(dot?.y, 0));
   if (isOnsite) {
     if (dot?.side === 'left') return { left: x, top: y - s.height / 2, right: x + s.width, bottom: y + s.height / 2, width: s.width, height: s.height };
     if (dot?.side === 'right') return { left: x - s.width, top: y - s.height / 2, right: x, bottom: y + s.height / 2, width: s.width, height: s.height };
@@ -405,6 +512,7 @@ export function onsiteEdgeDotRect(dot, size = null, isOnsite = false, opts = nul
 
 export function edgeRectsOverlapArea(a, b) {
   if (!a || !b) return 0;
+  if (![a.left, a.top, a.right, a.bottom, b.left, b.top, b.right, b.bottom].every(Number.isFinite)) return 0;
   const ox = Math.min(a.right, b.right) - Math.max(a.left, b.left);
   const oy = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
   return ox > 0 && oy > 0 ? ox * oy : 0;
@@ -412,6 +520,7 @@ export function edgeRectsOverlapArea(a, b) {
 
 export function edgeRectsMinGap(a, b) {
   if (!a || !b) return Infinity;
+  if (![a.left, a.top, a.right, a.bottom, b.left, b.top, b.right, b.bottom].every(Number.isFinite)) return Infinity;
   const gx = Math.max(a.left - b.right, b.left - a.right);
   const gy = Math.max(a.top - b.bottom, b.top - a.bottom);
   return Math.max(gx, gy);
@@ -564,7 +673,17 @@ export function layoutOnsiteEdgeDots(dots = [], {
   if (!list.length || typeof isOnsite !== 'function') return list;
   const vw = Number(viewport?.width);
   const vh = Number(viewport?.height);
-  if (!(vw > 0) || !(vh > 0)) return list;
+  if (!Number.isFinite(vw) || !Number.isFinite(vh) || !(vw > 0) || !(vh > 0)) return list;
+  dockGap = Math.max(0, finiteOr(dockGap, AGENT_ONSITE_EDGE_LAYOUT.dockGap));
+  dotGap = Math.max(0, finiteOr(dotGap, AGENT_ONSITE_EDGE_LAYOUT.dotGap));
+  laneGap = Math.max(0, finiteOr(laneGap, AGENT_ONSITE_EDGE_LAYOUT.laneGap));
+  edgePad = Math.max(0, finiteOr(edgePad, AGENT_ONSITE_EDGE_LAYOUT.edgePad));
+  topCardGap = Math.max(0, finiteOr(topCardGap, AGENT_ONSITE_EDGE_LAYOUT.topCardGap));
+  cardGap = Math.max(0, finiteOr(cardGap, AGENT_ONSITE_EDGE_LAYOUT.cardGap));
+  tightTopHeight = finiteOr(tightTopHeight, AGENT_ONSITE_EDGE_LAYOUT.tightTopOnsiteHeight);
+  if (!(tightTopHeight > 0)) tightTopHeight = AGENT_ONSITE_EDGE_LAYOUT.tightTopOnsiteHeight;
+  compactWidth = finiteOr(compactWidth, AGENT_ONSITE_EDGE_LAYOUT.compactOnsiteWidth);
+  if (!(compactWidth > 0)) compactWidth = AGENT_ONSITE_EDGE_LAYOUT.compactOnsiteWidth;
 
   const dockBox = finiteRect(dock);
   const safeBox = finiteRect(safe);
@@ -590,8 +709,8 @@ export function layoutOnsiteEdgeDots(dots = [], {
       halfW,
       halfH,
       fit: null,
-      x: Math.round(Number(dot?.x) || 0),
-      y: Math.round(Number(dot?.y) || 0),
+      x: Math.round(finiteOr(dot?.x, 0)),
+      y: Math.round(finiteOr(dot?.y, 0)),
       half(axis) { return axis === 'x' ? this.halfW : this.halfH; },
     };
   });
@@ -599,8 +718,8 @@ export function layoutOnsiteEdgeDots(dots = [], {
   if (!entries.some(e => e.onsite)) return list;
 
   const pillRectAt = (side, x, y, size, onsite = true) => {
-    const rx = Math.round(Number(x) || 0);
-    const ry = Math.round(Number(y) || 0);
+    const rx = Math.round(finiteOr(x, 0));
+    const ry = Math.round(finiteOr(y, 0));
     if (onsite) {
       if (side === 'left') return { left: rx, top: ry - size.height / 2, right: rx + size.width, bottom: ry + size.height / 2, width: size.width, height: size.height };
       if (side === 'right') return { left: rx - size.width, top: ry - size.height / 2, right: rx, bottom: ry + size.height / 2, width: size.width, height: size.height };
@@ -1399,6 +1518,9 @@ export function createOnsitePresence({
   edgeMs = AGENT_ONSITE_EDGE_MS,
 } = {}) {
   let disposed = false;
+  const safeDoneMs = Number.isFinite(doneMs) && doneMs >= 0 ? doneMs : AGENT_ONSITE_DONE_MS;
+  const safeStoppedMs = Number.isFinite(stoppedMs) && stoppedMs >= 0 ? stoppedMs : AGENT_ONSITE_STOPPED_MS;
+  const safeEdgeMs = Number.isFinite(edgeMs) && edgeMs >= 0 ? edgeMs : AGENT_ONSITE_EDGE_MS;
   const on = () => { if (disposed) return false; try { return typeof isOn === 'function' && isOn() === true; } catch { return false; } };
   const marks = new WeakMap(); // card -> { mark, timer, payload }
   const cards = new Set(); // mounted cards (for clearAll)
@@ -1466,11 +1588,11 @@ export function createOnsitePresence({
   };
   const pruneDisconnected = () => {
     for (const card of [...cards]) {
-      if (card?.isConnected === false) dropCard(card, { clearEdge: true });
+      if (!safeConnected(card)) dropCard(card, { clearEdge: true });
     }
   };
   const setEdgeTrace = (cardId, payload, ttlMs = 0) => {
-    if (!cardId || !payload) return;
+    if (disposed || !cardId || !payload) return;
     const prev = edges.get(cardId);
     if (prev) dropTimer(prev);
     const next = {
@@ -1495,6 +1617,7 @@ export function createOnsitePresence({
       }
       try {
         next.timer = setTimer(() => {
+          if (disposed) return;
           if (edges.get(cardId) === next) {
             edges.delete(cardId);
             notifyEdge();
@@ -1522,6 +1645,12 @@ export function createOnsitePresence({
       && (prev.face?.toneClass || '') === (next.face?.toneClass || '')
     );
     edges.set(cardId, next);
+    while (edges.size > 256) {
+      const oldestKey = edges.keys().next().value;
+      const oldest = edges.get(oldestKey);
+      dropTimer(oldest);
+      edges.delete(oldestKey);
+    }
     if (!edgeUnchanged) notifyEdge();
   };
 
@@ -1586,6 +1715,7 @@ export function createOnsitePresence({
       cards.add(card);
       if (typeof update === 'function') {
         const applyLiveText = () => {
+          if (disposed) return;
           rec.liveTimer = undefined;
           if (marks.get(card) !== rec || rec.mark !== next) return;
           try { update(next, rec.payload); } catch { /* ignore */ }
@@ -1617,27 +1747,45 @@ export function createOnsitePresence({
       }
       pruneDisconnected();
       if (!card || typeof card.appendChild !== 'function') return false;
-      if (card.isConnected === false) {
+      if (!safeConnected(card)) {
         dropCard(card, { clearEdge: true });
         return false;
       }
-      const cardId = nameOf(card.id);
+      let cardId = '';
+      try { cardId = nameOf(card.id); } catch { cardId = ''; }
       const existing = marks.get(card);
 
-      if (fact && normalizedState(fact.state) && nameOf(fact.name)) {
-        const faceView = resolveFace(fact.avatar, fact.name);
+      let parsedFact = null;
+      if (fact && typeof fact === 'object') {
+        try {
+          const st = normalizedState(fact.state);
+          const nm = displayNameOf(fact.name);
+          if (st && nm) {
+            const rawSlot = fact.colorSlot;
+            const slot = Number.isInteger(rawSlot)
+              ? ((rawSlot % AGENT_ONSITE_COLOR_SLOTS) + AGENT_ONSITE_COLOR_SLOTS) % AGENT_ONSITE_COLOR_SLOTS
+              : agentColorSlot(fact.agentKey || nm);
+            parsedFact = {
+              kind: fact.kind || 'chat',
+              state: st,
+              name: nm,
+              agentKey: nameOf(fact.agentKey || nm) || nm,
+              avatar: fact.avatar || null,
+              colorSlot: slot,
+              statusText: trimOnsiteLine(fact.statusText) || AGENT_ONSITE_TEXT[st] || AGENT_ONSITE_TEXT.workingDefault,
+            };
+          }
+        } catch { parsedFact = null; }
+      }
+
+      if (parsedFact) {
+        const faceView = resolveFace(parsedFact.avatar, parsedFact.name);
         if (!faceView) {
           if (existing) dropCard(card, { clearEdge: true });
           return false;
         }
         const payload = {
-          kind: fact.kind || 'chat',
-          state: fact.state,
-          name: nameOf(fact.name),
-          agentKey: nameOf(fact.agentKey || fact.name),
-          avatar: fact.avatar || null,
-          colorSlot: Number.isInteger(fact.colorSlot) ? fact.colorSlot : agentColorSlot(fact.agentKey || fact.name),
-          statusText: trimOnsiteLine(fact.statusText) || AGENT_ONSITE_TEXT[fact.state] || AGENT_ONSITE_TEXT.workingDefault,
+          ...parsedFact,
           face: faceView,
         };
         if (existing) dropTimer(existing);
@@ -1652,9 +1800,9 @@ export function createOnsitePresence({
           if (emitEdge && cardId) setEdgeTrace(cardId, payload, 0);
           return true;
         }
-        const holdMs = payload.state === AGENT_ONSITE_STATES.done ? doneMs : stoppedMs;
+        const holdMs = payload.state === AGENT_ONSITE_STATES.done ? safeDoneMs : safeStoppedMs;
         if (emitEdge && cardId && payload.state === AGENT_ONSITE_STATES.done) {
-          setEdgeTrace(cardId, payload, edgeMs);
+          setEdgeTrace(cardId, payload, safeEdgeMs);
         } else if (emitEdge && cardId) {
           setEdgeTrace(cardId, payload, holdMs);
         } else if (cardId && edges.get(cardId)?.state === AGENT_ONSITE_STATES.working) {
@@ -1666,6 +1814,7 @@ export function createOnsitePresence({
         }
         try {
           rec.timer = setTimer(() => {
+            if (disposed) return;
             if (marks.get(card) === rec) dropMark(card);
           }, holdMs);
         } catch {
@@ -1698,13 +1847,14 @@ export function createOnsitePresence({
       const rec = marks.get(card);
       try {
         rec.timer = setTimer(() => {
+          if (disposed) return;
           if (marks.get(card) === rec) dropMark(card);
-        }, doneMs);
+        }, safeDoneMs);
       } catch {
         dropCard(card, { clearEdge: true });
         return false;
       }
-      if (cardId) setEdgeTrace(cardId, donePayload, edgeMs);
+      if (cardId) setEdgeTrace(cardId, donePayload, safeEdgeMs);
       return true;
     },
 

@@ -28,9 +28,81 @@ export function boardTurnFields(input) {
   return Object.fromEntries(BOARD_TURN_FIELDS.filter(key => own(input, key)).map(key => [key, input[key]]));
 }
 
+const BOARD_UNSAFE_CTRL_RE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069\u200e\u200f\u061c]+/g;
+const BOARD_LONE_SURROGATE_RE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
+const BOARD_FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const BOARD_SECRET_QUICK_RE = /(?:PRIVATE KEY|Bearer|Basic|Cookie|Set-Cookie|eyJ|sk-|sk_|pk_|rk_|gh[pousr]_|github_pat_|xox[abprs]-|AKIA|ASIA|AIza|ya29\.|1\/\/0|:\/\/[^\s@]*:[^\s@]*@|(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|secret[_-]?key|client[_-]?secret|password|passwd|pwd)\s*[:=]|비밀번호|패스워드|암호|시크릿|토큰|키|[\u1100-\u11ff])/i;
+const BOARD_SECRET_PEM_RE = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----|$)/g;
+const BOARD_SECRET_URL_CREDS_RE = /\b([a-z][a-z0-9+.-]{1,20}:\/\/)[^\s/"'<>?#]+:[^\s/"'<>?#]*@/gi;
+const BOARD_SECRET_BEARER_RE = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi;
+const BOARD_SECRET_COOKIE_RE = /\b((?:set-)?cookie)\s*([:=])\s*(?:"[^"\n]+"|'[^'\n]+'|[^\s,;]+(?:;\s*(?:[A-Za-z0-9_.-]+(?:=[^\s,;]*)?))*)/gi;
+const BOARD_SECRET_JWT_RE = /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\b/g;
+const BOARD_SECRET_TOKEN_RE = /\b(?:sk-[A-Za-z0-9_-]{12,}|(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9_-]{10,}|AIza[0-9A-Za-z_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|(?:AKIA|ASIA)[0-9A-Z]{16}|ya29\.[A-Za-z0-9._-]{20,}|1\/\/0[A-Za-z0-9._-]{20,})\b/gi;
+const BOARD_SECRET_KV_RE = /\b(api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|secret[_-]?key|client[_-]?secret|password|passwd|pwd)\s*([:=])\s*(?:"[^"\n]+"|'[^'\n]+'|[^\s,;]+)/gi;
+const BOARD_SECRET_KO_KV_RE = /(?<![0-9.,kKmM만천백억\p{L}])(비밀번호|패스워드|암호|인증\s*토큰|액세스\s*토큰|리프레시\s*토큰|API\s*키|시크릿\s*키|비밀\s*키)\s*([:=])\s*(?:"[^"\n]+"|'[^'\n]+'|[^\s,;]+)/giu;
+
+function safeBoardStr(value) {
+  if (value === null || value === undefined || typeof value === 'symbol') return '';
+  if (typeof value === 'string') return value;
+  try { return String(value); } catch { return ''; }
+}
+
+function sliceBoardUtf16Safe(str, max) {
+  if (typeof str !== 'string' || !str || !(max > 0)) return '';
+  if (str.length <= max) return str;
+  let cut = max;
+  const last = str.charCodeAt(cut - 1);
+  if (last >= 0xd800 && last <= 0xdbff) cut -= 1;
+  return str.slice(0, cut);
+}
+
+function redactBoardSecrets(value, placeholder = '[REDACTED]') {
+  if (typeof value !== 'string' || !value || !BOARD_SECRET_QUICK_RE.test(value)) return typeof value === 'string' ? value : '';
+  let out = value
+    .replace(BOARD_SECRET_PEM_RE, placeholder)
+    .replace(BOARD_SECRET_URL_CREDS_RE, `$1${placeholder}@`)
+    .replace(BOARD_SECRET_BEARER_RE, `$1 ${placeholder}`)
+    .replace(BOARD_SECRET_COOKIE_RE, `$1$2 ${placeholder}`)
+    .replace(BOARD_SECRET_JWT_RE, placeholder)
+    .replace(BOARD_SECRET_TOKEN_RE, placeholder)
+    .replace(BOARD_SECRET_KV_RE, `$1$2${placeholder}`);
+  if (/[\u1100-\u11ff]/.test(out)) {
+    const nfc = out.normalize('NFC');
+    const replaced = nfc.replace(BOARD_SECRET_KO_KV_RE, `$1$2 ${placeholder}`);
+    if (replaced !== nfc) out = replaced;
+  } else {
+    out = out.replace(BOARD_SECRET_KO_KV_RE, `$1$2 ${placeholder}`);
+  }
+  return out;
+}
+
+function sanitizeBoardBody(value, max = 0) {
+  if (typeof value !== 'string' || !value) return '';
+  const cleaned = redactBoardSecrets(
+    value.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069\u200e\u200f\u061c]/g, '').replace(BOARD_LONE_SURROGATE_RE, ''),
+  );
+  const sliced = max > 0 ? sliceBoardUtf16Safe(cleaned, max) : cleaned;
+  return sliced.trim();
+}
+
 const text = value => (typeof value === 'string' ? value.trim() : '');
+const cleanTitle = value => (typeof value === 'string'
+  ? redactBoardSecrets(value.replace(BOARD_UNSAFE_CTRL_RE, ' ').replace(BOARD_LONE_SURROGATE_RE, '')).replace(/\s+/g, ' ').trim()
+  : '');
 const own = (object, key) => !!object && typeof object === 'object' && Object.prototype.hasOwnProperty.call(object, key);
-const label = value => Array.from(text(value).normalize('NFC').replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, ' ')).slice(0, MAX_LABEL).join('').trim();
+const ownNfcGet = (object, key) => {
+  if (!object || typeof object !== 'object' || typeof key !== 'string') return undefined;
+  if (own(object, key)) return object[key];
+  if (BOARD_FORBIDDEN_KEYS.has(key)) return undefined;
+  const target = key.normalize('NFC');
+  if (own(object, target)) return object[target];
+  for (const k of Object.keys(object)) {
+    if (!BOARD_FORBIDDEN_KEYS.has(k) && k.normalize('NFC') === target) return object[k];
+  }
+  return undefined;
+};
+const isPlainMap = value => !!value && typeof value === 'object' && !Array.isArray(value);
+const label = value => Array.from(redactBoardSecrets(text(value).normalize('NFC').replace(BOARD_UNSAFE_CTRL_RE, ' ').replace(BOARD_LONE_SURROGATE_RE, ''))).slice(0, MAX_LABEL).join('').trim();
 const namesOf = thread => Array.from(new Set((Array.isArray(thread?.participants) ? thread.participants : []).filter(name => text(name))));
 const linksOf = thread => (thread?.participantAgents && typeof thread.participantAgents === 'object' && !Array.isArray(thread.participantAgents) ? thread.participantAgents : {});
 
@@ -40,7 +112,10 @@ export const isBoardRoom = thread => thread?.type === 'group';
 export function boardAgents(thread, { selfName = SELF_NAME } = {}) {
   const links = linksOf(thread);
   return namesOf(thread).filter(name => name !== selfName)
-    .map(name => ({ name, profileId: own(links, name) && isProfileId(links[name]?.profileId) ? links[name].profileId : null }));
+    .map(name => {
+      const link = ownNfcGet(links, name);
+      return { name, profileId: isProfileId(link?.profileId) ? link.profileId : null };
+    });
 }
 
 /** Ordered, normalized roster identity. It is an observation, not authority. */
@@ -241,7 +316,7 @@ export const boardLiteralMasked = value => scanBoardLiterals(boardCodeMasked(val
 /** Both the composer and helper classify addresses; neither rewrites message text. */
 export function boardAddresses(message, members) {
   const agents = boardRosterIdentity(members).filter(([kind]) => kind === 'agent').map(([, profileId, name]) => ({ profileId, name }));
-  const value = typeof message === 'string' ? message : '';
+  const value = typeof message === 'string' ? message.normalize('NFC') : '';
   const found = new Map();
   let invalid = false;
   const note = (agent, index) => {
@@ -294,10 +369,12 @@ export function boardStoreMembers(thread, { selfName = SELF_NAME } = {}) {
   for (const name of namesOf(thread)) {
     const clean = label(name);
     if (!clean) continue;
-    const self = name === selfName;
-    const role = own(roles, name) && ROLES.includes(roles[name]) ? roles[name] : self ? 'owner' : 'member';
-    const profileId = !self && own(links, name) && isProfileId(links[name]?.profileId) ? links[name].profileId : null;
-    const alias = own(thread.boardRosterAliases, name) ? thread.boardRosterAliases[name] : null;
+    const self = name === selfName || clean === selfName;
+    const rawRole = ownNfcGet(roles, name);
+    const role = ROLES.includes(rawRole) ? rawRole : self ? 'owner' : 'member';
+    const link = !self ? ownNfcGet(links, name) : null;
+    const profileId = !self && isProfileId(link?.profileId) ? link.profileId : null;
+    const alias = ownNfcGet(thread.boardRosterAliases, name) ?? null;
     const storedLabel = alias?.profileId === profileId && own(alias, 'label') ? label(alias.label) || null : clean;
     const key = self ? 'user' : profileId ? `agent:${profileId}` : `label:${storedLabel}`;
     if (keys.has(key) || (self && keys.has('user'))) continue;
@@ -378,8 +455,9 @@ export function boardMembersRequest(thread, clientThreadId, { selfName = SELF_NA
 export function boardRecentMessages(thread) {
   const rows = [];
   for (const message of Array.isArray(thread?.messages) ? thread.messages : []) {
-    if (isChatWorkNote(message) || !['user', 'assistant'].includes(message?.role) || !['complete', 'completed'].includes(message.status) || awaitResumeMessageView(message)) continue;
-    const body = text(message.content).slice(0, MAX_RECENT_TEXT).trim();
+    if (!message || typeof message !== 'object') continue;
+    if (isChatWorkNote(message) || !['user', 'assistant'].includes(message.role) || !['complete', 'completed'].includes(message.status) || awaitResumeMessageView(message)) continue;
+    const body = sanitizeBoardBody(message.content, MAX_RECENT_TEXT);
     if (!body) continue;
     // The recipient is not the person whose screen calls them '나'. Never invent an author for an old answer.
     const author = message.role === 'assistant' ? label(message.authorName || message.author) : null;
@@ -400,9 +478,10 @@ export function boardHasScopedResources(input) {
 }
 
 /** Shared route classification from concrete room inputs, not authentication. */
-export function classifyBoardDelivery({ message, members, leadProfileId = null, engine = 'codex', browserBounded = false, stateless = false, claudeBoard = false }) {
+export function classifyBoardDelivery({ message, members = [], leadProfileId = null, engine = 'codex', browserBounded = false, stateless = false, claudeBoard = false } = {}) {
+  const memberList = (Array.isArray(members) ? members : []).filter(member => member && typeof member === 'object');
   const roomEngine = engine === 'claude' ? 'Claude' : engine === 'antigravity' ? 'Antigravity' : 'Codex';
-  const candidates = members.some(member => member.label === roomEngine) ? members : [...members, { kind: 'agent', label: roomEngine }];
+  const candidates = memberList.some(member => member.label === roomEngine) ? memberList : [...memberList, { kind: 'agent', label: roomEngine }];
   const { mentioned, invalid } = boardAddresses(message, candidates);
   const named = mentioned.filter(agent => agent.profileId);
   const unlinked = mentioned.filter(agent => !agent.profileId);
@@ -505,12 +584,14 @@ export function boardSendOutcome(result, requestId, { now = Date.now() } = {}) {
 
 /** The pending request a member's answer is shown under: in this room, as that Agent. */
 export function boardMemberRequest(row, roomThread, { profiles = [] } = {}) {
-  const profile = (Array.isArray(profiles) ? profiles : []).find(candidate => candidate?.id === row.profileId) || null;
-  const links = linksOf(roomThread);
-  const name = Object.keys(links).find(key => links[key]?.profileId === row.profileId) || null;
-  const authorName = text(row.label) || text(profile?.name) || name || 'Agent';
+  const safeRow = row && typeof row === 'object' ? row : {};
+  const safeRoom = roomThread && typeof roomThread === 'object' ? roomThread : {};
+  const profile = (Array.isArray(profiles) ? profiles : []).find(candidate => candidate?.id === safeRow.profileId) || null;
+  const links = linksOf(safeRoom);
+  const name = Object.keys(links).find(key => links[key]?.profileId === safeRow.profileId) || null;
+  const authorName = text(safeRow.label) || text(profile?.name) || name || 'Agent';
   const authorAvatar = displayProfileAvatar(profile?.avatar) || displayProfileAvatar(name ? links[name]?.avatar : null) || null;
-  return { requestId: row.requestId, clientThreadId: row.clientThreadId, localThreadId: roomThread.id, conversationId: row.conversationId,
+  return { requestId: safeRow.requestId, clientThreadId: safeRow.clientThreadId, localThreadId: safeRoom.id, conversationId: safeRow.conversationId,
     authorName, ...(authorAvatar ? { authorAvatar } : {}) };
 }
 
@@ -542,7 +623,10 @@ export function lateBoardMemberStart(event, threads, bindingOf) {
 /** The room's submit notice after one held member started: its name leaves the '보류' group (the notice goes away when only '접수' is left). */
 export function boardNoticeAfterLateStart(notice, memberRequestId, name) {
   if (!notice || !Array.isArray(notice.groups) || !memberRequestOf(memberRequestId, notice.requestId)) return notice;
-  const groups = notice.groups.map(([groupLabel, names]) => [groupLabel, groupLabel === '보류' ? names.filter(n => n !== name) : [...names]]).filter(([, names]) => names.length);
+  const groups = notice.groups
+    .filter(entry => Array.isArray(entry) && typeof entry[0] === 'string' && Array.isArray(entry[1]))
+    .map(([groupLabel, names]) => [groupLabel, groupLabel === '보류' ? names.filter(n => n !== name) : [...names]])
+    .filter(([, names]) => names.length);
   const started = groups.find(([groupLabel]) => groupLabel === '접수');
   if (!started) groups.unshift(['접수', [name]]); else started[1].push(name);
   if (groups.length === 1 && groups[0][0] === '접수') return null;
@@ -615,17 +699,26 @@ const EARLY_EVENTS_TTL_MS = 15000;
 const memberRequestOf = (requestId, roomRequestId) => typeof requestId === 'string' && typeof roomRequestId === 'string' && roomRequestId
   && requestId.startsWith(`${roomRequestId.slice(0, 200)}~`);
 
+const EARLY_PENDING_MAX = 128;
+
 export function createBoardEarlyEvents({ max = EARLY_EVENTS_MAX, ttlMs = EARLY_EVENTS_TTL_MS, now = () => Date.now() } = {}) {
+  const safeMax = Number.isFinite(max) && max > 0 ? Math.floor(max) : EARLY_EVENTS_MAX;
+  const safeTtlMs = Number.isFinite(ttlMs) && ttlMs >= 0 ? ttlMs : EARLY_EVENTS_TTL_MS;
+  const safeNow = () => { try { const t = Number(now()); return Number.isFinite(t) ? t : Date.now(); } catch { return Date.now(); } };
   const pending = new Map();  // room requestId → [{ event, at }]
-  const prune = rows => { const cutoff = now() - ttlMs; while (rows.length && rows[0].at < cutoff) rows.shift(); return rows; };
+  const prune = rows => { const cutoff = safeNow() - safeTtlMs; while (rows.length && rows[0].at < cutoff) rows.shift(); return rows; };
   return {
-    open(requestId) { if (typeof requestId === 'string' && requestId && !pending.has(requestId)) pending.set(requestId, []); },
+    open(requestId) {
+      if (typeof requestId !== 'string' || !requestId || pending.has(requestId)) return;
+      while (pending.size >= EARLY_PENDING_MAX) pending.delete(pending.keys().next().value);
+      pending.set(requestId, []);
+    },
     /** true when the event was kept for a pending board send. */
     hold(event) {
       for (const [requestId, rows] of pending) {
         if (!memberRequestOf(event?.requestId, requestId)) continue;
-        prune(rows).push({ event, at: now() });
-        if (rows.length > max) rows.splice(0, rows.length - max);
+        prune(rows).push({ event, at: safeNow() });
+        if (rows.length > safeMax) rows.splice(0, rows.length - safeMax);
         return true;
       }
       return false;
@@ -634,6 +727,8 @@ export function createBoardEarlyEvents({ max = EARLY_EVENTS_MAX, ttlMs = EARLY_E
     release(requestId) { const rows = pending.get(requestId) || []; pending.delete(requestId); return prune(rows).map(row => row.event); },
     close(requestId) { pending.delete(requestId); },
     size(requestId) { return pending.has(requestId) ? prune(pending.get(requestId)).length : 0; },
+    clear() { pending.clear(); },
+    dispose() { pending.clear(); },
   };
 }
 
@@ -676,24 +771,26 @@ export function foldBoardMemberWork(room, messages, runs, member, scope) {
   const current = Array.isArray(room?.localRuns) ? room.localRuns : [];
   if (!isBoardRoom(room) || room.id !== member?.roomId || !isProfileId(member.profileId)
       || !isBoardMemberThreadId(scope?.clientThreadId) || !scope.localConversationId) return current;
+  const msgList = Array.isArray(messages) ? messages : [];
   const result = [...current];
-  for (const r of runs || []) {
-    if (r?.localHistory !== true || !r.localRunId || !r.runId || !r.conversationId || r.answerId !== r.conversationId + '/' + r.runId
+  for (const r of Array.isArray(runs) ? runs : []) {
+    if (!r || typeof r !== 'object') continue;
+    if (r.localHistory !== true || !r.localRunId || !r.runId || !r.conversationId || r.answerId !== r.conversationId + '/' + r.runId
         || r.localConversationId !== scope.localConversationId || r.clientThreadId !== scope.clientThreadId
         || r.board?.roomClientThreadId !== room.id || r.board.profileId !== member.profileId
         || (r.profileBinding && r.profileBinding.profileId !== member.profileId)) continue;
-    if (!messages.some(m => m.role === 'assistant' && !isChatWorkNote(m) && ['complete', 'completed'].includes(m.status)
+    if (!msgList.some(m => m && typeof m === 'object' && m.role === 'assistant' && !isChatWorkNote(m) && ['complete', 'completed'].includes(m.status)
         && m.localMessageId && m.localRunId === r.localRunId && m.runId === r.runId && m.conversationId === r.conversationId && m.answerId === r.answerId)) continue;
-    const notes = (r.activities || []).filter(a => a?.kind === 'workNote' && a.status === 'completed' && typeof a.id === 'string'
+    const notes = (Array.isArray(r.activities) ? r.activities : []).filter(a => a?.kind === 'workNote' && a.status === 'completed' && typeof a.id === 'string'
       && a.id.startsWith('work-note:') && typeof a.detail?.text === 'string').slice(-100)
-      .map(a => ({ id: a.id, kind: 'workNote', title: '작업 메모', status: 'completed', detail: { text: a.detail.text.slice(0, 4000) }, sourceRefs: [] }));
-    const receipts = (r.activities || []).filter(a => a?.kind === 'boardPeerInput').slice(-1).map(a => boardPeerReceipt(a.id, a.status, a.detail?.timing)).filter(Boolean);
+      .map(a => ({ id: a.id, kind: 'workNote', title: '작업 메모', status: 'completed', detail: { text: sanitizeBoardBody(a.detail.text, 4000) }, sourceRefs: [] }));
+    const receipts = (Array.isArray(r.activities) ? r.activities : []).filter(a => a?.kind === 'boardPeerInput').slice(-1).map(a => boardPeerReceipt(a.id, a.status, a.detail?.timing)).filter(Boolean);
     if (!notes.length && !receipts.length) continue;
     const view = { memberWorkHistory: true, localHistory: true, localThreadId: room.id, clientThreadId: scope.clientThreadId,
       localConversationId: scope.localConversationId, localRunId: r.localRunId, conversationId: r.conversationId, runId: r.runId, answerId: r.answerId,
       status: ['completed', 'failed', 'interrupted', 'cancelled'].includes(r.status) ? r.status : 'unavailable',
       board: { profileId: member.profileId, roomClientThreadId: room.id }, activities: [...notes, ...receipts] };
-    const index = result.findIndex(other => other.memberWorkHistory && other.localConversationId === view.localConversationId
+    const index = result.findIndex(other => other && typeof other === 'object' && other.memberWorkHistory && other.localConversationId === view.localConversationId
       && other.localRunId === view.localRunId && other.conversationId === view.conversationId && other.runId === view.runId);
     if (index < 0) result.push(view); else result[index] = view;
   }
@@ -703,6 +800,7 @@ export function foldBoardMemberWork(room, messages, runs, member, scope) {
 const timeOf = value => (typeof value === 'number' ? value : typeof value === 'string' ? Date.parse(value) : NaN);
 const MESSAGE_IDENTITY_FIELDS = ['providerItemId', 'runId', 'conversationId', 'boardMemberProfileId'];
 function sameMessage(a, b) {
+  if (!a || typeof a !== 'object' || !b || typeof b !== 'object') return false;
   // One member turn can contain multiple published items. Once both
   // records identify their stored item, a shared run must not override that identity.
   if (a.localMessageId && b.localMessageId) return a.localMessageId === b.localMessageId;
@@ -724,7 +822,7 @@ export function foldBoardMemberAnswers(roomThread, memberMessages, member, { pro
   const who = boardMemberRequest({ profileId: member.profileId, label: member.label }, roomThread || {}, { profiles });
   const messages = [...current];
   for (const stored of Array.isArray(memberMessages) ? memberMessages : []) {
-    if (isChatWorkNote(stored) || stored?.role !== 'assistant' || !['complete', 'completed'].includes(stored.status ?? 'complete') || !text(stored.content)) continue;
+    if (!stored || typeof stored !== 'object' || isChatWorkNote(stored) || stored.role !== 'assistant' || !['complete', 'completed'].includes(stored.status ?? 'complete') || !text(stored.content)) continue;
     const { localSeq: _seq, ...rest } = stored;
     const answer = { ...rest, authorName: who.authorName, ...(who.authorAvatar ? { authorAvatar: who.authorAvatar } : {}),
       boardMemberProfileId: member.profileId, localHistory: true };
@@ -734,13 +832,13 @@ export function foldBoardMemberAnswers(roomThread, memberMessages, member, { pro
       // An earlier page (or its Desk copy) may predate the run checkpoint.
       // Enrich only the very same member, stored item and local run; never
       // replace the visible row, its author, or its cache/history provenance.
-      if (previous.boardMemberProfileId === member.profileId && previous.localMessageId && previous.localMessageId === answer.localMessageId
+      if (previous?.boardMemberProfileId === member.profileId && previous.localMessageId && previous.localMessageId === answer.localMessageId
           && previous.localRunId && previous.localRunId === answer.localRunId) messages[match] = fillHistoryAnswerIds(previous, answer);
       continue;
     }
     const at = timeOf(answer.createdAt);
     let index = messages.length;
-    if (Number.isFinite(at)) { const after = messages.findIndex(message => timeOf(message.createdAt) > at); if (after >= 0) index = after; }
+    if (Number.isFinite(at)) { const after = messages.findIndex(message => message && timeOf(message.createdAt) > at); if (after >= 0) index = after; }
     messages.splice(index, 0, answer);
   }
   return messages;
@@ -750,7 +848,7 @@ export function foldBoardMemberAnswers(roomThread, memberMessages, member, { pro
 // The bridge's chat store keeps the Board id (GET/POST /chat/board/members, field boardId); the screen mirrors it on the
 // thread as `boundBoardId`. Every new phrase of this feature is in BOARD_BIND_TEXT.
 export function cleanDuplicateBoardThreadTitle(title) {
-  const clean = String(title ?? '').trim();
+  const clean = safeBoardStr(title).normalize('NFC').replace(BOARD_UNSAFE_CTRL_RE, ' ').replace(BOARD_LONE_SURROGATE_RE, '').trim();
   if (!clean) return clean;
   // Collapse duplicated trailing "Board Board" / "보드 보드" / "Board 보드" (with optional "대화")
   // into a single D2 "보드" without touching valid single-word titles like "물류 Board 대화".
@@ -833,7 +931,7 @@ export function boardBindChip(thread, boardTitles, on = true) {
   if (on !== true || !isBoardRoom(thread)) return null;
   const id = boundBoardId(thread);
   if (!id) return { label: BOARD_BIND_TEXT.chipNone, title: BOARD_BIND_TEXT.chipTitleNone, bound: false, boardId: null };
-  const title = own(boardTitles, id) ? text(boardTitles[id]) : '';
+  const title = isPlainMap(boardTitles) && own(boardTitles, id) ? cleanTitle(boardTitles[id]) : '';
   return { label: title || BOARD_BIND_TEXT.chipUnknown, title: BOARD_BIND_TEXT.chipTitleBound(title || BOARD_BIND_TEXT.chipUnknown), bound: true, boardId: id };
 }
 
@@ -845,32 +943,36 @@ export const boardBindTalkEnabled = bridgeState => bridgeState?.capabilities?.bo
 /** The connected Board's name as plain words in a Board Thread's head: { title, boardId }, or null (no Board, a Board without a saved name, a DM). */
 export function boardBindHeadName(thread, boardTitles, on = true) {
   const id = on === true ? boundBoardId(thread) : null;
-  const title = id && own(boardTitles, id) ? text(boardTitles[id]) : '';
+  const title = id && isPlainMap(boardTitles) && own(boardTitles, id) ? cleanTitle(boardTitles[id]) : '';
   return title ? { title, boardId: id } : null;
 }
 
 /** The request for a finished turn of a Board Thread: the person's message and the saved Boards' ids and names; null when there is nothing to ask. */
 export function boardBindTalkRequest({ run, thread, clientThreadId, boardTitles } = {}) {
   if (!run || run.status !== 'completed' || !run.runId || !isBoardRoom(thread) || !text(clientThreadId)) return null;
-  const user = (thread.messages || []).filter(m => m?.role === 'user').at(-1);
-  const message = String(user?.text ?? user?.content ?? '').trim();
+  const user = (Array.isArray(thread.messages) ? thread.messages : []).filter(m => m?.role === 'user').at(-1);
+  const message = safeBoardStr(user?.text ?? user?.content ?? '').trim();
   if (!message || message.length > 4000) return null;
-  const boards = Object.entries(boardTitles || {}).filter(([id, title]) => boardIdText(id) && text(title)).map(([id, title]) => ({ id, title: text(title) }));
+  const boards = isPlainMap(boardTitles)
+    ? Object.entries(boardTitles).filter(([id, title]) => boardIdText(id) && cleanTitle(title)).map(([id, title]) => ({ id, title: cleanTitle(title) }))
+    : [];
   return { message, clientThreadId, boards, turn: { ...(run.conversationId ? { conversationId: run.conversationId } : {}), runId: run.runId, ...(run.answerId ? { answerId: run.answerId } : {}) } };
 }
 
 /** The Board's name beside a Board Thread in the chat list, or null. */
 export function boardListLabel(thread, boardTitles, on = true) {
   const id = boundBoardId(thread, on);
-  const title = id && own(boardTitles, id) ? text(boardTitles[id]) : '';
+  const title = id && isPlainMap(boardTitles) && own(boardTitles, id) ? cleanTitle(boardTitles[id]) : '';
   return title ? BOARD_BIND_TEXT.listBoard(title) : null;
 }
 
 /** Boards to choose from: the saved ones, the bound one marked. */
 export function boardBindChoices(thread, boardTitles) {
   const current = boundBoardId(thread);
-  return Object.entries(boardTitles || {}).filter(([id, title]) => boardIdText(id) && text(title))
-    .map(([id, title]) => ({ id, title: text(title), current: id === current }));
+  return isPlainMap(boardTitles)
+    ? Object.entries(boardTitles).filter(([id, title]) => boardIdText(id) && cleanTitle(title))
+      .map(([id, title]) => ({ id, title: cleanTitle(title), current: id === current }))
+    : [];
 }
 
 /** POST /chat/board/members body that binds (or, with null, unbinds) the room's Board. */

@@ -38,8 +38,52 @@ function stripTrailingIgnored(value) {
 const DIGIT_BATCHIM = new Set(['0', '1', '3', '6', '7', '8']);
 const LETTER_BATCHIM = new Set(['L', 'M', 'N', 'R']);
 
+const CONFLICT_UNSAFE_CTRL_RE = /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069\u200e\u200f\u061c]+/g;
+const CONFLICT_LONE_SURROGATE_RE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
+const CONFLICT_SECRET_QUICK_RE = /(?:PRIVATE KEY|Bearer|Basic|Cookie|Set-Cookie|eyJ|sk-|sk_|pk_|rk_|gh[pousr]_|github_pat_|xox[abprs]-|AKIA|ASIA|AIza|ya29\.|1\/\/0|:\/\/[^\s@]*:[^\s@]*@|(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|secret[_-]?key|client[_-]?secret|password|passwd|pwd)\s*[:=]|비밀번호|패스워드|암호|시크릿|토큰|키|[\u1100-\u11ff])/i;
+const CONFLICT_SECRET_PEM_RE = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----|$)/g;
+const CONFLICT_SECRET_URL_CREDS_RE = /\b([a-z][a-z0-9+.-]{1,20}:\/\/)[^\s/"'<>?#]+:[^\s/"'<>?#]*@/gi;
+const CONFLICT_SECRET_BEARER_RE = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi;
+const CONFLICT_SECRET_COOKIE_RE = /\b((?:set-)?cookie)\s*([:=])\s*(?:"[^"\n]+"|'[^'\n]+'|[^\s,;]+(?:;\s*(?:[A-Za-z0-9_.-]+(?:=[^\s,;]*)?))*)/gi;
+const CONFLICT_SECRET_JWT_RE = /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\b/g;
+const CONFLICT_SECRET_TOKEN_RE = /\b(?:sk-[A-Za-z0-9_-]{12,}|(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9_-]{10,}|AIza[0-9A-Za-z_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|(?:AKIA|ASIA)[0-9A-Z]{16}|ya29\.[A-Za-z0-9._-]{20,}|1\/\/0[A-Za-z0-9._-]{20,})\b/gi;
+const CONFLICT_SECRET_KV_RE = /\b(api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|secret[_-]?key|client[_-]?secret|password|passwd|pwd)\s*([:=])\s*(?:"[^"\n]+"|'[^'\n]+'|[^\s,;]+)/gi;
+const CONFLICT_SECRET_KO_KV_RE = /(?<![0-9.,kKmM만천백억\p{L}])(비밀번호|패스워드|암호|인증\s*토큰|액세스\s*토큰|리프레시\s*토큰|API\s*키|시크릿\s*키|비밀\s*키)\s*([:=])\s*(?:"[^"\n]+"|'[^'\n]+'|[^\s,;]+)/giu;
+const MAX_WAITING_AGENTS = 64;
+const MAX_RUNS_PER_AGENT = 64;
+
+const safeStr = (value) => {
+  if (value === null || value === undefined || typeof value === 'symbol') return '';
+  if (typeof value === 'string') return value;
+  try { return String(value); } catch { return ''; }
+};
+
+function redactConflictSecrets(value, placeholder = '[REDACTED]') {
+  if (typeof value !== 'string' || !value || !CONFLICT_SECRET_QUICK_RE.test(value)) return typeof value === 'string' ? value : '';
+  let out = value
+    .replace(CONFLICT_SECRET_PEM_RE, placeholder)
+    .replace(CONFLICT_SECRET_URL_CREDS_RE, `$1${placeholder}@`)
+    .replace(CONFLICT_SECRET_BEARER_RE, `$1 ${placeholder}`)
+    .replace(CONFLICT_SECRET_COOKIE_RE, `$1$2 ${placeholder}`)
+    .replace(CONFLICT_SECRET_JWT_RE, placeholder)
+    .replace(CONFLICT_SECRET_TOKEN_RE, placeholder)
+    .replace(CONFLICT_SECRET_KV_RE, `$1$2${placeholder}`);
+  if (/[\u1100-\u11ff]/.test(out)) {
+    const nfc = out.normalize('NFC');
+    const replaced = nfc.replace(CONFLICT_SECRET_KO_KV_RE, `$1$2 ${placeholder}`);
+    if (replaced !== nfc) out = replaced;
+  } else {
+    out = out.replace(CONFLICT_SECRET_KO_KV_RE, `$1$2 ${placeholder}`);
+  }
+  return out;
+}
+
 const cleanName = (value, max = 36) => {
-  const clean = String(value ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const raw = safeStr(value);
+  if (!raw) return '';
+  const clean = redactConflictSecrets(raw.normalize('NFC').replace(CONFLICT_UNSAFE_CTRL_RE, ' ').replace(CONFLICT_LONE_SURROGATE_RE, ''))
+    .replace(/\s+/g, ' ')
+    .trim();
   if (!clean) return '';
   const chars = [...clean];
   return chars.length > max ? `${chars.slice(0, max - 1).join('')}…` : clean;
@@ -49,7 +93,7 @@ const cleanKey = (value) => (typeof value === 'string' && value.trim() ? value.t
 
 /** True when the last spoken syllable of `word` ends with a final consonant (받침). */
 export function hasBatchim(word) {
-  const text = stripTrailingIgnored(String(word ?? ''));
+  const text = stripTrailingIgnored(safeStr(word).normalize('NFC'));
   const last = [...text].at(-1);
   if (!last) return false;
   const code = last.codePointAt(0);
@@ -92,29 +136,72 @@ export function createCardContention() {
   return Object.freeze({ active: null, waiting: Object.freeze([]), generation: 0 });
 }
 
+function sanitizeAgentRecord(agent) {
+  try {
+    if (!agent || typeof agent !== 'object') return null;
+    const agentKey = cleanKey(agent.agentKey);
+    const name = cleanName(agent.name);
+    if (!agentKey || !name) return null;
+    const runs = Array.isArray(agent.runs)
+      ? agent.runs.filter((k) => typeof k === 'string' && k).slice(0, MAX_RUNS_PER_AGENT)
+      : [agentKey];
+    return {
+      agentKey,
+      name,
+      permission: agent.permission === 'observe' ? 'observe' : 'interact',
+      startedAt: Number.isFinite(agent.startedAt) ? agent.startedAt : 0,
+      lastBeatAt: Number.isFinite(agent.lastBeatAt) ? agent.lastBeatAt : 0,
+      runs: runs.length ? runs : [agentKey],
+    };
+  } catch {
+    return null;
+  }
+}
+
+function sanitizeState(state) {
+  try {
+    if (!state || typeof state !== 'object') return createCardContention();
+    const active = sanitizeAgentRecord(state.active);
+    const waiting = Array.isArray(state.waiting)
+      ? state.waiting.map(sanitizeAgentRecord).filter((w) => w && (!active || w.agentKey !== active.agentKey)).slice(0, MAX_WAITING_AGENTS)
+      : [];
+    const generation = Number.isSafeInteger(state.generation) && state.generation >= 0 ? state.generation : 0;
+    return { active, waiting, generation };
+  } catch {
+    return createCardContention();
+  }
+}
+
 function normalizeEntry(entry, now = 0) {
-  if (!entry || typeof entry !== 'object') return null;
-  const name = cleanName(entry.name || entry.agentName || '');
-  if (!name) return null;
-  const agentKey = cleanKey(entry.agentKey || entry.profileId || entry.agentId || name);
-  if (!agentKey) return null;
-  const runKey = cleanKey(entry.runKey || entry.runId || entry.taskKey || entry.threadId || agentKey);
-  const permission = entry.permission === 'observe' ? 'observe' : 'interact';
-  const fallbackNow = Number.isFinite(now) ? now : 0;
-  const startedAt = Number.isFinite(entry.startedAt) ? entry.startedAt : fallbackNow;
-  const lastBeatAt = Number.isFinite(entry.lastBeatAt) ? entry.lastBeatAt : fallbackNow;
-  return { agentKey, name, runKey, permission, startedAt, lastBeatAt };
+  try {
+    if (!entry || typeof entry !== 'object') return null;
+    const name = cleanName(entry.name || entry.agentName || '');
+    if (!name) return null;
+    const agentKey = cleanKey(entry.agentKey || entry.profileId || entry.agentId || name);
+    if (!agentKey) return null;
+    const runKey = cleanKey(entry.runKey || entry.runId || entry.taskKey || entry.threadId || agentKey);
+    const permission = entry.permission === 'observe' ? 'observe' : 'interact';
+    const fallbackNow = Number.isFinite(now) ? now : 0;
+    const startedAt = Number.isFinite(entry.startedAt) ? entry.startedAt : fallbackNow;
+    const lastBeatAt = Number.isFinite(entry.lastBeatAt) ? entry.lastBeatAt : fallbackNow;
+    return { agentKey, name, runKey, permission, startedAt, lastBeatAt };
+  } catch {
+    return null;
+  }
 }
 
 function mergeRun(agent, norm) {
-  const runs = agent.runs.includes(norm.runKey) ? agent.runs : [...agent.runs, norm.runKey];
+  const prevRuns = Array.isArray(agent.runs) ? agent.runs : [];
+  const runs = prevRuns.includes(norm.runKey)
+    ? prevRuns
+    : [...prevRuns, norm.runKey].slice(-MAX_RUNS_PER_AGENT);
   const permission = agent.permission === 'interact' || norm.permission === 'interact' ? 'interact' : 'observe';
   return {
     agentKey: agent.agentKey,
     name: norm.name || agent.name,
     permission,
-    startedAt: agent.startedAt,
-    lastBeatAt: Math.max(agent.lastBeatAt, norm.lastBeatAt),
+    startedAt: Number.isFinite(agent.startedAt) ? agent.startedAt : norm.startedAt,
+    lastBeatAt: Math.max(Number.isFinite(agent.lastBeatAt) ? agent.lastBeatAt : 0, norm.lastBeatAt),
     runs,
   };
 }
@@ -125,9 +212,9 @@ function mergeRun(agent, norm) {
  * A second distinct agent enters the waiting queue in FIFO order.
  */
 export function contendJoin(state, entry, now = 0) {
-  const current = state && typeof state === 'object' ? state : createCardContention();
+  const current = sanitizeState(state);
   const norm = normalizeEntry(entry, now);
-  if (!norm) return current;
+  if (!norm) return freezeState(current);
 
   if (!current.active) {
     return freezeState({
@@ -140,23 +227,23 @@ export function contendJoin(state, entry, now = 0) {
         runs: [norm.runKey],
       },
       waiting: [],
-      generation: (current.generation || 0) + 1,
+      generation: current.generation + 1,
     });
   }
 
   if (current.active.agentKey === norm.agentKey) {
     return freezeState({
       active: mergeRun(current.active, norm),
-      waiting: [...(current.waiting || [])],
+      waiting: [...current.waiting],
       generation: current.generation || 1,
     });
   }
 
-  const waiting = [...(current.waiting || [])];
+  const waiting = [...current.waiting];
   const idx = waiting.findIndex((item) => item.agentKey === norm.agentKey);
   if (idx >= 0) {
     waiting[idx] = mergeRun(waiting[idx], norm);
-  } else {
+  } else if (waiting.length < MAX_WAITING_AGENTS) {
     waiting.push({
       agentKey: norm.agentKey,
       name: norm.name,
@@ -175,20 +262,25 @@ export function contendJoin(state, entry, now = 0) {
 
 function removeFromAgent(agent, matcher) {
   if (!agent) return null;
+  const agentRuns = Array.isArray(agent.runs) ? agent.runs : [];
   if (typeof matcher === 'string') {
     if (agent.agentKey === matcher) return null;
-    const runs = agent.runs.filter((key) => key !== matcher);
+    const runs = agentRuns.filter((key) => key !== matcher);
     return runs.length ? { ...agent, runs } : null;
   }
-  if (!matcher || typeof matcher !== 'object') return agent;
-  const targetAgent = cleanKey(matcher.agentKey || matcher.profileId || matcher.agentId || '');
-  const targetRun = cleanKey(matcher.runKey || matcher.runId || matcher.taskKey || matcher.threadId || '');
-  if (targetAgent && agent.agentKey === targetAgent && !targetRun) return null;
-  if (targetRun && (!targetAgent || agent.agentKey === targetAgent)) {
-    const runs = agent.runs.filter((key) => key !== targetRun);
-    return runs.length ? { ...agent, runs } : null;
+  try {
+    if (!matcher || typeof matcher !== 'object') return agent;
+    const targetAgent = cleanKey(matcher.agentKey || matcher.profileId || matcher.agentId || '');
+    const targetRun = cleanKey(matcher.runKey || matcher.runId || matcher.taskKey || matcher.threadId || '');
+    if (targetAgent && agent.agentKey === targetAgent && !targetRun) return null;
+    if (targetRun && (!targetAgent || agent.agentKey === targetAgent)) {
+      const runs = agentRuns.filter((key) => key !== targetRun);
+      return runs.length ? { ...agent, runs } : null;
+    }
+    return agent;
+  } catch {
+    return agent;
   }
-  return agent;
 }
 
 /**
@@ -196,11 +288,11 @@ function removeFromAgent(agent, matcher) {
  * If the active agent finishes, the first waiting agent immediately becomes active.
  */
 export function contendLeave(state, matcher) {
-  const current = state && typeof state === 'object' ? state : createCardContention();
-  if (!current.active && (!current.waiting || current.waiting.length === 0)) return current;
+  const current = sanitizeState(state);
+  if (!current.active && current.waiting.length === 0) return freezeState(current);
 
   const nextActive = removeFromAgent(current.active, matcher);
-  const nextWaiting = (current.waiting || []).map((item) => removeFromAgent(item, matcher)).filter(Boolean);
+  const nextWaiting = current.waiting.map((item) => removeFromAgent(item, matcher)).filter(Boolean);
 
   if (nextActive) {
     return freezeState({
@@ -214,19 +306,20 @@ export function contendLeave(state, matcher) {
     return freezeState({
       active: promoted,
       waiting: rest,
-      generation: (current.generation || 0) + 1,
+      generation: current.generation + 1,
     });
   }
   return freezeState({
     active: null,
     waiting: [],
-    generation: current.generation || 0,
+    generation: current.generation,
   });
 }
 
 /** Reset a card's contention state to idle. */
 export function contendClear(state) {
-  const generation = Number.isInteger(state?.generation) ? state.generation : 0;
+  let generation = 0;
+  try { generation = Number.isSafeInteger(state?.generation) && state.generation >= 0 ? state.generation : 0; } catch { generation = 0; }
   return Object.freeze({ active: null, waiting: Object.freeze([]), generation });
 }
 
@@ -236,7 +329,7 @@ export function contendClear(state) {
  * prefers interact permission, then prior waiting order, then snapshot order.
  */
 export function contendSyncParticipants(prevState, participants, now = 0) {
-  const prev = prevState && typeof prevState === 'object' ? prevState : createCardContention();
+  const prev = sanitizeState(prevState);
   const list = Array.isArray(participants) ? participants : [];
   if (!list.length) return contendClear(prev);
 
@@ -247,7 +340,7 @@ export function contendSyncParticipants(prevState, participants, now = 0) {
     const existing = byKey.get(norm.agentKey);
     if (existing) {
       byKey.set(norm.agentKey, mergeRun(existing, norm));
-    } else {
+    } else if (byKey.size <= MAX_WAITING_AGENTS) {
       byKey.set(norm.agentKey, {
         agentKey: norm.agentKey,
         name: norm.name,
@@ -266,7 +359,7 @@ export function contendSyncParticipants(prevState, participants, now = 0) {
     ordered.push({ ...kept, startedAt: prev.active.startedAt });
     byKey.delete(prev.active.agentKey);
   }
-  for (const item of prev.waiting || []) {
+  for (const item of prev.waiting) {
     if (!byKey.has(item.agentKey)) continue;
     const kept = byKey.get(item.agentKey);
     ordered.push({ ...kept, startedAt: item.startedAt });
@@ -279,8 +372,8 @@ export function contendSyncParticipants(prevState, participants, now = 0) {
   ordered.push(...newcomers);
 
   const [active, ...waiting] = ordered;
-  const generation = prev.active?.agentKey === active.agentKey ? (prev.generation || 1) : (prev.generation || 0) + 1;
-  return freezeState({ active, waiting, generation });
+  const generation = prev.active?.agentKey === active.agentKey ? (prev.generation || 1) : prev.generation + 1;
+  return freezeState({ active, waiting: waiting.slice(0, MAX_WAITING_AGENTS), generation });
 }
 
 const HIDDEN_EMPTY_VIEW = Object.freeze({
@@ -303,60 +396,64 @@ const HIDDEN_EMPTY_VIEW = Object.freeze({
  * and grammatically matched Korean aria-label.
  */
 export function buildMultiAgentConflictView(stateOrParticipants) {
-  const st = Array.isArray(stateOrParticipants)
-    ? contendSyncParticipants(createCardContention(), stateOrParticipants)
-    : (stateOrParticipants && typeof stateOrParticipants === 'object' ? stateOrParticipants : createCardContention());
+  try {
+    const st = Array.isArray(stateOrParticipants)
+      ? contendSyncParticipants(createCardContention(), stateOrParticipants)
+      : sanitizeState(stateOrParticipants);
 
-  const active = st.active || null;
-  const waiting = Array.isArray(st.waiting) ? st.waiting.filter((w) => w && w.agentKey !== active?.agentKey && cleanName(w.name)) : [];
+    const active = st.active || null;
+    const waiting = Array.isArray(st.waiting) ? st.waiting.filter((w) => w && w.agentKey !== active?.agentKey && cleanName(w.name)) : [];
 
-  if (!active || !cleanName(active.name)) return HIDDEN_EMPTY_VIEW;
+    if (!active || !cleanName(active.name)) return HIDDEN_EMPTY_VIEW;
 
-  const activeSummary = Object.freeze({ agentKey: active.agentKey, name: cleanName(active.name) });
-  if (waiting.length === 0) {
+    const activeSummary = Object.freeze({ agentKey: active.agentKey, name: cleanName(active.name) });
+    if (waiting.length === 0) {
+      return Object.freeze({
+        visible: false,
+        conflict: false,
+        activeAgent: activeSummary,
+        waitingAgents: Object.freeze([]),
+        waitingCount: 0,
+        totalAgents: 1,
+        badgeText: '',
+        waitLine: '',
+        ariaLabel: '',
+        signature: '',
+      });
+    }
+
+    const waitingSummaries = Object.freeze(waiting.map((item) => Object.freeze({ agentKey: item.agentKey, name: cleanName(item.name) })));
+    const firstWaiting = waitingSummaries[0].name;
+    const extraCount = waitingSummaries.length - 1;
+    const badgeText = MULTI_AGENT_CONFLICT_TEXT.badge;
+    const waitingLead = extraCount > 0 ? `${firstWaiting} 외 ${extraCount}명` : firstWaiting;
+    const waitLine = `${waitingLead} ${MULTI_AGENT_CONFLICT_TEXT.waitingSuffix} · ${activeSummary.name} ${MULTI_AGENT_CONFLICT_TEXT.afterSuffix}`;
+
+    const activeSubject = withSubjectParticle(activeSummary.name);
+    const waitingSubject = extraCount > 0 ? `${firstWaiting} 외 ${extraCount}명이` : withSubjectParticle(firstWaiting);
+    const ariaLabel = `${badgeText}: ${activeSubject} 작업 중이며 ${waitingSubject} 대기 중입니다. ${activeSummary.name} 작업이 끝나면 이어서 진행합니다.`;
+
+    const signature = [
+      activeSummary.agentKey,
+      activeSummary.name,
+      ...waitingSummaries.map((item) => `${item.agentKey}:${item.name}`),
+    ].join('\u0000');
+
     return Object.freeze({
-      visible: false,
-      conflict: false,
+      visible: true,
+      conflict: true,
       activeAgent: activeSummary,
-      waitingAgents: Object.freeze([]),
-      waitingCount: 0,
-      totalAgents: 1,
-      badgeText: '',
-      waitLine: '',
-      ariaLabel: '',
-      signature: '',
+      waitingAgents: waitingSummaries,
+      waitingCount: waitingSummaries.length,
+      totalAgents: 1 + waitingSummaries.length,
+      badgeText,
+      waitLine,
+      ariaLabel,
+      signature,
     });
+  } catch {
+    return HIDDEN_EMPTY_VIEW;
   }
-
-  const waitingSummaries = Object.freeze(waiting.map((item) => Object.freeze({ agentKey: item.agentKey, name: cleanName(item.name) })));
-  const firstWaiting = waitingSummaries[0].name;
-  const extraCount = waitingSummaries.length - 1;
-  const badgeText = MULTI_AGENT_CONFLICT_TEXT.badge;
-  const waitingLead = extraCount > 0 ? `${firstWaiting} 외 ${extraCount}명` : firstWaiting;
-  const waitLine = `${waitingLead} ${MULTI_AGENT_CONFLICT_TEXT.waitingSuffix} · ${activeSummary.name} ${MULTI_AGENT_CONFLICT_TEXT.afterSuffix}`;
-
-  const activeSubject = withSubjectParticle(activeSummary.name);
-  const waitingSubject = extraCount > 0 ? `${firstWaiting} 외 ${extraCount}명이` : withSubjectParticle(firstWaiting);
-  const ariaLabel = `${badgeText}: ${activeSubject} 작업 중이며 ${waitingSubject} 대기 중입니다. ${activeSummary.name} 작업이 끝나면 이어서 진행합니다.`;
-
-  const signature = [
-    activeSummary.agentKey,
-    activeSummary.name,
-    ...waitingSummaries.map((item) => `${item.agentKey}:${item.name}`),
-  ].join('\u0000');
-
-  return Object.freeze({
-    visible: true,
-    conflict: true,
-    activeAgent: activeSummary,
-    waitingAgents: waitingSummaries,
-    waitingCount: waitingSummaries.length,
-    totalAgents: 1 + waitingSummaries.length,
-    badgeText,
-    waitLine,
-    ariaLabel,
-    signature,
-  });
 }
 
 /**
@@ -365,11 +462,17 @@ export function buildMultiAgentConflictView(stateOrParticipants) {
  * When isOn() is true: mounts/updates only when 2+ distinct agents contend on the same card (P5).
  */
 export function createMultiAgentConflictController({ isOn, make, update } = {}) {
+  let disposed = false;
   const states = new Map(); // card -> contention state
   const nodes = new Map(); // card -> mounted status element
 
   const enabled = () => {
+    if (disposed) return false;
     try { return typeof isOn === 'function' && isOn() === true; } catch { return false; }
+  };
+
+  const isCardConnected = (card) => {
+    try { return Boolean(card) && card.isConnected !== false; } catch { return false; }
   };
 
   const findExisting = (card) => {
@@ -404,7 +507,7 @@ export function createMultiAgentConflictController({ isOn, make, update } = {}) 
 
   const pruneDisconnected = () => {
     for (const card of new Set([...states.keys(), ...nodes.keys()])) {
-      if (card?.isConnected === false) {
+      if (!isCardConnected(card)) {
         unmount(card);
         states.delete(card);
       }
@@ -417,7 +520,7 @@ export function createMultiAgentConflictController({ isOn, make, update } = {}) 
       return HIDDEN_EMPTY_VIEW;
     }
     pruneDisconnected();
-    if (!card || card.isConnected === false || typeof card.appendChild !== 'function') {
+    if (!card || !isCardConnected(card) || typeof card.appendChild !== 'function') {
       unmount(card);
       states.delete(card);
       return HIDDEN_EMPTY_VIEW;
@@ -520,6 +623,7 @@ export function createMultiAgentConflictController({ isOn, make, update } = {}) 
     },
 
     dispose() {
+      disposed = true;
       this.clearAll();
     },
   };
