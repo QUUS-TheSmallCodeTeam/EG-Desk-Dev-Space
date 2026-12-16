@@ -42611,6 +42611,12 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   top: 70px;
 }
 /* -- Wave 12 4-Process Live E2E Fixes END -- */
+/* -- Wave 13 Live Gecko Settings Viewport Fit BEGIN -- */
+/* 임시 이름(승인 대기): W13-D3 keep non-fullscreen Settings card clear of top rail and bottom dock on short viewports (e.g. 1024x640) via pure CSS without JS resize listeners. */
+:root.egd-design-virtual .egd-canvas-card.egd-settings-card:not(.egd-card-fullscreen, .egd-card-collapsed, .egd-side-dock-card) {
+  max-height: max(320px, calc(100vh - 156px));
+}
+/* -- Wave 13 Live Gecko Settings Viewport Fit END -- */
 /* EGD-DESIGN-V9-VISQAFIX-END */
 
 /* ==== EGD-DESIGN-VIRTUAL-END ==== */

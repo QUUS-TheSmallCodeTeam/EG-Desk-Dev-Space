@@ -210,7 +210,7 @@ export const DESK_STORE_LIMITS = Object.freeze({ deskStateBytes: 4 * 1024 * 1024
 export const DESK_REASON_LABELS = Object.freeze({ autosave: '자동 저장', explicit: '직접 저장', import: '가져옴', restore: '복원' });
 const DESK_STORE_BOARD_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const PRIVATE_KEY_SET = new Set(DESK_STORE_PRIVATE_KEYS);
-const CARD_KIND_LABELS = { browser: SHARED_CARD_KIND_LABELS.browser, file: SHARED_CARD_KIND_LABELS.file, chat: SHARED_CARD_KIND_LABELS.chat, terminal: SHARED_CARD_KIND_LABELS.terminal, settings: SHARED_CARD_KIND_LABELS.settings, ontology: SHARED_CARD_KIND_LABELS.ontology, result: SHARED_CARD_KIND_LABELS.result, 'input-evidence': '첨부 자료' };
+const CARD_KIND_LABELS = { browser: SHARED_CARD_KIND_LABELS.browser, file: SHARED_CARD_KIND_LABELS.file, chat: SHARED_CARD_KIND_LABELS.chat, terminal: SHARED_CARD_KIND_LABELS.terminal, settings: SHARED_CARD_KIND_LABELS.settings, ontology: SHARED_CARD_KIND_LABELS.ontology, result: SHARED_CARD_KIND_LABELS.result, memo: SHARED_CARD_KIND_LABELS.memo, widget: SHARED_CARD_KIND_LABELS.widget, 'input-evidence': '첨부 자료' };
 const textBytes = text => new TextEncoder().encode(text).length;
 const countOf = value => (Number.isSafeInteger(value) && value >= 0 ? value : 0);
 
