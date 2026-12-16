@@ -426,13 +426,24 @@ export function computeFlowLayout(block, options = {}) {
     }
   }
 
-  const laidEdges = [];
-  for (const e of edges) {
-    const src = posById.get(e.from);
-    const dst = posById.get(e.to);
-    if (!src || !dst) continue;
-    let x1, y1, x2, y2, cx1, cy1, cx2, cy2;
-    if (direction === 'horizontal') {
+  let maxContentRight = 0;
+  for (const n of positioned) {
+    const r = n.x + n.width;
+    if (r > maxContentRight) maxContentRight = r;
+  }
+  for (const l of lanes) {
+    const r = l.x + l.width;
+    if (r > maxContentRight) maxContentRight = r;
+  }
+
+  let maxDetourRight = maxContentRight;
+  let laidEdges = [];
+  if (direction === 'horizontal') {
+    for (const e of edges) {
+      const src = posById.get(e.from);
+      const dst = posById.get(e.to);
+      if (!src || !dst) continue;
+      let x1, y1, x2, y2, cx1, cy1, cx2, cy2;
       if (dst.x >= src.x) {
         x1 = src.x + src.width;
         y1 = src.y + src.height / 2;
@@ -449,21 +460,245 @@ export function computeFlowLayout(block, options = {}) {
       cy1 = y1;
       cx2 = dst.x >= src.x ? x2 - dx : x2 + dx;
       cy2 = y2;
-    } else {
-      x1 = src.x + src.width / 2;
-      y1 = src.y + src.height;
-      x2 = dst.x + dst.width / 2;
-      y2 = dst.y;
-      const dy = Math.max(20, Math.abs(y2 - y1) * 0.45);
-      cx1 = x1;
-      cy1 = y1 + dy;
-      cx2 = x2;
-      cy2 = y2 - dy;
+      const midX = Math.round((x1 + x2) / 2);
+      const midY = Math.round((y1 + y2) / 2);
+      const pathD = `M ${Math.round(x1)} ${Math.round(y1)} C ${Math.round(cx1)} ${Math.round(cy1)}, ${Math.round(cx2)} ${Math.round(cy2)}, ${Math.round(x2)} ${Math.round(y2)}`;
+      laidEdges.push({ ...e, pathD, midX, midY });
     }
-    const midX = Math.round((x1 + x2) / 2);
-    const midY = Math.round((y1 + y2) / 2);
-    const pathD = `M ${Math.round(x1)} ${Math.round(y1)} C ${Math.round(cx1)} ${Math.round(cy1)}, ${Math.round(cx2)} ${Math.round(cy2)}, ${Math.round(x2)} ${Math.round(y2)}`;
-    laidEdges.push({ ...e, pathD, midX, midY });
+  } else {
+    const rectsOverlap = (a, b, pad = 0) => (
+      a.x1 - pad < b.x2 && a.x2 + pad > b.x1 && a.y1 - pad < b.y2 && a.y2 + pad > b.y1
+    );
+    const nodeBoxOf = (n) => ({ x1: n.x, y1: n.y, x2: n.x + n.width, y2: n.y + n.height });
+    const segIntersectsNode = (ax, ay, bx, by, box, pad = 4) => {
+      const minX = box.x - pad;
+      const maxX = box.x + box.width + pad;
+      const minY = box.y - pad;
+      const maxY = box.y + box.height + pad;
+      const dx = bx - ax;
+      const dy = by - ay;
+      let t0 = 0;
+      let t1 = 1;
+      const clip = (p, q) => {
+        if (p === 0) return q >= 0;
+        const r = q / p;
+        if (p < 0) {
+          if (r > t1) return false;
+          if (r > t0) t0 = r;
+        } else {
+          if (r < t0) return false;
+          if (r < t1) t1 = r;
+        }
+        return true;
+      };
+      return (
+        clip(-dx, ax - minX)
+        && clip(dx, maxX - ax)
+        && clip(-dy, ay - minY)
+        && clip(dy, maxY - ay)
+        && t0 <= t1
+      );
+    };
+
+    const validEdges = [];
+    for (const e of edges) {
+      const src = posById.get(e.from);
+      const dst = posById.get(e.to);
+      if (src && dst) validEdges.push({ e, src, dst });
+    }
+    laidEdges = new Array(validEdges.length);
+    const placedPills = [];
+    const detours = [];
+
+    for (let idx = 0; idx < validEdges.length; idx++) {
+      const { e, src, dst } = validEdges[idx];
+      const pill = e.label ? measureFlowEdgePill(e.label) : null;
+      if (src.id === dst.id) {
+        detours.push({ idx, e, src, dst, pill, kind: 'self', span: 0 });
+        continue;
+      }
+      if (dst.y < src.y) {
+        detours.push({ idx, e, src, dst, pill, kind: 'back', span: src.y - dst.y });
+        continue;
+      }
+      if (dst.y === src.y) {
+        if (src.x === dst.x) {
+          detours.push({ idx, e, src, dst, pill, kind: 'same-row', span: 0 });
+          continue;
+        }
+        const goRight = dst.x > src.x;
+        const x1 = goRight ? src.x + src.width : src.x;
+        const y1 = src.y + src.height / 2;
+        const x2 = goRight ? dst.x : dst.x + dst.width;
+        const y2 = dst.y + dst.height / 2;
+        const midX = Math.round((x1 + x2) / 2);
+        const midY = Math.round((y1 + y2) / 2);
+        const pillBox = pill
+          ? { x1: midX - pill.width / 2, y1: midY - pill.height / 2, x2: midX + pill.width / 2, y2: midY + pill.height / 2 }
+          : null;
+        const blocked = positioned.some((other) => {
+          if (other.id === src.id || other.id === dst.id) {
+            return Boolean(pillBox && rectsOverlap(pillBox, nodeBoxOf(other), 2));
+          }
+          return segIntersectsNode(x1, y1, x2, y2, other, 4)
+            || Boolean(pillBox && rectsOverlap(pillBox, nodeBoxOf(other), 2));
+        });
+        if (blocked) {
+          detours.push({ idx, e, src, dst, pill, kind: 'same-row', span: Math.abs(dst.x - src.x) });
+          continue;
+        }
+        const dx = Math.max(16, Math.abs(x2 - x1) * 0.4);
+        const cx1 = goRight ? x1 + dx : x1 - dx;
+        const cx2 = goRight ? x2 - dx : x2 + dx;
+        const pathD = `M ${Math.round(x1)} ${Math.round(y1)} C ${Math.round(cx1)} ${Math.round(y1)}, ${Math.round(cx2)} ${Math.round(y2)}, ${Math.round(x2)} ${Math.round(y2)}`;
+        laidEdges[idx] = { ...e, pathD, midX, midY };
+        if (pillBox) placedPills.push(pillBox);
+        continue;
+      }
+
+      // Forward vertical edge (dst.y > src.y)
+      const x1 = src.x + src.width / 2;
+      const y1 = src.y + src.height;
+      const x2 = dst.x + dst.width / 2;
+      const y2 = dst.y;
+      const midX = Math.round((x1 + x2) / 2);
+      const midY = Math.round((y1 + y2) / 2);
+      const pillBox = pill
+        ? { x1: midX - pill.width / 2, y1: midY - pill.height / 2, x2: midX + pill.width / 2, y2: midY + pill.height / 2 }
+        : null;
+      const blocked = positioned.some((other) => {
+        if (other.id === src.id || other.id === dst.id) {
+          return Boolean(pillBox && rectsOverlap(pillBox, nodeBoxOf(other), 2));
+        }
+        return segIntersectsNode(x1, y1, x2, y2, other, 4)
+          || Boolean(pillBox && rectsOverlap(pillBox, nodeBoxOf(other), 2));
+      });
+      if (blocked) {
+        detours.push({ idx, e, src, dst, pill, kind: 'skip', span: dst.y - src.y });
+        continue;
+      }
+      const dy = Math.max(20, Math.abs(y2 - y1) * 0.45);
+      const cx1 = x1;
+      const cy1 = y1 + dy;
+      const cx2 = x2;
+      const cy2 = y2 - dy;
+      const pathD = `M ${Math.round(x1)} ${Math.round(y1)} C ${Math.round(cx1)} ${Math.round(cy1)}, ${Math.round(cx2)} ${Math.round(cy2)}, ${Math.round(x2)} ${Math.round(y2)}`;
+      laidEdges[idx] = { ...e, pathD, midX, midY };
+      if (pillBox) placedPills.push(pillBox);
+    }
+
+    // Route self-loops, cyclic back-edges, and multi-rank skip edges cleanly along right-side gutter rails.
+    detours.sort((a, b) => (a.span - b.span) || (a.idx - b.idx));
+    let gutterRailX = maxContentRight + 16;
+    const detourCurveBoxes = [];
+    for (const d of detours) {
+      const { idx, e, src, dst, pill, kind } = d;
+      const pillW = pill ? pill.width : 0;
+      const pillH = pill ? pill.height : 16;
+      const pillHalfW = Math.ceil(pillW / 2);
+      const pillHalfH = Math.ceil(pillH / 2);
+      const pillBoxAt = (cx, cy) => ({ x1: cx - pillHalfW, y1: cy - pillHalfH, x2: cx + pillHalfW, y2: cy + pillHalfH });
+
+      if (kind === 'self') {
+        const x1 = src.x + src.width;
+        const y1 = Math.round(src.y + src.height * 0.3);
+        const x2 = src.x + src.width;
+        const y2 = Math.round(src.y + src.height * 0.7);
+        const midY = Math.round((y1 + y2) / 2);
+        let apexX = pill
+          ? Math.max(gutterRailX + 10, maxContentRight + 12 + pillHalfW)
+          : Math.max(gutterRailX + 10, maxContentRight + 26);
+        if (pill) {
+          for (let tries = 0; tries < 16; tries++) {
+            const pb = pillBoxAt(apexX, midY);
+            const hit = placedPills.find(other => rectsOverlap(pb, other, 4));
+            if (!hit) break;
+            apexX = Math.max(apexX + 16, Math.ceil(hit.x2) + pillHalfW + 8);
+          }
+        }
+        const cx = Math.round(x1 + ((apexX - x1) * 4) / 3);
+        const pathD = `M ${Math.round(x1)} ${y1} C ${cx} ${y1}, ${cx} ${y2}, ${Math.round(x2)} ${y2}`;
+        const midX = Math.round(apexX);
+        detourCurveBoxes.push({ x1: Math.round(x1), y1: y1 - 4, x2: midX + 4, y2: y2 + 4 });
+        if (pill) placedPills.push(pillBoxAt(midX, midY));
+        gutterRailX = Math.max(gutterRailX, midX + 14);
+        maxDetourRight = Math.max(maxDetourRight, pill ? (midX + pillHalfW) : (midX + 4));
+        laidEdges[idx] = { ...e, pathD, midX, midY };
+        continue;
+      }
+
+      const x1 = src.x + src.width;
+      let y1 = Math.round(src.y + src.height / 2);
+      const x2 = dst.x + dst.width;
+      let y2 = Math.round(dst.y + dst.height / 2);
+      if (y1 === y2) {
+        y1 = Math.round(src.y + src.height * 0.35);
+        y2 = Math.round(dst.y + dst.height * 0.65);
+      }
+      let railX = pill
+        ? Math.max(gutterRailX + 10, maxContentRight + 12 + pillHalfW)
+        : Math.max(gutterRailX + 12, Math.max(x1, x2) + 24);
+      let midY = Math.round((y1 + y2) / 2);
+
+      if (pill) {
+        const minY = Math.min(y1, y2) + 14;
+        const maxY = Math.max(y1, y2) - 14;
+        const clampY = (y) => (maxY > minY ? Math.max(minY, Math.min(maxY, Math.round(y))) : midY);
+        const rawCandidates = [
+          midY,
+          midY - 59,
+          midY + 59,
+          midY - 28,
+          midY + 28,
+          midY - 88,
+          midY + 88,
+          Math.round((minY + midY) / 2),
+          Math.round((midY + maxY) / 2),
+        ];
+        const yCandidates = [];
+        for (const c of rawCandidates) {
+          const cy = clampY(c);
+          if (!yCandidates.includes(cy)) yCandidates.push(cy);
+        }
+        const pickClearY = (rx, avoidCurves) => yCandidates.find((cy) => {
+          const pb = pillBoxAt(rx, cy);
+          if (placedPills.some(other => rectsOverlap(pb, other, 4))) return false;
+          if (avoidCurves && detourCurveBoxes.some(cb => rectsOverlap(pb, cb, 4))) return false;
+          return true;
+        });
+        let chosenY = pickClearY(railX, true);
+        if (chosenY === undefined) chosenY = pickClearY(railX, false);
+        if (chosenY === undefined) {
+          for (let tries = 0; tries < 16; tries++) {
+            const pb = pillBoxAt(railX, midY);
+            const hit = placedPills.find(other => rectsOverlap(pb, other, 4));
+            if (!hit) break;
+            railX = Math.max(railX + 16, Math.ceil(hit.x2) + pillHalfW + 8);
+            const retryY = pickClearY(railX, true) ?? pickClearY(railX, false);
+            if (retryY !== undefined) {
+              chosenY = retryY;
+              break;
+            }
+          }
+        }
+        if (chosenY !== undefined) midY = chosenY;
+      }
+
+      const spanY = Math.abs(y2 - y1);
+      const dirY = y2 >= y1 ? 1 : -1;
+      const reachX = Math.max(1, railX - Math.max(x1, x2));
+      const r = Math.max(2, Math.min(14, Math.floor(spanY / 2), Math.floor(reachX / 2)));
+      const rx1 = Math.round(x1);
+      const rx2 = Math.round(x2);
+      const rRail = Math.round(railX);
+      const pathD = `M ${rx1} ${y1} L ${rRail - r} ${y1} Q ${rRail} ${y1}, ${rRail} ${y1 + dirY * r} L ${rRail} ${y2 - dirY * r} Q ${rRail} ${y2}, ${rRail - r} ${y2} L ${rx2} ${y2}`;
+      const midX = rRail;
+      detourCurveBoxes.push({ x1: rRail - 4, y1: Math.min(y1, y2), x2: rRail + 4, y2: Math.max(y1, y2) });
+      if (pill) placedPills.push(pillBoxAt(midX, midY));
+      gutterRailX = Math.max(gutterRailX, rRail + 14);
+      maxDetourRight = Math.max(maxDetourRight, pill ? (midX + pillHalfW) : (rRail + 6));
+      laidEdges[idx] = { ...e, pathD, midX, midY };
+    }
   }
 
   let width = 280;
@@ -479,6 +714,10 @@ export function computeFlowLayout(block, options = {}) {
     const bottom = l.y + l.height + padY;
     if (right > width) width = right;
     if (bottom > height) height = bottom;
+  }
+  if (maxDetourRight > maxContentRight) {
+    const detourWidth = Math.ceil(maxDetourRight + 14);
+    if (detourWidth > width) width = detourWidth;
   }
 
   return { width, height, direction, lanes, nodes: positioned, edges: laidEdges };

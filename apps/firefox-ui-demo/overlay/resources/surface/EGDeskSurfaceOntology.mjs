@@ -3343,8 +3343,24 @@ export function createOntologyZone(deps) {
           try {
             const narrowMax = Number(mapV2.ONTOLOGY_HUMAN_NARROW_MAX_WIDTH) || 740;
             const compactMax = Number(mapV2.ONTOLOGY_HUMAN_COMPACT_MAX_WIDTH) || 480;
+            const resolveResizeRaf = () => {
+              const win = stage?.ownerDocument?.defaultView || (typeof window !== 'undefined' ? window : null);
+              const raf = typeof win?.requestAnimationFrame === 'function'
+                ? win.requestAnimationFrame.bind(win)
+                : (typeof requestAnimationFrame === 'function' ? requestAnimationFrame : null);
+              const caf = typeof win?.cancelAnimationFrame === 'function'
+                ? win.cancelAnimationFrame.bind(win)
+                : (typeof cancelAnimationFrame === 'function' ? cancelAnimationFrame : null);
+              return { raf, caf };
+            };
+            const cancelResizeRenderRaf = () => {
+              if (!v2._resizeRenderRaf) return;
+              const rafApi = resolveResizeRaf();
+              try { rafApi.caf?.(v2._resizeRenderRaf); } catch { /* ignore */ }
+              v2._resizeRenderRaf = 0;
+            };
             const ro = new ResizeObserver((entries) => {
-              if (stage.isConnected === false || v2.debugMode === true) return;
+              if (stage.isConnected === false || humanCard.isConnected === false || v2.debugMode === true) return;
               if (recordLinks?.humanMapOn?.() !== true) return;
               const last = entries?.[entries.length - 1];
               const w = Number(last?.contentRect?.width) || Number(stage.clientWidth) || Number(humanCard?.clientWidth) || 0;
@@ -3353,15 +3369,34 @@ export function createOntologyZone(deps) {
               const nextLayout = (docked || w <= narrowMax) ? 'vertical' : 'horizontal';
               const nextCompact = docked || w <= compactMax;
               const nextBarWrap = docked || nextCompact || w < barWrapMaxWidth;
-              if (nextLayout === v2.humanLayout && nextCompact === v2.humanCompact && nextBarWrap === v2.humanBarWrap) return;
+              if (nextLayout === v2.humanLayout && nextCompact === v2.humanCompact && nextBarWrap === v2.humanBarWrap) {
+                cancelResizeRenderRaf();
+                return;
+              }
               v2.humanObservedWidth = w;
               const currentGraph = humanCard._ontologyGraph || graph;
-              if (currentGraph?.mapV2 === true) renderOntologyMap(stage, currentGraph, localState);
+              if (currentGraph?.mapV2 !== true) return;
+              const rafApi = resolveResizeRaf();
+              if (rafApi.raf) {
+                if (v2._resizeRenderRaf) return;
+                v2._resizeRenderRaf = rafApi.raf(() => {
+                  v2._resizeRenderRaf = 0;
+                  if (stage.isConnected === false || humanCard.isConnected === false || v2.debugMode === true) return;
+                  if (recordLinks?.humanMapOn?.() !== true) return;
+                  const latestW = Number(stage.clientWidth) || Number(humanCard?.clientWidth) || v2.humanObservedWidth || 0;
+                  if (latestW > 0) v2.humanObservedWidth = latestW;
+                  const latestGraph = humanCard._ontologyGraph || currentGraph;
+                  if (latestGraph?.mapV2 === true) renderOntologyMap(stage, latestGraph, localState);
+                });
+              } else {
+                renderOntologyMap(stage, currentGraph, localState);
+              }
             });
             ro.observe(stage);
             humanCard._humanResizeObserver = ro;
             const prevCleanup = humanCard._mapV2Cleanup;
             humanCard._mapV2Cleanup = () => {
+              cancelResizeRenderRaf();
               try { ro.disconnect(); } catch { /* ignore */ }
               humanCard._humanResizeObserver = null;
               prevCleanup?.();
