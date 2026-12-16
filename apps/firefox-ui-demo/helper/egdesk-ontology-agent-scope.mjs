@@ -90,7 +90,12 @@ function collectBlockedIds(graph) {
     hasDirectProhibited = true
     addId(snap.snapshotId); addId(snap.id); addId(snap.rootRef)
   }
-  for (const occ of occurrences) {
+  const allOccurrences = [
+    ...occurrences,
+    ...snapshots.flatMap(snap => (isRecord(snap) && Array.isArray(snap.occurrences) ? snap.occurrences : [])),
+    ...nodes.flatMap(node => (isRecord(node) && Array.isArray(node.occurrences) ? node.occurrences : [])),
+  ]
+  for (const occ of allOccurrences) {
     if (!isProhibitedRecord(occ)) continue
     hasDirectProhibited = true
     addId(occ.refId); addId(occ.id)
@@ -107,7 +112,7 @@ function collectBlockedIds(graph) {
   }
 
   // Cascade prohibitions across linked nodes, snapshots, and nested occurrences until fixpoint.
-  const maxPasses = nodes.length + snapshots.length + occurrences.length + 1
+  const maxPasses = nodes.length + snapshots.length + allOccurrences.length + 1
   for (let pass = 0; pass < maxPasses && blocked.size > 0; pass++) {
     const before = blocked.size
     for (const node of nodes) {
@@ -123,7 +128,7 @@ function collectBlockedIds(graph) {
         addId(snap.snapshotId); addId(snap.id); addId(snap.rootRef)
       }
     }
-    for (const occ of occurrences) {
+    for (const occ of allOccurrences) {
       if (!isRecord(occ)) continue
       if (hasBlocked(occ.refId, occ.id, occ.conceptId, occ.subjectId, occ.snapshotId, occ.parentRef, occ.snapshotDocId)) {
         addId(occ.refId); addId(occ.id)
@@ -135,13 +140,150 @@ function collectBlockedIds(graph) {
   return { nodes, snapshots, occurrences, edges, referenceEdges, blocked, hasDirectProhibited, hasBlocked }
 }
 
+function sanitizeRelations(relations, isHiddenId) {
+  if (!isRecord(relations)) return { changed: false, value: relations }
+  let changed = false
+  const out = {}
+  for (const [key, val] of Object.entries(relations)) {
+    if (typeof val === 'string') {
+      if (isHiddenId(val)) { changed = true; continue }
+      out[key] = val
+    } else if (Array.isArray(val)) {
+      const next = val.filter(v => typeof v !== 'string' || !isHiddenId(v))
+      if (next.length !== val.length) changed = true
+      if (next.length > 0) out[key] = next
+      else changed = true
+    } else {
+      out[key] = val
+    }
+  }
+  return { changed, value: changed ? out : relations }
+}
+
+function sanitizeRelationEdges(relationEdges, isHiddenId) {
+  if (!Array.isArray(relationEdges)) return { changed: false, value: relationEdges }
+  const next = relationEdges.filter(edge => {
+    if (!isRecord(edge)) return false
+    if (isProhibitedRecord(edge)) return false
+    if (typeof edge.target === 'string' && isHiddenId(edge.target)) return false
+    if (typeof edge.source === 'string' && isHiddenId(edge.source)) return false
+    if (typeof edge.targetId === 'string' && isHiddenId(edge.targetId)) return false
+    if (typeof edge.sourceId === 'string' && isHiddenId(edge.sourceId)) return false
+    return true
+  })
+  return { changed: next.length !== relationEdges.length, value: next.length !== relationEdges.length ? next : relationEdges }
+}
+
+function isRedactedForbidAuditRow(row) {
+  if (!isRecord(row) || low(row.kind) !== 'forbid') return false
+  if (Array.isArray(row.added) && row.added.some(item => isRecord(item?.record))) return false
+  if (Array.isArray(row.changes) && row.changes.length > 0) return false
+  if (typeof row.provenance?.messageSnippet === 'string' && row.provenance.messageSnippet.trim()) return false
+  return true
+}
+
+function logRowTouchesIds(row, idMatch) {
+  if (!isRecord(row)) return false
+  if (idMatch(row.aboutConceptId, row.targetId, row.factId, row.nodeId, row.subjectId, row.snapshotId)) return true
+  for (const item of [...(Array.isArray(row.added) ? row.added : []), ...(Array.isArray(row.changes) ? row.changes : [])]) {
+    if (!isRecord(item)) continue
+    if (idMatch(item.key, item.record?.id, item.record?.about, item.record?.subjectId, item.record?.snapshotId, item.record?.refId)) return true
+  }
+  return false
+}
+
+function logRowBlockedByProhibition(row, hasBlocked) {
+  if (!isRecord(row)) return false
+  if (isRedactedForbidAuditRow(row) || row.redacted === true) return false
+  if (isProhibitedRecord(row)) return true
+  if (Array.isArray(row.added) && row.added.some(item => isRecord(item?.record) && isProhibitedRecord(item.record))) return true
+  return logRowTouchesIds(row, hasBlocked)
+}
+
+function logRowHiddenForAgent(row, agentProfileId, hiddenScopedIds) {
+  if (!isRecord(row)) return false
+  const provAgent = typeof row.provenance?.agentProfileId === 'string' && row.provenance.agentProfileId ? row.provenance.agentProfileId : null
+  if (provAgent && provAgent !== agentProfileId) return true
+  if (row.provenance?.scope === 'agent' && !provAgent) return true
+  if (isScoped(row) && !nodeVisibleTo(row, agentProfileId)) return true
+  for (const item of [...(Array.isArray(row.added) ? row.added : []), ...(Array.isArray(row.changes) ? row.changes : [])]) {
+    if (!isRecord(item)) continue
+    if (isRecord(item.record) && !nodeVisibleTo(item.record, agentProfileId)) return true
+  }
+  return logRowTouchesIds(row, (...vals) => vals.some(v => typeof v === 'string' && hiddenScopedIds.has(v)))
+}
+
+/**
+ * stripProhibitedFromGraph(graph) → removes prohibited/tombstoned items (and their cascading edges, snapshots, occurrences,
+ * relation pointers, and unredacted membrainLog entries) while preserving non-prohibited Agent-scoped records (for the Ontology window).
+ * Returns the exact same graph object when nothing needs stripping.
+ */
+export function stripProhibitedFromGraph(graph) {
+  if (!isRecord(graph)) return graph
+  const { nodes, snapshots, occurrences, edges, referenceEdges, blocked, hasDirectProhibited, hasBlocked } = collectBlockedIds(graph)
+  const rawLog = Array.isArray(graph.membrainLog) ? graph.membrainLog : null
+  if (!blocked.size && !hasDirectProhibited) return graph
+
+  const isHiddenId = id => typeof id === 'string' && id.trim() !== '' && blocked.has(id.trim())
+  const keepOcc = occ => isRecord(occ) && !isProhibitedRecord(occ) && !hasBlocked(occ.refId, occ.id, occ.conceptId, occ.subjectId, occ.snapshotId, occ.parentRef, occ.snapshotDocId)
+  const keepRefEdge = edge => isRecord(edge) && !isProhibitedRecord(edge) && !hasBlocked(edge.id, edge.sourceRef, edge.targetRef, edge.declaredBy, edge.source, edge.target, edge.fromRef, edge.toRef)
+  let mutated = false
+  const sanitizeItem = item => {
+    const nextOccs = Array.isArray(item.occurrences) ? item.occurrences.filter(keepOcc) : null
+    const nextRefs = Array.isArray(item.referenceEdges) ? item.referenceEdges.filter(keepRefEdge) : null
+    const rel = sanitizeRelations(item.relations, isHiddenId)
+    const relEdges = sanitizeRelationEdges(item.relationEdges, isHiddenId)
+    const occChanged = nextOccs !== null && nextOccs.length !== item.occurrences.length
+    const refChanged = nextRefs !== null && nextRefs.length !== item.referenceEdges.length
+    if (!occChanged && !refChanged && !rel.changed && !relEdges.changed) return item
+    mutated = true
+    return {
+      ...item,
+      ...(occChanged ? { occurrences: nextOccs } : {}),
+      ...(refChanged ? { referenceEdges: nextRefs } : {}),
+      ...(rel.changed ? { relations: rel.value } : {}),
+      ...(relEdges.changed ? { relationEdges: relEdges.value } : {}),
+    }
+  }
+
+  const keptRawNodes = nodes.filter(node => isRecord(node) && !isProhibitedRecord(node) && !hasBlocked(node.id, node.about, node.subjectId, node.aboutConceptId, node.partId, node.targetId, node.snapshotId))
+  if (keptRawNodes.length !== nodes.length) mutated = true
+  const ids = new Set(keptRawNodes.map(node => node.id))
+  const keptNodes = keptRawNodes.map(sanitizeItem)
+  const keptEdges = edges.filter(edge => isRecord(edge) && !isProhibitedRecord(edge) && !hasBlocked(edge.id, edge.source, edge.target, edge.declaredBy) && ids.has(edge.source) && ids.has(edge.target))
+  if (keptEdges.length !== edges.length) mutated = true
+  const keptSnapshots = snapshots.filter(snap => isRecord(snap) && !isProhibitedRecord(snap) && !hasBlocked(snap.snapshotId, snap.id, snap.subjectId, snap.rootRef, snap.rootConceptId, snap.conceptId)).map(sanitizeItem)
+  if (keptSnapshots.length !== snapshots.length) mutated = true
+  const keptOccurrences = occurrences.filter(keepOcc)
+  if (keptOccurrences.length !== occurrences.length) mutated = true
+  const keptRefEdges = Array.isArray(graph.referenceEdges) ? referenceEdges.filter(keepRefEdge) : undefined
+  if (keptRefEdges && keptRefEdges.length !== referenceEdges.length) mutated = true
+  const keptLog = rawLog ? rawLog.filter(row => !logRowBlockedByProhibition(row, hasBlocked)) : undefined
+  if (keptLog && keptLog.length !== rawLog.length) mutated = true
+  if (!mutated) return graph
+
+  return {
+    ...graph,
+    nodes: keptNodes,
+    edges: keptEdges,
+    ...(typeof graph.nodeCount === 'number' ? { nodeCount: keptNodes.length } : {}),
+    ...(typeof graph.edgeCount === 'number' ? { edgeCount: keptEdges.length } : {}),
+    ...(Array.isArray(graph.snapshots) ? { snapshots: keptSnapshots } : {}),
+    ...(Array.isArray(graph.occurrences) ? { occurrences: keptOccurrences } : {}),
+    ...(keptRefEdges ? { referenceEdges: keptRefEdges } : {}),
+    ...(keptLog ? { membrainLog: keptLog } : {}),
+  }
+}
+
 /**
  * graphForAgent(graph, agentProfileId) → the graph this turn may read. A graph without Agent-only or prohibited records is returned as it is (same object);
  * otherwise prohibited/tombstoned items, nodes of other Agents, and any snapshots, occurrences, or edges that touch them are left out.
  */
 export function graphForAgent(graph, agentProfileId = null) {
   const { nodes, snapshots, occurrences, edges, referenceEdges, blocked, hasDirectProhibited, hasBlocked } = collectBlockedIds(graph)
-  const hasScoped = nodes.some(isScoped) || edges.some(isScoped) || snapshots.some(isScoped) || occurrences.some(isScoped) || referenceEdges.some(isScoped)
+  const rawLog = Array.isArray(graph?.membrainLog) ? graph.membrainLog : null
+  const hasScopedLog = Boolean(rawLog && rawLog.some(row => isRecord(row) && (isScoped(row) || row.provenance?.scope === 'agent' || (typeof row.provenance?.agentProfileId === 'string' && row.provenance.agentProfileId))))
+  const hasScoped = hasScopedLog || nodes.some(isScoped) || edges.some(isScoped) || snapshots.some(isScoped) || occurrences.some(isScoped) || referenceEdges.some(isScoped)
   if (!blocked.size && !hasDirectProhibited && !hasScoped) return graph
 
   const keptRawNodes = nodes.filter(node => isRecord(node) && !isProhibitedRecord(node) && !hasBlocked(node.id, node.about, node.subjectId, node.aboutConceptId, node.partId, node.targetId, node.snapshotId) && nodeVisibleTo(node, agentProfileId))
@@ -192,16 +334,21 @@ export function graphForAgent(graph, agentProfileId = null) {
     !hiddenScopedOccIds.has(edge.sourceRef) && !hiddenScopedOccIds.has(edge.targetRef) &&
     !hiddenScopedOccIds.has(edge.fromRef) && !hiddenScopedOccIds.has(edge.toRef) &&
     nodeVisibleTo(edge, agentProfileId)
+  const isHiddenId = id => typeof id === 'string' && id.trim() !== '' && (blocked.has(id.trim()) || hiddenScopedIds.has(id.trim()) || hiddenScopedSnapshotIds.has(id.trim()) || hiddenScopedOccIds.has(id.trim()))
   const sanitizeNestedContainer = item => {
     const nextOccs = Array.isArray(item.occurrences) ? item.occurrences.filter(keepOcc) : null
     const nextRefs = Array.isArray(item.referenceEdges) ? item.referenceEdges.filter(keepRefEdge) : null
+    const rel = sanitizeRelations(item.relations, isHiddenId)
+    const relEdges = sanitizeRelationEdges(item.relationEdges, isHiddenId)
     const occChanged = nextOccs !== null && nextOccs.length !== item.occurrences.length
     const refChanged = nextRefs !== null && nextRefs.length !== item.referenceEdges.length
-    if (!occChanged && !refChanged) return item
+    if (!occChanged && !refChanged && !rel.changed && !relEdges.changed) return item
     return {
       ...item,
       ...(occChanged ? { occurrences: nextOccs } : {}),
       ...(refChanged ? { referenceEdges: nextRefs } : {}),
+      ...(rel.changed ? { relations: rel.value } : {}),
+      ...(relEdges.changed ? { relationEdges: relEdges.value } : {}),
     }
   }
 
@@ -212,6 +359,9 @@ export function graphForAgent(graph, agentProfileId = null) {
   const keptRefEdges = Array.isArray(graph?.referenceEdges)
     ? referenceEdges.filter(keepRefEdge)
     : undefined
+  const keptLog = rawLog
+    ? rawLog.filter(row => !logRowBlockedByProhibition(row, hasBlocked) && !logRowHiddenForAgent(row, agentProfileId, hiddenScopedIds))
+    : undefined
 
   return {
     ...graph,
@@ -220,6 +370,7 @@ export function graphForAgent(graph, agentProfileId = null) {
     ...(Array.isArray(graph?.snapshots) ? { snapshots: keptSnapshots } : {}),
     ...(Array.isArray(graph?.occurrences) ? { occurrences: keptOccurrences } : {}),
     ...(keptRefEdges ? { referenceEdges: keptRefEdges } : {}),
+    ...(keptLog ? { membrainLog: keptLog } : {}),
   }
 }
 

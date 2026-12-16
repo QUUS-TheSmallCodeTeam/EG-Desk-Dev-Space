@@ -1,3 +1,5 @@
+import { isProhibitedRecord } from './egdesk-ontology-agent-scope.mjs'
+
 // Conflict-safe Korean & bilingual Ontology recall query matcher (Phase O3-O6).
 const KO_RECALL_PARTICLE_RE = /(?:에서는|으로는|에서도|으로도|에서|으로|이랑|부터|까지|한테|에게|처럼|보다|의|은|는|이|가|을|를|로|와|과|랑|도|만)$/
 const KO_STANDALONE_PARTICLES = new Set([
@@ -300,6 +302,9 @@ function readCandidateFullText(c) {
 export function createFindRecallCandidatesForQuery(conflictReadView) {
   return function findRecallCandidatesForQuery(candidates, query, options = {}) {
     if (!Array.isArray(candidates) || !candidates.length) return []
+    const allowedCandidates = candidates.filter(c => c && typeof c === 'object' && !isProhibitedRecord(c))
+    if (!allowedCandidates.length) return []
+    candidates = allowedCandidates
     const rawQuery = String(query ?? '').normalize('NFKC').trim()
     if (!rawQuery) return []
     const limit = Number.isFinite(options?.limit) ? Math.max(0, Math.floor(options.limit)) : 12

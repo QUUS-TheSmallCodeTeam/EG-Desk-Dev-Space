@@ -9,6 +9,7 @@
 //
 // Pure apart from the clock and AsyncLocalStorage: no I/O, no logging.
 import { AsyncLocalStorage } from 'node:async_hooks'
+import { secretsIn } from './egdesk-secret-mask.mjs'
 
 export const DECISION_CALL_LOG_FLAG = 'EGDESK_DECISION_CALL_LOG'
 export const DECISION_CALL_KINDS = Object.freeze(['context', 'pick', 'approval_reply', 'open_items', 'nunchi', 'check', 'command_gate', 'run_conditions', 'terminal_state', 'memory', 'working_memory', 'record', 'browser', 'placement', 'hud_routing', 'heartbeat', 'warmup', 'proposals', 'observe_pick', 'observe_app', 'check_local', 'recheck', 'revise', 'other'])
@@ -77,23 +78,30 @@ export function createDecisionCallLog(options = {}) {
     }
     return turn
   }
+  const safeKey = key => {
+    if (typeof key !== 'string' || !key || key.length > 128) return null
+    if (/[\u0000-\u001f\u007f]/.test(key)) return null
+    if (secretsIn(key).length > 0) return null
+    return key
+  }
   const relative = (turn, call) => ({ kind: call.kind, startMs: Math.round(call.startAt - turn.t0), endMs: Math.round(call.endAt - turn.t0), inputTokens: call.inputTokens, cachedTokens: call.cachedTokens, outcome: call.outcome, ...(call.provider ? { provider: call.provider } : {}) })
   return {
     /** Run fn with calls attributed to this turn's key (the request id). */
     now: safeNow,
-    scope(key, fn) { return typeof key === 'string' && key ? als.run({ key }, fn) : fn() },
+    scope(key, fn) { const k = safeKey(key); return k ? als.run({ key: k }, fn) : fn() },
     currentKey() { return als.getStore()?.key ?? null },
     /** The start of a turn: the zero of every call's relative times (the first begin of a key wins). */
-    beginTurn(key, at = safeNow()) { if (typeof key !== 'string' || !key || !Number.isFinite(at)) return; const turn = turnOf(key); if (turn.t0 === null) turn.t0 = at },
+    beginTurn(key, at = safeNow()) { const k = safeKey(key); if (!k || !Number.isFinite(at)) return; const turn = turnOf(k); if (turn.t0 === null) turn.t0 = at },
     record(entry) {
       if (!entry || typeof entry !== 'object') return null
       const { key, kind, startAt, endAt, usage = null, outcome = 'ok', provider = null } = entry
-      if (typeof key !== 'string' || !key || !Number.isFinite(startAt) || !Number.isFinite(endAt)) return null
-      const turn = turnOf(key)
+      const k = safeKey(key)
+      if (!k || !Number.isFinite(startAt) || !Number.isFinite(endAt)) return null
+      const turn = turnOf(k)
       if (turn.t0 === null) turn.t0 = startAt
       const row = { kind: DECISION_CALL_KINDS.includes(kind) ? kind : 'other', startAt, endAt, inputTokens: count(usage?.inputTokens), cachedTokens: count(usage?.cachedTokens), outcome: DECISION_CALL_OUTCOMES.includes(outcome) ? outcome : 'error', ...(DECISION_CALL_PROVIDERS.includes(provider) ? { provider } : {}) }
       if (turn.calls.length < L.callsPerTurn) turn.calls.push(row)
-      for (const fn of [...listeners]) { try { fn(key, relative(turn, row)) } catch { /* a listener never affects a call */ } }
+      for (const fn of [...listeners]) { try { fn(k, relative(turn, row)) } catch { /* a listener never affects a call */ } }
       return relative(turn, row)
     },
     /** The turn's calls in the order they began, as closed rows relative to the turn's start. */

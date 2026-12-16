@@ -1,6 +1,9 @@
 import { guardBridgeRequest, readJsonBody, sendJson } from './codex-bridge-http.mjs'
 import { DECISION_GEMINI_TIERS } from './egdesk-bridge-settings.mjs'
+import { DECISION_ERROR_CODES } from './egdesk-decision-client.mjs'
 import { validDecisionApiKey } from './egdesk-decision-credential.mjs'
+
+const KNOWN_VERIFICATION_STATUSES = new Set(['verified', 'not_verified', 'unreachable', ...DECISION_ERROR_CODES])
 
 // Gemini dual-slot API key tier selector (Z-GEMINI-DUAL-KEY; flag EGDESK_DECISION_GEMINI_TIER=on, default off).
 // Off: nothing here is wired and GET /decision/status, POST/DELETE /decision/credential behave identically to before.
@@ -173,7 +176,8 @@ export function createDecisionHttpHandler(options = {}) {
         if (!target.store.writable) { sendJson(res, 409, { error: 'The key cannot be saved on this computer', code: 'DECISION_STORE_UNAVAILABLE', store: target.store.status }); return true }
         const verified = await target.verifyKey(body.apiKey)
         if (!SAVE_ON.has(verified?.status)) {
-          sendJson(res, 422, { error: 'The provider did not accept this key', code: 'DECISION_KEY_REJECTED', verification: verified?.status || 'unreachable' })
+          const safeVerification = typeof verified?.status === 'string' && KNOWN_VERIFICATION_STATUSES.has(verified.status) ? verified.status : 'unreachable'
+          sendJson(res, 422, { error: 'The provider did not accept this key', code: 'DECISION_KEY_REJECTED', verification: safeVerification })
           return true
         }
         // A saved key stays unless the new one verifies. An authenticated key that cannot

@@ -2,7 +2,7 @@ import { createHash, randomBytes } from 'node:crypto'
 import { constants, closeSync, lstatSync, mkdirSync, openSync, realpathSync } from 'node:fs'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { isOwnedAndPrivate } from './egdesk-private-files.mjs'
+import { hasSymlinkAncestorSync, isOwnedAndPrivate } from './egdesk-private-files.mjs'
 import { assertPatchedSqliteRuntime } from './egdesk-sqlite-runtime.mjs'
 
 // Isolated ONT-01 first slice (unwired from production ontology.sqlite, runtime, and UI):
@@ -223,6 +223,9 @@ function validateAndPrepareDbPath(dbPath, readOnly) {
   }
   if (baseName.toLowerCase() === PRODUCTION_ONTOLOGY_DB) {
     throw lifecycleError('ONTOLOGY_DRAFT_INVALID_PATH', 'Isolated ONT-01 draft lifecycle store must not open production ontology.sqlite')
+  }
+  if (hasSymlinkAncestorSync(parentDir)) {
+    throw lifecycleError('ONTOLOGY_DRAFT_INVALID_PATH', 'Store directory must be a real private (0700) directory owned by this user')
   }
 
   let existingParent = null

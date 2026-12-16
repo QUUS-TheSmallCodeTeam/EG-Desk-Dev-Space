@@ -19,11 +19,33 @@ const isProhibited = item => Boolean(item && typeof item === 'object' && (
 ))
 const collectLintBlockedIds = (graph, rawNodes) => {
   const blocked = new Set(rawNodes.filter(isProhibited).map(node => node.id))
+  for (const node of rawNodes) {
+    if (isProhibited(node) && text(node.snapshotId)) blocked.add(node.snapshotId)
+  }
   for (const rules of [graph?.prohibitions, graph?.tombstones, graph?.doNotRemember, graph?.forbidRules]) {
     for (const rule of list(rules)) {
-      const id = typeof rule === 'string' ? rule : text(rule?.factId ?? rule?.nodeId ?? rule?.targetId ?? rule?.id)
+      const id = typeof rule === 'string' ? rule : text(rule?.factId ?? rule?.nodeId ?? rule?.targetId ?? rule?.snapshotId ?? rule?.refId ?? rule?.id)
       if (id) blocked.add(id)
     }
+  }
+  const rawSnaps = list(graph?.snapshots)
+  const rawOccs = list(graph?.occurrences)
+  for (const snap of rawSnaps) {
+    if (!snap || typeof snap !== 'object') continue
+    if (isProhibited(snap) || blocked.has(snap.id) || blocked.has(snap.snapshotId) || blocked.has(snap.subjectId)) {
+      for (const k of [snap.id, snap.snapshotId, snap.rootRef]) if (text(k)) blocked.add(k)
+    }
+  }
+  const maxPasses = rawOccs.length + 1
+  for (let pass = 0; pass < maxPasses && blocked.size > 0; pass++) {
+    const before = blocked.size
+    for (const occ of rawOccs) {
+      if (!occ || typeof occ !== 'object') continue
+      if (isProhibited(occ) || blocked.has(occ.refId) || blocked.has(occ.id) || blocked.has(occ.conceptId) || blocked.has(occ.subjectId) || blocked.has(occ.snapshotId) || blocked.has(occ.parentRef)) {
+        for (const k of [occ.refId, occ.id]) if (text(k)) blocked.add(k)
+      }
+    }
+    if (blocked.size === before) break
   }
   return blocked
 }
@@ -41,9 +63,9 @@ export function lintOntologyGraph(graph) {
   const blockedNodeIds = collectLintBlockedIds(graph, rawNodes)
   const nodes = rawNodes.filter(node => !blockedNodeIds.has(node.id) && !blockedNodeIds.has(node.about) && !blockedNodeIds.has(node.subjectId))
   const edges = list(graph?.edges).filter(item => isObject(item) && !isProhibited(item) && !blockedNodeIds.has(item.source) && !blockedNodeIds.has(item.target) && !blockedNodeIds.has(item.declaredBy))
-  const snapshots = list(graph?.snapshots).filter(item => isObject(item) && !isProhibited(item) && !blockedNodeIds.has(item.id) && !blockedNodeIds.has(item.subjectId))
-  const occurrences = list(graph?.occurrences).filter(item => isObject(item) && !isProhibited(item) && !blockedNodeIds.has(item.conceptId) && !blockedNodeIds.has(item.subjectId))
-  const referenceEdges = list(graph?.referenceEdges).filter(item => isObject(item) && !isProhibited(item) && !blockedNodeIds.has(item.declaredBy))
+  const snapshots = list(graph?.snapshots).filter(item => isObject(item) && !isProhibited(item) && !blockedNodeIds.has(item.id) && !blockedNodeIds.has(item.snapshotId) && !blockedNodeIds.has(item.subjectId))
+  const occurrences = list(graph?.occurrences).filter(item => isObject(item) && !isProhibited(item) && !blockedNodeIds.has(item.refId) && !blockedNodeIds.has(item.id) && !blockedNodeIds.has(item.conceptId) && !blockedNodeIds.has(item.subjectId) && !blockedNodeIds.has(item.snapshotId) && !blockedNodeIds.has(item.parentRef))
+  const referenceEdges = list(graph?.referenceEdges).filter(item => isObject(item) && !isProhibited(item) && !blockedNodeIds.has(item.declaredBy) && !blockedNodeIds.has(item.sourceRef) && !blockedNodeIds.has(item.targetRef))
   const concepts = new Set(nodes.map(node => node.id)), snapshotIds = new Set(snapshots.map(item => item?.snapshotId).filter(text))
   const refIds = new Set(occurrences.map(item => item?.refId).filter(text))
   const found = new Map()
@@ -69,6 +91,7 @@ export function lintOntologyGraph(graph) {
     for (const [relation, targets] of own) {
       const seen = new Set()
       for (const target of list(targets)) {
+        if (blockedNodeIds.has(target)) continue
         touch(node.id, target)
         if (!concepts.has(target)) missing(node.id, `relations.${relation}`, String(target), `node:${node.id}`)
         else if (target === node.id) add('self_relation', node.id, [node.id], `relations.${relation}`, 'relations', node.id, relation)
@@ -78,6 +101,7 @@ export function lintOntologyGraph(graph) {
     }
     const mapSeen = new Set()
     for (const edge of list(node.relationEdges).filter(isObject)) {
+      if (isProhibited(edge) || blockedNodeIds.has(edge?.source) || blockedNodeIds.has(edge?.target)) continue
       touch(node.id, edge?.source, edge?.target)
       for (const field of ['source', 'target']) if (edge?.[field] != null && !concepts.has(edge[field])) missing(node.id, `relationEdges.${field}`, String(edge[field]), `node:${node.id}`)
       if (text(edge?.source) && edge.source === edge.target) add('self_relation', edge.source, [edge.source], `relationEdges:${edge.relation ?? ''}`, 'map', node.id, edge.relation)

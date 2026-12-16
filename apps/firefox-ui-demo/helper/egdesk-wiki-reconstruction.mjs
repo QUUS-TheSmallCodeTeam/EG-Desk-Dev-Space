@@ -1,4 +1,5 @@
 import { choiceQuestion, compactText, predicateQuestion, readChoice, sha256Hex } from './egdesk-decision-questions.mjs'
+import { isProhibitedRecord } from './egdesk-ontology-agent-scope.mjs'
 
 // PROTOTYPE (not wired into the turn path): llm-wiki memory reconstruction for the subjective model.
 //
@@ -56,12 +57,31 @@ const MAX_EPOCH_MS = 8.64e15
 const MAX_TIMER_MS = 0x7fffffff
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/
 const iso = value => (typeof value === 'string' && !CONTROL_CHAR_RE.test(value) && !Number.isNaN(Date.parse(value)) ? value : null)
+const sliceStartSafe = (text, max) => {
+  if (typeof text !== 'string' || text.length <= max) return text
+  let end = Math.max(0, max)
+  if (end > 0 && end < text.length) {
+    const prev = text.charCodeAt(end - 1), next = text.charCodeAt(end)
+    if (prev >= 0xd800 && prev <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) end--
+  }
+  return text.slice(0, end)
+}
+const sliceEndSafe = (text, max) => {
+  if (typeof text !== 'string' || text.length <= max) return text
+  let start = Math.max(0, text.length - max)
+  if (start > 0 && start < text.length) {
+    const prev = text.charCodeAt(start - 1), next = text.charCodeAt(start)
+    if (prev >= 0xd800 && prev <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) start++
+  }
+  return text.slice(start)
+}
 function normalizePage(raw, maxBody) {
+  if (isProhibitedRecord(raw)) return null
   const ok = record(raw) && typeof raw.id === 'string' && ID.test(raw.id) && typeof raw.title === 'string' && raw.title.trim() &&
     typeof raw.body === 'string' && raw.body.trim() && REVISION.test(String(raw.revision ?? '')) &&
     PROVENANCE_KINDS.includes(raw.provenance?.kind) && (raw.time === undefined || TIME_SLICES.includes(raw.time?.slice))
   if (!ok) return null
-  return { id: raw.id, title: compactText(raw.title, 160), body: raw.body.slice(0, maxBody), revision: String(raw.revision),
+  return { id: raw.id, title: compactText(raw.title, 160), body: sliceStartSafe(raw.body, maxBody), revision: String(raw.revision),
     time: { slice: raw.time?.slice ?? 'unknown', ...(iso(raw.time?.at) ? { at: raw.time.at } : {}) },
     provenance: { kind: raw.provenance.kind, ...(typeof raw.provenance.by === 'string' ? { by: compactText(raw.provenance.by, 60) } : {}), ...(PROVENANCE_BASES.includes(raw.provenance.basis) ? { basis: raw.provenance.basis } : {}) },
     status: STATUS_KEYS.includes(raw.status) ? raw.status : 'unknown', scope: typeof raw.scope === 'string' ? raw.scope : null,
@@ -182,6 +202,7 @@ export function buildWiki(input, { maxPages = 400, maxLinks = 16, maxBody = 2000
 /** The one permission rule for reading a page: its own guard, then its scope against what this caller may read. */
 export function allowsPage(page, scope) {
   try {
+    if (!record(page) || isProhibitedRecord(page)) return false
     if (page.mayRead && page.mayRead() !== true) return false
     if (!page.scope) return true
     if (typeof scope?.allows === 'function') return scope.allows(page) === true
@@ -256,10 +277,12 @@ export function renderMemoryPacket(parts, { omitBodies = null, sameSource = null
 export function mergeIntoSelection(selectionText, parts, selectedIds) {
   if (typeof selectionText !== 'string' || !selectionText.trim() || !parts || !Array.isArray(parts.blocks) || !parts.blocks.length) return null
   const selected = idSet(selectedIds), omitted = [], sameSource = []
+  const normSelection = /[^\x00-\x7f]/.test(selectionText) ? selectionText.normalize('NFC') : selectionText
   for (const block of parts.blocks) {
     const text = block.body.endsWith(TRUNCATED) ? block.body.slice(0, -TRUNCATED.length) : block.body
+    const normText = /[^\x00-\x7f]/.test(text) ? text.normalize('NFC') : text
     // Word for word in the selection, as plain text or inside a JSON string (the recent-utterances item quotes utterances that way).
-    const there = text.trim() !== '' && (selectionText.includes(text) || selectionText.includes(JSON.stringify(text).slice(1, -1)))
+    const there = text.trim() !== '' && (selectionText.includes(text) || selectionText.includes(JSON.stringify(text).slice(1, -1)) || normSelection.includes(normText) || normSelection.includes(JSON.stringify(normText).slice(1, -1)))
     // The same record by id, or (under another id) a body long enough that finding it word for word is not a coincidence.
     if (there && (selected.has(block.id) || text.trim().length >= MIN_SAME_TEXT)) omitted.push(block.id)
     else if (selected.has(block.id)) sameSource.push(block.id)
@@ -267,7 +290,7 @@ export function mergeIntoSelection(selectionText, parts, selectedIds) {
   return { value: `${selectionText}\n\n${renderMemoryPacket(parts, { omitBodies: omitted, sameSource })}`, omitted, sameSource }
 }
 export function pageBlock(alias, page, chars, extra = '') {
-  const text = page.body.length > chars ? `${page.body.slice(0, chars).trimEnd()} […]` : page.body
+  const text = page.body.length > chars ? `${sliceStartSafe(page.body, chars).trimEnd()} […]` : page.body
   return `${alias} | time=${page.time.slice}${page.time.at ? `@${page.time.at.slice(0, 10)}` : ''} | provenance=${page.provenance.kind}${page.provenance.by ? `:${page.provenance.by}` : ''} | rev=${page.revision}${extra} | ${page.title}\n${text}`
 }
 export const clockLine = asked => (Number.isSafeInteger(asked) && Math.abs(asked) <= MAX_EPOCH_MS ? `Question clock: ${new Date(asked).toISOString()} (UTC offset minutes ${-new Date(asked).getTimezoneOffset()}). Page times are as recorded; judge, do not compute dates.` : 'Question clock: unknown.')
@@ -319,8 +342,10 @@ export const MEMORY_RULE_SETS = Object.freeze(['default', 'action'])
 export async function reconstructMemory({ message, wiki, client, scope = null, askedAt = null, delivered = null, budget: overrides = {}, signal, now = () => performance.now(), clock = null, mode = 'first', live = null, previous = null, ruleSet = 'default' } = {}) {
   const budget = { ...DEFAULTS, ...overrides }
   // One time source for the whole loop (see REAL_CLOCK). `now` alone is still accepted and gets the real timers.
-  const time = clock ?? { now, setTimer: REAL_CLOCK.setTimer, clearTimer: REAL_CLOCK.clearTimer }
-  now = time.now
+  const rawTime = clock ?? { now, setTimer: REAL_CLOCK.setTimer, clearTimer: REAL_CLOCK.clearTimer }
+  const safeNow = () => { try { const v = typeof rawTime.now === 'function' ? rawTime.now() : NaN; return Number.isFinite(v) ? v : REAL_CLOCK.now() } catch { return REAL_CLOCK.now() } }
+  const time = { now: safeNow, setTimer: rawTime.setTimer ?? REAL_CLOCK.setTimer, clearTimer: rawTime.clearTimer ?? REAL_CLOCK.clearTimer }
+  now = safeNow
   const empty = (status, reason) => ({ status, reason, packet: null, picks: [], receipts: { calls: 0 }, nextDelivered: () => delivered, calls: 0, usage: { inputTokens: 0 } })
   if (!client || !wiki?.pages) return empty('fallback', 'not_configured')
   if (typeof message !== 'string' || !message.trim()) return empty('fallback', 'no_message')
@@ -342,7 +367,7 @@ export async function reconstructMemory({ message, wiki, client, scope = null, a
   const rules = `${isNext ? NEXT_RULES : JUDGE_RULES}${ruleSet === 'action' ? `\n${ACTION_MEMORY_RULE}` : ''}`
   // Held pages are shown by header only: the judge knows what the model holds, the content is never re-sent.
   const heldMessage = isNext ? [{ role: 'user', content: `Held in the answering model's context (the start of each is shown; the rest is not repeated):\n${alreadyDelivered.length ? alreadyDelivered.map(p => `- ${p.title} | time=${p.time.slice} | status=${p.status}\n  ${compactText(p.body, 200)}`).join('\n') : '(nothing)'}` },
-    ...(typeof live === 'string' && live.trim() ? [{ role: 'user', content: `Live conversation (recent turns, bounded):\n${live.slice(-3000)}` }] : []),
+    ...(typeof live === 'string' && live.trim() ? [{ role: 'user', content: `Live conversation (recent turns, bounded):\n${sliceEndSafe(live, 3000)}` }] : []),
     // Which held pages the assistant's previous reply in this conversation was given with (from the delivery receipts; titles of held pages
     // only, nothing new is sent). Without it a message that points back ("방금 그 내용 정리해줘") has no referent, and the judge reads it as
     // asking for something the held pages do not cover (real all-on run 2026-11-25, s2: two unrelated PostgreSQL pages at 0.90 / 0.98).
@@ -436,7 +461,7 @@ export async function reconstructMemory({ message, wiki, client, scope = null, a
     let n = 0
     const alias = page => { const a = stableAlias(n++); aliasToId.set(a, page.id); return a }
     const pickedBlocks = toClassify.map(id => { const page = wiki.pages.get(id), a = alias(page)
-      const sup = wiki.supersededBy(id); return { a, id, text: pageBlock(a, page, budget.excerptChars, sup.length ? ' | later-record-supersedes=yes' : '') } })
+      const sup = wiki.supersededBy(id).filter(supId => { const p = wiki.pages.get(supId); return Boolean(p && allows(p)) }); return { a, id, text: pageBlock(a, page, budget.excerptChars, sup.length ? ' | later-record-supersedes=yes' : '') } })
     const optionBlocks = cut.map(o => { const a = alias(o.target)
       return { a, o, text: `${pageBlock(a, o.target, budget.excerptChars)}\n(reached by link: ${o.kind === 'link' ? `${o.dir === 'out' ? 'from' : 'to'} a picked page, type ${o.type}` : 'second look: uncertain in the scan'})` } })
     const questions = [
@@ -474,14 +499,18 @@ export async function reconstructMemory({ message, wiki, client, scope = null, a
   const order = [...picks.values()].sort((a, b) => (a.via === 'scan' ? 0 : 1) - (b.via === 'scan' ? 0 : 1) || b.p - a.p)
   const blocks = []
   let used = 0
-  const nextPages = { ...(have) }
+  const nextPages = {}
+  for (const [id, entry] of Object.entries(have)) {
+    const p = wiki.pages.get(id)
+    if (!p || allows(p)) nextPages[id] = entry
+  }
   for (const pick of order) {
     const page = wiki.pages.get(pick.id)
     if (!page || !allows(page)) { receipts.withheld++; continue } // authority is re-checked at assembly
-    const sup = wiki.supersededBy(page.id)
+    const sup = wiki.supersededBy(page.id).filter(supId => { const p = wiki.pages.get(supId); return Boolean(p && allows(p)) })
     const header = `[page id=${page.id} time=${page.time.slice}${page.time.at ? `@${page.time.at.slice(0, 10)}` : ''} provenance=${page.provenance.kind}${page.provenance.by ? `:${page.provenance.by}` : ''} ` +
       `status-recorded=${page.status}${pick.statusRead ? ` status-read=${pick.statusRead}` : ''}${page.statusReadings?.some(r => r.state === 'pending') ? ` status-reported-pending=${page.statusReadings.filter(r => r.state === 'pending').at(-1).status}` : ''}${sup.length ? ` superseded-by=${sup.join('+')}` : ''} rev=${page.revision}${page.ref ? ` ref=${page.ref}` : ''} via=${pick.via}]`
-    const body = page.body.length > budget.pageChars ? `${page.body.slice(0, budget.pageChars).trimEnd()}\n[…truncated]` : page.body
+    const body = page.body.length > budget.pageChars ? `${sliceStartSafe(page.body, budget.pageChars).trimEnd()}\n[…truncated]` : page.body
     if (page.body.length > budget.pageChars) receipts.truncated.push({ id: page.id, reason: 'page_chars' })
     const block = `${header}\n${body}`
     if (used + block.length > budget.maxPacketChars && blocks.length) { receipts.truncated.push({ id: page.id, reason: 'packet_chars' }); continue }
@@ -489,7 +518,7 @@ export async function reconstructMemory({ message, wiki, client, scope = null, a
     nextPages[page.id] = { revision: page.revision, hash: keyOf(page) }
   }
   // Links between pages the model now holds (this packet or earlier), by id only.
-  const inPacket = new Set(blocks.map(b => b.id)), held = new Set([...inPacket, ...Object.keys(have)])
+  const inPacket = new Set(blocks.map(b => b.id)), held = new Set([...inPacket, ...Object.keys(have).filter(id => { const p = wiki.pages.get(id); return Boolean(p && allows(p)) })])
   const linkLines = []
   for (const id of held) for (const link of wiki.links(id)) if (held.has(link.to) && (inPacket.has(id) || inPacket.has(link.to))) linkLines.push(`${id} ${link.type} ${link.to}`)
   const pointers = alreadyDelivered.filter(p => blocks.some(b => wiki.links(b.id).some(l => l.to === p.id) || wiki.backlinks(b.id).some(l => l.from === p.id)))
@@ -507,5 +536,5 @@ export async function reconstructMemory({ message, wiki, client, scope = null, a
   return { status: parts.length ? 'ready' : 'empty', ...(partial ? { partial: true, reason: failure ?? 'deadline' } : {}), packet: parts.join('\n\n') || null, packetParts,
     picks: order.map(p => ({ ...p })), receipts: { ...receipts, calls: receipts.calls }, calls: receipts.calls, usage,
     // The host commits this only after the turn really started with the packet; it is never applied here.
-    nextDelivered: () => ({ usable: true, pages: nextPages }), delivered: delivery, elapsedMs: now() - started }
+    nextDelivered: () => ({ usable: true, pages: nextPages }), delivered: delivery, elapsedMs: Math.max(0, now() - started) }
 }

@@ -70,7 +70,7 @@ const NO_CREDIT_CODES = new Set(['credit_balance_exhausted', 'insufficient_quota
 // Some of these carry type insufficient_quota, so the code is checked before the type.
 const SPEND_LIMIT_CODES = new Set(['organization_spend_limit_exceeded', 'project_spend_limit_exceeded', 'organization_usage_limit_exceeded'])
 const QUESTION_TYPES = new Set(['predicate', 'choice', 'score'])
-const SECRET_LIKE_API_CODE = /^(?:aiza[0-9a-z_-]{12,}|sk-[a-z0-9_-]{8,}|gh[pousr]_[a-z0-9_]{8,}|github_pat_[a-z0-9_]{8,}|xox[baprs]-[a-z0-9-]{8,}|ya29\.[a-z0-9._-]{8,}|eyj[a-z0-9_-]+\.[a-z0-9_-]+)/i
+const SECRET_LIKE_API_CODE = /^(?:aiza[0-9a-z_-]{12,}|(?:sk|pk|rk)-[a-z0-9_-]{8,}|gh[pousr]_[a-z0-9_]{8,}|github_pat_[a-z0-9_]{8,}|xox[baprs]-[a-z0-9-]{8,}|(?:akia|asia)[0-9a-z]{12,}|ya29\.[a-z0-9._-]{8,}|eyj[a-z0-9_-]+\.[a-z0-9_-]+)/i
 
 export class DecisionError extends Error {
   constructor(code, message, { status = null, retryable = false, apiCode = null, dispatched = null, retryAfterMs = null } = {}) {
@@ -101,7 +101,8 @@ const safeTimeoutMs = (value, fallback) => Number.isFinite(value) ? Math.min(MAX
  * Maps an HTTP failure to an EG-Desk decision error code.
  */
 export function classifyDecisionFailure(status, body) {
-  const apiCode = record(body?.error) ? (body.error.code ?? body.error.type ?? null) : null
+  const rawApiCode = record(body?.error) ? (body.error.code ?? body.error.type ?? null) : null
+  const apiCode = typeof rawApiCode === 'string' && /^[a-z0-9_.-]{1,80}$/i.test(rawApiCode) && !SECRET_LIKE_API_CODE.test(rawApiCode) ? rawApiCode : null
   if (status === 401) return { code: 'invalid_key', retryable: false, apiCode }
   if (status === 429) {
     const code = record(body?.error) ? body.error.code : null, type = record(body?.error) ? body.error.type : null
@@ -286,11 +287,17 @@ async function readBody(response, signal) {
     }
     let bytes = new Uint8Array(0)
     let size = 0
-    signal.addEventListener('abort', cancel, { once: true })
+    let onAbortReject = null
+    const abortRace = new Promise((_, reject) => {
+      onAbortReject = () => reject(signal.reason ?? Object.assign(new Error('Aborted'), { name: 'AbortError' }))
+    })
+    abortRace.catch(() => {})
+    const onSignalAbort = () => { cancel(); onAbortReject() }
+    signal.addEventListener('abort', onSignalAbort, { once: true })
     try {
       signal.throwIfAborted()
       for (;;) {
-        const { done, value } = await reader.read()
+        const { done, value } = await Promise.race([reader.read(), abortRace])
         signal.throwIfAborted()
         if (done) { complete = true; break }
         const nextSize = size + value.byteLength
@@ -305,7 +312,7 @@ async function readBody(response, signal) {
         size = nextSize
       }
     } finally {
-      signal.removeEventListener('abort', cancel)
+      signal.removeEventListener('abort', onSignalAbort)
       if (!complete) cancel()
       try { reader.releaseLock() } catch {}
     }
@@ -416,7 +423,9 @@ export function createDecisionClient({ getApiKey, fetchImpl = globalThis.fetch, 
     }
     const normalized = normalizeDecisionResponse(parsed, questions)
     budget?.record(normalized.usage)
-    return { ...normalized, latencyMs: Math.max(0, clock() - started) }
+    let rawLatency = 0
+    try { rawLatency = clock() - started } catch { rawLatency = 0 }
+    return { ...normalized, latencyMs: Number.isFinite(rawLatency) ? Math.max(0, rawLatency) : 0 }
   }
 
   return Object.freeze({
@@ -485,16 +494,21 @@ export function createDecisionBudget({ monthlyInputTokenCap = null, now = Date.n
     throw new TypeError('monthlyInputTokenCap must be a positive integer or null')
   }
   const VALID_MONTH = /^\d{4}-(0[1-9]|1[0-2])$/
+  const safeNow = () => {
+    try { const t = typeof now === 'function' ? now() : Date.now(); return Number.isFinite(t) ? t : Date.now() }
+    catch { return Date.now() }
+  }
+  const addSafe = (a, b) => (a >= Number.MAX_SAFE_INTEGER - b ? Number.MAX_SAFE_INTEGER : a + b)
   const monthOf = time => {
     if (!Number.isFinite(time)) return null
     const date = new Date(time)
     const year = date.getUTCFullYear()
-    if (!Number.isFinite(year)) return null
+    if (!Number.isFinite(year) || year < 0 || year > 9999) return null
     return `${String(year).padStart(4, '0')}-${String(date.getUTCMonth() + 1).padStart(2, '0')}`
   }
   let month = record(initial) && typeof initial.month === 'string' && VALID_MONTH.test(initial.month)
     ? initial.month
-    : (monthOf(now()) ?? monthOf(Date.now()))
+    : (monthOf(safeNow()) ?? monthOf(Date.now()))
   let inputTokens = record(initial) ? count(initial.inputTokens) : 0
   let estimatedInputTokens = record(initial) ? count(initial.estimatedInputTokens) : 0
   let unmeteredRequests = record(initial) ? count(initial.unmeteredRequests) : 0
@@ -503,11 +517,11 @@ export function createDecisionBudget({ monthlyInputTokenCap = null, now = Date.n
   const changed = () => { if (typeof onChange === 'function') { try { onChange(shape()) } catch {} } }
   // Forward only: a later month resets the tally; a clock that reads an earlier month than
   // the stored one (clock set back, wrong time at boot) keeps the stored tally and month.
-  const roll = () => { const current = monthOf(now()); if (current !== null && current > month) { month = current; inputTokens = 0; estimatedInputTokens = 0; unmeteredRequests = 0; return true } return false }
+  const roll = () => { const current = monthOf(safeNow()); if (current !== null && current > month) { month = current; inputTokens = 0; estimatedInputTokens = 0; unmeteredRequests = 0; return true } return false }
   return Object.freeze({
-    canSpend() { roll(); return monthlyInputTokenCap === null || inputTokens + estimatedInputTokens < monthlyInputTokenCap },
-    record(usage) { const rolled = roll(); const spent = count(usage?.inputTokens); inputTokens += spent; if (rolled || spent > 0) changed() },
-    recordEstimate(tokens) { const rolled = roll(); const n = count(tokens); if (n > 0) { estimatedInputTokens += n; unmeteredRequests += 1 } if (rolled || n > 0) changed() },
+    canSpend() { roll(); return monthlyInputTokenCap === null || addSafe(inputTokens, estimatedInputTokens) < monthlyInputTokenCap },
+    record(usage) { const rolled = roll(); const spent = count(usage?.inputTokens); inputTokens = addSafe(inputTokens, spent); if (rolled || spent > 0) changed() },
+    recordEstimate(tokens) { const rolled = roll(); const n = count(tokens); if (n > 0) { estimatedInputTokens = addSafe(estimatedInputTokens, n); unmeteredRequests = addSafe(unmeteredRequests, 1) } if (rolled || n > 0) changed() },
     snapshot() { roll(); return Object.freeze(shape()) },
     setCap(cap) {
       if (cap !== null && !(Number.isSafeInteger(cap) && cap > 0)) throw new TypeError('cap must be a positive integer or null')

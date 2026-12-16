@@ -69,6 +69,13 @@ export function ontologyAmbiguityView(graph) {
       if (typeof id === 'string' && id.trim()) blockedIds.add(id.trim())
     }
   }
+  for (const node of Array.isArray(graph.nodes) ? graph.nodes : []) {
+    if (record(node) && isProhibitedRecord(node) && typeof node.id === 'string' && node.id.trim()) blockedIds.add(node.id.trim())
+  }
+  for (const snap of Array.isArray(graph.snapshots) ? graph.snapshots : []) {
+    if (!record(snap) || !isProhibitedRecord(snap)) continue
+    for (const k of [snap.snapshotId, snap.id, snap.rootRef]) if (typeof k === 'string' && k.trim()) blockedIds.add(k.trim())
+  }
   const nodes = (Array.isArray(graph.nodes) ? graph.nodes : []).filter(node => record(node) && typeof node.id === 'string' && !isProhibitedRecord(node) && !blockedIds.has(node.id) && !blockedIds.has(node.subjectId) && !blockedIds.has(node.about))
   const nodeById = new Map(nodes.map(node => [node.id, node]))
   const nodeLabel = new Map(nodes.map(node => [node.id, oneLine(node.label || node.id, 80)]))

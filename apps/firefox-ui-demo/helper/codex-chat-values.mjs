@@ -18,7 +18,7 @@ const koSecretLabels = ['비밀번호', '패스워드', '비번', '암호', '인
 const koCountUnit = ['만', '천', '백', '억'].flatMap(u => [u, u.normalize('NFD')]).join('|')
 const koSecretField = new RegExp(
   `(?<![0-9](?:[kKmM]|${koCountUnit})?)((?:${[...new Set(koSecretLabels.flatMap(w => [w, w.normalize('NFD')]))].join('|')})[ \\t]{0,4}[:=][ \\t]{0,4})(?!\\[REDACTED\\])(?:"[^"\\n]{1,512}"|'[^'\\n]{1,512}'|[^\\s,;})\\]]{1,512})`,
-  'g',
+  'gi',
 )
 const basicAuthToken = /\b(Basic[ \t]{1,4})([A-Za-z0-9+/=_-]{8,512})(?![A-Za-z0-9+/=_-])/gi
 const isPlausibleBasicToken = tok =>
@@ -63,8 +63,9 @@ export function publicText(value, limit = MAX_TEXT) {
     .replace(/(\b(?:proxy-)?authorization\s*[:=]\s*)Digest\s+[^"'\r\n]*/gi, (match, prefix) => masked(match, prefix))
     .replace(/(\b(?:proxy-)?authorization\s*[:=]\s*)(?:(?:basic|bearer|token|negotiate)\s+)?(?:"[^"\n]*"|'[^'\n]*'|[^\s"']+)/gi, (match, prefix) => masked(match, prefix))
     .replace(/(\b(?:set-cookie|cookie)\s*:\s*)[^"'\r\n]*/gi, '$1[REDACTED]')
-    .replace(/-----BEGIN [^-]{0,40}PRIVATE KEY-----[\s\S]*?(?:-----END [^-]{0,40}PRIVATE KEY-----|$)/g, match => masked(match, '', '[REDACTED PRIVATE KEY]'))
-    .replace(/\b(?:sk-[A-Za-z0-9_-]+|gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|xox[baprs]-[A-Za-z0-9-]+|AIza[0-9A-Za-z_-]{20,}|ya29\.[A-Za-z0-9._-]{16,}|(?:AKIA|ASIA)[0-9A-Z]{16})(?![A-Za-z0-9_-])/g, '[REDACTED]')
+    .replace(/-----BEGIN [^-]{0,40}PRIVATE KEY-----[\s\S]*?(?:-----END [^-]{0,40}PRIVATE KEY-----|$)/gi, match => masked(match, '', '[REDACTED PRIVATE KEY]'))
+    .replace(/\b(?:sk-[A-Za-z0-9_-]+|gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|xox[baprs]-[A-Za-z0-9-]+)(?![A-Za-z0-9_-])/g, '[REDACTED]')
+    .replace(/\b(?:(?:sk|pk|rk)-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9_]{16,}|github_pat_[A-Za-z0-9_]{16,}|xox[baprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{20,}|ya29\.[A-Za-z0-9._-]{16,}|(?:AKIA|ASIA)[0-9A-Z]{16})(?![A-Za-z0-9_-])/gi, '[REDACTED]')
     .replace(/(?<![A-Za-z0-9_./-])1\/\/0[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])/g, '[REDACTED]')
     .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+={0,2}(?![A-Za-z0-9_=-])/g, '[REDACTED]')
     .replace(/\b(Bearer[ \t]+)\S+/gi, '$1[REDACTED]')

@@ -145,7 +145,7 @@ export function geminiBlockReason(parsed) {
  * (quotaId containing PerDay) or a spend cap does not clear soon (spend_limit_reached).
  * 400 INVALID_ARGUMENT with reason API_KEY_INVALID is a bad key (invalid_key); other 400 is invalid_request.
  */
-const SECRET_LIKE_STATUS = /^(?:aiza[0-9a-z_-]{12,}|sk-[a-z0-9_-]{8,}|gh[pousr]_[a-z0-9_]{8,}|github_pat_[a-z0-9_]{8,}|xox[baprs]-[a-z0-9-]{8,}|ya29\.[a-z0-9._-]{8,}|eyj[a-z0-9_-]+\.[a-z0-9_-]+)/i
+const SECRET_LIKE_STATUS = /^(?:aiza[0-9a-z_-]{12,}|(?:sk|pk|rk)-[a-z0-9_-]{8,}|gh[pousr]_[a-z0-9_]{8,}|github_pat_[a-z0-9_]{8,}|xox[baprs]-[a-z0-9-]{8,}|(?:akia|asia)[0-9a-z]{12,}|ya29\.[a-z0-9._-]{8,}|eyj[a-z0-9_-]+\.[a-z0-9_-]+)/i
 
 export function classifyGeminiFailure(status, body) {
   const err = record(body?.error) ? body.error : {}

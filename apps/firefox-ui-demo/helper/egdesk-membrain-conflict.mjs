@@ -115,6 +115,10 @@ export function priorFacts(graph, aboutId, scope = null, options = {}) {
       if (typeof id === 'string' && id.trim()) blockedIds.add(id.trim())
     }
   }
+  for (const node of Array.isArray(graph.nodes) ? graph.nodes : []) {
+    if (node && typeof node === 'object' && isProhibitedRecord(node) && typeof node.id === 'string' && node.id.trim()) blockedIds.add(node.id.trim())
+  }
+  if (blockedIds.has(aboutId)) return []
   const out = []
   const seenIds = new Set()
   for (const node of Array.isArray(graph.nodes) ? graph.nodes : []) {

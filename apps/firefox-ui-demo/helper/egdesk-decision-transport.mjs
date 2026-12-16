@@ -15,9 +15,15 @@ export const DECISION_IDLE_MS = 55_000
 export const DECISION_HINT_MARGIN_MS = 1_000
 
 const NULL_BODY = new Set([101, 204, 205, 304])
+const MAX_IDLE_MS = 2_147_483_647
 const abortError = () => Object.assign(new Error('The operation was aborted'), { name: 'AbortError', code: 20 })
+const isLoopbackHost = host => {
+  const h = String(host || '').toLowerCase().replace(/^\[|\]$/g, '')
+  return h === 'localhost' || h === '::1' || h === '0:0:0:0:0:0:0:1' || /^127\.(?:\d{1,3}\.){2}\d{1,3}$/.test(h)
+}
 
 export function createDecisionTransport({ idleMs = DECISION_IDLE_MS, agentOptions = {}, trace = null } = {}) {
+  const safeIdleMs = Number.isFinite(idleMs) && idleMs > 0 ? Math.min(Math.trunc(idleMs), MAX_IDLE_MS) : DECISION_IDLE_MS
   const stats = { requests: 0, reusedSockets: 0, sockets: 0, reusedSocketErrors: 0 }
   const make = Base => class DecisionAgent extends Base {
     createConnection(options, callback) {
@@ -26,7 +32,7 @@ export function createDecisionTransport({ idleMs = DECISION_IDLE_MS, agentOption
     }
     keepSocketAlive(socket) {
       if (!super.keepSocketAlive(socket)) return false
-      let limit = idleMs
+      let limit = safeIdleMs
       const hint = /(?:^|[,\s])timeout=(\d+)/.exec(String(socket._httpMessage?.res?.headers?.['keep-alive'] ?? ''))?.[1]
       if (hint !== undefined) limit = Math.min(limit, Number(hint) * 1000 - DECISION_HINT_MARGIN_MS)
       if (!(limit > 0)) return false
@@ -37,10 +43,17 @@ export function createDecisionTransport({ idleMs = DECISION_IDLE_MS, agentOption
   const HttpsAgent = make(https.Agent)
   const HttpAgent = make(http.Agent)
   const agents = {
-    'https:': new HttpsAgent({ keepAlive: true, maxSockets: 16, maxFreeSockets: 4, scheduling: 'lifo', timeout: idleMs, ...agentOptions }),
-    'http:': new HttpAgent({ keepAlive: true, maxSockets: 16, maxFreeSockets: 4, scheduling: 'lifo', timeout: idleMs, ...agentOptions }),
+    'https:': new HttpsAgent({ keepAlive: true, maxSockets: 16, maxFreeSockets: 4, scheduling: 'lifo', timeout: safeIdleMs, ...agentOptions }),
+    'http:': new HttpAgent({ keepAlive: true, maxSockets: 16, maxFreeSockets: 4, scheduling: 'lifo', timeout: safeIdleMs, ...agentOptions }),
   }
-  const protocolOf = url => { if (url.protocol !== 'https:' && url.protocol !== 'http:') throw new TypeError('Unsupported protocol'); return url.protocol }
+  const protocolOf = url => {
+    if (url.protocol === 'https:') return 'https:'
+    if (url.protocol === 'http:') {
+      if (!isLoopbackHost(url.hostname)) throw new TypeError('HTTPS is required for non-loopback endpoints')
+      return 'http:'
+    }
+    throw new TypeError('Unsupported protocol')
+  }
 
   function fetch(endpoint, init = {}) {
     let url, protocol
@@ -52,12 +65,21 @@ export function createDecisionTransport({ idleMs = DECISION_IDLE_MS, agentOption
       const lib = protocol === 'https:' ? https : http
       const req = lib.request(url, { method: init.method ?? 'GET', headers: init.headers, agent: agents[protocol] }, res => {
         signal?.removeEventListener('abort', onAbort)
+        if (signal?.aborted) { res.destroy(); reject(abortError()); return }
         // redirect: 'error'
         if (res.statusCode >= 300 && res.statusCode < 400) { res.destroy(); reject(new TypeError('Unexpected redirect')); return }
         const headers = new Headers()
         for (const [k, v] of Object.entries(res.headers)) if (v !== undefined) for (const item of Array.isArray(v) ? v : [v]) headers.append(k, item)
         const isNullBody = NULL_BODY.has(res.statusCode)
         if (isNullBody) res.resume()
+        else if (signal) {
+          const onBodyAbort = () => res.destroy(abortError())
+          const cleanupBodyAbort = () => signal.removeEventListener('abort', onBodyAbort)
+          signal.addEventListener('abort', onBodyAbort, { once: true })
+          res.once('end', cleanupBodyAbort)
+          res.once('close', cleanupBodyAbort)
+          res.once('error', cleanupBodyAbort)
+        }
         resolve(new Response(isNullBody ? null : Readable.toWeb(res), { status: res.statusCode, statusText: res.statusMessage, headers }))
       })
       const onAbort = () => req.destroy(abortError())
