@@ -38,9 +38,29 @@ export function antigravityLiveRoomAccountKey(thread, codex) {
 export function isKnownAntigravityLiveAccountKey(key, codex) {
   try { return antigravityLiveBrowserCapable(codex?.engines) && key === ANTIGRAVITY_LIVE_OWNER_KEY } catch { return false }
 }
+const MAX_SEND_INPUTS = 500
+const SAFE_BROWSER_SCHEMES = new Set(['http:', 'https:'])
+function isSafeUrlString(value) {
+  if (typeof value !== 'string' || !value || value.length > 4096 || /[\u0000-\u0020\u007f]/.test(value)) return false
+  try {
+    const parsed = new URL(value)
+    return SAFE_BROWSER_SCHEMES.has(parsed.protocol) && !parsed.username && !parsed.password
+  } catch {
+    return false
+  }
+}
+function hasSafeBrowserUrl(input) {
+  if (!isBrowser(input)) return true
+  const candidates = [input.url, input.uri, input.sourceRef?.url, input.sourceRef?.uri]
+  for (const raw of candidates) {
+    if (raw === undefined || raw === null || raw === '') continue
+    if (!isSafeUrlString(raw)) return false
+  }
+  return true
+}
 // a Browser Card the person selected for this conversation: it goes LIVE (its own binding and grant), never as a capture
-const liveCard = input => isBrowser(input) && input.selectedByUser === true && ['observe', 'interact'].includes(input.browserToolPermission)
-const observeCard = input => isBrowser(input) && input.selectedByUser === true && input.browserToolPermission === 'observe'
+const liveCard = input => isBrowser(input) && input.selectedByUser === true && ['observe', 'interact'].includes(input.browserToolPermission) && hasSafeBrowserUrl(input)
+const observeCard = input => isBrowser(input) && input.selectedByUser === true && input.browserToolPermission === 'observe' && hasSafeBrowserUrl(input)
 const isBrowser = input => input?.kind === 'browser'
 const operates = input => isBrowser(input) && input.browserToolPermission === 'interact'
 
@@ -51,29 +71,42 @@ const operates = input => isBrowser(input) && input.browserToolPermission === 'i
  * captureInputs: what is captured as immutable context (the Reader's input). Codex also sends explicit operate selections only through its live binding.
  */
 export function claudeBrowserSendPlan(options = {}) {
-  const { engineId, capable = false, mixed = false, antigravityLive = false, selectedInputs = [], threadInputs = [], contextPicked = 0, briefingInputs = 0 } = options && typeof options === 'object' ? options : {}
-  const inputs = Array.isArray(selectedInputs) ? selectedInputs : []
-  // An operate chip targets a live Card, not the page at the URL where the person granted it.
-  // The send validates and refreshes selectedSources separately; never turn an expired grant into a capture.
-  if (engineId === 'codex') return Object.freeze({ refuse: false, live: false,
-    captureInputs: inputs.filter(input => !(operates(input) && input.selectedByUser === true)) })
-  if (engineId === 'antigravity') {
-    if (antigravityLive === true && briefingInputs === 0 && inputs.length > 0 && inputs.every(observeCard)) {
-      return Object.freeze({ refuse: false, live: true, captureInputs: Object.freeze([]) })
+  try {
+    const { engineId, capable = false, mixed = false, antigravityLive = false, selectedInputs = [], threadInputs = [], contextPicked = 0, briefingInputs = 0 } = options && typeof options === 'object' ? options : {}
+    const rawInputs = Array.isArray(selectedInputs) ? selectedInputs : []
+    const rawThreads = Array.isArray(threadInputs) ? threadInputs : []
+    if (rawInputs.length > MAX_SEND_INPUTS || rawThreads.length > MAX_SEND_INPUTS) {
+      return Object.freeze({ refuse: engineId === 'claude', live: false, captureInputs: Object.freeze([]) })
     }
-    return Object.freeze({ refuse: false, live: false, captureInputs: inputs })
+    const inputs = Object.freeze([...rawInputs])
+    // An operate chip targets a live Card, not the page at the URL where the person granted it.
+    // The send validates and refreshes selectedSources separately; never turn an expired grant into a capture.
+    if (engineId === 'codex') return Object.freeze({ refuse: false, live: false,
+      captureInputs: Object.freeze(inputs.filter(input => !(operates(input) && input.selectedByUser === true))) })
+    if (engineId === 'antigravity') {
+      if (antigravityLive === true && Number.isFinite(contextPicked) && contextPicked === 0 &&
+          Number.isFinite(briefingInputs) && briefingInputs === 0 && inputs.length > 0 && inputs.every(observeCard)) {
+        return Object.freeze({ refuse: false, live: true, captureInputs: Object.freeze([]) })
+      }
+      return Object.freeze({ refuse: false, live: false, captureInputs: inputs })
+    }
+    if (engineId !== 'claude') return Object.freeze({ refuse: false, live: false, captureInputs: inputs })
+    const operating = rawThreads.some(input => input?.browserToolPermission === 'interact') || inputs.some(operates)
+    // today's refusal, unchanged: a picked context source, or a Browser Card granted to operate (as the screen read thread.inputSources)
+    if (!Number.isFinite(contextPicked) || contextPicked !== 0) return Object.freeze({ refuse: true, live: false, captureInputs: inputs })
+    if (inputs.some(input => isBrowser(input) && !hasSafeBrowserUrl(input))) return Object.freeze({ refuse: true, live: false, captureInputs: inputs })
+    if (!operating) return Object.freeze({ refuse: false, live: false, captureInputs: inputs })
+    if (capable !== true) return Object.freeze({ refuse: true, live: false, captureInputs: inputs })
+    // L85: with the mixed capability the other selected inputs ride along as captures (read by the MCP context tools); only the live Cards are left out of the capture
+    if (mixed === true && Number.isFinite(briefingInputs) && briefingInputs >= 0 && inputs.some(operates)) {
+      return Object.freeze({ refuse: false, live: true, captureInputs: Object.freeze(inputs.filter(input => !liveCard(input))) })
+    }
+    // live: only Browser Cards, no briefing input (those need the Reader a bounded Claude process does not have)
+    if (!Number.isFinite(briefingInputs) || briefingInputs !== 0 || inputs.some(input => !isBrowser(input)) || !inputs.some(operates)) return Object.freeze({ refuse: true, live: false, captureInputs: inputs })
+    return Object.freeze({ refuse: false, live: true, captureInputs: Object.freeze([]) })
+  } catch {
+    return Object.freeze({ refuse: true, live: false, captureInputs: Object.freeze([]) })
   }
-  if (engineId !== 'claude') return Object.freeze({ refuse: false, live: false, captureInputs: inputs })
-  const operating = (Array.isArray(threadInputs) ? threadInputs : []).some(input => input?.browserToolPermission === 'interact') || inputs.some(operates)
-  // today's refusal, unchanged: a picked context source, or a Browser Card granted to operate (as the screen read thread.inputSources)
-  if (!Number.isFinite(contextPicked) || contextPicked > 0) return Object.freeze({ refuse: true, live: false, captureInputs: inputs })
-  if (!operating) return Object.freeze({ refuse: false, live: false, captureInputs: inputs })
-  if (capable !== true) return Object.freeze({ refuse: true, live: false, captureInputs: inputs })
-  // L85: with the mixed capability the other selected inputs ride along as captures (read by the MCP context tools); only the live Cards are left out of the capture
-  if (mixed === true && inputs.some(operates)) return Object.freeze({ refuse: false, live: true, captureInputs: Object.freeze(inputs.filter(input => !liveCard(input))) })
-  // live: only Browser Cards, no briefing input (those need the Reader a bounded Claude process does not have)
-  if (!Number.isFinite(briefingInputs) || briefingInputs !== 0 || inputs.some(input => !isBrowser(input)) || !inputs.some(operates)) return Object.freeze({ refuse: true, live: false, captureInputs: inputs })
-  return Object.freeze({ refuse: false, live: true, captureInputs: Object.freeze([]) })
 }
 
 /**
@@ -81,4 +114,11 @@ export function claudeBrowserSendPlan(options = {}) {
  * granted to operate: that grant lasts for the conversation until the card menu's 조작 허용 해제 ends it (as it does for a Codex conversation, which never cleared them), so the next turn carries the
  * same Card again with a fresh token from the standing grant. Not live (no capability, or no operate grant): nothing is kept, exactly as before.
  */
-export const claudeKeptInputs = (live, inputs) => (live === true && Array.isArray(inputs) ? inputs.filter(input => input?.kind === 'browser' && input.selectedByUser === true && operates(input)) : [])
+export const claudeKeptInputs = (live, inputs) => {
+  try {
+    if (live !== true || !Array.isArray(inputs)) return []
+    return inputs.slice(0, MAX_SEND_INPUTS).filter(input => input?.kind === 'browser' && input.selectedByUser === true && operates(input) && hasSafeBrowserUrl(input))
+  } catch {
+    return []
+  }
+}

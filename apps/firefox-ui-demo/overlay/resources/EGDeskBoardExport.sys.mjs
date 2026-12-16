@@ -2,6 +2,8 @@
 // auth, or Desk mutation. All messages/notes are plain text for textContent.
 export { EXPORT_EXISTS_MESSAGE } from './EGDeskProfileTransferView.sys.mjs'
 const BOARD_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/
+const MAX_EXPORT_TEXT_CHARS = 32 * 1024 * 1024
+const MAX_OMITTED_ITEMS = 10_000
 const SAVED_ONLY_NOTE = '저장된 보드만 내보냅니다. 미저장 변경은 포함하지 않습니다.'
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 const freeze = value => {
@@ -14,37 +16,51 @@ const freeze = value => {
 
 /** A portable basename only, never a path; preserve the .canvas extension. */
 export function boardCanvasFilename(title) {
-  let base = (typeof title === 'string' ? title : '').normalize('NFC')
-    .replace(/[<>:"/\\|?*\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, '-')
+  let base = (typeof title === 'string' ? title : '').toWellFormed().normalize('NFC')
+    .replace(/[<>:"/\\|?*\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069\u200e\u200f\u061c]/g, '-')
     .replace(/\s+/g, ' ').trim()
-  while (base.length >= 7 && base.slice(-7).toLowerCase() === '.canvas') base = base.slice(0, -7)
-  let start = 0, end = base.length
-  while (start < end && (base[start] === '.' || base[start] === ' ')) start++
-  while (end > start && (base[end - 1] === '.' || base[end - 1] === ' ')) end--
-  base = base.slice(start, end)
+  const trimDotSpace = s => {
+    let start = 0, end = s.length
+    while (start < end && (s[start] === '.' || s[start] === ' ')) start++
+    while (end > start && (s[end - 1] === '.' || s[end - 1] === ' ')) end--
+    return s.slice(start, end)
+  }
+  base = trimDotSpace(base)
+  while (base.length >= 7 && base.slice(-7).toLowerCase() === '.canvas') {
+    base = trimDotSpace(base.slice(0, -7))
+  }
   const encoder = new TextEncoder()
-  let bytes = 0, bounded = ''
-  for (const char of Array.from(base).slice(0, 80)) {
+  let bytes = 0, chars = 0, bounded = ''
+  for (const char of base) {
+    if (chars >= 80) break
     const size = encoder.encode(char).length
     if (bytes + size > 180) break
-    bounded += char; bytes += size
+    bounded += char; bytes += size; chars++
   }
   base = bounded.replace(/[. ]+$/g, '') || 'Board'
-  if (/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(base)) base = `Board-${base}`
+  if (/^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|$)/i.test(base)) base = `Board-${base}`
   return `${base}.canvas`
 }
 
 function exportPayload(packet) {
   if (!object(packet?.canvas) || !Array.isArray(packet.canvas.nodes) || !Array.isArray(packet.canvas.edges)
       || !object(packet.report) || packet.report.nodes !== packet.canvas.nodes.length || packet.report.edges !== packet.canvas.edges.length
-      || !Array.isArray(packet.report.omitted) || packet.report.omitted.some(item => !object(item)
+      || !Array.isArray(packet.report.omitted) || packet.report.omitted.length > MAX_OMITTED_ITEMS || packet.report.omitted.some(item => !object(item)
         || !(item.id === null || typeof item.id === 'string') || typeof item.kind !== 'string' || typeof item.reason !== 'string')) {
     throw new Error('Invalid Board export response')
   }
   // Snapshot the response before opening a picker; no later mutation of the
   // request adapter's object can change what this click will write.
-  const text = `${JSON.stringify(packet.canvas, null, 2)}\n`
+  const serialized = JSON.stringify(packet.canvas, null, 2)
+  if (typeof serialized !== 'string' || serialized.length > MAX_EXPORT_TEXT_CHARS) {
+    throw new Error('Invalid Board export response')
+  }
+  const text = `${serialized}\n`
   const canvas = JSON.parse(text)
+  if (!object(canvas) || !Array.isArray(canvas.nodes) || !Array.isArray(canvas.edges)
+      || canvas.nodes.length !== packet.report.nodes || canvas.edges.length !== packet.report.edges) {
+    throw new Error('Invalid Board export response')
+  }
   const report = { nodes: packet.report.nodes, edges: packet.report.edges,
     omitted: packet.report.omitted.map(({ id, kind, reason }) => ({ id, kind, reason })) }
   const excluded = canvas.nodes.filter(node => node?.egdesk?.omitted === 'attachment').length
@@ -107,7 +123,7 @@ export function createEGDeskBoardExport({ request, saveText, onState = () => {} 
     finish(run, uncertain ? 'unknown' : status, uncertain ? 'BOARD_EXPORT_WRITE_UNCONFIRMED' : `BOARD_EXPORT_${status.toUpperCase()}`,
       uncertain ? '파일 쓰기가 시작된 뒤 결과를 확인하지 못했습니다. 자동으로 다시 저장하지 않습니다.'
         : status === 'stale' ? '화면 연결이 바뀌어 내보내기를 중단했습니다. 파일을 쓰지 않았습니다.' : '내보내기를 취소했습니다. 파일을 쓰지 않았습니다.', notify)
-    run.controller.abort()
+    try { run.controller.abort() } catch {}
     return state
   }
   const perform = async run => {
@@ -152,13 +168,22 @@ export function createEGDeskBoardExport({ request, saveText, onState = () => {} 
   const exportBoard = (projection = {}) => {
     if (disposed) return Promise.resolve(state)
     if (active) return active.promise
-    const boardId = typeof projection?.boardId === 'string' ? projection.boardId : null
-    const run = { boardId, fileName: boardCanvasFilename(projection?.title), generation, controller: new AbortController(),
+    let boardId = null, title = '', hasStoredBoard = false
+    try {
+      boardId = typeof projection?.boardId === 'string' ? projection.boardId : null
+      title = typeof projection?.title === 'string' ? projection.title : ''
+      hasStoredBoard = projection?.hasStoredBoard === true
+    } catch {
+      boardId = null
+      title = ''
+      hasStoredBoard = false
+    }
+    const run = { boardId, fileName: boardCanvasFilename(title), generation, controller: new AbortController(),
       writeStarted: false, saveInvoked: false, finished: false, report: null, notes: [SAVED_ONLY_NOTE] }
     run.promise = new Promise(resolve => { run.resolve = resolve })
     active = run
     if (!boardId || !BOARD_ID.test(boardId)) finish(run, 'failed', 'BOARD_EXPORT_INPUT', '내보낼 보드를 먼저 선택하세요.')
-    else if (projection.hasStoredBoard !== true) {
+    else if (!hasStoredBoard) {
       finish(run, 'needs-save', 'BOARD_EXPORT_NEEDS_SAVE', '먼저 이 보드를 저장한 뒤 다시 내보내세요. 자동으로 저장하지 않습니다.')
     } else {
       publish(outcome(run, 'fetching', null, '저장된 보드를 변환하고 있습니다.'))

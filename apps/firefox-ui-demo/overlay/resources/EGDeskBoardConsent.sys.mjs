@@ -48,14 +48,20 @@ export const BOARD_CONSENT_TEXT = Object.freeze({
 });
 
 const isObject = value => !!value && typeof value === 'object' && !Array.isArray(value);
-const hasAgenda = body => isObject(body) && isObject(body.agenda);
+const hasAgenda = body => isObject(body) && Object.hasOwn(body, 'agenda') && isObject(body.agenda);
+const MAX_CONSENT_FEATURES_LIST = 256;
 
 /** The enabled features of a saved Board body, in a fixed order; unknown or not-enableable names are dropped. Nothing saved reads as []. */
 export function consentFeaturesOf(body, topic = false) {
   try {
-    const list = body?.agenda?.consent?.features;
-    if (!Array.isArray(list)) return [];
-    return enableableFeatures(topic).filter(id => list.includes(id));
+    if (!hasAgenda(body) || !Object.hasOwn(body.agenda, 'consent')) return [];
+    const consent = body.agenda.consent;
+    if (!isObject(consent) || !Object.hasOwn(consent, 'features')) return [];
+    const list = consent.features;
+    if (!Array.isArray(list) || list.length > MAX_CONSENT_FEATURES_LIST) return [];
+    const picked = new Set();
+    for (const item of list) if (typeof item === 'string') picked.add(item);
+    return enableableFeatures(topic).filter(id => picked.has(id));
   } catch {
     return [];
   }

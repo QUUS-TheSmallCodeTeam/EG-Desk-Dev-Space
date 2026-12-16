@@ -6,23 +6,49 @@ import { setSystemTimeout, clearSystemTimeout } from './EGDeskSystemTimer.sys.mj
 export const FORGET_QUEUE_PREF = 'egdesk.pendingForgets.v1'
 export const FORGET_QUEUE_MAX = 2000
 export const FORGET_BACKOFF_MS = Object.freeze([1000, 2000, 4000, 8000, 15000, 30000])
+const MAX_BACKOFF_MS = 2_147_483_647
+const MAX_PENDING_JSON_CHARS = 1024 * 1024
+
+const validId = id => typeof id === 'string' && id.length > 0 && id.length <= 300 && !/[\u0000-\u001f\u007f]/.test(id)
+
+function normalizeBackoff(raw) {
+  if (!Array.isArray(raw) || !raw.length) return FORGET_BACKOFF_MS
+  const cleaned = []
+  for (const entry of raw) {
+    if (typeof entry === 'number' && Number.isFinite(entry) && entry >= 0) {
+      cleaned.push(Math.min(MAX_BACKOFF_MS, Math.floor(entry)))
+    }
+  }
+  return cleaned.length ? Object.freeze(cleaned) : FORGET_BACKOFF_MS
+}
 
 export function retryable(error) {
-  const status = error?.status
+  let status
+  try { status = error?.status } catch { return true }
   if (!Number.isInteger(status) || status < 100) return true // no response (no status, or 0): the bridge is down, restarting or the connection dropped
   return status >= 500 || status === 408 || status === 429
 }
 
 export function parsePending(text) {
+  if (typeof text !== 'string' || !text || text.length > MAX_PENDING_JSON_CHARS) return []
   try {
     const list = JSON.parse(text)
     if (!Array.isArray(list)) return []
-    return [...new Set(list.filter(id => typeof id === 'string' && id.length > 0 && id.length <= 300))].slice(0, FORGET_QUEUE_MAX)
+    return [...new Set(list.filter(validId))].slice(0, FORGET_QUEUE_MAX)
   } catch { return [] }
 }
 
-export function createForgetQueue({ send, load = () => [], save = () => {}, setTimer = setSystemTimeout, clearTimer = clearSystemTimeout, backoff = FORGET_BACKOFF_MS } = {}) {
+export function createForgetQueue(options = {}) {
+  const { send, load = () => [], save = () => {}, setTimer = setSystemTimeout, clearTimer = clearSystemTimeout, backoff = FORGET_BACKOFF_MS } =
+    options && typeof options === 'object' ? options : {}
   if (typeof send !== 'function') throw new TypeError('send is required')
+  const schedule = normalizeBackoff(backoff)
+  const cancelTimer = () => {
+    if (timer === null) return
+    const handle = timer
+    timer = null
+    try { clearTimer(handle) } catch {}
+  }
   // A load callback can expose only a startup snapshot. Keep our writes while
   // that snapshot stays unchanged; a changed pref always takes precedence.
   let snapshot, written
@@ -126,10 +152,19 @@ export function createForgetQueue({ send, load = () => [], save = () => {}, setT
           if (retryable(error)) {
             if (stopped) return
             if (acknowledged.size || pending.some(item => !item.stored)) persist(refresh())
-            const delay = backoff[Math.min(attempt, backoff.length - 1)]
+            const delay = schedule[Math.min(attempt, schedule.length - 1)]
             attempt++
-            if (timer !== null) { clearTimer(timer); timer = null }
-            timer = setTimer(() => { timer = null; void drain() }, delay)
+            cancelTimer()
+            try {
+              const handle = setTimer(() => { timer = null; void drain() }, delay)
+              if (stopped) {
+                if (handle != null) { try { clearTimer(handle) } catch {} }
+              } else {
+                timer = handle ?? null
+              }
+            } catch {
+              timer = null
+            }
             return
           }
         }
@@ -148,7 +183,7 @@ export function createForgetQueue({ send, load = () => [], save = () => {}, setT
   }
   return {
     enqueue(id) {
-      if (typeof id !== 'string' || !id || id.length > 300) return false
+      if (stopped || !validId(id)) return false
       const latest = refresh()
       // Never suppress local enqueue solely because another window left id in the shared pref
       // (e.g. after a failed ACK clear); without a local pending owner, the sibling's later
@@ -166,11 +201,11 @@ export function createForgetQueue({ send, load = () => [], save = () => {}, setT
     },
     // Start (or restart) the queue: after a start, or once the bridge is reachable again; a waiting retry is brought forward.
     resume() {
-      if (timer !== null) { clearTimer(timer); timer = null }
+      cancelTimer()
       attempt = 0
       return drain(true)
     },
-    stop() { stopped = true; if (timer !== null) { clearTimer(timer); timer = null } },
+    stop() { stopped = true; cancelTimer() },
     pending: () => pending.map(item => item.id),
     idle: () => !running && timer === null,
   }
