@@ -24,7 +24,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
 import * as fs from 'node:fs/promises'
 import path from 'node:path'
-import { hasSymlinkAncestor } from './egdesk-private-files.mjs'
+import { hasSymlinkAncestor, isPrivateSqliteFile } from './egdesk-private-files.mjs'
 import { normalizeFolderIdentity, projectReconnectState } from './egdesk-project-identity.mjs'
 import { enableSqliteWalMode } from './egdesk-sqlite-runtime.mjs'
 
@@ -57,7 +57,7 @@ function opaqueId(value, name) {
 
 function oneLine(value, name, maximum) {
   if (typeof value !== 'string') fail('INVALID_PROJECT_SCRIPT', `${name} must be text`)
-  const text = value.normalize('NFC').trim()
+  const text = value.toWellFormed().normalize('NFC').trim()
   if (!text || text.length > maximum || LINE_BAD.test(text)) fail('INVALID_PROJECT_SCRIPT', `${name} must be one line of 1–${maximum} characters`)
   return text
 }
@@ -201,14 +201,14 @@ export async function openEGDeskProjectStore(options = {}) {
   const canonicalDir = await fs.realpath(cleanDir)
   const databasePath = path.join(canonicalDir, `projects-${createHash('sha256').update(ownerScope).digest('hex')}.sqlite`)
   for (const suffix of ['', '-wal', '-shm', '-journal']) {
-    const candidate = `${databasePath}${suffix}`
-    const existing = await fs.lstat(candidate).catch(error => error.code === 'ENOENT' ? null : Promise.reject(error))
-    const badLinks = existing && (suffix === '' ? existing.nlink !== 1 : existing.nlink > 1)
-    if (existing && (!existing.isFile() || existing.isSymbolicLink() || badLinks)) fail('INVALID_STORE_SCOPE', 'Project database is not a regular file', 500)
+    if (!isPrivateSqliteFile(`${databasePath}${suffix}`, { ephemeral: suffix !== '' })) {
+      fail('INVALID_STORE_SCOPE', 'Project database is not a private regular file', 500)
+    }
   }
   const created = await fs.open(databasePath, constants.O_CREAT | constants.O_RDWR | (constants.O_NOFOLLOW || 0), 0o600)
   await created.close()
   await fs.chmod(databasePath, 0o600)
+  if (!isPrivateSqliteFile(databasePath)) fail('INVALID_STORE_SCOPE', 'Project database is not a private regular file', 500)
   const { DatabaseSync } = await import('node:sqlite')
   let db
   try {
@@ -230,6 +230,13 @@ export async function openEGDeskProjectStore(options = {}) {
   const selectInheritance = db.prepare('SELECT boardId FROM room_project_inheritance WHERE roomId = ?')
   let closed = false
   const ensureOpen = () => { if (closed) fail('STORE_CLOSED', 'Project store is closed', 503) }
+  const safeNow = () => {
+    try {
+      const ts = typeof now === 'function' ? Number(now()) : Date.now()
+      if (Number.isSafeInteger(ts) && ts >= 0) return ts
+    } catch {}
+    return Date.now()
+  }
   const read = id => { const row = selectProject.get(id); return row ? parseStoredRecord(row.payload) : null }
   const write = record => { upsertProject.run(record.id, JSON.stringify(checkedRecord(record))); return structuredClone(record) }
   const dropIfUnused = id => { if (id && countBindings.get(id).count === 0) deleteProject.run(id) }
@@ -253,11 +260,12 @@ export async function openEGDeskProjectStore(options = {}) {
       if (previousRecord && previousRecord.workspaceRoot === workspaceRoot) {
         // Same folder picked again (e.g. after reconnect-required): keep the
         // project and its commands, take the new identity.
-        record = { ...previousRecord, identity: folder, title: name, updatedAt: now() }
+        record = { ...previousRecord, identity: folder, title: name, updatedAt: safeNow() }
       } else {
         const shared = allProjects.all().map(row => parseStoredRecord(row.payload))
           .find(item => item.workspaceRoot === workspaceRoot && item.identity.dev === folder.dev && item.identity.ino === folder.ino)
-        record = shared ? { ...shared, updatedAt: now() } : { id: makeId(), title: name, workspaceRoot, identity: folder, scripts: [], createdAt: now(), updatedAt: now() }
+        const ts = safeNow()
+        record = shared ? { ...shared, updatedAt: ts } : { id: makeId(), title: name, workspaceRoot, identity: folder, scripts: [], createdAt: ts, updatedAt: ts }
       }
       write(record)
       upsertBinding.run(scope, key, record.id, boardId ?? null)
@@ -342,7 +350,7 @@ export async function openEGDeskProjectStore(options = {}) {
       return transaction(() => {
         const record = read(projectId)
         if (!record) fail('UNKNOWN_PROJECT', 'Project is not attached', 404)
-        return write({ ...record, scripts: normalized, updatedAt: now() })
+        return write({ ...record, scripts: normalized, updatedAt: safeNow() })
       })
     },
     list() { ensureOpen(); return allProjects.all().map(row => parseStoredRecord(row.payload)) },

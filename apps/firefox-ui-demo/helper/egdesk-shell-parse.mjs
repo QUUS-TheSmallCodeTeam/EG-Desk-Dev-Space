@@ -19,20 +19,25 @@ function readAnsiC(text, start) {
       if (Object.hasOwn(ANSI_C_ESCAPES, next)) { value += ANSI_C_ESCAPES[next]; j += 2; continue }
       if (next === 'x') {
         const hex = /^[0-9A-Fa-f]{1,2}/.exec(text.slice(j + 2))
-        if (hex) { value += String.fromCharCode(Number.parseInt(hex[0], 16)); j += 2 + hex[0].length; continue }
+        if (hex) {
+          const code = Number.parseInt(hex[0], 16)
+          if (code !== 0) value += String.fromCharCode(code)
+          j += 2 + hex[0].length; continue
+        }
       }
       if (next === 'u' || next === 'U') {
         const max = next === 'u' ? 4 : 8
         const hex = new RegExp(`^[0-9A-Fa-f]{1,${max}}`).exec(text.slice(j + 2))
         if (hex) {
           const cp = Number.parseInt(hex[0], 16)
-          if (cp >= 0 && cp <= 0x10ffff) value += String.fromCodePoint(cp)
+          if (cp > 0 && cp <= 0x10ffff) value += (cp >= 0xd800 && cp <= 0xdfff) ? '\uFFFD' : String.fromCodePoint(cp)
           j += 2 + hex[0].length; continue
         }
       }
       if (next >= '0' && next <= '7') {
         const oct = /^[0-7]{1,3}/.exec(text.slice(j + 1))
-        value += String.fromCharCode(Number.parseInt(oct[0], 8) & 0xff)
+        const code = Number.parseInt(oct[0], 8) & 0xff
+        if (code !== 0) value += String.fromCharCode(code)
         j += 1 + oct[0].length; continue
       }
       value += '\\' + next; j += 2; continue
@@ -59,100 +64,113 @@ function readBacktick(text, start, inDoubleQuote) {
 }
 
 function readBalanced(text, start) {
-  let depth = 1, quote = null, braceDepth = 0, innerQuote = null
-  const caseStack = []
-  let curWord = '', atCmdStart = true
-  const finishWord = () => {
-    if (!curWord) return
-    if (curWord === 'case' && atCmdStart) caseStack.push({ awaitingIn: true, inPat: false, patParen: false })
-    else if (curWord === 'in' && caseStack.length && caseStack[caseStack.length - 1].awaitingIn) {
-      caseStack[caseStack.length - 1].awaitingIn = false
-      caseStack[caseStack.length - 1].inPat = true
-    } else if (curWord === 'esac' && caseStack.length) {
-      caseStack.pop()
-      atCmdStart = true
-    } else if (['if', 'then', 'else', 'elif', 'do', '{', '!'].includes(curWord)) {
-      atCmdStart = true
+  const makeFrame = frameStart => ({
+    start: frameStart,
+    depth: 1,
+    quote: null,
+    braceDepth: 0,
+    innerQuote: null,
+    caseStack: [],
+    curWord: '',
+    atCmdStart: true,
+  })
+  const frames = [makeFrame(start)]
+  const finishWord = frame => {
+    if (!frame.curWord) return
+    if (frame.curWord === 'case' && frame.atCmdStart) frame.caseStack.push({ awaitingIn: true, inPat: false, patParen: false })
+    else if (frame.curWord === 'in' && frame.caseStack.length && frame.caseStack[frame.caseStack.length - 1].awaitingIn) {
+      frame.caseStack[frame.caseStack.length - 1].awaitingIn = false
+      frame.caseStack[frame.caseStack.length - 1].inPat = true
+    } else if (frame.curWord === 'esac' && frame.caseStack.length) {
+      frame.caseStack.pop()
+      frame.atCmdStart = true
+    } else if (['if', 'then', 'else', 'elif', 'do', '{', '!'].includes(frame.curWord)) {
+      frame.atCmdStart = true
     } else {
-      atCmdStart = false
+      frame.atCmdStart = false
     }
-    curWord = ''
+    frame.curWord = ''
   }
   for (let j = start; j < text.length; j++) {
+    const frame = frames[frames.length - 1]
     const c = text[j]
-    if (quote) {
-      if (quote === '"') {
-        if (innerQuote) {
-          if (c === '\\' && innerQuote === '"') { j++; continue }
-          if (c === '$' && text[j + 1] === '(' && innerQuote === '"') { const r = readBalanced(text, j + 2); j = r.end - 1; continue }
-          if (c === '`' && innerQuote === '"') { const r = readBacktick(text, j + 1, true); j = r.end - 1; continue }
-          if (c === innerQuote) innerQuote = null
+    if (frame.quote) {
+      if (frame.quote === '"') {
+        if (frame.innerQuote) {
+          if (c === '\\' && frame.innerQuote === '"') { j++; continue }
+          if (c === '$' && text[j + 1] === '(' && frame.innerQuote === '"') { frames.push(makeFrame(j + 2)); j++; continue }
+          if (c === '`' && frame.innerQuote === '"') { const r = readBacktick(text, j + 1, true); j = r.end - 1; continue }
+          if (c === frame.innerQuote) frame.innerQuote = null
           continue
         }
         if (c === '\\') { j++; continue }
-        if (c === '$' && text[j + 1] === '(') { const r = readBalanced(text, j + 2); j = r.end - 1; continue }
+        if (c === '$' && text[j + 1] === '(') { frames.push(makeFrame(j + 2)); j++; continue }
         if (c === '`') { const r = readBacktick(text, j + 1, true); j = r.end - 1; continue }
-        if (c === '$' && text[j + 1] === '{') { braceDepth++; j++; continue }
-        if (braceDepth > 0) {
-          if (c === '"' || c === "'") { innerQuote = c; continue }
-          if (c === '}') { braceDepth--; continue }
+        if (c === '$' && text[j + 1] === '{') { frame.braceDepth++; j++; continue }
+        if (frame.braceDepth > 0) {
+          if (c === '"' || c === "'") { frame.innerQuote = c; continue }
+          if (c === '}') { frame.braceDepth--; continue }
           continue
         }
-        if (c === '"') quote = null
+        if (c === '"') frame.quote = null
         continue
       }
-      if (c === '\\' && quote === "$'") { j++; continue }
-      if (c === (quote === "$'" ? "'" : quote)) quote = null
+      if (c === '\\' && frame.quote === "$'") { j++; continue }
+      if (c === (frame.quote === "$'" ? "'" : frame.quote)) frame.quote = null
       continue
     }
-    if (c === '$' && text[j + 1] === "'") { finishWord(); quote = "$'"; j++; continue }
-    if (c === '$' && text[j + 1] === '"') { finishWord(); quote = '"'; j++; continue }
-    if (c === "'" || c === '"') { finishWord(); quote = c; continue }
-    if (c === '\\') { curWord += text[j + 1] ?? ''; j++; continue }
-    if (c === '#' && (j === start || /[\s;&|()<>]/.test(text[j - 1]))) {
-      finishWord()
+    if (c === '$' && text[j + 1] === "'") { finishWord(frame); frame.quote = "$'"; j++; continue }
+    if (c === '$' && text[j + 1] === '"') { finishWord(frame); frame.quote = '"'; j++; continue }
+    if (c === "'" || c === '"') { finishWord(frame); frame.quote = c; continue }
+    if (c === '\\') { frame.curWord += text[j + 1] ?? ''; j++; continue }
+    if (c === '#' && (j === frame.start || /[\s;&|()<>]/.test(text[j - 1]))) {
+      finishWord(frame)
       const nl = text.indexOf('\n', j)
       if (nl < 0) return { inner: text.slice(start), end: text.length }
-      atCmdStart = true
+      frame.atCmdStart = true
       j = nl; continue
     }
-    if (c === '`') { finishWord(); const r = readBacktick(text, j + 1, false); j = r.end - 1; continue }
-    if (c === '$' && text[j + 1] === '(') { finishWord(); const r = readBalanced(text, j + 2); j = r.end - 1; continue }
+    if (c === '`') { finishWord(frame); const r = readBacktick(text, j + 1, false); j = r.end - 1; continue }
+    if (c === '$' && text[j + 1] === '(') { finishWord(frame); frames.push(makeFrame(j + 2)); j++; continue }
     if (c === ';' && (text[j + 1] === ';' || text[j + 1] === '&')) {
-      finishWord()
-      if (caseStack.length) {
-        caseStack[caseStack.length - 1].inPat = true
-        caseStack[caseStack.length - 1].patParen = false
+      finishWord(frame)
+      if (frame.caseStack.length) {
+        frame.caseStack[frame.caseStack.length - 1].inPat = true
+        frame.caseStack[frame.caseStack.length - 1].patParen = false
       }
-      atCmdStart = true
-      j++; continue
-    }
-    if (c === ';' || c === '&' || c === '|' || c === '\n') {
-      finishWord()
-      if (!(c === '|' && caseStack.length && caseStack[caseStack.length - 1].inPat)) atCmdStart = true
+      frame.atCmdStart = true
+      j += text[j + 1] === ';' && text[j + 2] === '&' ? 2 : 1
       continue
     }
-    if (c === ' ' || c === '\t' || c === '\r') { finishWord(); continue }
+    if (c === ';' || c === '&' || c === '|' || c === '\n') {
+      finishWord(frame)
+      if (!(c === '|' && frame.caseStack.length && frame.caseStack[frame.caseStack.length - 1].inPat)) frame.atCmdStart = true
+      continue
+    }
+    if (c === ' ' || c === '\t' || c === '\r') { finishWord(frame); continue }
     if (c === '(') {
-      finishWord()
-      if (caseStack.length && caseStack[caseStack.length - 1].inPat && !caseStack[caseStack.length - 1].patParen) {
-        caseStack[caseStack.length - 1].patParen = true
+      finishWord(frame)
+      if (frame.caseStack.length && frame.caseStack[frame.caseStack.length - 1].inPat && !frame.caseStack[frame.caseStack.length - 1].patParen) {
+        frame.caseStack[frame.caseStack.length - 1].patParen = true
       } else {
-        depth++
-        atCmdStart = true
+        frame.depth++
+        frame.atCmdStart = true
       }
       continue
     }
     if (c === ')') {
-      finishWord()
-      if (caseStack.length && caseStack[caseStack.length - 1].inPat) {
-        caseStack[caseStack.length - 1].inPat = false
-        caseStack[caseStack.length - 1].patParen = false
-        atCmdStart = true
-      } else if (--depth === 0) return { inner: text.slice(start, j), end: j + 1 }
+      finishWord(frame)
+      if (frame.caseStack.length && frame.caseStack[frame.caseStack.length - 1].inPat) {
+        frame.caseStack[frame.caseStack.length - 1].inPat = false
+        frame.caseStack[frame.caseStack.length - 1].patParen = false
+        frame.atCmdStart = true
+      } else if (--frame.depth === 0) {
+        if (frames.length > 1) frames.pop()
+        else return { inner: text.slice(start, j), end: j + 1 }
+      }
       continue
     }
-    curWord += c
+    frame.curWord += c
   }
   return { inner: text.slice(start), end: text.length }
 }
@@ -169,9 +187,19 @@ function heredocSubs(body) {
   return subs
 }
 
+const MAX_NUL_SCAN_CHARS = 1024 * 1024
+
 function safeShellText(input) {
   const raw = typeof input === 'string' ? input : (typeof input === 'number' || typeof input === 'boolean') ? String(input) : ''
-  return raw.slice(0, SHELL_PARSE_LIMITS.chars).replace(/\0/g, '')
+  const limit = SHELL_PARSE_LIMITS.chars
+  if (!raw.includes('\0')) return raw.slice(0, limit).toWellFormed()
+  const scanLimit = Math.min(raw.length, MAX_NUL_SCAN_CHARS)
+  let out = ''
+  for (let offset = 0; offset < scanLimit && out.length < limit; offset += limit) {
+    const chunk = raw.slice(offset, Math.min(scanLimit, offset + limit)).replace(/\0/g, '')
+    if (chunk) out += chunk
+  }
+  return out.slice(0, limit).toWellFormed()
 }
 
 /** Tokens: { t: 'w', v, dyn, subs: [inner text], proc? } | { t: 'op', v } | { t: 'doc', v, subs? } (here-document text). */
@@ -276,7 +304,8 @@ export function lexShell(input) {
       }
       tokens.push({ t: 'op', v: 'redir', fd, op }); continue
     }
-    if (two === '&&' || two === '||' || two === '|&' || two === ';;') { end(); tokens.push({ t: 'op', v: two === '|&' ? '|' : two }); i += 2; continue }
+    if (three === ';;&') { end(); tokens.push({ t: 'op', v: ';;&' }); i += 3; continue }
+    if (two === '&&' || two === '||' || two === '|&' || two === ';;' || two === ';&') { end(); tokens.push({ t: 'op', v: two === '|&' ? '|' : two }); i += 2; continue }
     if (c === ';' || c === '&' || c === '|') { end(); tokens.push({ t: 'op', v: c }); i++; continue }
     if (c === '(' && !word) { parens++; tokens.push({ t: 'op', v: c }); i++; continue }
     if (c === ')' && (parens > 0 || !word)) { end(); if (parens > 0) parens--; tokens.push({ t: 'op', v: c }); i++; continue }
@@ -353,7 +382,7 @@ export function parseShell(text) {
       const docs = pendingDoc; pendingDoc = 0
       if (cur && docs) cur.heredocOpen = docs
       if (token.v === '|') { finish(true); continue }
-      if (token.v === ';;') { finish(); if (topCase) topCase.stage = 'pat'; continue }
+      if (token.v === ';;' || token.v === ';&' || token.v === ';;&') { finish(); if (topCase) topCase.stage = 'pat'; continue }
       if (token.v === '(') { finish(); out.push({ scope: 'open' }); continue }
       if (token.v === ')') { finish(); out.push({ scope: 'close' }); continue }
       finish(); continue

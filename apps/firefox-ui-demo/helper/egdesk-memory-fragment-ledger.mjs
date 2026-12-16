@@ -73,7 +73,13 @@ function canonicalJson(value, errorCode = 'MEMORY_FRAGMENT_INVALID_INPUT', label
     if (depth > MAX_JSON_DEPTH) {
       throw ledgerError(errorCode, `${label} nesting exceeds ${MAX_JSON_DEPTH} levels`)
     }
-    if (item === null || typeof item === 'string' || typeof item === 'boolean') return item
+    if (item === null || typeof item === 'boolean') return item
+    if (typeof item === 'string') {
+      if (!item.isWellFormed()) {
+        throw ledgerError(errorCode, `${label} must contain only well-formed Unicode strings`)
+      }
+      return item
+    }
     if (typeof item === 'number') {
       if (!Number.isFinite(item) || Object.is(item, -0)) {
         throw ledgerError(errorCode, `${label} must contain only finite lossless JSON numbers`)
@@ -97,6 +103,9 @@ function canonicalJson(value, errorCode = 'MEMORY_FRAGMENT_INVALID_INPUT', label
       const sorted = Object.create(null)
       const keys = Object.keys(item).sort()
       for (const key of keys) {
+        if (!key.isWellFormed()) {
+          throw ledgerError(errorCode, `${label} keys must be well-formed Unicode strings`)
+        }
         const desc = Object.getOwnPropertyDescriptor(item, key)
         if (!desc || !desc.enumerable || !('value' in desc)) {
           throw ledgerError(errorCode, `${label} properties must be enumerable data properties`)
@@ -133,7 +142,7 @@ function validateIdempotencyKey(key) {
     throw ledgerError('MEMORY_FRAGMENT_INVALID_INPUT', 'idempotencyKey must be a non-empty string')
   }
   const trimmed = key.trim()
-  if (!trimmed || trimmed.length > MAX_IDEMPOTENCY_KEY || CTRL_RE.test(trimmed)) {
+  if (!trimmed || trimmed.length > MAX_IDEMPOTENCY_KEY || CTRL_RE.test(trimmed) || !trimmed.isWellFormed()) {
     throw ledgerError('MEMORY_FRAGMENT_INVALID_INPUT', 'idempotencyKey is invalid')
   }
   return trimmed
@@ -144,7 +153,7 @@ function validateNonEmptyBoundedString(value, maxLen, errorCode, label) {
     throw ledgerError(errorCode, `${label} must be a non-empty string`)
   }
   const trimmed = value.trim()
-  if (!trimmed || trimmed.length > maxLen || CTRL_RE.test(trimmed)) {
+  if (!trimmed || trimmed.length > maxLen || CTRL_RE.test(trimmed) || !trimmed.isWellFormed()) {
     throw ledgerError(errorCode, `${label} is invalid`)
   }
   return trimmed
@@ -333,8 +342,8 @@ function validateCommonWriteFields(raw) {
     throw ledgerError('MEMORY_FRAGMENT_INVALID_INPUT', 'content must be a non-empty string')
   }
   const content = raw.content.trim()
-  if (!content || content.length > MAX_CONTENT_CHARS || content.includes('\0')) {
-    throw ledgerError('MEMORY_FRAGMENT_INVALID_INPUT', 'content must be a non-empty bounded string without null bytes')
+  if (!content || content.length > MAX_CONTENT_CHARS || content.includes('\0') || !content.isWellFormed()) {
+    throw ledgerError('MEMORY_FRAGMENT_INVALID_INPUT', 'content must be a non-empty well-formed bounded string without null bytes')
   }
 
   const metadata = validateMetadata(raw.metadata)
@@ -544,7 +553,8 @@ function hydrateEdgeRow(row) {
  * 3. Append-only supersedes correction graph separating active fragments vs full chain
  * 4. Persistent private SQLite storage with strict scopeId isolation
  */
-export function openMemoryFragmentLedger({ dbPath, now = Date.now } = {}) {
+export function openMemoryFragmentLedger(options = {}) {
+  const { dbPath, now = Date.now } = options && typeof options === 'object' ? options : {}
   if (typeof dbPath !== 'string' || !dbPath || !path.isAbsolute(dbPath) || dbPath.includes('\0') || /[\\/]$/.test(dbPath)) {
     throw ledgerError('MEMORY_FRAGMENT_INVALID_PATH', 'An explicit absolute SQLite dbPath is required')
   }
@@ -640,7 +650,13 @@ export function openMemoryFragmentLedger({ dbPath, now = Date.now } = {}) {
   const ensureOpen = () => {
     if (closed) throw ledgerError('MEMORY_FRAGMENT_LEDGER_CLOSED', 'Memory fragment ledger is closed')
   }
-  const nowIso = () => toIsoTimestamp(typeof now === 'function' ? now() : Date.now())
+  const nowIso = () => {
+    try {
+      return toIsoTimestamp(typeof now === 'function' ? now() : Date.now())
+    } catch {
+      return new Date().toISOString()
+    }
+  }
 
   function transaction(action) {
     ensureOpen()

@@ -3,10 +3,16 @@ import { publicText } from './codex-chat-values.mjs'
 import { extractErrorText } from './egdesk-error-text.mjs'
 
 const GOOGLE_SECRET_RE = /\b(?:AIza[0-9A-Za-z_-]{20,}|ya29\.[0-9A-Za-z._-]{10,})\b|(?<![A-Za-z0-9_/-])1\/\/[0-9A-Za-z_-]{20,}/g
-const redactRpcErrorText = text => publicText(String(text ?? '').replace(GOOGLE_SECRET_RE, '[REDACTED]'), 2000) || 'Codex request failed'
+const wellFormed = text => (typeof text === 'string' && !text.isWellFormed() ? text.toWellFormed() : text)
+const redactRpcErrorText = text => wellFormed(publicText(String(text ?? '').replace(GOOGLE_SECRET_RE, '[REDACTED]'), 2000)) || 'Codex request failed'
 
 const DEFAULT_RPC_TIMEOUT_MS = 30000
 const MAX_RPC_TIMEOUT_MS = 2_147_483_647
+const MAX_RPC_FRAME_BYTES = 32 * 1024 * 1024
+const isValidRpcId = id => (typeof id === 'number' && Number.isFinite(id)) || (typeof id === 'string' && id.length > 0 && id.length <= 512)
+const safeErrorCode = code => (typeof code === 'number' && Number.isFinite(code))
+  ? code
+  : (typeof code === 'string' && code.length > 0 ? redactRpcErrorText(code).slice(0, 128) : undefined)
 
 export class AppServerRpc {
   constructor({ send, onNotification = () => {}, onRequest = () => {}, timeoutMs = DEFAULT_RPC_TIMEOUT_MS, experimentalApi = false }) {
@@ -56,21 +62,30 @@ export class AppServerRpc {
 
   respond(id, result, error) {
     if (this.closed || !this.ready) throw new Error('Codex app-server is not connected')
+    if (!isValidRpcId(id)) throw new TypeError('Invalid JSON-RPC id')
     this.send(JSON.stringify(error != null ? { id, error } : { id, result: result === undefined ? null : result }))
   }
 
   receive(raw) {
     if (this.closed) return
+    let text
+    if (typeof raw === 'string') text = raw
+    else if (Buffer.isBuffer(raw) || raw instanceof Uint8Array) text = Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength).toString('utf8')
+    else return
+    if (!text || text.length > MAX_RPC_FRAME_BYTES) return
     let message
-    try { message = JSON.parse(String(raw)) } catch { return }
+    try { message = JSON.parse(text) } catch { return }
     if (!message || typeof message !== 'object' || Array.isArray(message)) return
     // Server requests also carry an id; never consume them as client responses.
     if (typeof message.method === 'string') {
-      if (Object.hasOwn(message, 'id') && message.id !== null && message.id !== undefined) this.onRequest(message)
-      else this.onNotification(message)
+      if (!message.method) return
+      if (Object.hasOwn(message, 'id') && message.id !== null && message.id !== undefined) {
+        if (!isValidRpcId(message.id)) return
+        this.onRequest(message)
+      } else this.onNotification(message)
       return
     }
-    if (!Object.hasOwn(message, 'id')) return
+    if (!Object.hasOwn(message, 'id') || !isValidRpcId(message.id)) return
     const pending = this.pending.get(message.id)
     if (!pending) return
     const hasResult = Object.hasOwn(message, 'result')
@@ -82,7 +97,7 @@ export class AppServerRpc {
       const rawMessage = typeof message.error?.message === 'string' && extractErrorText(message.error.message)
         ? message.error.message
         : (extractErrorText(message.error) || 'Codex request failed')
-      pending.reject(Object.assign(new Error(redactRpcErrorText(rawMessage)), { code: message.error?.code }))
+      pending.reject(Object.assign(new Error(redactRpcErrorText(rawMessage)), { code: safeErrorCode(message.error?.code) }))
     } else pending.resolve(message.result)
   }
 

@@ -1,7 +1,7 @@
 import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readSync, realpathSync, renameSync, unlinkSync, writeSync } from 'node:fs'
 import { randomBytes } from 'node:crypto'
 import path from 'node:path'
-import { isOwnedAndPrivate } from './egdesk-private-files.mjs'
+import { hasSymlinkAncestorSync, isOwnedAndPrivate } from './egdesk-private-files.mjs'
 import { COMPUTER_CONTROL_POLICIES } from './codex-computer-control.mjs'
 import { CONTEXT_SUGGEST_DEFAULT, normalizeContextSuggest } from './egdesk-context-resolver.mjs'
 
@@ -140,10 +140,14 @@ export function openBridgeSettings({ dataDir, log = defaultLog, now = Date.now }
   try {
     if (typeof dataDir !== 'string' || !dataDir || dataDir.includes('\0') || !path.isAbsolute(dataDir)) throw Object.assign(new Error('dataDir must be absolute'), { code: 'INVALID_DATA_DIR' })
     const targetDir = path.resolve(dataDir)
+    if (hasSymlinkAncestorSync(targetDir)) throw Object.assign(new Error('not private'), { code: 'NOT_PRIVATE' })
     let existing = null
     try { existing = lstatSync(targetDir) } catch (error) { if (error?.code !== 'ENOENT') throw error }
     if (existing && (!existing.isDirectory() || existing.isSymbolicLink())) throw Object.assign(new Error('not private'), { code: 'NOT_PRIVATE' })
-    if (!existing) mkdirSync(targetDir, { recursive: true, mode: 0o700 })
+    if (!existing) {
+      mkdirSync(targetDir, { recursive: true, mode: 0o700 })
+      if (hasSymlinkAncestorSync(targetDir)) throw Object.assign(new Error('not private'), { code: 'NOT_PRIVATE' })
+    }
     const stat = lstatSync(targetDir)
     dir = realpathSync.native(targetDir)
     if (!stat.isDirectory() || stat.isSymbolicLink() || !isOwnedAndPrivate(dir, stat, 0o077)) throw Object.assign(new Error('not private'), { code: 'NOT_PRIVATE' })
@@ -168,7 +172,8 @@ export function openBridgeSettings({ dataDir, log = defaultLog, now = Date.now }
       }
     } catch (error) {
       if (error instanceof SettingsContentError) {
-        const rawStamp = now()
+        let rawStamp
+        try { rawStamp = typeof now === 'function' ? now() : NaN } catch { rawStamp = NaN }
         const stamp = Number.isSafeInteger(rawStamp) && rawStamp >= 0 ? rawStamp : Date.now()
         const aside = `${BRIDGE_SETTINGS_FILE}.corrupt-${stamp}-${randomBytes(4).toString('hex')}`
         try {
@@ -187,6 +192,7 @@ export function openBridgeSettings({ dataDir, log = defaultLog, now = Date.now }
   }
 
   function write(next) {
+    if (hasSymlinkAncestorSync(dir)) throw Object.assign(new Error('not private'), { code: 'NOT_PRIVATE' })
     const dirStat = lstatSync(dir)
     if (!dirStat.isDirectory() || dirStat.isSymbolicLink() || !isOwnedAndPrivate(dir, dirStat, 0o077)) throw Object.assign(new Error('not private'), { code: 'NOT_PRIVATE' })
     const body = `${JSON.stringify({ version: BRIDGE_SETTINGS_VERSION, ...next.values, ...next.extra }, null, 2)}\n`

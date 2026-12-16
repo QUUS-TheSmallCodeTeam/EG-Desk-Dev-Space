@@ -28,7 +28,7 @@ import { createScreenSnapshotHttp, createScreenSnapshotStore } from './egdesk-sc
 import { createAccountAccessTracker, createChatHttpHandler, createComputerControlHttpHandler, createRateLimitSync, createReconnectBackoff, extractVisualBriefCanvasContext, guardBridgeRequest, guardBridgeRoute, readJsonBody, sendJson, setBridgeCors } from './codex-bridge-http.mjs'
 import { bridgeBuildState, expectedOverlayBuild, startBridgeBuild, startDeferredBridgeBuild, waitForBridgeBuild } from './egdesk-bridge-build.mjs'
 import { createInheritedMcpSync } from './codex-inherited-mcp.mjs'
-import { BoundedSseClient } from './codex-bridge-sse.mjs'
+import { BoundedSseClient, formatSseFrame } from './codex-bridge-sse.mjs'
 import { TerminalSessionRegistry } from './terminal-sessions.mjs'
 import { createTerminalRunWatch } from './egdesk-terminal-run-watch.mjs'
 import { createTerminalStateWatch } from './egdesk-terminal-state-watch.mjs'
@@ -232,12 +232,38 @@ const authState = {
 }
 
 let recordingTimeline = null // Lane P6c (임시 이름: EGDESK_RECORDING_TIMELINE, default off)
+const SAFE_AUTH_MODE_RE = /^[A-Za-z0-9._-]{1,64}$/
+const SAFE_LOGIN_ID_RE = /^[^\u0000-\u001f\u007f]{1,256}$/
+const MAX_WS_RPC_BYTES = 32 * 1024 * 1024
+const BUILTIN_ROUTE_METHODS = Object.freeze({
+  '/events': 'GET',
+  '/health': 'GET',
+  '/system/resources': 'GET',
+  '/v1/state': 'GET',
+  '/auth/status': 'GET',
+  '/auth/start': 'POST',
+  '/auth/cancel': 'POST',
+  '/auth/signout': 'POST',
+  '/browser-tool/respond': 'POST',
+  '/engines/claude/refresh': 'POST',
+  '/engines/claude/login-command': 'GET',
+  '/engines/claude/api-key-env': 'GET, POST',
+})
+const clampHttpErrorStatus = (value, fallback) => (Number.isInteger(value) && value >= 400 && value <= 599 ? value : fallback)
+function safeHttpLoginUrl(value) {
+  if (typeof value !== 'string' || !value || value.length > 4096 || /[\u0000-\u001f\u007f]/.test(value)) return null
+  try {
+    const parsed = new URL(value)
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? parsed.toString() : null
+  } catch { return null }
+}
 function broadcast(event, chatProtocol = 0) {
   // a1 (L1): a Browser step frame goes out only while EGDESK_BROWSER_STEPS_UI=on, checked again here (display only)
   if (event?.type === BROWSER_STEP_FRAME_TYPE && !(event = browserSteps.gate(event))) return
   if (event?.type === 'recording') void recordingTimeline?.onRecordingEvent?.(event)
   else if (event?.type === BROWSER_STEP_FRAME_TYPE) recordingTimeline?.onChatEvent?.(event)
-  const payload = `event: codex\ndata: ${JSON.stringify(event)}\n\n`
+  let payload
+  try { payload = formatSseFrame('codex', event) } catch { return }
   for (const client of clients) {
     if (chatProtocol && client.chatProtocol !== chatProtocol) continue
     client.send(payload)
@@ -1223,7 +1249,7 @@ if (procedureFlagOn() && workflow.workflowStore) {
   try {
     procedureDiskJournal = openDiskActJournal({ filename: path.join(dataDir, 'workflow-store', 'procedure-journal.sqlite') })
     registerConversationForgetters(chat, { procedureJournal: procedureDiskJournal }) // deleting a conversation drops its journaled acts
-  } catch (error) { console.error('[egdesk-codex-bridge] procedure journal unavailable:', error?.message || error) }
+  } catch (error) { console.error('[egdesk-codex-bridge] procedure journal unavailable:', publicText(extractErrorText(error), 1000) || 'error') }
   procedureService = createProcedureService({ store: workflow.workflowStore, journal: browserToolService.procedureJournal })
 }
 const detachContextServices = contexts.attachServices({ bus: workflow.bus, settings: bridgeSettings.contextSuggest, boards: deskStore })
@@ -1233,7 +1259,7 @@ if (typeof createAgentWikiRuntime === 'function') {
     agentWikiRuntime = createAgentWikiRuntime({ dataDir })
     agentWikiRuntime.attachWorkflowEventBus(workflow.bus, { owner: 'egdesk-local' })
   } catch (error) {
-    console.error('[egdesk-codex-bridge] agent wiki runtime unavailable:', error?.message || error)
+    console.error('[egdesk-codex-bridge] agent wiki runtime unavailable:', publicText(extractErrorText(error), 1000) || 'error')
   }
 }
 const handleAgentWikiHttp = typeof createAgentWikiHttpHandler === 'function'
@@ -1353,17 +1379,21 @@ async function refreshAccountState({ refreshToken = false } = {}) {
 function handleAppServerNotification(message) {
   accessTracker.notify(message)
   switch (message.method) {
-    case 'account/updated':
+    case 'account/updated': {
+      const nextAuthMode = typeof message.params?.authMode === 'string' && SAFE_AUTH_MODE_RE.test(message.params.authMode)
+        ? message.params.authMode
+        : null
       updateAuthState({
-        authMode: message.params?.authMode ?? null,
+        authMode: nextAuthMode,
         planType: publicPlanType(message.params?.planType) ?? authState.planType,
         statusText: authStatusTextFor({
           ...authState,
-          authMode: message.params?.authMode ?? null,
+          authMode: nextAuthMode,
         }),
       })
       void refreshAccountState().catch(() => {})
       return
+    }
     case 'account/login/completed': {
       // The browser login cancelled on a switch to code entry ends with its
       // own loginId; it must not end the code sign-in now running.
@@ -1610,7 +1640,20 @@ async function connectToAppServer() {
     }
   }
   socket.onmessage = event => {
-    if (appServerSocket === socket) connection.receive(event.data.toString())
+    if (appServerSocket !== socket) return
+    const raw = event?.data
+    let text = null
+    if (typeof raw === 'string') {
+      if (raw.length > MAX_WS_RPC_BYTES) { try { socket.close() } catch {} return }
+      text = raw
+    } else if (raw instanceof ArrayBuffer) {
+      if (raw.byteLength > MAX_WS_RPC_BYTES) { try { socket.close() } catch {} return }
+      text = Buffer.from(raw).toString('utf8')
+    } else if (ArrayBuffer.isView(raw)) {
+      if (raw.byteLength > MAX_WS_RPC_BYTES) { try { socket.close() } catch {} return }
+      text = Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength).toString('utf8')
+    }
+    if (text !== null) connection.receive(text)
   }
   socket.onerror = () => {
     if (appServerSocket !== socket) return
@@ -1636,13 +1679,15 @@ async function connectToAppServer() {
 
 async function startChatgptLogin() {
   const result = await appServerRequest('account/login/start', { type: 'chatgpt' })
-  if (!result || result.type !== 'chatgpt') {
+  const authUrl = safeHttpLoginUrl(result?.authUrl)
+  const loginId = typeof result?.loginId === 'string' && SAFE_LOGIN_ID_RE.test(result.loginId) ? result.loginId : null
+  if (!result || result.type !== 'chatgpt' || !loginId || !authUrl) {
     throw new Error('Unexpected login response')
   }
   updateAuthState({
     loginInProgress: true,
-    authSessionId: result.loginId,
-    authUrl: result.authUrl,
+    authSessionId: loginId,
+    authUrl,
     verificationUrl: null,
     userCode: null,
     callbackUrl: null,
@@ -1651,10 +1696,10 @@ async function startChatgptLogin() {
   }, { broadcastStatus: false })
   startLoginPolling()
   broadcast({ type: 'login-started' })
-  emitAuthLifecycle('started', { loginId: result.loginId, mode: 'browser' })
+  emitAuthLifecycle('started', { loginId, mode: 'browser' })
   emitAuthStatus()
   broadcast({ type: 'auth-status', status: authSnapshot() })
-  return result
+  return { ...result, loginId, authUrl }
 }
 
 // SUB-04 code entry: the screen shows verificationUrl and userCode; the user
@@ -1829,7 +1874,7 @@ const bridgeServer = createServer(async (req, res) => {
     sendJson(res, 403, { error: 'Loopback origin required' })
     return
   }
-  setBridgeCors(req, res)
+  setBridgeCors(req, res, BRIDGE_PORT)
   let url
   try { url = new URL(req.url, `http://127.0.0.1:${BRIDGE_PORT}`) } catch {
     sendJson(res, 400, { error: 'Invalid request URL' })
@@ -1887,8 +1932,10 @@ async function dispatchBridgeRoute(req, res, url) {
       Connection: 'keep-alive',
     })
     let browserTransportId = null
+    let deskSurfaceReleased = false
     const releaseDeskSurface = () => {
-      if (!browserTransportId) return
+      if (!browserTransportId || deskSurfaceReleased) return
+      deskSurfaceReleased = true
       deskSurfaceClients.delete(browserTransportId)
       handleDeskToolsHttp.onClientClose(browserTransportId)
     }
@@ -1901,10 +1948,10 @@ async function dispatchBridgeRoute(req, res, url) {
       browserTransportId = browserTransport.registerClient(client)
       if (browserTransportId) {
         deskSurfaceClients.set(browserTransportId, client)
-        res.on('close', releaseDeskSurface)
+        res.once('close', releaseDeskSurface)
       }
     }
-    const readySent = client.send(`retry: 1000\nevent: ready\ndata: ${JSON.stringify({ ok: true, streamId: chat.streamId, seq: chat.seq, resyncRequired: true, ...(browserTransportId ? { browserTransportId } : {}) })}\n\n`)
+    const readySent = client.send(formatSseFrame('ready', { ok: true, streamId: chat.streamId, seq: chat.seq, resyncRequired: true, ...(browserTransportId ? { browserTransportId } : {}) }, { retry: 1000 }))
     if (browserTransportId && (!readySent || client.closed || res.destroyed || res.writableEnded)) {
       releaseDeskSurface()
     }
@@ -1929,7 +1976,7 @@ async function dispatchBridgeRoute(req, res, url) {
       sendJson(res, 200, browserTransport.receive(body.browserTransportId, body.response))
     } catch (error) {
       const failure = classifyPublicToolError(error, { browser: true })
-      sendJson(res, error.httpStatus || 409, { accepted: false, code: failure.code, error: failure.message })
+      sendJson(res, clampHttpErrorStatus(error?.httpStatus, 409), { accepted: false, code: failure.code, error: failure.message })
     }
     return
   }
@@ -2330,7 +2377,7 @@ async function dispatchBridgeRoute(req, res, url) {
     try {
       sendJson(res, 200, claudeLoginTerminalCommand(url.searchParams.get('method') ?? undefined))
     } catch (error) {
-      sendJson(res, error?.httpStatus || 400, { code: error?.code || 'CLAUDE_LOGIN_METHOD_INVALID', error: publicText(extractErrorText(error), 300) || 'CLAUDE_LOGIN_METHOD_INVALID' })
+      sendJson(res, clampHttpErrorStatus(error?.httpStatus, 400), { code: error?.code || 'CLAUDE_LOGIN_METHOD_INVALID', error: publicText(extractErrorText(error), 300) || 'CLAUDE_LOGIN_METHOD_INVALID' })
     }
     return
   }
@@ -2347,7 +2394,7 @@ async function dispatchBridgeRoute(req, res, url) {
       }
       sendJson(res, 200, { ...claudeEngine.apiKeyEnv(), engine: publicEngines().find(row => row.id === 'claude') ?? null })
     } catch (error) {
-      sendJson(res, error?.httpStatus || 400, { code: error?.code || 'INVALID_REQUEST', error: publicText(extractErrorText(error), 300) || 'INVALID_REQUEST' })
+      sendJson(res, clampHttpErrorStatus(error?.httpStatus, 400), { code: error?.code || 'INVALID_REQUEST', error: publicText(extractErrorText(error), 300) || 'INVALID_REQUEST' })
     }
     return
   }
@@ -2413,6 +2460,11 @@ async function dispatchBridgeRoute(req, res, url) {
 
   // ── CU-01/02 host activity and control lease (local, works signed out) ──
   if (await handleHostControlHttp(req, res, url)) return
+  if (Object.hasOwn(BUILTIN_ROUTE_METHODS, route)) {
+    if (!res.destroyed && !res.writableEnded && !res.headersSent) res.setHeader('Allow', BUILTIN_ROUTE_METHODS[route])
+    sendJson(res, 405, { code: 'METHOD_NOT_ALLOWED', error: 'Method not allowed' })
+    return
+  }
   sendJson(res, 404, { error: 'Not found' })
 }
 

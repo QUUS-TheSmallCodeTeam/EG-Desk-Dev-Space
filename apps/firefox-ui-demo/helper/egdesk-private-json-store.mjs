@@ -13,10 +13,39 @@ import { hasSymlinkAncestorSync, isOwnedAndPrivate } from './egdesk-private-file
 const errorCode = error => (typeof error?.code === 'string' && error.code) || error?.name || 'Error'
 const defaultLog = message => { try { process.stderr.write(`[egdesk-store] ${message}\n`) } catch {} }
 
-export function openPrivateJsonStore({ dataDir, file: name, version, maxBytes, empty, normalize, log = defaultLog, now = Date.now } = {}) {
+const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+const UTF8_STRICT = new TextDecoder('utf-8', { fatal: true })
+
+function hasUnsafeKeys(value, depth = 0) {
+  if (depth > 64) return true
+  if (!value || typeof value !== 'object') return false
+  if (Array.isArray(value)) return value.some(item => hasUnsafeKeys(item, depth + 1))
+  for (const key of Object.keys(value)) {
+    if (UNSAFE_KEYS.has(key) || hasUnsafeKeys(value[key], depth + 1)) return true
+  }
+  return false
+}
+
+function isSafeFileName(name) {
+  return typeof name === 'string' && name.length > 0 && name.length <= 255
+    && !name.includes('\0') && !name.includes('/') && !name.includes('\\')
+    && name !== '.' && name !== '..' && path.basename(name) === name
+}
+
+export function openPrivateJsonStore(options = {}) {
+  const { dataDir, file: name, version, maxBytes, empty, normalize, log = defaultLog, now = Date.now } = options && typeof options === 'object' ? options : {}
   const say = message => { try { log(message) } catch {} }
+  const safeMaxBytes = Number.isSafeInteger(maxBytes) && maxBytes >= 64 ? maxBytes : 64 * 1024
+  const safeNow = () => {
+    try {
+      const ts = typeof now === 'function' ? Number(now()) : Date.now()
+      if (Number.isSafeInteger(ts) && ts >= 0) return ts
+    } catch {}
+    return Date.now()
+  }
   let status = 'unavailable', dir = null, file = null, writable = false, data = normalize(empty())
   try {
+    if (!isSafeFileName(name)) throw Object.assign(new Error('file must be a single safe filename'), { code: 'INVALID_FILE_NAME' })
     if (typeof dataDir !== 'string' || !dataDir || dataDir.includes('\0') || !path.isAbsolute(dataDir)) throw Object.assign(new Error('dataDir must be absolute'), { code: 'INVALID_DATA_DIR' })
     const targetDir = path.resolve(dataDir)
     if (hasSymlinkAncestorSync(targetDir)) throw Object.assign(new Error('not private'), { code: 'NOT_PRIVATE' })
@@ -31,23 +60,24 @@ export function openPrivateJsonStore({ dataDir, file: name, version, maxBytes, e
     dir = realpathSync.native(targetDir)
     if (!stat.isDirectory() || stat.isSymbolicLink() || !isOwnedAndPrivate(dir, stat, 0o077)) throw Object.assign(new Error('not private'), { code: 'NOT_PRIVATE' })
     file = path.join(dir, name)
-  } catch (error) { say(`${name} unavailable (${errorCode(error)})`); dir = null; file = null }
+  } catch (error) { say(`${String(name ?? 'store')} unavailable (${errorCode(error)})`); dir = null; file = null }
   if (file) {
     let fd
     try {
       try { fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW || 0)) } catch (error) { if (error.code === 'ENOENT') { status = 'missing'; writable = true } else throw error }
       if (fd !== undefined) {
         const info = fstatSync(fd)
-        if (!info.isFile() || info.nlink !== 1 || !isOwnedAndPrivate(file, info, 0o077) || info.size > maxBytes * 2) throw new Error('not a private regular file')
+        if (!info.isFile() || info.nlink !== 1 || !isOwnedAndPrivate(file, info, 0o077) || info.size > safeMaxBytes * 2) throw new Error('not a private regular file')
         const buffer = Buffer.alloc(info.size); let read = 0
         while (read < buffer.length) { const n = readSync(fd, buffer, read, buffer.length - read, read); if (n === 0) break; read += n }
-        const parsed = JSON.parse(buffer.subarray(0, read).toString('utf8'))
-        if (parsed && Number.isSafeInteger(parsed.version) && parsed.version > version) { status = 'unsupported'; say(`${name} is from a newer EG-Desk; it is left as is`) }
-        else if (!parsed || parsed.version !== version) throw new Error('unknown version')
+        const parsed = JSON.parse(UTF8_STRICT.decode(buffer.subarray(0, read)))
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || hasUnsafeKeys(parsed)) throw new Error('invalid payload')
+        if (Number.isSafeInteger(parsed.version) && parsed.version > version) { status = 'unsupported'; say(`${name} is from a newer EG-Desk; it is left as is`) }
+        else if (parsed.version !== version) throw new Error('unknown version')
         else { data = normalize(parsed); status = 'saved'; writable = true }
       }
     } catch (error) {
-      const aside = `${name}.corrupt-${now()}-${randomBytes(4).toString('hex')}`
+      const aside = `${name}.corrupt-${safeNow()}-${randomBytes(4).toString('hex')}`
       try { renameSync(file, path.join(dir, aside)); status = 'recovered'; writable = true; say(`${name} was not valid; kept it as ${aside}`) }
       catch (moveError) {
         if (moveError?.code === 'ENOENT') {
@@ -63,8 +93,8 @@ export function openPrivateJsonStore({ dataDir, file: name, version, maxBytes, e
     if (hasSymlinkAncestorSync(dir)) throw Object.assign(new Error('not private'), { code: 'NOT_PRIVATE' })
     const dirStat = lstatSync(dir)
     if (!dirStat.isDirectory() || dirStat.isSymbolicLink() || !isOwnedAndPrivate(dir, dirStat, 0o077)) throw Object.assign(new Error('not private'), { code: 'NOT_PRIVATE' })
-    const body = `${JSON.stringify({ ...next, version })}\n`
-    if (Buffer.byteLength(body) > maxBytes) throw Object.assign(new Error('too large'), { code: 'TOO_LARGE' })
+    const body = `${JSON.stringify({ ...next, version }, (_k, v) => (typeof v === 'string' && !v.isWellFormed() ? v.toWellFormed() : v))}\n`
+    if (Buffer.byteLength(body) > safeMaxBytes) throw Object.assign(new Error('too large'), { code: 'TOO_LARGE' })
     const tmp = path.join(dir, `${name}.tmp-${process.pid}-${randomBytes(6).toString('hex')}`)
     let fd = null
     try {

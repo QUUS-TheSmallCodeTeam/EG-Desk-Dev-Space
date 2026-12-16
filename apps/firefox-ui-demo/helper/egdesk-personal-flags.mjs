@@ -7,6 +7,7 @@
 // File shape: { "flags": { "EGDESK_UPPER": "on", ... } } (a bare object of flags is accepted too).
 import fs from 'node:fs'
 import path from 'node:path'
+import { hasSymlinkAncestorSync } from './egdesk-private-files.mjs'
 
 export const PERSONAL_FLAGS_FILE = 'egdesk-personal-flags.json'
 const MAX_PERSONAL_FLAGS_BYTES = 64 * 1024
@@ -20,7 +21,9 @@ function readSafeFlagsFile(file) {
   let fd
   try {
     const cleanFile = path.resolve(file)
-    const parentStat = fs.lstatSync(path.dirname(cleanFile))
+    const parentDir = path.dirname(cleanFile)
+    if (hasSymlinkAncestorSync(parentDir)) return null
+    const parentStat = fs.lstatSync(parentDir)
     if (parentStat.isSymbolicLink() || !parentStat.isDirectory()) return null
     const lstat = fs.lstatSync(cleanFile)
     if (lstat.isSymbolicLink() || !lstat.isFile() || lstat.nlink !== 1 || lstat.size > MAX_PERSONAL_FLAGS_BYTES) return null
@@ -52,7 +55,9 @@ export function readPersonalFlags(file, options) {
     if (typeof raw !== 'string' || Buffer.byteLength(raw, 'utf8') > MAX_PERSONAL_FLAGS_BYTES) return {}
     data = JSON.parse(raw)
   } catch { return {} }
-  const source = data && typeof data === 'object' && !Array.isArray(data) ? (data.flags && typeof data.flags === 'object' && !Array.isArray(data.flags) ? data.flags : data) : {}
+  const source = data && typeof data === 'object' && !Array.isArray(data)
+    ? (Object.hasOwn(data, 'flags') && data.flags && typeof data.flags === 'object' && !Array.isArray(data.flags) ? data.flags : data)
+    : {}
   const flags = {}
   for (const [name, value] of Object.entries(source)) if (NAME.test(name) && typeof value === 'string' && VALUE.test(value)) flags[name] = value
   return flags
