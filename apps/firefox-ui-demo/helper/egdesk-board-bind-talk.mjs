@@ -1,3 +1,4 @@
+import { publicText, safeSlice } from './codex-chat-values.mjs'
 import { FOREGROUND_DECISION_TIMEOUT_MS } from './egdesk-decision-client.mjs'
 import { choiceQuestion, decisionThresholds, readChoice } from './egdesk-decision-questions.mjs'
 
@@ -29,7 +30,7 @@ export const BIND_NONE = 'none'
 export const BIND_QUESTION = 'Does the Message explicitly ask the assistant to change WHICH BOARD this conversation is connected to: to connect, bind, or move this conversation\'s Board link to one of the listed Boards (answer to_N with that Board\'s number; for contrastive negation such as "not A, connect to B", choose B), to disconnect this conversation from its Board (disconnect), or to take back the last such conversation-Board connection change (undo)? Answer none when the Message is about anything else, including opening, switching the screen to, or viewing a Board, creating, renaming, closing, or deleting a Board, a question about a Board, work to do on a Board, moving cards or content between Boards, pure negations asking NOT to connect or change this conversation\'s Board, quoting or mentioning such phrases without asking to change the connection, or undoing something else (such as card layout, card Board membership, memos, or code edits). Boards and the current connection are given only so you know what exists.'
 
 const boardIdOk = value => typeof value === 'string' && !!value.trim() && value.length <= 512 && !value.includes('\0')
-const titleOf = value => safeText(value).normalize('NFC').replace(/\s+/g, ' ').trim().slice(0, BIND_TITLE_CHARS)
+const titleOf = value => safeSlice(safeText(value).normalize('NFC').replace(/\s+/g, ' ').trim(), BIND_TITLE_CHARS)
 const normalizedBoardTitle = title => safeText(title).normalize('NFKC').toLowerCase()
 const boardTitleAmbiguous = (boards, target) => {
   const key = normalizedBoardTitle(target?.title)
@@ -59,9 +60,9 @@ export function bindInput(options = {}) {
   const { message = '', boards: rawBoards = [], currentBoardId = null } = options && typeof options === 'object' ? options : {}
   const boards = Array.isArray(rawBoards) ? rawBoards.filter(b => b && typeof b === 'object') : []
   const at = boards.findIndex(board => board.id === currentBoardId)
-  const list = boards.length ? boards.map((board, i) => `${i + 1}. ${safeText(board.title)}`).join('\n') : '(none)'
-  const now = currentBoardId === null ? 'none' : at >= 0 ? `${at + 1}. ${safeText(boards[at].title)}` : 'a Board that is not listed'
-  return `Boards:\n${list}\n\nConnected now: ${now}\n\nMessage:\n${safeText(message).trim()}`
+  const list = boards.length ? boards.map((board, i) => `${i + 1}. ${publicText(safeText(board.title), Infinity)}`).join('\n') : '(none)'
+  const now = currentBoardId === null ? 'none' : at >= 0 ? `${at + 1}. ${publicText(safeText(boards[at].title), Infinity)}` : 'a Board that is not listed'
+  return `Boards:\n${list}\n\nConnected now: ${now}\n\nMessage:\n${publicText(safeText(message).trim(), Infinity)}`
 }
 
 const optionsFor = boards => [
@@ -166,7 +167,11 @@ export function createBoardBindTalk(options = {}) {
       const kept = rows.find(row => row.runId === runId)
       if (kept) return { status: kept.action, boardId: kept.boardId ?? null, receiptText: kept.text, apply: false }
       const work = (async () => {
-        const result = await askBoardBind({ message: body.message, boards: body.boards, currentBoardId, last: rows.at(-1) ?? null, client, thresholds: typeof thresholds === 'function' ? thresholds() : thresholds, timeoutMs })
+        let resolvedThresholds = thresholds
+        if (typeof thresholds === 'function') {
+          try { resolvedThresholds = thresholds() } catch { return { status: 'none' } }
+        }
+        const result = await askBoardBind({ message: body.message, boards: body.boards, currentBoardId, last: rows.at(-1) ?? null, client, thresholds: resolvedThresholds, timeoutMs })
         const { receipt, ...pub } = result
         if (receipt && typeof log === 'function') { try { log(receipt) } catch { /* log only */ } }
         if (!CHANGES.has(pub.status)) {

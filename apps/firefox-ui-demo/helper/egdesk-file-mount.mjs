@@ -5,6 +5,7 @@ import { createEGDeskFileHttpAdapter } from './egdesk-file-http.mjs'
 import { createEGDeskNativeCreateOnlyAdapter } from './egdesk-file-native.mjs'
 import { FileSurfaceError } from './egdesk-file-service.mjs'
 import { PINNED_NODE_VERSION } from './egdesk-node-runtime.mjs'
+import { hasSymlinkAncestorSync } from './egdesk-private-files.mjs'
 import { assertPatchedSqliteRuntime } from './egdesk-sqlite-runtime.mjs'
 
 export const MINIMUM_NODE_VERSION = '24.0.0'
@@ -27,8 +28,13 @@ export function requireEGDeskNodeRuntime(options = {}) {
 }
 
 function assertNotSymlinkIfPresent(target, label) {
+  if (path.isAbsolute(target) && hasSymlinkAncestorSync(target)) throw new TypeError(`${label} must be a non-symlink directory`)
   let stat
-  try { stat = lstatSync(target) } catch (error) { if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') return; throw error }
+  try { stat = lstatSync(target) } catch (error) {
+    if (error?.code === 'ENOENT') return
+    if (error?.code === 'ENOTDIR') throw new TypeError(`${label} must be a non-symlink directory`)
+    throw error
+  }
   if (stat.isSymbolicLink() || !stat.isDirectory()) throw new TypeError(`${label} must be a non-symlink directory`)
 }
 

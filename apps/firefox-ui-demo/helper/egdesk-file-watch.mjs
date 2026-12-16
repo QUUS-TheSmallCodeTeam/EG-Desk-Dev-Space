@@ -2,6 +2,7 @@ import { lstatSync, realpathSync, watch as fsWatch } from 'node:fs'
 import path from 'node:path'
 import { relativeRootPath } from './egdesk-event-bus.mjs'
 
+const ROOT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}$/
 const positiveInt = (value, fallback, cap = 10000) => (Number.isSafeInteger(value) && value > 0 ? Math.min(value, cap) : fallback)
 const nonNegativeMs = (value, fallback, cap = 60_000) => (Number.isFinite(value) && value >= 0 ? Math.min(Math.floor(value), cap) : fallback)
 
@@ -57,7 +58,7 @@ export function createConnectedRootWatcher(options = {}) {
   function observe(folder, entry, eventType, filename) {
     if (closed || folders.get(folder) !== entry || filename == null) return
     const raw = Buffer.isBuffer(filename) ? filename.toString('utf8') : typeof filename === 'string' ? filename : ''
-    if (!raw) return
+    if (!raw || !raw.isWellFormed()) return
     const relativePath = relativeRootPath(raw.normalize('NFC').split(path.sep).join('/'))
     if (!relativePath) return
     if (!entry.pending.has(relativePath) && entry.pending.size >= maxPendingPaths) { dropped += 1; return }
@@ -86,7 +87,7 @@ export function createConnectedRootWatcher(options = {}) {
   function watchRoot(input = {}) {
     if (closed) return false
     const { rootId, absolutePath } = input && typeof input === 'object' ? input : {}
-    if (typeof rootId !== 'string' || !rootId || rootId.length > 256 || rootId.includes('\0')) return false
+    if (typeof rootId !== 'string' || !ROOT_ID_RE.test(rootId)) return false
     if (typeof absolutePath !== 'string' || !path.isAbsolute(absolutePath) || absolutePath.includes('\0')) return false
     let folder = path.resolve(absolutePath)
     if (watch === fsWatch) {

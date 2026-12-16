@@ -243,8 +243,8 @@ export class ContextRuntime {
       capacity.model === selectedModel && typeof capacity.modelSelectionRevision === 'string' &&
       capacity.modelSelectionRevision === evidence.selection?.revision && capacity.engineBuild === evidence.engineBuild &&
       Number.isFinite(capacity.observedAt) && capacity.observedAt > 0 && capacity.observedAt <= this.now()
-    const observed = run?.contextUsage || [...(this.runtime?.runs?.values?.() || [])].reverse()
-      .find(item => item.conversationId === authority.conversationId && (item.engineId || 'codex') === authority.engineId)?.contextUsage
+    const observed = run?.contextUsage || (authority.conversationId ? [...(this.runtime?.runs?.values?.() || [])].reverse()
+      .find(item => item.conversationId === authority.conversationId && (item.engineId || 'codex') === authority.engineId)?.contextUsage : undefined)
     return { capacity: matches ? structuredClone(capacity) : undefined, readerBudget: matches ? { ...evidence.readerBudget } : undefined,
       configuration: { model: selectedModel || null, effort: configuration?.effort || evidence.selection?.effort || null },
       usage: { ...observed, ...(matches ? evidence.usage : {}), deliveryDebt: observed?.deliveryDebt || 0, reservedTokens: observed?.reservedTokens || 0 } }
@@ -898,10 +898,10 @@ export class ContextRuntime {
     assertActive()
     if (output.conversationId !== run.conversationId) reject('INVALID_BRIEFING_TARGET', 'The result belongs to another conversation', 403)
     const capture = await this.store.capture(binding.ownerKey, run.clientThreadId || run.conversationId, { id: outputId, kind: 'board', label: output.title,
-      sourceRef: { resourceId: outputId, ...(viewId ? { viewId } : {}) }, captureScope: { type: 'board-selection' }, content: { text: markdown, mime: 'text/markdown', truncated: false } }, { assertActive })
+      sourceRef: { resourceId: outputId, ...(viewId ? { viewId } : {}) }, captureScope: { type: 'board-selection' }, content: { text: markdown, mime: 'text/markdown', truncated: false } }, { assertActive, engine: engineOf(binding.authority) })
     assertActive()
     this.assertBound(run, 'publishBriefing')
-    await this.store.bind(binding.ownerKey, run, [capture.sourceId], binding.capabilities, binding.readerConfiguration)
+    await this.store.bind(binding.ownerKey, run, [capture.sourceId], binding.capabilities, binding.readerConfiguration, undefined, engineOf(binding.authority))
     assertActive()
     this.assertBound(run, 'publishBriefing')
     if (this.bindings.get(this.bindingKey(run)) !== binding) reject('CONTEXT_CHANGED', 'Context binding changed while binding a result card')
@@ -942,7 +942,7 @@ export class ContextRuntime {
     const capture = await this.store.captureOutput(binding.ownerKey, run, artifact, cwd, { assertActive })
     assertActive()
     this.assertBound(run, 'publishBriefing')
-    await this.store.bind(binding.ownerKey, run, [capture.sourceId], binding.capabilities, binding.readerConfiguration)
+    await this.store.bind(binding.ownerKey, run, [capture.sourceId], binding.capabilities, binding.readerConfiguration, undefined, engineOf(binding.authority))
     assertActive()
     this.assertBound(run, 'publishBriefing')
     if (this.bindings.get(this.bindingKey(run)) !== binding) reject('CONTEXT_CHANGED', 'Context binding changed while pinning output')

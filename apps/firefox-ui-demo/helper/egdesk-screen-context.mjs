@@ -15,10 +15,10 @@
 // no longer where the map says (the file's fingerprint differs) shows the location only. The excerpt rides in the packet for the engine; it is never part of a decision request.
 // Egress: the person's message (run_text, plus up to 3 earlier human messages as context when passed) and code/screen LABELS of the map. No database row value is ever sent to the model: recent rows are read only to write the packet afterwards.
 import { createHash } from 'node:crypto'
-import { readFileSync, realpathSync, statSync } from 'node:fs'
+import { lstatSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import path from 'node:path'
 import { performance } from 'node:perf_hooks'
-import { publicText } from './codex-chat-values.mjs'
+import { publicText, safeSlice } from './codex-chat-values.mjs'
 import { authOpaqueOn, isAuthOpaqueUrl } from './egdesk-auth-opaque.mjs'
 import { maskSecrets } from './egdesk-briefing-ledger-materials.mjs'
 import { DecisionError } from './egdesk-decision-client.mjs'
@@ -86,6 +86,8 @@ export function loadScreenMapFile(file, { read = readFileSync, stat = statSync }
 }
 
 const str = value => (typeof value === 'string' ? value : '')
+const COOKIE_SECRET_RE = /(\b(?:set-)?cookie[ \t]*:[ \t]*)[^\r\n"']+/gi
+const maskExcerpt = value => (typeof value === 'string' ? maskSecrets(value.replace(COOKIE_SECRET_RE, '$1[masked:token]')) : '')
 const redactText = value => (typeof value === 'string' ? publicText(maskSecrets(value), Infinity) : '')
 const isSensitiveWindow = w => !w || typeof w !== 'object' || w.sensitive === true || w.opaque === true || (authOpaqueOn() && (isAuthOpaqueUrl(w.url) || isAuthOpaqueUrl(w.uri)))
 const safeWindowsOf = snapshot => (Array.isArray(snapshot?.windows) ? snapshot.windows : []).filter(w => !isSensitiveWindow(w))
@@ -124,9 +126,9 @@ function indexOf(map) {
 }
 
 // L174: an element is named by what a person sees (aria-label, title, shown text), then its testid, then where it is drawn.
-const elementLabel = el => compactText(el.ariaLabel, 60) || compactText(el.title, 60) || compactText(el.text, 40) || str(el.testid)
+const elementLabel = el => compactText(redactText(el.ariaLabel), 60) || compactText(redactText(el.title), 60) || compactText(redactText(el.text), 40) || str(el.testid)
   || `${str(el.kind) || 'element'}${el.class ? ` .${compactText(String(el.class).split(/\s+/)[0], 30)}` : ''}${el.role ? ` [${el.role}]` : ''} in ${str(el.fn) || 'top level'}`
-const elementDescription = (el, control = null) => compactText(`${el.file}:${el.line}${el.fn ? ` in ${el.fn}` : ''}${el.testid ? `, testid ${el.testid}` : ''}${el.text && !el.ariaLabel ? `, text "${compactText(el.text, 40)}"` : ''}${control ? `, on the screen now in window ${control.windowId || '(outside windows)'}${control.rect ? ` at ${control.rect.x},${control.rect.y}` : ''}` : ''}`, 200)
+const elementDescription = (el, control = null) => compactText(`${el.file}:${el.line}${el.fn ? ` in ${el.fn}` : ''}${el.testid ? `, testid ${el.testid}` : ''}${el.text && !el.ariaLabel ? `, text "${compactText(redactText(el.text), 40)}"` : ''}${control ? `, on the screen now in window ${control.windowId || '(outside windows)'}${control.rect ? ` at ${control.rect.x},${control.rect.y}` : ''}` : ''}`, 200)
 
 const visibleTestids = snapshot => new Set((Array.isArray(snapshot?.testids) ? snapshot.testids : []).map(t => str(t?.testid)).filter(Boolean))
 const normLabel = value => str(value).normalize('NFC').replace(/\s+/g, ' ').trim().toLowerCase()
@@ -160,7 +162,7 @@ const rootWords = root => compactText(str(root).replace(/([a-z0-9])([A-Z])/g, '$
 function areaLabelsOf(area, messageWords, limits) {
   const rows = []
   for (const el of area.elements) {
-    const label = compactText(el.ariaLabel, 40) || compactText(el.title, 40) || compactText(el.text, 40)
+    const label = compactText(redactText(el.ariaLabel), 40) || compactText(redactText(el.title), 40) || compactText(redactText(el.text), 40)
     if (label && !rows.some(r => r.label === label)) rows.push({ label, hit: overlapOf(messageWords, wordsOf(label)) })
   }
   if (!rows.length) for (const el of area.elements) { const t = str(el.testid); if (t && !rows.some(r => r.label === t)) rows.push({ label: t, hit: 0 }) }
@@ -180,7 +182,7 @@ function areaOptions({ snapshot, index, limits, messageWords = [] }) {
   }
   for (const id of (Array.isArray(snapshot?.panels) ? snapshot.panels : []).slice(0, limits.panels)) {
     if (room() <= 0) break
-    const panelId = typeof id === 'string' ? id : str(id?.id)
+    const panelId = redactText(typeof id === 'string' ? id : str(id?.id))
     if (panelId) entries.push({ label: SCREEN_AREA_NAMES.panel(panelId), description: 'a panel that is open now', item: { type: 'panel', id: panelId } })
   }
   const areas = [...index.areas.values()].map(area => {
@@ -223,7 +225,7 @@ function fileGroups(ranked) {
 function fileLabelsOf(rows, messageWords, limits) {
   const all = []
   for (const { area } of rows) for (const el of area.elements) {
-    const label = compactText(el.ariaLabel, 40) || compactText(el.title, 40) || compactText(el.text, 40)
+    const label = compactText(redactText(el.ariaLabel), 40) || compactText(redactText(el.title), 40) || compactText(redactText(el.text), 40)
     if (label && !all.some(r => r.label === label)) all.push({ label, hit: overlapOf(messageWords, wordsOf(label)), i: all.length })
   }
   return all.sort((a, b) => b.hit - a.hit || a.i - b.i).slice(0, limits.fileLabels).map(r => r.label)
@@ -240,7 +242,7 @@ function fileOptions({ snapshot, index, limits, messageWords = [] }) {
   }
   for (const id of (Array.isArray(snapshot?.panels) ? snapshot.panels : []).slice(0, limits.panels)) {
     if (room() <= 0) break
-    const panelId = typeof id === 'string' ? id : str(id?.id)
+    const panelId = redactText(typeof id === 'string' ? id : str(id?.id))
     if (panelId) entries.push({ label: SCREEN_AREA_NAMES.panel(panelId), description: 'a panel that is open now', item: { type: 'panel', id: panelId } })
   }
   for (const [file, rows] of fileGroups(rankedAreas({ snapshot, index, limits, messageWords }))) {
@@ -389,7 +391,7 @@ export async function planScreenContext({ message, snapshot = null, map, db = nu
   const callTimeout = () => { const rest = Math.ceil(left()); return Number.isFinite(rest) ? Math.max(1, timeoutMs ? Math.min(timeoutMs, rest) : rest) : timeoutMs }
   // One decision request for a step; returns the answers, or null with stopped/failure set (a budget stop is not a failure).
   const step = async (name, questions, extra = {}) => {
-    if (left() <= 0) { stopped = 'budget'; return null }
+    if (signal?.aborted || left() <= 0) { stopped = 'budget'; return null }
     const at = clock()
     try {
       const result = await ask({ client, message, recent, questions, timeoutMs: callTimeout(), signal })
@@ -526,7 +528,27 @@ export function resolveSourceRoot(map, mapFile, env = process.env) {
   const resolvedBase = path.resolve(base)
   const resolved = path.resolve(resolvedBase, rel)
   const diff = path.relative(resolvedBase, resolved)
-  return diff === '' || (!diff.startsWith('..') && !path.isAbsolute(diff)) ? resolved : null
+  if (!(diff === '' || (diff !== '..' && !diff.startsWith(`..${path.sep}`) && !path.isAbsolute(diff)))) return null
+  let cur = resolvedBase
+  for (const seg of diff ? diff.split(path.sep).filter(Boolean) : []) {
+    cur = path.join(cur, seg)
+    try {
+      const st = lstatSync(cur)
+      if (st.isSymbolicLink() || !st.isDirectory()) return null
+    } catch (error) {
+      if (error?.code === 'ENOENT') break
+      return null
+    }
+  }
+  try {
+    const realBase = realpathSync(resolvedBase)
+    const realResolved = realpathSync(resolved)
+    const realDiff = path.relative(realBase, realResolved)
+    if (!(realDiff === '' || (realDiff !== '..' && !realDiff.startsWith(`..${path.sep}`) && !path.isAbsolute(realDiff)))) return null
+  } catch (error) {
+    if (error?.code !== 'ENOENT') return null
+  }
+  return resolved
 }
 
 const DEF_RES = [
@@ -569,16 +591,18 @@ export function excerptOf(entry, { map, source, limits = SCREEN_CONTEXT_LIMITS }
     const resolvedRoot = path.resolve(source.root)
     const targetPath = path.resolve(resolvedRoot, entry.file)
     const lexicalRel = path.relative(resolvedRoot, targetPath)
-    if (!lexicalRel || lexicalRel.startsWith('..') || path.isAbsolute(lexicalRel)) return { reason: 'location' }
+    if (!lexicalRel || lexicalRel === '..' || lexicalRel.startsWith(`..${path.sep}`) || path.isAbsolute(lexicalRel)) return { reason: 'location' }
     let readPath = path.join(source.root, entry.file)
     if (!source.read) {
-      let realRoot, realTarget
+      let rootStat, realRoot, realTarget
       try {
+        rootStat = lstatSync(resolvedRoot)
+        if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) return { reason: 'location' }
         realRoot = realpathSync(resolvedRoot)
         realTarget = realpathSync(targetPath)
       } catch { return { reason: 'location' } }
       const realRel = path.relative(realRoot, realTarget)
-      if (!realRel || realRel.startsWith('..') || path.isAbsolute(realRel)) return { reason: 'location' }
+      if (!realRel || realRel === '..' || realRel.startsWith(`..${path.sep}`) || path.isAbsolute(realRel)) return { reason: 'location' }
       readPath = realTarget
     }
     const read = source.read ?? readFileSync
@@ -595,9 +619,9 @@ export function excerptOf(entry, { map, source, limits = SCREEN_CONTEXT_LIMITS }
       if (entry.kind === 'draws' && h !== null && !(h >= span.start && h <= span.end)) return { reason: 'changed' }
     }
     const last = Math.min(span.end, span.start + limits.excerptLines - 1)
-    const masked = maskSecrets(lines.slice(span.start, last + 1).join('\n')).split('\n')
+    const masked = maskExcerpt(lines.slice(span.start, last + 1).join('\n')).split('\n')
     const width = String(last + 1).length
-    const out = masked.map((t, i) => `  ${String(span.start + 1 + i).padStart(width)}| ${t.length > limits.excerptLineChars ? `${t.slice(0, limits.excerptLineChars - 1)}…` : t.replace(/\s+$/, '')}`)
+    const out = masked.map((t, i) => `  ${String(span.start + 1 + i).padStart(width)}| ${t.length > limits.excerptLineChars ? `${safeSlice(t, limits.excerptLineChars - 1)}…` : t.replace(/\s+$/, '')}`)
     return { lines: out, total: span.end - span.start + 1, shown: last - span.start + 1 }
   } catch { return { reason: 'location' } }
 }
@@ -697,6 +721,6 @@ export function screenContextPacket({ chosen, snapshot, db, index, limits = SCRE
     for (const ins of inserts.reverse()) lines.splice(ins.at, 0, ...ins.lines)
   }
   let text = lines.join('\n')
-  if (text.length > limits.packetChars) text = `${text.slice(0, limits.packetChars - 1).trimEnd()}…`
+  if (text.length > limits.packetChars) text = `${safeSlice(text, limits.packetChars - 1).trimEnd()}…`
   return text
 }

@@ -34,7 +34,7 @@ export const FILE_CHANGE_LIMITS = Object.freeze({
 export const FILE_CHANGE_KINDS = Object.freeze(['add', 'update', 'delete'])
 
 const textOrNull = value => typeof value === 'string' ? value : null
-const pathOrNull = value => typeof value === 'string' && value && value.length <= FILE_CHANGE_LIMITS.maxPathChars && !value.includes('\0') ? value : null
+const pathOrNull = value => typeof value === 'string' && value && value.length <= FILE_CHANGE_LIMITS.maxPathChars && !value.includes('\0') && value.isWellFormed() ? value : null
 const relativeGitPathOrNull = value => {
   const path = pathOrNull(value)
   if (!path || /[\r\n\\]/.test(path) || path.startsWith('/') || /^[A-Za-z]:/.test(path)) return null
@@ -103,9 +103,38 @@ export function fileChangeFromClaudeToolResult(toolName, input, response) {
   return shape({ path, kind: 'update', diff: diff || null, oldText: originalFile, source: 'claude', omitted: diff ? null : 'unavailable' })
 }
 
+const GIT_ESCAPE_BYTES = Object.freeze({ a: 0x07, b: 0x08, f: 0x0c, n: 0x0a, r: 0x0d, t: 0x09, v: 0x0b, '\\': 0x5c, '"': 0x22 })
+const gitPathDecoder = new TextDecoder('utf-8', { fatal: true })
 const unquoteGitPath = value => {
-  if (!value.startsWith('"')) return value
-  try { return JSON.parse(value) } catch { return value.slice(1, -1) }
+  if (!value.startsWith('"') || !value.endsWith('"') || value.length < 2) return value
+  try { return JSON.parse(value) } catch {}
+  const inner = value.slice(1, -1)
+  if (!inner.includes('\\')) return inner
+  const bytes = []
+  for (let i = 0; i < inner.length; i++) {
+    const ch = inner[i]
+    if (ch !== '\\') {
+      const cp = inner.codePointAt(i)
+      const seq = String.fromCodePoint(cp)
+      if (cp > 0xffff) i += 1
+      for (const b of Buffer.from(seq, 'utf8')) bytes.push(b)
+      continue
+    }
+    const next = inner[i + 1]
+    if (next === undefined) return inner
+    if (/^[0-7]{3}/.test(inner.slice(i + 1, i + 4))) {
+      bytes.push(parseInt(inner.slice(i + 1, i + 4), 8) & 0xff)
+      i += 3
+      continue
+    }
+    if (Object.hasOwn(GIT_ESCAPE_BYTES, next)) {
+      bytes.push(GIT_ESCAPE_BYTES[next])
+      i += 1
+      continue
+    }
+    return inner
+  }
+  try { return gitPathDecoder.decode(Buffer.from(bytes)) } catch { return inner }
 }
 
 /**
@@ -138,8 +167,11 @@ export function fileChangesFromGitPatch(patchText) {
       else if (/^Binary files |^GIT binary patch/.test(line)) binary = true
     }
     if (!oldPath && !newPath) {
-      const header = /^diff --git a\/(.+) b\/(.+)$/.exec(lines[0])
-      if (header) { oldPath = renameFrom || header[1]; newPath = renameTo || header[2] }
+      const header = /^diff --git ("(?:\\.|[^"\\])+"|\S+) ("(?:\\.|[^"\\])+"|\S+)$/.exec(lines[0])
+      if (header) {
+        oldPath = renameFrom || unquoteGitPath(header[1]).replace(/^a\//, '')
+        newPath = renameTo || unquoteGitPath(header[2]).replace(/^b\//, '')
+      }
     }
     const path = relativeGitPathOrNull(kind === 'add' ? newPath : renameFrom || oldPath || newPath)
     if (!path) continue

@@ -3,6 +3,7 @@ import { openEGDeskManagedDraftStore } from './egdesk-managed-drafts.mjs'
 import { openEGDeskProjectStore, projectReconnectState, suggestProjectScripts, PROJECT_LIMITS } from './egdesk-project-store.mjs'
 import { sameProjectFolder } from './egdesk-project-identity.mjs'
 import { guardBridgeRequest, sendJson } from './codex-bridge-http.mjs'
+import { publicText } from './codex-chat-values.mjs'
 import { extractErrorText } from './egdesk-error-text.mjs'
 import { randomBytes, randomUUID } from 'node:crypto'
 import * as fs from 'node:fs/promises'
@@ -100,12 +101,20 @@ function responseError(cause) {
   const gitFailures = { GIT_UNAVAILABLE: 503, GIT_TIMEOUT: 504, GIT_FAILED: 500 }
   const known = cause instanceof FileSurfaceError || explicitStatus !== null || conflicts.has(code) || missing.has(code) || large.has(code)
   const status = explicitStatus || (conflicts.has(code) ? 409 : missing.has(code) ? 404 : large.has(code) ? 413 : unavailable.has(code) ? 503 : saveFailures.has(code) ? 500 : code === 'UNSUPPORTED_EDIT' ? 415 : Object.hasOwn(gitFailures, code) && cause instanceof FileSurfaceError ? gitFailures[code] : cause instanceof FileSurfaceError ? 400 : 500)
-  return { status, body: { ok: false, code: known ? code : 'FILE_SERVICE_ERROR', error: known ? (extractErrorText(cause) || 'The file operation could not be completed') : 'The file operation could not be completed', ...(cause instanceof FileSurfaceError ? { details: cause.details } : {}) } }
+  const publicMessage = known ? (publicText(extractErrorText(cause), 2000) || 'The file operation could not be completed') : 'The file operation could not be completed'
+  return { status, body: { ok: false, code: known ? code : 'FILE_SERVICE_ERROR', error: publicMessage, ...(cause instanceof FileSurfaceError ? { details: cause.details } : {}) } }
 }
 
 /** Route-specific bounded JSON reader; invoke this before the bridge's 64 KiB reader. */
 export async function readEGDeskFileBody(req, operation) {
   const maximum = TEXT_OPERATIONS.has(operation) ? TEXT_BODY_BYTES : SMALL_BODY_BYTES
+  const declaredLength = req?.headers?.['content-length']
+  if (typeof declaredLength === 'string' && /^\d+$/.test(declaredLength.trim())) {
+    const parsedLength = Number(declaredLength.trim())
+    if (!Number.isSafeInteger(parsedLength) || parsedLength > maximum) {
+      throw error('BODY_TOO_LARGE', 'File request exceeds its bounded size limit', 413)
+    }
+  }
   const rawContentType = req?.headers?.['content-type']
   const isJsonContentType = typeof rawContentType === 'string' && /^application\/json(?:\s*;|$)/i.test(rawContentType)
   const chunks = []

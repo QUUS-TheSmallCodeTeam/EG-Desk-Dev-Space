@@ -1,3 +1,4 @@
+import { publicText } from './codex-chat-values.mjs'
 import { FOREGROUND_DECISION_TIMEOUT_MS } from './egdesk-decision-client.mjs'
 import { choiceQuestion, decisionThresholds, readChoice } from './egdesk-decision-questions.mjs'
 
@@ -22,7 +23,7 @@ const idOk = value => typeof value === 'string' && !!value.trim() && value.lengt
 
 /** The request's input: two facts and the person's message. No card name, no memo text, no answer text. */
 export function memoInput({ message, hasAnswer, hasBefore = false, canUndo } = {}) {
-  const msg = typeof message === 'string' ? message.trim() : ''
+  const msg = typeof message === 'string' ? publicText(message.trim(), Infinity) : ''
   return `Facts:\n- An answer to the Message has been given: ${hasAnswer ? 'yes' : 'no'}\n- An answer the assistant gave before the Message exists in this conversation: ${hasBefore ? 'yes' : 'no'}\n- A memo kept by talk in the last ${MEMO_UNDO_TURNS} messages is still open: ${canUndo ? 'yes' : 'no'}\n\nMessage:\n${msg}`
 }
 

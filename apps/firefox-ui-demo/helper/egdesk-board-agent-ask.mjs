@@ -1,4 +1,5 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
+import { publicText } from './codex-chat-values.mjs'
 import { createEgressGate, modelDataPermissions } from './egdesk-decision-egress.mjs'
 import { secretReason } from './egdesk-portable-extras.mjs'
 import { REVIEW_TEXT_BYTES } from './egdesk-portable-review.mjs'
@@ -311,7 +312,7 @@ export function boardAskPublicError(error) {
   if (error instanceof BoardAskError) return { status: error.httpStatus, code: error.code, error: error.message }
   if (error && typeof error === 'object' && typeof error.code === 'string' && Object.hasOwn(knownStoreStatus, error.code)) {
     const status = Number.isInteger(error.httpStatus) && error.httpStatus >= 400 && error.httpStatus <= 599 ? error.httpStatus : knownStoreStatus[error.code]
-    const message = typeof error.message === 'string' && error.message ? error.message : 'Board Agent ask could not be completed'
+    const message = typeof error.message === 'string' && error.message ? (publicText(error.message, 500) || 'Board Agent ask could not be completed') : 'Board Agent ask could not be completed'
     return { status, code: error.code, error: message }
   }
   return { status: 500, code: PREFIX + 'FAILED', error: 'Board Agent ask could not be completed' }

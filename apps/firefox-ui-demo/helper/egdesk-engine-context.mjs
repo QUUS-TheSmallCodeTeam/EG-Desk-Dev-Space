@@ -50,6 +50,15 @@ function safeCutIndex(text, index) {
   return cut
 }
 
+function safeStartIndex(text, index) {
+  let start = Math.max(0, Math.min(text.length, index))
+  if (start > 0 && start < text.length) {
+    const hi = text.charCodeAt(start - 1), lo = text.charCodeAt(start)
+    if (hi >= 0xd800 && hi <= 0xdbff && lo >= 0xdc00 && lo <= 0xdfff) start += 1
+  }
+  return start
+}
+
 /** Units of an entry: the preamble, then one unit per `[item id=…]` / `[page id=…]` block (a block runs to the next block start). */
 export function entryUnits(value) {
   if (typeof value === 'string') return value.split(BOUNDARY)
@@ -58,8 +67,12 @@ export function entryUnits(value) {
 
 // One unit that does not fit by itself, cut at sentence (or line) boundaries into chunks that do; the later chunks carry a "(continued: item id=…)" line.
 function chunkUnit(unit, limit) {
-  const headerEnd = unit.indexOf('\n'), header = headerEnd > 0 ? unit.slice(0, headerEnd) : '', body = headerEnd > 0 ? unit.slice(headerEnd + 1) : unit
-  const token = /^\[((?:item|page) id=[^\s\]]{1,120})/.exec(header)?.[1] ?? null
+  const headerEnd = unit.indexOf('\n')
+  const rawHeader = headerEnd > 0 ? unit.slice(0, headerEnd) : ''
+  const headerFits = rawHeader && fits(rawHeader, limit)
+  const header = headerFits ? rawHeader : ''
+  const body = headerFits ? unit.slice(headerEnd + 1) : unit
+  const token = /^\[((?:item|page) id=[^\s\]]{1,120})/.exec(rawHeader)?.[1] ?? null
   const sentences = body.split(/(?<=[.!?。])\s+|\n+/).filter(Boolean)
   const chunks = []
   let current = header ? [header] : []
@@ -70,8 +83,9 @@ function chunkUnit(unit, limit) {
   for (let sentence of sentences) {
     while (!fits(render([...current, sentence]), room(chunks.length))) {
       if (current.length && current.some(p => p !== header)) { flush(); continue }
-      // one sentence longer than a whole chunk: cut it by code points (never splitting surrogate pairs)
       const budget = room(chunks.length)
+      if (current.length && !fits(render([...current, sentence.slice(0, safeCutIndex(sentence, 1))]), budget)) { flush(); continue }
+      // one sentence longer than a whole chunk: cut it by code points (never splitting surrogate pairs)
       let cut = sentence.length
       while (cut > 1 && !fits(render([...current, sentence.slice(0, safeCutIndex(sentence, cut))]), budget)) cut = Math.floor(cut * 0.9)
       const step = safeCutIndex(sentence, cut)
@@ -149,7 +163,10 @@ export function emulateSpill(additionalContext, { limit: given, scope = 'entry',
     if (!over) { setOwn(visible, key, text); continue }
     const keepBytes = scope === 'total' ? Math.max(200, Math.floor(cap * size / Math.max(1, total))) : cap
     const ratio = Math.min(1, keepBytes / size), keep = Math.floor(text.length * ratio), h = Math.floor(keep * safeHead)
-    setOwn(visible, key, `${text.slice(0, h)}\n[… ${text.length - keep} characters were written to a file …]\n${text.slice(text.length - (keep - h))}`)
+    const headEnd = h > 0 ? safeCutIndex(text, h) : 0
+    const tailLen = keep - h
+    const tailStart = tailLen > 0 ? safeStartIndex(text, text.length - tailLen) : text.length
+    setOwn(visible, key, `${text.slice(0, headEnd)}\n[… ${text.length - keep} characters were written to a file …]\n${text.slice(tailStart)}`)
     spilled.push(key)
   }
   return { visible, spilled }

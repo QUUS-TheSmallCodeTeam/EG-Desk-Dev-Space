@@ -19,7 +19,10 @@ export function createBoardAgentAskHttpHandler({ service, port = 39218 } = {}) {
     try {
       const action = url.pathname.slice(ROOT.length + 1)
       if (!Object.hasOwn(limits, action)) throw new BoardAskError('ROUTE', 'Unknown Board Agent ask route', 404)
-      if (req.method !== 'POST') throw new BoardAskError('METHOD', 'Expected POST', 405)
+      if (req.method !== 'POST') {
+        if (!res.destroyed && !res.writableEnded && !res.headersSent) res.setHeader?.('Allow', 'POST')
+        throw new BoardAskError('METHOD', 'Expected POST', 405)
+      }
       if (url.search) throw new BoardAskError('INPUT', 'Unexpected query fields', 400)
       if (!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] || '')) throw new BoardAskError('CONTENT_TYPE', 'Expected application/json', 415)
       const maxBytes = limits[action]
