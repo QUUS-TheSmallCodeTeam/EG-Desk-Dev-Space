@@ -5,6 +5,7 @@ import fsSync from 'node:fs' // 임시 이름 (H0CWIN F4): sync reads/writes for
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { guardBridgeRequest, readJsonBody, sendJson } from './codex-bridge-http.mjs'
+import { publicText } from './codex-chat-values.mjs'
 import { extractErrorText } from './egdesk-error-text.mjs'
 
 // Screen recording v1, bridge side (round d, lane L37; flag EGDESK_SCREEN_RECORDING and all names here are temporary names).
@@ -100,9 +101,63 @@ export function isPidAlive(pid) {
 /** 임시 이름 (H0CWIN F4): the sidecar of recording `id` when the bridge that recorded it is gone; null when it is not a sidecar of this format,
  *  that bridge may still be recording (another live process), or no bridge is named. ownPid: this bridge, which has recorded nothing yet
  *  when the sweep runs, so its own id in a sidecar is a reused id of a killed bridge. */
+const DARWIN_SYSTEM_SYMLINKS = new Set(['/tmp', '/var', '/etc'])
+const MAX_STDOUT_BUF_CHARS = 256 * 1024
+
+function hasSymlinkAncestorSync(cleanDir) {
+  const pathImpl = /^[A-Za-z]:[\\/]/.test(cleanDir) ? path.win32 : path.posix
+  const root = pathImpl.parse(cleanDir).root
+  const rel = cleanDir.slice(root.length)
+  if (!rel) return false
+  const parts = rel.split(/[\\/]+/).filter(Boolean)
+  let cur = root
+  for (const part of parts) {
+    cur = pathImpl.join(cur, part)
+    let st
+    try { st = fsSync.lstatSync(cur) } catch (err) {
+      if (err?.code === 'ENOENT') break
+      return true
+    }
+    if (st.isSymbolicLink()) {
+      if (process.platform === 'darwin' && DARWIN_SYSTEM_SYMLINKS.has(cur) && st.uid === 0) {
+        try { if (fsSync.realpathSync.native(cur) === `/private${cur}`) continue } catch {}
+      }
+      return true
+    }
+    if (!st.isDirectory()) return true
+  }
+  return false
+}
+
+async function hasSymlinkAncestorAsync(cleanDir) {
+  const pathImpl = /^[A-Za-z]:[\\/]/.test(cleanDir) ? path.win32 : path.posix
+  const root = pathImpl.parse(cleanDir).root
+  const rel = cleanDir.slice(root.length)
+  if (!rel) return false
+  const parts = rel.split(/[\\/]+/).filter(Boolean)
+  let cur = root
+  for (const part of parts) {
+    cur = pathImpl.join(cur, part)
+    let st
+    try { st = await fs.lstat(cur) } catch (err) {
+      if (err?.code === 'ENOENT') break
+      return true
+    }
+    if (st.isSymbolicLink()) {
+      if (process.platform === 'darwin' && DARWIN_SYSTEM_SYMLINKS.has(cur) && st.uid === 0) {
+        try { if (await fs.realpath(cur) === `/private${cur}`) continue } catch {}
+      }
+      return true
+    }
+    if (!st.isDirectory()) return true
+  }
+  return false
+}
+
 function safeRecordingDir(dir) {
   if (typeof dir !== 'string' || !dir || dir.includes('\0') || !path.isAbsolute(dir)) return null
   const cleanDir = path.resolve(dir)
+  if (hasSymlinkAncestorSync(cleanDir)) return null
   try {
     const st = fsSync.lstatSync(cleanDir)
     if (st.isSymbolicLink() || !st.isDirectory()) return null
@@ -183,13 +238,23 @@ export async function verifyRecordingFiles({ dir, id, ffprobe = SCREEN_RECORDING
   if (!sidecar || typeof sidecar !== 'object' || Array.isArray(sidecar)) return { ...result, error: 'sidecar-unreadable' }
   // Parts written by the recorder tool (round d L45): each segment is its own MP4 with its own hash, duration and loss record.
   if (Array.isArray(sidecar.segments) && sidecar.segments.length && sidecar.segments.every(x => x && typeof x.file === 'string')) return verifySegmentFiles({ dir, sidecar, result, ffprobe, run, readFile, access })
-  const file = path.join(dir, typeof sidecar.file === 'string' ? path.basename(sidecar.file) : `${id}.webm`)
+  let fileName = `${id}.webm`
+  if (typeof sidecar.file === 'string') {
+    const base = path.basename(sidecar.file)
+    if (!base || base === '.' || base === '..') return { ...result, error: 'sidecar-unreadable' }
+    fileName = base
+  }
+  const file = path.join(dir, fileName)
   try { bytes = await readFile(file) } catch { return { ...result, error: 'file-unreadable' } }
   // A window-set capture has no segments (one file written by the recorder tool): size and decode are checked, there are no segment hashes to compare.
   const wholeFile = !Array.isArray(sidecar.segments)
   const segments = wholeFile ? [] : sidecar.segments
   let expected = 0, hashesMatch = true
   for (const segment of segments) {
+    if (!segment || typeof segment !== 'object' || !Number.isSafeInteger(segment.offset) || !Number.isSafeInteger(segment.bytes) || segment.offset < 0 || segment.bytes < 0 || typeof segment.sha256 !== 'string') {
+      hashesMatch = false
+      continue
+    }
     if (segment.offset !== expected) hashesMatch = false
     const slice = bytes.subarray(segment.offset, segment.offset + segment.bytes)
     if (slice.length !== segment.bytes || sha(slice) !== segment.sha256) hashesMatch = false
@@ -222,10 +287,13 @@ async function verifySegmentFiles({ dir, sidecar, result, ffprobe, run, readFile
   const parts = []
   let okParts = 0, goodParts = 0, frames = 0, seconds = 0, total = 0
   for (const seg of sidecar.segments) {
-    const part = { index: seg.index, file: path.basename(seg.file), recorderOk: seg.ok === true }
+    const segBase = path.basename(seg.file)
+    const validName = Boolean(segBase && segBase !== '.' && segBase !== '..')
+    const part = { index: seg.index, file: validName ? segBase : '', recorderOk: seg.ok === true }
     if (seg.ok === true) okParts++
     let bytes = null
-    try { bytes = await readFile(path.join(dir, path.basename(seg.file))) } catch { part.missing = true }
+    if (!validName) part.missing = true
+    else try { bytes = await readFile(path.join(dir, segBase)) } catch { part.missing = true }
     if (bytes) {
       part.bytes = bytes.length; part.sha256 = sha(bytes); total += bytes.length
       part.hashMatches = typeof seg.sha256 === 'string' ? seg.sha256 === part.sha256 : null
@@ -636,7 +704,7 @@ export function createScreenRecordingService({ enabled = () => process.env.EGDES
   async function start(body = {}) {
     if (current && ['starting', 'recording', 'stopping'].includes(current.state)) return { code: 409, body: { status: 'busy', recording: publicOf(current) } }
     const id = `rec-${new Date(now()).toISOString().replace(/[-:T]/g, '').slice(0, 14)}-${randomBytes(3).toString('hex')}`
-    const label = typeof body.label === 'string' ? body.label : ''
+    const label = typeof body.label === 'string' ? publicText(body.label, 120) : ''
     const source = body.source ?? DEFAULT_SOURCE
     const rec = { id, label, source, fileName: source === 'window' ? `${id}.webm` : `${id}.mp4`, state: 'starting', requestedAt: new Date(now()).toISOString(), info: null, waiters: {}, verification: null, error: null,
       initiator: body.initiator === 'user' ? 'user' : (body.initiator ?? 'http'), startNonce: body.initiator === 'user' && typeof body.nonce === 'string' ? body.nonce : null, userInitiated: false }
@@ -681,7 +749,7 @@ export function createScreenRecordingService({ enabled = () => process.env.EGDES
   const writeSidecarAtomic = async (filePath, text) => {
     const tmp = `${filePath}.${pid}.${randomBytes(4).toString('hex')}.tmp`
     try {
-      await fs.writeFile(tmp, text)
+      await fs.writeFile(tmp, text, { mode: 0o600 })
       await fs.rename(tmp, filePath)
     } catch (error) {
       await fs.unlink(tmp).catch(() => {})
@@ -737,11 +805,12 @@ export function createScreenRecordingService({ enabled = () => process.env.EGDES
     const file = path.join(dir, rec.fileName)
     try {
       const cleanRecDir = typeof dir === 'string' && !dir.includes('\0') ? path.resolve(dir) : null
-      if (!cleanRecDir) throw new Error('invalid recording dir')
+      if (!cleanRecDir || await hasSymlinkAncestorAsync(cleanRecDir)) throw new Error('invalid recording dir')
       let existingRecDir = null
       try { existingRecDir = await fs.lstat(cleanRecDir) } catch (err) { if (err?.code !== 'ENOENT') throw err }
       if (existingRecDir && (existingRecDir.isSymbolicLink() || !existingRecDir.isDirectory())) throw new Error('symlink recording dir')
       if (!existingRecDir) await fs.mkdir(cleanRecDir, { recursive: true })
+      if (await hasSymlinkAncestorAsync(cleanRecDir)) throw new Error('symlink recording dir')
       const recDirStat = await fs.lstat(cleanRecDir)
       if (recDirStat.isSymbolicLink() || !recDirStat.isDirectory()) throw new Error('symlink recording dir')
       await writeSidecar(rec)
@@ -754,6 +823,10 @@ export function createScreenRecordingService({ enabled = () => process.env.EGDES
     proc.stderr?.on('data', d => { rec.stderr = (rec.stderr + d).slice(-600) })
     proc.stdout?.on('data', d => {
       rec.stdoutBuf += d
+      if (rec.stdoutBuf.length > MAX_STDOUT_BUF_CHARS) {
+        const lastNl = rec.stdoutBuf.lastIndexOf('\n')
+        rec.stdoutBuf = lastNl >= 0 ? rec.stdoutBuf.slice(lastNl + 1) : rec.stdoutBuf.slice(-4096)
+      }
       let nl
       while ((nl = rec.stdoutBuf.indexOf('\n')) >= 0) { const line = rec.stdoutBuf.slice(0, nl); rec.stdoutBuf = rec.stdoutBuf.slice(nl + 1); try { onRecorderEvent(rec, JSON.parse(line)) } catch {} }
     })
@@ -796,9 +869,10 @@ export function createScreenRecordingService({ enabled = () => process.env.EGDES
   /** 임시 이름 pushMask: writes one mask line to the tool (also before 'started', for the initial mask; round 20261215 P6S-a / R2-M1). */
   function pushMask(rec, boxes, meta = {}) {
     if (!rec || !rec.proc || !alive(rec.proc)) return false
-    const n = v => typeof v === 'number' && Number.isFinite(v)
-    let list = (Array.isArray(boxes) ? boxes : []).slice(0, 200).filter(b => b && [b.x, b.y, b.width, b.height].every(n)).map(b => ({ x: b.x, y: b.y, w: b.width, h: b.height }))
     const fallback = meta?.fallback === true
+    if (!fallback && !Array.isArray(boxes)) return false
+    const n = v => typeof v === 'number' && Number.isFinite(v)
+    let list = (Array.isArray(boxes) ? boxes : []).slice(0, 200).filter(b => b && [b.x, b.y, b.width, b.height].every(n) && b.width > 0 && b.height > 0).map(b => ({ x: b.x, y: b.y, w: b.width, h: b.height }))
     if (fallback && list.length === 0) {
       const d = rec.recorderInfo?.display
       const fw = d && n(d.width) && d.width > 0 ? Math.ceil(d.width) : FALLBACK_COVER_PT
@@ -847,7 +921,10 @@ export function createScreenRecordingService({ enabled = () => process.env.EGDES
       // Keep the check next to the sidecar so the file explains itself later.
       try {
         const sidecarPath = path.join(dir, `${rec.id}.json`)
-        const sidecar = JSON.parse(await fs.readFile(sidecarPath, 'utf8'))
+        const fh = await fs.open(sidecarPath, fsSync.constants.O_RDONLY | (fsSync.constants.O_NOFOLLOW ?? 0))
+        let sidecarRaw
+        try { sidecarRaw = await fh.readFile('utf8') } finally { await fh.close() }
+        const sidecar = JSON.parse(sidecarRaw)
         await writeSidecarAtomic(sidecarPath, JSON.stringify({ ...sidecar, verification: { recorder: sidecar.verification ?? null, bridge: rec.verification } }, null, 1))
       } catch {}
       if (rec.verification && rec.verification.ok === false && rec.state === 'finished') rec.state = 'failed', rec.error ||= `verify-${rec.verification.error || 'mismatch'}`
@@ -866,6 +943,7 @@ export function createScreenRecordingService({ enabled = () => process.env.EGDES
     if (rec.source === DEFAULT_SOURCE) { await stopWindows(rec); return { code: 200, body: { status: rec.state, recording: publicOf(rec) } } }
     rec.state = 'stopping'
     clearTimer(rec.maxTimer)
+    rec.waiters.started?.({ state: 'stopped' })
     const wait = waitFor(rec, 'stopped', stopAckMs)
     command(rec, 'stop', { reason: 'requested' })
     const ack = await wait
@@ -948,7 +1026,14 @@ export function createScreenRecordingService({ enabled = () => process.env.EGDES
       // Round 20261215 H0CWINFIX: the window source also waits (at most capMs) for the window's own 'stopped' report and finishes through
       // finish(), which sends the 'stopped' session event before the bridge closes the event stream; with no report in time the event goes
       // out as not saved, as on the default path. A start the window has not confirmed yet (no 'started' event went out) only gets the stop.
-      if (rec.state === 'starting') { command(rec, 'stop', { reason: 'bridge-closing' }); return }
+      if (rec.state === 'starting') {
+        rec.state = 'failed'
+        rec.error ||= 'bridge-closing'
+        last = rec
+        rec.waiters.started?.({ state: 'failed', reason: 'bridge-closing' })
+        command(rec, 'stop', { reason: 'bridge-closing' })
+        return
+      }
       rec.closingDepth = (rec.closingDepth || 0) + 1
       rec.closing = true
       try {
@@ -976,7 +1061,13 @@ export function createScreenRecordingService({ enabled = () => process.env.EGDES
       emitSession(rec, 'stopped', { saved: false, reason: 'bridge-closing' })
       return
     }
-    if (!rec.proc) return
+    if (!rec.proc) {
+      rec.state = 'failed'
+      rec.error ||= 'bridge-closing'
+      last = rec
+      rec.waiters.located?.({ failed: 'bridge-closing' })
+      return
+    }
     const done = stopWindows(rec, 'bridge-closing')
     let capTimer = null
     const capped = await Promise.race([Promise.resolve(done).then(() => false, () => false), new Promise(resolve => { capTimer = setTimer(() => resolve(true), capMs) })])

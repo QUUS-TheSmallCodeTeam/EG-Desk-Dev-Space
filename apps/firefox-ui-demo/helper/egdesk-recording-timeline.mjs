@@ -17,6 +17,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { guardBridgeRequest, readJsonBody, sendJson } from './codex-bridge-http.mjs'
+import { publicText } from './codex-chat-values.mjs'
 import { extractErrorText } from './egdesk-error-text.mjs'
 import { RECORDING_ID, isPidAlive, readLeftoverSidecar } from './egdesk-screen-recording.mjs' // H0CWIN F4 (임시 이름)
 import {
@@ -54,6 +55,45 @@ const MAX_INGEST_FUTURE_SKEW_MS = 60_000
 /** 임시 이름 (Lane TLFIX): short bridge reordering window (ms) so chrome 250ms batches and immediate bridge events flush in monotonic wallMs order. */
 export const DEFAULT_REORDER_WINDOW_MS = 400
 const MAX_REORDER_BUFFER = 2000
+
+const DARWIN_SYSTEM_SYMLINKS = new Set(['/tmp', '/var', '/etc'])
+
+function hasSymlinkAncestorSync(cleanDir) {
+  const pathImpl = /^[A-Za-z]:[\\/]/.test(cleanDir) ? path.win32 : path.posix
+  const root = pathImpl.parse(cleanDir).root
+  const rel = cleanDir.slice(root.length)
+  if (!rel) return false
+  const parts = rel.split(/[\\/]+/).filter(Boolean)
+  let cur = root
+  for (const part of parts) {
+    cur = pathImpl.join(cur, part)
+    let st
+    try { st = fs.lstatSync(cur) } catch (err) {
+      if (err?.code === 'ENOENT') break
+      return true
+    }
+    if (st.isSymbolicLink()) {
+      if (process.platform === 'darwin' && DARWIN_SYSTEM_SYMLINKS.has(cur) && st.uid === 0) {
+        try { if (fs.realpathSync.native(cur) === `/private${cur}`) continue } catch {}
+      }
+      return true
+    }
+    if (!st.isDirectory()) return true
+  }
+  return false
+}
+
+function redactTimelineValue(value, depth = 0) {
+  if (depth > 6 || value === null || value === undefined) return value
+  if (typeof value === 'string') return publicText(value, Number.MAX_SAFE_INTEGER)
+  if (Array.isArray(value)) return value.map(item => redactTimelineValue(item, depth + 1))
+  if (typeof value === 'object') {
+    const out = {}
+    for (const [k, v] of Object.entries(value)) out[k] = redactTimelineValue(v, depth + 1)
+    return out
+  }
+  return value
+}
 
 function normalizedSafeDir(dir) {
   if (!isSafeAbsoluteDir(dir) || dir.includes('\0')) return null
@@ -212,7 +252,7 @@ export function closeLeftoverTimelines(options = {}) {
   const opts = options && typeof options === 'object' ? options : {}
   const { dir, reason = 'bridge-closing', ownPid = process.pid, isAlive = isPidAlive, now = Date.now } = opts
   const cleanDir = normalizedSafeDir(dir)
-  if (!cleanDir) return closed
+  if (!cleanDir || hasSymlinkAncestorSync(cleanDir)) return closed
   let names = []
   try {
     const dirSt = fs.lstatSync(cleanDir)
@@ -409,6 +449,9 @@ export function createRecordingTimelineService(options = {}) {
         data: raw.data,
         includeConsoleText: isConsoleTextOn(),
       })
+      if (typeof entry.cardId === 'string') entry.cardId = publicText(entry.cardId, 120)
+      if (typeof entry.stepId === 'string') entry.stepId = publicText(entry.stepId, 80)
+      if (entry.data && typeof entry.data === 'object') entry.data = redactTimelineValue(entry.data)
     } catch {
       return false
     }
@@ -441,10 +484,12 @@ export function createRecordingTimelineService(options = {}) {
     }
 
     try {
+      if (hasSymlinkAncestorSync(cleanDir)) return { ok: false, reason: 'dir-unwritable' }
       let existingDir = null
       try { existingDir = fs.lstatSync(cleanDir) } catch (err) { if (err?.code !== 'ENOENT') throw err }
       if (existingDir && (!existingDir.isDirectory() || existingDir.isSymbolicLink())) return { ok: false, reason: 'dir-unwritable' }
       if (!existingDir) fs.mkdirSync(cleanDir, { recursive: true, mode: 0o700 })
+      if (hasSymlinkAncestorSync(cleanDir)) return { ok: false, reason: 'dir-unwritable' }
       const dirSt = fs.lstatSync(cleanDir)
       if (!dirSt.isDirectory() || dirSt.isSymbolicLink()) return { ok: false, reason: 'dir-unwritable' }
     } catch {
@@ -931,7 +976,10 @@ export function createRecordingTimelineService(options = {}) {
     let body
     try {
       body = await readJsonBody(req, { maxBytes: INGEST_BODY_LIMIT })
-    } catch {
+    } catch (error) {
+      if (error?.code === 'BODY_TOO_LARGE' || error?.httpStatus === 413) {
+        return reply(413, { status: 'too-large' })
+      }
       return reply(400, { status: 'invalid' })
     }
     if (!body || typeof body !== 'object' || Array.isArray(body)) {

@@ -421,9 +421,12 @@ function boundedReadable(source, maximum, signal) {
   })())
 }
 
+const UTF8_FATAL = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
+
 function parseCanonicalJson(bytes, max) {
   if (bytes.length > max) fail('ARCHIVE_BUDGET', 'Metadata entry is too large')
-  const raw = bytes.toString('utf8')
+  let raw
+  try { raw = UTF8_FATAL.decode(bytes) } catch { fail('INVALID_JSON', 'Bundle metadata is not valid UTF-8') }
   let value
   try { value = JSON.parse(raw) } catch { fail('INVALID_JSON', 'Bundle metadata is not valid JSON') }
   if (JSON.stringify(value) !== raw) fail('NONCANONICAL_JSON', 'Bundle metadata must use canonical compact JSON')

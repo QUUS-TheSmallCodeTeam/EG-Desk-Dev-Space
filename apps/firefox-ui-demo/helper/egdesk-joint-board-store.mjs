@@ -21,6 +21,7 @@ const uid = () => randomUUID();
 const text = (s, max) => {
   requireThat(
     typeof s === 'string' &&
+      s.isWellFormed() &&
       s.trim().length > 0 &&
       s.length <= max &&
       !/[\u0000-\u0008\u000b-\u001f\u007f]/u.test(s),
@@ -31,7 +32,7 @@ const text = (s, max) => {
 };
 const oneLine = (s, max) => {
   s = text(s, max);
-  requireThat(!s.includes('\n'), 400, 'invalid-text');
+  requireThat(!/[\n\u2028\u2029]/.test(s), 400, 'invalid-text');
   return s;
 };
 const login = (v) => {

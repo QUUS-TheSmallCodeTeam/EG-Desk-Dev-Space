@@ -85,10 +85,88 @@ const define = (target, key, value) => Object.defineProperty(target, key, { valu
 const cardCount = value => Array.isArray(value?.cards) ? value.cards.length : 0
 const safeTime = value => Number.isSafeInteger(value) && value >= 0 ? value : null
 
+const PROTO_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+const UTF8_FATAL = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
+const DARWIN_SYSTEM_SYMLINKS = new Set(['/tmp', '/var', '/etc'])
+const BOARD_AGENT_SCOPES = new Set(['board', 'up', 'down', 'tree'])
+const MAX_BOARD_DEPTH = 8
+
+async function hasSymlinkAncestor(cleanDir) {
+  const pathImpl = /^[A-Za-z]:[\\/]/.test(cleanDir) ? path.win32 : path.posix
+  const root = pathImpl.parse(cleanDir).root
+  const rel = cleanDir.slice(root.length)
+  if (!rel) return false
+  const parts = rel.split(/[\\/]+/).filter(Boolean)
+  let current = root
+  for (const part of parts) {
+    current = pathImpl.join(current, part)
+    let st
+    try { st = await fsp.lstat(current) } catch (error) {
+      if (error?.code === 'ENOENT') break
+      return true
+    }
+    if (st.isSymbolicLink()) {
+      if (process.platform === 'darwin' && DARWIN_SYSTEM_SYMLINKS.has(current) && st.uid === 0) {
+        try {
+          if (await fsp.realpath(current) === `/private${current}`) continue
+        } catch {}
+      }
+      return true
+    }
+    if (!st.isDirectory()) return true
+  }
+  return false
+}
+
+function stripDanglingParent(body, validBoardIds) {
+  if (!plain(body) || !plain(body.agenda)) return body
+  const parent = body.agenda.parentBoardId
+  if (typeof parent !== 'string' || !parent || validBoardIds.has(parent)) return body
+  const agenda = {}
+  for (const [k, v] of Object.entries(body.agenda)) {
+    if (k === 'parentBoardId') continue
+    define(agenda, k, v)
+  }
+  return { ...body, agenda }
+}
+
+function validateImportedBoardTree(boards) {
+  const map = new Map()
+  for (const item of boards) {
+    const agents = item.body?.agenda?.agents
+    if (agents !== undefined) {
+      if (!Array.isArray(agents)) fail('INVALID_BOARD_AGENTS', 'agenda.agents must be a list')
+      const seen = new Set()
+      for (const entry of agents) {
+        if (!plain(entry) || typeof entry.profileId !== 'string' || !entry.profileId) fail('INVALID_BOARD_AGENTS', 'Each Board Agent needs a text profileId')
+        if (entry.scope !== undefined && !BOARD_AGENT_SCOPES.has(entry.scope)) fail('INVALID_BOARD_AGENTS', 'Board Agent scope must be board, up, down or tree')
+        if (seen.has(entry.profileId)) fail('INVALID_BOARD_AGENTS', 'A Board lists the same Agent only once')
+        seen.add(entry.profileId)
+      }
+    }
+    const parent = typeof item.body?.agenda?.parentBoardId === 'string' && item.body.agenda.parentBoardId ? item.body.agenda.parentBoardId : null
+    map.set(item.boardId, parent)
+  }
+  for (const [id, parent] of map) {
+    if (!parent) continue
+    if (parent === id) fail('BOARD_PARENT_CYCLE', 'A Board cannot be its own parent', 409)
+    const seen = new Set([id])
+    let depth = 1
+    for (let at = parent; at; at = map.get(at) ?? null) {
+      if (seen.has(at)) fail('BOARD_PARENT_CYCLE', 'A Board cannot sit under its own descendant', 409)
+      seen.add(at)
+      depth += 1
+      if (depth > MAX_BOARD_DEPTH) fail('BOARD_DEPTH_LIMIT', `Boards can be nested at most ${MAX_BOARD_DEPTH} levels`, 409)
+    }
+  }
+}
+
+const sanitizeTitle = value => typeof value === 'string' ? publicText(value, 512) : value
+
 /**
  * Copy of JSON data with private fields dropped (PRIVATE_KEYS, counted),
- * the given identifier keys set to null (counted when they held a value) and,
- * for chat content, credential-looking text masked with publicText.
+ * the given identifier keys set to null (counted when they held a value) and
+ * credential-looking text masked with publicText when maskText is enabled.
  */
 function sanitizeTree(value, { nulls, maskText }, counts, depth = 0) {
   if (depth > 100) fail('PORTABLE_CONTENT_INVALID', 'Content is too deeply nested')
@@ -111,6 +189,7 @@ function sanitizeTree(value, { nulls, maskText }, counts, depth = 0) {
     (plain(value.sourceRef) && (value.sourceRef.browserIdentityRequired === true ||
       Object.hasOwn(value.sourceRef, 'browserIdentityKey'))))
   for (const [key, child] of Object.entries(value)) {
+    if (PROTO_KEYS.has(key)) continue
     const name = keyName(key)
     if (PRIVATE_KEYS.has(name)) { counts.privateFields++; continue }
     if (nulls.has(name)) {
@@ -225,10 +304,12 @@ export function homeRelativePath(target, home = os.homedir()) {
 export async function ensureExportDirectory(directory) {
   const cleanDir = normalizedExportDir(directory)
   if (!cleanDir) fail('PORTABLE_EXPORT_FOLDER_INVALID', 'The export folder must be an absolute path', 500)
+  if (await hasSymlinkAncestor(cleanDir)) fail('PORTABLE_EXPORT_FOLDER_UNSAFE', 'The export folder is not a plain folder', 500)
   let existing = null
   try { existing = await fsp.lstat(cleanDir) } catch (error) { if (error?.code !== 'ENOENT') throw error }
   if (existing && (!existing.isDirectory() || existing.isSymbolicLink())) fail('PORTABLE_EXPORT_FOLDER_UNSAFE', 'The export folder is not a plain folder', 500)
   if (!existing) await fsp.mkdir(cleanDir, { recursive: true, mode: 0o700 })
+  if (await hasSymlinkAncestor(cleanDir)) fail('PORTABLE_EXPORT_FOLDER_UNSAFE', 'The export folder is not a plain folder', 500)
   const info = await fsp.lstat(cleanDir)
   if (!info.isDirectory() || info.isSymbolicLink()) fail('PORTABLE_EXPORT_FOLDER_UNSAFE', 'The export folder is not a plain folder', 500)
 }
@@ -243,6 +324,7 @@ export async function ensureExportDirectory(directory) {
 export async function createExportSink(directory, fileName) {
   const cleanDir = normalizedExportDir(directory)
   if (!cleanDir) fail('PORTABLE_EXPORT_FOLDER_INVALID', 'The export folder must be an absolute path', 500)
+  if (await hasSymlinkAncestor(cleanDir)) fail('PORTABLE_EXPORT_FOLDER_UNSAFE', 'The export folder is not a plain folder', 500)
   let dirInfo
   try { dirInfo = await fsp.lstat(cleanDir) } catch { fail('PORTABLE_EXPORT_FOLDER_UNSAFE', 'The export folder is not a plain folder', 500) }
   if (!dirInfo.isDirectory() || dirInfo.isSymbolicLink()) fail('PORTABLE_EXPORT_FOLDER_UNSAFE', 'The export folder is not a plain folder', 500)
@@ -327,6 +409,7 @@ async function readExportFile(directory, name, maxBytes) {
   if (!cleanDir) fail('PORTABLE_FILE_NOT_FOUND', 'The exported file was not found', 404)
   let handle
   try {
+    if (await hasSymlinkAncestor(cleanDir)) fail('PORTABLE_FILE_NOT_FOUND', 'The exported file was not found', 404)
     const dirInfo = await fsp.lstat(cleanDir)
     if (!dirInfo.isDirectory() || dirInfo.isSymbolicLink()) fail('PORTABLE_FILE_NOT_FOUND', 'The exported file was not found', 404)
     handle = await fsp.open(path.join(cleanDir, name), constants.O_RDONLY | (constants.O_NOFOLLOW || 0) | (constants.O_NONBLOCK || 0))
@@ -420,7 +503,7 @@ function exportProfiles(profiles) {
   return chosen
 }
 function exportDeskState(state, includeChats, counts) {
-  const value = sanitizeTree(state, { nulls: DESK_NULLS, maskText: false }, counts)
+  const value = sanitizeTree(state, { nulls: DESK_NULLS, maskText: true }, counts)
   if (plain(value.chat)) {
     value.chat = includeChats
       ? sanitizeTree(value.chat, { nulls: CHAT_NULLS, maskText: true }, counts)
@@ -461,9 +544,11 @@ async function collectExport({ desk, chat, profiles, attachments, fileDrafts, sc
   if (scope === 'board') {
     const found = desk.board(boardId)
     if (!found || !isExportableBoard(desk, found)) fail('BOARD_NOT_FOUND', 'Board does not exist', 404)
-    model.board = { boardId: found.boardId, title: found.title, body: sanitizeTree(found.head.body, { nulls: DESK_NULLS, maskText: false }, counts) }
+    const safeTitle = sanitizeTitle(found.title)
+    const sanitizedBody = stripDanglingParent(sanitizeTree(found.head.body, { nulls: DESK_NULLS, maskText: true }, counts), new Set([found.boardId]))
+    model.board = { boardId: found.boardId, title: safeTitle, body: sanitizedBody }
     threadIds = chatThreadIdsIn(found.head.body)
-    rootTitle = found.title
+    rootTitle = safeTitle
   } else {
     const current = desk.current()
     exportableBoards = desk.listBoards().boards.filter(item => isExportableBoard(desk, item))
@@ -487,9 +572,11 @@ async function collectExport({ desk, chat, profiles, attachments, fileDrafts, sc
     for (const summary of exportableBoards) {
       const found = desk.board(summary.boardId)
       if (!found || !isExportableBoard(desk, found)) continue
-      const payload = { kind: KIND.board, v: 1, boardId: found.boardId, title: found.title, body: sanitizeTree(found.head.body, { nulls: DESK_NULLS, maskText: false }, counts) }
+      const safeTitle = sanitizeTitle(found.title)
+      const sanitizedBody = stripDanglingParent(sanitizeTree(found.head.body, { nulls: DESK_NULLS, maskText: true }, counts), boardIds)
+      const payload = { kind: KIND.board, v: 1, boardId: found.boardId, title: safeTitle, body: sanitizedBody }
       model.boards.push(payload)
-      add('board', found.title, payload)
+      add('board', safeTitle, payload)
     }
   }
   let chatsOmitted = 0
@@ -632,7 +719,7 @@ function readPayload(node, objects) {
   const bytes = objects.get(node.objects[0].sha256)
   if (!bytes) damaged('MISSING_OBJECT')
   let value
-  try { value = JSON.parse(bytes.toString('utf8')) } catch { damaged('INVALID_CONTENT') }
+  try { value = JSON.parse(UTF8_FATAL.decode(bytes)) } catch { damaged('INVALID_CONTENT') }
   if (!plain(value) || value.v !== 1) damaged('UNSUPPORTED_CONTENT')
   return value
 }
@@ -733,10 +820,12 @@ function planImport(model, { desk, chat, profiles, attachments, fileDrafts }) {
   const sourceBoards = model.scope === 'board' ? [model.board] : model.boards
   if (usedBoards.size + sourceBoards.length > MAX_BOARDS) fail('PORTABLE_LIMIT', `At most ${MAX_BOARDS} Boards can be kept; nothing was imported`, 409)
   const idMap = new Map()
+  const boardIdMap = new Map()
   const takenBoards = new Set(usedBoards)
   const boards = sourceBoards.map(item => {
     let boardId = BOARD_ID.test(item.boardId) && !takenBoards.has(item.boardId) ? item.boardId : freshBoardId(takenBoards)
     takenBoards.add(boardId)
+    boardIdMap.set(item.boardId, boardId)
     if (boardId !== item.boardId && item.boardId.length >= MIN_REMAP_ID) idMap.set(item.boardId, boardId)
     return { sourceBoardId: item.boardId, boardId, title: item.title, body: item.body }
   })
@@ -748,19 +837,29 @@ function planImport(model, { desk, chat, profiles, attachments, fileDrafts }) {
     if (clientThreadId !== item.clientThreadId && item.clientThreadId.length >= MIN_REMAP_ID) idMap.set(item.clientThreadId, clientThreadId)
     return { source: item, clientThreadId }
   })
-  const deskRules = { nulls: DESK_NULLS, maskText: false }
+  const deskRules = { nulls: DESK_NULLS, maskText: true }
   const state = model.desk === null ? null : (() => {
     const value = remapTree(sanitizeTree(model.desk, deskRules, counts), idMap)
     if (plain(value.chat)) value.chat = sanitizeTree(value.chat, { nulls: CHAT_NULLS, maskText: true }, counts)
     jsonBytes(value, MAX_DESK_STATE_BYTES, 'PORTABLE_FILE_TOO_LARGE', 'The Desk state')
     return value
   })()
+  const importedBoardIds = new Set(boards.map(item => item.boardId))
   for (const item of boards) {
+    const rawParent = plain(item.body?.agenda) && typeof item.body.agenda.parentBoardId === 'string' && item.body.agenda.parentBoardId
+      ? item.body.agenda.parentBoardId
+      : null
     const body = remapTree(sanitizeTree(item.body, deskRules, counts), idMap)
-    if (plain(body.agenda)) body.agenda = { ...body.agenda, id: item.boardId }
-    jsonBytes(body, MAX_BOARD_BODY_BYTES, 'PORTABLE_FILE_TOO_LARGE', 'A Board')
-    item.body = body
+    if (plain(body.agenda)) {
+      const remappedParent = rawParent && boardIdMap.has(rawParent) ? boardIdMap.get(rawParent) : body.agenda.parentBoardId
+      body.agenda = { ...body.agenda, id: item.boardId, ...(remappedParent !== undefined ? { parentBoardId: remappedParent } : {}) }
+    }
+    const cleanBody = stripDanglingParent(body, importedBoardIds)
+    jsonBytes(cleanBody, MAX_BOARD_BODY_BYTES, 'PORTABLE_FILE_TOO_LARGE', 'A Board')
+    item.title = sanitizeTitle(item.title)
+    item.body = cleanBody
   }
+  validateImportedBoardTree(boards)
   const chatPlans = chats.map(({ source, clientThreadId }) => {
     const runs = source.runs.map(run => {
       const clean = sanitizeTree(run, { nulls: CHAT_NULLS, maskText: true }, counts)
@@ -864,8 +963,8 @@ export function createPortableService({ desk, chat, profiles, attachments = null
 
   async function openBundle(input, { apply }) {
     if (!input || typeof input !== 'object' || Array.isArray(input)) fail('PORTABLE_HTTP_INPUT', 'Expected an import request object')
-    if (input.passphrase !== undefined && input.passphrase !== null && typeof input.passphrase !== 'string') {
-      fail('PORTABLE_HTTP_INPUT', 'passphrase must be text')
+    if (input.passphrase !== undefined && input.passphrase !== null && (typeof input.passphrase !== 'string' || input.passphrase.length > MAX_PASSPHRASE_CHARS)) {
+      fail('PORTABLE_HTTP_INPUT', `passphrase must be text of at most ${MAX_PASSPHRASE_CHARS} characters`)
     }
     const source = await portableSourceBytes(input, location, limits.maxBundleBytes)
     const deps = await loadDependencies()
@@ -948,6 +1047,7 @@ export function createPortableService({ desk, chat, profiles, attachments = null
       const where = location()
       const cleanDir = normalizedExportDir(where.directory)
       if (!cleanDir) fail('PORTABLE_EXPORT_FOLDER_UNSAFE', 'The export folder is not a plain folder', 500)
+      if (await hasSymlinkAncestor(cleanDir)) fail('PORTABLE_EXPORT_FOLDER_UNSAFE', 'The export folder is not a plain folder', 500)
       let dirInfo = null
       try { dirInfo = await fsp.lstat(cleanDir) }
       catch (error) { if (error.code !== 'ENOENT') throw error }
