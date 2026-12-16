@@ -8,6 +8,7 @@
 //   - Never reads/prints secrets, never writes arbitrary files, bounded timeouts.
 
 import { configuredBridgePort, bridgeOrigin } from './egdesk-bridge-ports.mjs'
+import { publicText } from './codex-chat-values.mjs'
 import { extractErrorCode, extractErrorText } from './egdesk-error-text.mjs'
 import {
   SENSITIVE_EMAIL_RE,
@@ -84,7 +85,8 @@ function sanitizePublicText(raw, maxLen = 280) {
     includePii: false,
     preserveBearerPrefix: false,
   })
-  return redacted
+  const hardened = publicText(redacted, 4096).replace(/\[REDACTED(?: PRIVATE KEY)?\]/g, '[redacted]')
+  return hardened
     .replace(/[\u0000-\u001f\u007f]/g, ' ')
     .replace(/\u2014/g, ', ')
     .replace(SENSITIVE_EMAIL_RE, '')

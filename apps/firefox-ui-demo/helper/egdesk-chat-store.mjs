@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { constants, closeSync, lstatSync, mkdirSync, openSync, realpathSync, renameSync, rmSync } from 'node:fs'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { isOwnedAndPrivate, isPrivateSqliteFile } from './egdesk-private-files.mjs'
+import { hasSymlinkAncestorSync, isOwnedAndPrivate, isPrivateSqliteFile } from './egdesk-private-files.mjs'
 import { enableSqliteWalMode } from './egdesk-sqlite-runtime.mjs'
 
 const VERSION = 5
@@ -105,7 +105,7 @@ function publicJson(value, name = 'public record', maxBytes = MAX_RECORD_BYTES) 
     seen.delete(part)
   }
   visit(value, 0)
-  const serialized = JSON.stringify(value)
+  const serialized = JSON.stringify(value, (_k, v) => (typeof v === 'string' && !v.isWellFormed() ? v.toWellFormed() : v))
   if (typeof serialized !== 'string') fail('INVALID_CHAT_RECORD', `${name} must be finite JSON data`)
   if (Buffer.byteLength(serialized) > maxBytes) fail('CHAT_PAYLOAD_TOO_LARGE', `${name} exceeds the storage limit; nothing was written`, 413)
   // Re-verify the serialized output so prototype/non-enumerable toJSON() or mutating getters cannot bypass PRIVATE_KEYS or depth limits.
@@ -512,10 +512,14 @@ function initialize(db, filename) {
 export function openChatStore({ dataDir, ownerScope } = {}) {
   if (typeof dataDir !== 'string' || !dataDir || !path.isAbsolute(dataDir) || dataDir.includes('\0') || typeof ownerScope !== 'string' || !ownerScope.trim() || ownerScope.length > 512 || ownerScope.includes('\0')) fail('INVALID_STORE_SCOPE', 'Absolute dataDir and local desktop/profile ownerScope are required')
   const targetDir = path.resolve(dataDir)
+  if (hasSymlinkAncestorSync(targetDir)) fail('INVALID_STORE_SCOPE', 'Chat directory must be private and not a symlink')
   let existing = null
   try { existing = lstatSync(targetDir) } catch (error) { if (error?.code !== 'ENOENT') fail('INVALID_STORE_SCOPE', 'Chat directory must be private and not a symlink') }
   if (existing && (!existing.isDirectory() || existing.isSymbolicLink())) fail('INVALID_STORE_SCOPE', 'Chat directory must be private and not a symlink')
-  if (!existing) mkdirSync(targetDir, { recursive: true, mode: 0o700 })
+  if (!existing) {
+    mkdirSync(targetDir, { recursive: true, mode: 0o700 })
+    if (hasSymlinkAncestorSync(targetDir)) fail('INVALID_STORE_SCOPE', 'Chat directory must be private and not a symlink')
+  }
   const stat = lstatSync(targetDir)
   // Resolve parent aliases (for example macOS /var) but reject a linked store itself.
   const canonical = realpathSync.native(targetDir)

@@ -1,7 +1,7 @@
 import { constants, closeSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync } from 'node:fs'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { isOwnedAndPrivate, isPrivateSqliteFile } from './egdesk-private-files.mjs'
+import { hasSymlinkAncestorSync, isOwnedAndPrivate, isPrivateSqliteFile } from './egdesk-private-files.mjs'
 import { enableSqliteWalMode } from './egdesk-sqlite-runtime.mjs'
 
 // RT-07 / CHAT-06 local workflow store: one SQLite file for the task graph
@@ -153,12 +153,20 @@ export function openWorkflowStore({ directory } = {}) {
   if (cleanDir === path.parse(cleanDir).root) {
     throw new TypeError('A dedicated absolute workflow-store directory is required')
   }
+  if (hasSymlinkAncestorSync(cleanDir)) {
+    throw new TypeError('Workflow-store directory must be a real directory, owned by this user and private (0700)')
+  }
   let existing = null
   try { existing = lstatSync(cleanDir) } catch (error) { if (error?.code !== 'ENOENT') throw error }
   if (existing && (!existing.isDirectory() || existing.isSymbolicLink())) {
     throw new TypeError('Workflow-store directory must be a real directory, owned by this user and private (0700)')
   }
-  if (!existing) mkdirSync(cleanDir, { recursive: true, mode: 0o700 })
+  if (!existing) {
+    mkdirSync(cleanDir, { recursive: true, mode: 0o700 })
+    if (hasSymlinkAncestorSync(cleanDir)) {
+      throw new TypeError('Workflow-store directory must be a real directory, owned by this user and private (0700)')
+    }
+  }
   const stat = lstatSync(cleanDir)
   const canonicalDir = stat.isDirectory() && !stat.isSymbolicLink() ? realpathSync.native(cleanDir) : null
   if (!canonicalDir || !isOwnedAndPrivate(canonicalDir, stat, 0o077)) {

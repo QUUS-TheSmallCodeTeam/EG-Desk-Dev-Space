@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readSync, realpathSync, renameSync, unlinkSync, writeSync } from 'node:fs'
 import path from 'node:path'
-import { isOwnedAndPrivate } from './egdesk-private-files.mjs'
+import { hasSymlinkAncestorSync, isOwnedAndPrivate } from './egdesk-private-files.mjs'
 
 // One small JSON file in the private settings directory, same conventions as the key, usage and calibration files:
 // mode 0600, private directory, atomic write (private temp file, fsync, rename), never follows links, a damaged file is
@@ -19,10 +19,14 @@ export function openPrivateJsonStore({ dataDir, file: name, version, maxBytes, e
   try {
     if (typeof dataDir !== 'string' || !dataDir || dataDir.includes('\0') || !path.isAbsolute(dataDir)) throw Object.assign(new Error('dataDir must be absolute'), { code: 'INVALID_DATA_DIR' })
     const targetDir = path.resolve(dataDir)
+    if (hasSymlinkAncestorSync(targetDir)) throw Object.assign(new Error('not private'), { code: 'NOT_PRIVATE' })
     let existing = null
     try { existing = lstatSync(targetDir) } catch (error) { if (error?.code !== 'ENOENT') throw error }
     if (existing && (!existing.isDirectory() || existing.isSymbolicLink())) throw Object.assign(new Error('not private'), { code: 'NOT_PRIVATE' })
-    if (!existing) mkdirSync(targetDir, { recursive: true, mode: 0o700 })
+    if (!existing) {
+      mkdirSync(targetDir, { recursive: true, mode: 0o700 })
+      if (hasSymlinkAncestorSync(targetDir)) throw Object.assign(new Error('not private'), { code: 'NOT_PRIVATE' })
+    }
     const stat = lstatSync(targetDir)
     dir = realpathSync.native(targetDir)
     if (!stat.isDirectory() || stat.isSymbolicLink() || !isOwnedAndPrivate(dir, stat, 0o077)) throw Object.assign(new Error('not private'), { code: 'NOT_PRIVATE' })
@@ -45,10 +49,18 @@ export function openPrivateJsonStore({ dataDir, file: name, version, maxBytes, e
     } catch (error) {
       const aside = `${name}.corrupt-${now()}-${randomBytes(4).toString('hex')}`
       try { renameSync(file, path.join(dir, aside)); status = 'recovered'; writable = true; say(`${name} was not valid; kept it as ${aside}`) }
-      catch (moveError) { status = 'unavailable'; say(`${name} could not be read (${errorCode(error)}/${errorCode(moveError)})`) }
+      catch (moveError) {
+        if (moveError?.code === 'ENOENT') {
+          status = 'recovered'; writable = true
+          say(`${name} was already set aside by another writer; continuing cleanly`)
+        } else {
+          status = 'unavailable'; say(`${name} could not be read (${errorCode(error)}/${errorCode(moveError)})`)
+        }
+      }
     } finally { if (fd !== undefined) { try { closeSync(fd) } catch {} } }
   }
   function write(next) {
+    if (hasSymlinkAncestorSync(dir)) throw Object.assign(new Error('not private'), { code: 'NOT_PRIVATE' })
     const dirStat = lstatSync(dir)
     if (!dirStat.isDirectory() || dirStat.isSymbolicLink() || !isOwnedAndPrivate(dir, dirStat, 0o077)) throw Object.assign(new Error('not private'), { code: 'NOT_PRIVATE' })
     const body = `${JSON.stringify({ ...next, version })}\n`

@@ -1,28 +1,35 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
+import { DatabaseSync } from 'node:sqlite'
 import { openAgentWikiStore } from './egdesk-wiki-adapter.mjs'
 import { guardBridgeRequest } from './codex-bridge-http.mjs'
+import { publicText } from './codex-chat-values.mjs'
 import { extractErrorText } from './egdesk-error-text.mjs'
+import { hasSymlinkAncestorSync, isPrivateSqliteFile } from './egdesk-private-files.mjs'
 
 const AGENT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
 const OWNERSHIP_SET = new Set(['personal', 'org'])
 const ITEM_TYPE_SET = new Set(['page', 'event'])
 // Only during synchronous publication: peers in this module read committed bytes.
 const metadataBeforeCommit = new Map()
+const META_LOCK_WAIT_BUF = new Int32Array(new SharedArrayBuffer(4))
 const TECHNICAL_SECRET_PATTERNS = Object.freeze([
   /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/,
-  /\bsk-[A-Za-z0-9_-]{20,}\b/,
-  /\bgh[pousr]_[A-Za-z0-9]{20,}\b/,
-  /\bgithub_pat_[A-Za-z0-9_]{20,}\b/,
-  /\bglpat-[A-Za-z0-9_-]{20,}\b/,
-  /\bnpm_[A-Za-z0-9]{20,}\b/,
-  /\bAIza[0-9A-Za-z_-]{30,}\b/,
-  /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/,
-  /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/,
+  /\bsk-[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])/,
+  /\bgh[pousr]_[A-Za-z0-9]{20,}(?![A-Za-z0-9])/,
+  /\bgithub_pat_[A-Za-z0-9_]{20,}(?![A-Za-z0-9_])/,
+  /\bglpat-[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])/,
+  /\bnpm_[A-Za-z0-9]{20,}(?![A-Za-z0-9])/,
+  /\bAIza[0-9A-Za-z_-]{20,}(?![0-9A-Za-z_-])/,
+  /\bya29\.[A-Za-z0-9._-]{16,}(?![A-Za-z0-9._-])/,
+  /(?<![A-Za-z0-9_./-])1\/\/0[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])/,
+  /\b(?:AKIA|ASIA)[0-9A-Z]{16}(?![0-9A-Z])/,
+  /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}={0,2}(?![A-Za-z0-9_=-])/,
   /\bBearer\s+[A-Za-z0-9._~+/-]{16,}=*(?=\s|$|["'`,;)\]}])/i,
+  /(?:^|[\s;"'({[,])(?:set-)?cookie[ \t]*:[ \t]*\S+/i,
   /\b(?:aws_secret_access_key|xox[baprs]-|password\s*[:=]\s*\S{8,})/i,
-  /(?:비밀번호|패스워드|(?:공인|공동|금융)인증서\s*암호)\s*[:=]\s*\S{6,}/,
+  /(?:비밀번호|패스워드|비번|암호|인증번호|토큰|인증키|인증 키|API키|API 키|api키|api 키|(?:공인|공동|금융)인증서\s*암호)[ \t]{0,4}[:=][ \t]{0,4}\S{4,}/,
 ])
 
 function isPlainObject(v) {
@@ -143,12 +150,20 @@ function safeSlice(text, limit) {
 
 function writeJsonFileAtomic(filePath, data) {
   const parentDir = path.dirname(path.resolve(filePath))
+  if (hasSymlinkAncestorSync(parentDir)) {
+    throw new Error('Agent Wiki directory must not be a symbolic link')
+  }
   let existingParent = null
   try { existingParent = fs.lstatSync(parentDir) } catch (error) { if (error?.code !== 'ENOENT') throw error }
   if (existingParent && (existingParent.isSymbolicLink() || !existingParent.isDirectory())) {
     throw new Error('Agent Wiki directory must not be a symbolic link')
   }
-  if (!existingParent) fs.mkdirSync(parentDir, { recursive: true, mode: 0o700 })
+  if (!existingParent) {
+    fs.mkdirSync(parentDir, { recursive: true, mode: 0o700 })
+    if (hasSymlinkAncestorSync(parentDir)) {
+      throw new Error('Agent Wiki directory must not be a symbolic link')
+    }
+  }
   const tmpPath = filePath + '.' + randomUUID() + '.tmp'
   const fd = fs.openSync(tmpPath, 'wx', 0o600)
   let written
@@ -3535,12 +3550,20 @@ export function createAgentWikiRuntime({
     throw new Error('createAgentWikiRuntime requires dataDir')
   }
   const cleanDataDir = path.resolve(dataDir)
+  if (hasSymlinkAncestorSync(cleanDataDir)) {
+    throw Object.assign(new Error('Agent Wiki dataDir must not be a symbolic link'), { code: 'AGENT_WIKI_INVALID_PATH' })
+  }
   let existingData = null
   try { existingData = fs.lstatSync(cleanDataDir) } catch (error) { if (error?.code !== 'ENOENT') throw error }
   if (existingData && (existingData.isSymbolicLink() || !existingData.isDirectory())) {
     throw Object.assign(new Error('Agent Wiki dataDir must not be a symbolic link'), { code: 'AGENT_WIKI_INVALID_PATH' })
   }
-  if (!existingData) fs.mkdirSync(cleanDataDir, { recursive: true, mode: 0o700 })
+  if (!existingData) {
+    fs.mkdirSync(cleanDataDir, { recursive: true, mode: 0o700 })
+    if (hasSymlinkAncestorSync(cleanDataDir)) {
+      throw Object.assign(new Error('Agent Wiki dataDir must not be a symbolic link'), { code: 'AGENT_WIKI_INVALID_PATH' })
+    }
+  }
   const dataStat = fs.lstatSync(cleanDataDir)
   if (dataStat.isSymbolicLink() || !dataStat.isDirectory()) {
     throw Object.assign(new Error('Agent Wiki dataDir must not be a symbolic link'), { code: 'AGENT_WIKI_INVALID_PATH' })
@@ -3553,7 +3576,11 @@ export function createAgentWikiRuntime({
   if (existingRoot && (existingRoot.isSymbolicLink() || !existingRoot.isDirectory())) {
     throw Object.assign(new Error('Agent Wiki directory must not be a symbolic link'), { code: 'AGENT_WIKI_INVALID_PATH' })
   }
-  if (!existingRoot) fs.mkdirSync(rootDir, { recursive: false, mode: 0o700 })
+  if (!existingRoot) {
+    try { fs.mkdirSync(rootDir, { recursive: false, mode: 0o700 }) } catch (error) {
+      if (error?.code !== 'EEXIST') throw error
+    }
+  }
   const rootStat = fs.lstatSync(rootDir)
   if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
     throw Object.assign(new Error('Agent Wiki directory must not be a symbolic link'), { code: 'AGENT_WIKI_INVALID_PATH' })
@@ -3563,6 +3590,55 @@ export function createAgentWikiRuntime({
   const tombstonesPath = path.join(rootDir, 'org-forget-tombstones.json')
   const ownershipPath = path.join(rootDir, 'agent-ownership.json')
   const epochPath = path.join(rootDir, 'state-epoch.json')
+  const metaLockPath = path.join(rootDir, '.agent-wiki-meta.sqlite')
+  let metaLockDb = null
+  let metaLockDepth = 0
+  function getMetaLockDb() {
+    if (metaLockDb) return metaLockDb
+    for (const suffix of ['', '-journal', '-wal', '-shm']) {
+      if (!isPrivateSqliteFile(`${metaLockPath}${suffix}`, { ephemeral: suffix !== '' })) {
+        throw Object.assign(new Error('Agent Wiki metadata lock file is not private'), { code: 'AGENT_WIKI_INVALID_PATH', httpStatus: 500 })
+      }
+    }
+    const fd = fs.openSync(metaLockPath, fs.constants.O_CREAT | fs.constants.O_RDWR | (fs.constants.O_NOFOLLOW || 0), 0o600)
+    fs.closeSync(fd)
+    const db = new DatabaseSync(metaLockPath)
+    try {
+      db.exec('PRAGMA busy_timeout=5000;')
+      for (let attempt = 0; attempt < 25; attempt += 1) {
+        try {
+          db.exec('PRAGMA journal_mode=TRUNCATE;')
+          db.exec('CREATE TABLE IF NOT EXISTS _meta_lock (id INTEGER PRIMARY KEY CHECK (id = 1));')
+          break
+        } catch (err) {
+          const busy = err?.errcode === 5 || err?.errcode === 6 || /database (?:table )?is locked/i.test(err?.message || '')
+          if (!busy || attempt === 24) throw err
+          Atomics.wait(META_LOCK_WAIT_BUF, 0, 0, Math.min(40, 4 + attempt * 2) + Math.floor(Math.random() * 6))
+        }
+      }
+    } catch (err) {
+      try { db.close() } catch {}
+      throw err
+    }
+    metaLockDb = db
+    return metaLockDb
+  }
+  function withMetadataLock(fn) {
+    if (metaLockDepth > 0) return fn()
+    const db = getMetaLockDb()
+    db.exec('BEGIN IMMEDIATE')
+    metaLockDepth += 1
+    try {
+      const result = fn()
+      try { db.exec('COMMIT') } catch { try { db.exec('ROLLBACK') } catch {} }
+      return result
+    } catch (err) {
+      try { if (db.isTransaction) db.exec('ROLLBACK') } catch {}
+      throw err
+    } finally {
+      metaLockDepth -= 1
+    }
+  }
   const stores = new Map()
   const savedEpoch = readJsonFileSafe(epochPath, null)
   const safeNowMs = () => {
@@ -3644,33 +3720,35 @@ export function createAgentWikiRuntime({
   // bytes are held only for this call, including during synchronous error recovery.
   function withMetadataRollback(store, action) {
     if (store.inTransaction) throw new Error('Agent Wiki mutation requires its own transaction')
-    syncStateEpochFromDisk()
-    const prior = [stateEpoch, lastEpochReason, lastEpochAt, new Map(entryEpochs)]
-    const publications = []
-    function publish(filePath, data) {
-      const file = path.resolve(filePath)
-      if (metadataBeforeCommit.has(file)) throw new Error('Agent Wiki metadata publication in progress')
-      const entry = { file, prior: readMetadataBytes(file), empty: Array.isArray(data) ? '[]' : '{}' }
-      publications.push(entry)
-      metadataBeforeCommit.set(file, entry.prior)
-      entry.written = writeJsonFileAtomic(file, data)
-    }
-    try {
-      return action(publish)
-    } catch (error) {
-      ;[stateEpoch, lastEpochReason, lastEpochAt, entryEpochs] = prior
-      const failures = []
-      for (const entry of publications.reverse()) {
-        if (!entry.written) continue
-        try { restoreMetadata(entry) } catch (err) { failures.push(err) }
+    return withMetadataLock(() => {
+      syncStateEpochFromDisk()
+      const prior = [stateEpoch, lastEpochReason, lastEpochAt, new Map(entryEpochs)]
+      const publications = []
+      function publish(filePath, data) {
+        const file = path.resolve(filePath)
+        if (metadataBeforeCommit.has(file)) throw new Error('Agent Wiki metadata publication in progress')
+        const entry = { file, prior: readMetadataBytes(file), empty: Array.isArray(data) ? '[]' : '{}' }
+        publications.push(entry)
+        metadataBeforeCommit.set(file, entry.prior)
+        entry.written = writeJsonFileAtomic(file, data)
       }
-      if (failures.length) {
-        throw Object.assign(new AggregateError(failures, 'Agent Wiki metadata restore failed', { cause: error }), { httpStatus: 503 })
+      try {
+        return action(publish)
+      } catch (error) {
+        ;[stateEpoch, lastEpochReason, lastEpochAt, entryEpochs] = prior
+        const failures = []
+        for (const entry of publications.reverse()) {
+          if (!entry.written) continue
+          try { restoreMetadata(entry) } catch (err) { failures.push(err) }
+        }
+        if (failures.length) {
+          throw Object.assign(new AggregateError(failures, 'Agent Wiki metadata restore failed', { cause: error }), { httpStatus: 503 })
+        }
+        throw error
+      } finally {
+        for (const { file } of publications) metadataBeforeCommit.delete(file)
       }
-      throw error
-    } finally {
-      for (const { file } of publications) metadataBeforeCommit.delete(file)
-    }
+    })
   }
 
   const observedOrg = new Set()
@@ -3857,32 +3935,34 @@ export function createAgentWikiRuntime({
       throw Object.assign(new Error('sourcePattern is required'), { code: 'ACL_INVALID_INPUT', httpStatus: 400 })
     }
     const targetAgent = agentId === '*' ? '*' : cleanAgentId(agentId, defaultAgentId)
-    const policy = loadAclPolicy()
-    const ts = safeNowIso()
-    policy.epoch += 1
-    const normPattern = normalizeUriForAclMatch(pattern, { allowWildcard: true, stripControls: true })
-    policy.revokedSources = policy.revokedSources.filter(
-      r => !(normalizeUriForAclMatch(r?.sourcePattern, { allowWildcard: true, stripControls: true }) === normPattern && (r?.agentId || '*') === targetAgent),
-    )
-    policy.revokedSources.push({
-      sourcePattern: pattern,
-      agentId: targetAgent,
-      reason: safeSlice(reason || 'authority_revoked', 160),
-      actor: String(actor || 'owner').slice(0, 80),
-      revokedAt: ts,
-      epoch: policy.epoch,
+    return withMetadataLock(() => {
+      const policy = loadAclPolicy()
+      const ts = safeNowIso()
+      policy.epoch += 1
+      const normPattern = normalizeUriForAclMatch(pattern, { allowWildcard: true, stripControls: true })
+      policy.revokedSources = policy.revokedSources.filter(
+        r => !(normalizeUriForAclMatch(r?.sourcePattern, { allowWildcard: true, stripControls: true }) === normPattern && (r?.agentId || '*') === targetAgent),
+      )
+      policy.revokedSources.push({
+        sourcePattern: pattern,
+        agentId: targetAgent,
+        reason: safeSlice(reason || 'authority_revoked', 160),
+        actor: String(actor || 'owner').slice(0, 80),
+        revokedAt: ts,
+        epoch: policy.epoch,
+      })
+      policy.auditLog.push({
+        action: 'revoke',
+        sourcePattern: pattern,
+        agentId: targetAgent,
+        epoch: policy.epoch,
+        at: ts,
+      })
+      if (policy.auditLog.length > 200) policy.auditLog = policy.auditLog.slice(-200)
+      saveAclPolicy(policy)
+      const nextStateEpoch = advanceStateEpoch('acl-revoke')
+      return { ok: true, stateEpoch: nextStateEpoch, aclEpoch: policy.epoch, sourcePattern: pattern, agentId: targetAgent, revokedAt: ts }
     })
-    policy.auditLog.push({
-      action: 'revoke',
-      sourcePattern: pattern,
-      agentId: targetAgent,
-      epoch: policy.epoch,
-      at: ts,
-    })
-    if (policy.auditLog.length > 200) policy.auditLog = policy.auditLog.slice(-200)
-    saveAclPolicy(policy)
-    const nextStateEpoch = advanceStateEpoch('acl-revoke')
-    return { ok: true, stateEpoch: nextStateEpoch, aclEpoch: policy.epoch, sourcePattern: pattern, agentId: targetAgent, revokedAt: ts }
   }
 
   function grantSourceAcl({ sourcePattern, agentId = '*', actor = 'owner' } = {}) {
@@ -3891,27 +3971,29 @@ export function createAgentWikiRuntime({
       throw Object.assign(new Error('sourcePattern is required'), { code: 'ACL_INVALID_INPUT', httpStatus: 400 })
     }
     const targetAgent = agentId === '*' ? '*' : cleanAgentId(agentId, defaultAgentId)
-    const policy = loadAclPolicy()
-    const normPattern = normalizeUriForAclMatch(pattern, { allowWildcard: true, stripControls: true })
-    const before = policy.revokedSources.length
-    policy.revokedSources = policy.revokedSources.filter(
-      r => !(normalizeUriForAclMatch(r?.sourcePattern, { allowWildcard: true, stripControls: true }) === normPattern && (r?.agentId || '*') === targetAgent),
-    )
-    const ts = safeNowIso()
-    policy.epoch += 1
-    policy.auditLog.push({
-      action: 'grant',
-      sourcePattern: pattern,
-      agentId: targetAgent,
-      removedRules: before - policy.revokedSources.length,
-      actor: String(actor || 'owner').slice(0, 80),
-      epoch: policy.epoch,
-      at: ts,
+    return withMetadataLock(() => {
+      const policy = loadAclPolicy()
+      const normPattern = normalizeUriForAclMatch(pattern, { allowWildcard: true, stripControls: true })
+      const before = policy.revokedSources.length
+      policy.revokedSources = policy.revokedSources.filter(
+        r => !(normalizeUriForAclMatch(r?.sourcePattern, { allowWildcard: true, stripControls: true }) === normPattern && (r?.agentId || '*') === targetAgent),
+      )
+      const ts = safeNowIso()
+      policy.epoch += 1
+      policy.auditLog.push({
+        action: 'grant',
+        sourcePattern: pattern,
+        agentId: targetAgent,
+        removedRules: before - policy.revokedSources.length,
+        actor: String(actor || 'owner').slice(0, 80),
+        epoch: policy.epoch,
+        at: ts,
+      })
+      if (policy.auditLog.length > 200) policy.auditLog = policy.auditLog.slice(-200)
+      saveAclPolicy(policy)
+      const nextStateEpoch = advanceStateEpoch('acl-grant')
+      return { ok: true, stateEpoch: nextStateEpoch, aclEpoch: policy.epoch, sourcePattern: pattern, agentId: targetAgent, restoredCount: before - policy.revokedSources.length, grantedAt: ts }
     })
-    if (policy.auditLog.length > 200) policy.auditLog = policy.auditLog.slice(-200)
-    saveAclPolicy(policy)
-    const nextStateEpoch = advanceStateEpoch('acl-grant')
-    return { ok: true, stateEpoch: nextStateEpoch, aclEpoch: policy.epoch, sourcePattern: pattern, agentId: targetAgent, restoredCount: before - policy.revokedSources.length, grantedAt: ts }
   }
 
   function resolveItemSourceRef(store, item) {
@@ -4596,6 +4678,10 @@ export function createAgentWikiRuntime({
       try { store.close() } catch {}
     }
     stores.clear()
+    if (metaLockDb) {
+      try { metaLockDb.close() } catch {}
+      metaLockDb = null
+    }
   }
 
   return Object.freeze({
@@ -4763,7 +4849,7 @@ export function createAgentWikiHttpHandler({
       send(res, status, {
         ok: false,
         code: error?.code || 'AGENT_WIKI_ERROR',
-        error: extractErrorText(error) || 'Agent Wiki error',
+        error: publicText(extractErrorText(error), 2000) || 'Agent Wiki error',
       })
       return true
     }

@@ -5,6 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { chatError, publicText, verifyLocalFile } from './codex-chat-values.mjs'
 import { relativeRootPath } from './egdesk-event-bus.mjs'
+import { hasSymlinkAncestor } from './egdesk-private-files.mjs'
 
 export const hashContent = value => createHash('sha256').update(value).digest('hex')
 // A connected-root location in the same form file.changed events carry; anything else is dropped.
@@ -119,11 +120,13 @@ export class ImmutableContextStore {
 
   async directory(ownerKey, kind) {
     if (!RECORD_KINDS.includes(kind)) fail('INVALID_RECORD', 'Invalid context record kind')
+    if (await hasSymlinkAncestor(this.dataDir)) fail('INVALID_DATA_DIR', 'Context data directory must not be a symbolic link')
     let baseStat = null
     try { baseStat = await lstat(this.dataDir) } catch (error) { if (error?.code !== 'ENOENT') throw error }
     if (baseStat && (baseStat.isSymbolicLink() || !baseStat.isDirectory())) fail('INVALID_DATA_DIR', 'Context data directory must not be a symbolic link')
     if (!baseStat) {
       await mkdir(this.dataDir, { recursive: true, mode: 0o700 })
+      if (await hasSymlinkAncestor(this.dataDir)) fail('INVALID_DATA_DIR', 'Context data directory must not be a symbolic link')
       const created = await lstat(this.dataDir)
       if (created.isSymbolicLink() || !created.isDirectory()) fail('INVALID_DATA_DIR', 'Context data directory must not be a symbolic link')
     }

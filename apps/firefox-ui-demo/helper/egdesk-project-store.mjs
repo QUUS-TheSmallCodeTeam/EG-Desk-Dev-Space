@@ -24,6 +24,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
 import * as fs from 'node:fs/promises'
 import path from 'node:path'
+import { hasSymlinkAncestor } from './egdesk-private-files.mjs'
 import { normalizeFolderIdentity, projectReconnectState } from './egdesk-project-identity.mjs'
 import { enableSqliteWalMode } from './egdesk-sqlite-runtime.mjs'
 
@@ -56,7 +57,7 @@ function opaqueId(value, name) {
 
 function oneLine(value, name, maximum) {
   if (typeof value !== 'string') fail('INVALID_PROJECT_SCRIPT', `${name} must be text`)
-  const text = value.trim()
+  const text = value.normalize('NFC').trim()
   if (!text || text.length > maximum || LINE_BAD.test(text)) fail('INVALID_PROJECT_SCRIPT', `${name} must be one line of 1–${maximum} characters`)
   return text
 }
@@ -187,10 +188,14 @@ export async function openEGDeskProjectStore(options = {}) {
     fail('INVALID_STORE_SCOPE', 'Absolute project directory and owner scope are required', 500)
   }
   const cleanDir = path.resolve(directory)
+  if (await hasSymlinkAncestor(cleanDir)) fail('INVALID_STORE_SCOPE', 'Project directory must not be a symbolic link', 500)
   let existingDir = null
   try { existingDir = await fs.lstat(cleanDir) } catch (error) { if (error?.code !== 'ENOENT') throw error }
   if (existingDir && (!existingDir.isDirectory() || existingDir.isSymbolicLink())) fail('INVALID_STORE_SCOPE', 'Project directory must not be a symbolic link', 500)
-  if (!existingDir) await fs.mkdir(cleanDir, { recursive: true, mode: 0o700 })
+  if (!existingDir) {
+    await fs.mkdir(cleanDir, { recursive: true, mode: 0o700 })
+    if (await hasSymlinkAncestor(cleanDir)) fail('INVALID_STORE_SCOPE', 'Project directory must not be a symbolic link', 500)
+  }
   const directoryStat = await fs.lstat(cleanDir)
   if (!directoryStat.isDirectory() || directoryStat.isSymbolicLink()) fail('INVALID_STORE_SCOPE', 'Project directory must not be a symbolic link', 500)
   const canonicalDir = await fs.realpath(cleanDir)

@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
 import * as fs from 'node:fs/promises'
 import path from 'node:path'
+import { hasSymlinkAncestor } from './egdesk-private-files.mjs'
 import { enableSqliteWalMode } from './egdesk-sqlite-runtime.mjs'
 
 const fail = (code, message) => { throw Object.assign(new Error(message), { code }) }
@@ -17,10 +18,14 @@ const validRecord = record => {
 export async function openEGDeskManagedDraftStore({ directory, ownerScope } = {}) {
   if (typeof directory !== 'string' || !directory || directory.includes('\0') || !path.isAbsolute(directory) || typeof ownerScope !== 'string' || !ownerScope || ownerScope.length > 512 || ownerScope.includes('\0')) fail('INVALID_STORE_SCOPE', 'Absolute managed directory and owner scope are required')
   const cleanDir = path.resolve(directory)
+  if (await hasSymlinkAncestor(cleanDir)) fail('INVALID_STORE_SCOPE', 'Managed draft directory must not be a symbolic link')
   let existingDir = null
   try { existingDir = await fs.lstat(cleanDir) } catch (error) { if (error?.code !== 'ENOENT') throw error }
   if (existingDir && (!existingDir.isDirectory() || existingDir.isSymbolicLink())) fail('INVALID_STORE_SCOPE', 'Managed draft directory must not be a symbolic link')
-  if (!existingDir) await fs.mkdir(cleanDir, { recursive: true, mode: 0o700 })
+  if (!existingDir) {
+    await fs.mkdir(cleanDir, { recursive: true, mode: 0o700 })
+    if (await hasSymlinkAncestor(cleanDir)) fail('INVALID_STORE_SCOPE', 'Managed draft directory must not be a symbolic link')
+  }
   const directoryStat = await fs.lstat(cleanDir)
   if (!directoryStat.isDirectory() || directoryStat.isSymbolicLink()) fail('INVALID_STORE_SCOPE', 'Managed draft directory must not be a symbolic link')
   const canonicalDir = await fs.realpath(cleanDir)
