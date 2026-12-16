@@ -12655,7 +12655,7 @@
           if (prev.localConversationId) priorByConv.set(prev.localConversationId, prev);
         }
         state.codex.chatProtocol.unobservedPreviousRun ||= !!snapshot.chat.unobservedPreviousRun;
-        state.codex.threads = snapshot.chat.threads.map(thread => {
+        const restoreSnapshotThreadDraft = (thread) => {
           const snapMessages = ChatState.chatSpeechOnly(thread.messages);
           const prior = !snapMessages.length && thread?.localConversationId
             ? (priorById.get(thread.id) || priorByConv.get(thread.localConversationId) || null)
@@ -12663,15 +12663,20 @@
           const restoredMessages = snapMessages.length
             ? snapMessages
             : (prior ? ChatState.chatSpeechOnly(prior.messages) : snapMessages);
-          const restored = ChatState.reconcileNativeThread(
-            ChatState.detachNativeThread({ ...normalizeChatRequestProjectDraft(thread), messages: restoredMessages }, snapshot.chat.codexAccountKey || null, chatBindingNonce()), state.codex.authStatus, state.codex);
-          if (prior && !snapMessages.length) {
-            if (prior.localHistoryCoverage && !restored.localHistoryCoverage) restored.localHistoryCoverage = prior.localHistoryCoverage;
-            if (Array.isArray(prior.localRuns) && !restored.localRuns) restored.localRuns = prior.localRuns;
-          }
-          return restored;
-        });
+          return { ...normalizeChatRequestProjectDraft(thread), messages: restoredMessages };
+        };
+        state.codex.threads = snapshot.chat.threads.map(thread => ChatState.reconcileNativeThread(
+          ChatState.detachNativeThread(restoreSnapshotThreadDraft(thread), snapshot.chat.codexAccountKey || null, chatBindingNonce()), state.codex.authStatus, state.codex));
         state.codex.activeThreadId = snapshot.chat.activeThreadId;
+        for (let i = 0; i < state.codex.threads.length; i += 1) {
+          const srcThread = snapshot.chat.threads[i];
+          const restored = state.codex.threads[i];
+          if (!srcThread || !restored || ChatState.chatSpeechOnly(srcThread.messages).length || !srcThread.localConversationId) continue;
+          const prior = priorById.get(srcThread.id) || priorByConv.get(srcThread.localConversationId) || null;
+          if (!prior) continue;
+          if (prior.localHistoryCoverage && !restored.localHistoryCoverage) restored.localHistoryCoverage = prior.localHistoryCoverage;
+          if (Array.isArray(prior.localRuns) && !restored.localRuns) restored.localRuns = prior.localRuns;
+        }
         state.codex.detachedBoardThread = false;
         state.codex.threadDrafts = { ...snapshot.chat.threadDrafts };
         state.codex.hudView = snapshot.chat.hudView || 'conversation';
