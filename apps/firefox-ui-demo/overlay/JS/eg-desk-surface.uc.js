@@ -10095,6 +10095,18 @@
         // UX-06: folded windows are a list of ids; each stored size stays whole.
         collapsedViewIds: Array.from(document.querySelectorAll('.egd-canvas-card'))
           .filter(card => card.classList?.contains('egd-card-collapsed')).map(card => card.id),
+        ...(() => {
+          const liveExpanded = typeof spatialBriefControllerInstance !== 'undefined'
+            && Array.isArray(spatialBriefControllerInstance?.getState?.()?.expandedBriefIds)
+            ? spatialBriefControllerInstance.getState().expandedBriefIds.filter(id => typeof id === 'string' && id.trim())
+            : [];
+          const fallbackExpanded = liveExpanded.length
+            ? liveExpanded
+            : (Array.isArray(state._unloadExpandedSpatialBriefIds) && state._unloadExpandedSpatialBriefIds.length
+              ? state._unloadExpandedSpatialBriefIds
+              : (Array.isArray(state.deskPendingExpandedSpatialBriefIds) ? state.deskPendingExpandedSpatialBriefIds : []));
+          return fallbackExpanded.length ? { expandedSpatialBriefIds: [...new Set(fallbackExpanded)] } : {};
+        })(),
       },
       agenda: {
         id: state.agenda.activeAgendaId,
@@ -12488,6 +12500,13 @@
     try { state.entityFrames?.hydrate?.({ version: 1, frames: [] }); } catch {}
     try { state.canvasConnectors?.hydrate?.({ version: 1, connectors: [] }); } catch {}
     try { state.spatialStoryline?.stop?.({ reason: 'board-restore', keepHud: false }); } catch {}
+    try {
+      if (typeof clearSpatialBriefsForBoard === 'function') {
+        clearSpatialBriefsForBoard(null, { clearAll: true });
+      } else if (typeof spatialBriefControllerInstance !== 'undefined' && spatialBriefControllerInstance) {
+        spatialBriefControllerInstance.clear?.();
+      }
+    } catch {}
     try { state.canvasLayoutHistory?.clear?.(); } catch {}
     return true;
   }
@@ -12552,6 +12571,8 @@
       shape.style.zIndex = '39980';
       if (restored.text) {
         shape._labelText = restored.text;
+        shape.title = restored.text;
+        shape.setAttribute?.('aria-label', restored.text);
         const lbl = shape.querySelector?.('.egd-canvas-shape-label-text');
         if (lbl) lbl.textContent = restored.text;
       }
@@ -12626,9 +12647,30 @@
     try {
       // Automatic Desk restore uses its own snapshot, never a Saved Board as a substitute.
       if (!options.merge && Array.isArray(snapshot.chat?.threads)) {
+        const priorById = new Map();
+        const priorByConv = new Map();
+        for (const prev of (Array.isArray(state.codex.threads) ? state.codex.threads : [])) {
+          if (!prev || !Array.isArray(prev.messages) || !prev.messages.length) continue;
+          if (prev.id) priorById.set(prev.id, prev);
+          if (prev.localConversationId) priorByConv.set(prev.localConversationId, prev);
+        }
         state.codex.chatProtocol.unobservedPreviousRun ||= !!snapshot.chat.unobservedPreviousRun;
-        state.codex.threads = snapshot.chat.threads.map(thread => ChatState.reconcileNativeThread(
-          ChatState.detachNativeThread({ ...normalizeChatRequestProjectDraft(thread), messages: ChatState.chatSpeechOnly(thread.messages) }, snapshot.chat.codexAccountKey || null, chatBindingNonce()), state.codex.authStatus, state.codex));
+        state.codex.threads = snapshot.chat.threads.map(thread => {
+          const snapMessages = ChatState.chatSpeechOnly(thread.messages);
+          const prior = !snapMessages.length && thread?.localConversationId
+            ? (priorById.get(thread.id) || priorByConv.get(thread.localConversationId) || null)
+            : null;
+          const restoredMessages = snapMessages.length
+            ? snapMessages
+            : (prior ? ChatState.chatSpeechOnly(prior.messages) : snapMessages);
+          const restored = ChatState.reconcileNativeThread(
+            ChatState.detachNativeThread({ ...normalizeChatRequestProjectDraft(thread), messages: restoredMessages }, snapshot.chat.codexAccountKey || null, chatBindingNonce()), state.codex.authStatus, state.codex);
+          if (prior && !snapMessages.length) {
+            if (prior.localHistoryCoverage && !restored.localHistoryCoverage) restored.localHistoryCoverage = prior.localHistoryCoverage;
+            if (Array.isArray(prior.localRuns) && !restored.localRuns) restored.localRuns = prior.localRuns;
+          }
+          return restored;
+        });
         state.codex.activeThreadId = snapshot.chat.activeThreadId;
         state.codex.detachedBoardThread = false;
         state.codex.threadDrafts = { ...snapshot.chat.threadDrafts };
@@ -12648,6 +12690,16 @@
       for (const cardState of records.cards || []) {
         if (options.merge && cardState.type === 'chat' && state.codex.chatCardEntityId) continue;
         if (cardState.type === 'chat' && !boardMemberIds.has(cardState.id)) {
+          if (cardState.runtimeState?.threadBinding && typeof restoreChatCardThreadBinding === 'function') {
+            restoreChatCardThreadBinding(cardState.runtimeState.threadBinding);
+          } else if (typeof cardState.runtimeState?.activeThreadId === 'string' && cardState.runtimeState.activeThreadId
+            && typeof getCodexThreadById === 'function') {
+            const bound = getCodexThreadById(state.codex, cardState.runtimeState.activeThreadId);
+            if (bound) {
+              state.codex.activeThreadId = bound.id;
+              state.codex.detachedBoardThread = false;
+            }
+          }
           const card = spawnCodexChatCard();
           retargetRestoredEntityId(card, cardState.id, reservedIds);
           rememberRestoredId(cardState.id, card);
@@ -12777,8 +12829,36 @@
       for (const projection of Object.values(state.boards.projections || {})) {
         try { refreshBoardRegion(projection); } catch {}
       }
+      if (typeof entityFramesRuntime !== 'undefined' && entityFramesRuntime?.controller?.syncZoomLod) {
+        try { entityFramesRuntime.controller.syncZoomLod(state.zoom, { force: true }); } catch {}
+      }
       state.canvasConnectors?.syncAll?.();
-      if (!options.merge) queueMicrotask(() => state.codexBridge?.resumeVerifiedThreads?.());
+      if (!options.merge) {
+        const savedSpatialIds = Array.isArray(snapshot.desk?.expandedSpatialBriefIds)
+          ? snapshot.desk.expandedSpatialBriefIds.filter(id => typeof id === 'string' && id.trim())
+          : [];
+        state.deskPendingExpandedSpatialBriefIds = savedSpatialIds;
+        if (savedSpatialIds.length > 0 && typeof visualBriefHostInstance !== 'undefined' && visualBriefHostInstance) {
+          const activeBrief = visualBriefHostInstance.getActive?.();
+          if (activeBrief?.id && savedSpatialIds.includes(activeBrief.id)) {
+            try {
+              visualBriefHostInstance.expandToSpatialCanvas?.(activeBrief, { skipCamera: true, isHydrate: true });
+              state.deskPendingExpandedSpatialBriefIds = savedSpatialIds.filter(id => id !== activeBrief.id);
+            } catch {}
+          }
+        }
+      }
+      try { state.cardChromeLayer?.syncNow?.(); } catch {}
+      try { state.cardChromeOverlays?.scheduleSync?.(); } catch {}
+      refreshDeskMinimap();
+      if (!options.merge) {
+        const needsLocalHistoryReload = Array.isArray(state.codex?.threads)
+          && state.codex.threads.some(thread => thread?.localConversationId && !(Array.isArray(thread.messages) && thread.messages.length));
+        queueMicrotask(() => {
+          state.codexBridge?.resumeVerifiedThreads?.();
+          if (needsLocalHistoryReload) void state.codexBridge?.loadLocalHistory?.([], { force: true });
+        });
+      }
       return true;
     } finally {
       state.agenda.restoreInProgress = false;
@@ -17465,10 +17545,56 @@
     const cachedTargets = state._minimapGlideCache || null; // 임시 이름 (Lane EDGEDOTS)
     const entities = cachedTargets
       ? cachedTargets.entities.filter((item) => item?.entity?.isConnected)
-      : Array.from(document.querySelectorAll('.egd-canvas-card, .egd-canvas-shape'))
-        .filter(minimapTargetAvailable)
-        .map((entity) => ({ entity, rect: entityWorldRect(entity) }))
-        .filter((item) => item.rect);
+      : (() => {
+        const list = Array.from(document.querySelectorAll('.egd-canvas-card, .egd-canvas-shape'))
+          .filter(minimapTargetAvailable)
+          .map((entity) => ({ entity, rect: entityWorldRect(entity) }))
+          .filter((item) => item.rect);
+        for (const frame of (state.entityFrames?.listFrames?.() || [])) {
+          const b = frame?.collapsed && frame.collapsedSize && frame.bounds
+            ? { x: frame.bounds.x, y: frame.bounds.y, width: frame.collapsedSize.width, height: frame.collapsedSize.height }
+            : frame?.bounds;
+          if (!frame?.frameId || !b || !Number.isFinite(b.x) || !Number.isFinite(b.y) || !(b.width > 0) || !(b.height > 0)) continue;
+          const worldRect = { left: b.x, top: b.y, right: b.x + b.width, bottom: b.y + b.height, width: b.width, height: b.height };
+          list.push({
+            entity: {
+              id: frame.frameId,
+              isConnected: true,
+              style: { zIndex: '39990' },
+              dataset: { minimapKind: 'entity-frame', frameId: frame.frameId },
+              classList: { contains: (cls) => cls === 'egd-entity-frame' },
+              _minimapTitle: String(frame.label || frame.title || frame.frameId).trim() || frame.frameId,
+              _minimapWorldRect: { x: b.x, y: b.y, width: b.width, height: b.height },
+            },
+            rect: worldRect,
+          });
+        }
+        const spatialBounds = typeof spatialBriefControllerInstance !== 'undefined'
+          ? spatialBriefControllerInstance?.getState?.()?.frameBounds
+          : null;
+        if (spatialBounds && typeof spatialBounds === 'object') {
+          const activeBrief = typeof visualBriefHostInstance !== 'undefined' ? visualBriefHostInstance?.getActive?.() : null;
+          for (const [briefId, rect] of Object.entries(spatialBounds)) {
+            if (!rect || !Number.isFinite(rect.x) || !Number.isFinite(rect.y) || !(rect.width > 0) || !(rect.height > 0)) continue;
+            const briefTitle = (activeBrief?.id === briefId && typeof activeBrief.title === 'string' && activeBrief.title.trim())
+              ? activeBrief.title.trim() : '브리프';
+            const worldRect = { left: rect.x, top: rect.y, right: rect.x + rect.width, bottom: rect.y + rect.height, width: rect.width, height: rect.height };
+            list.push({
+              entity: {
+                id: `spatial-brief:${briefId}`,
+                isConnected: true,
+                style: { zIndex: '39988' },
+                dataset: { minimapKind: 'spatial-brief', briefId },
+                classList: { contains: (cls) => cls === 'egd-brief-spatial-frame' },
+                _minimapTitle: briefTitle,
+                _minimapWorldRect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
+              },
+              rect: worldRect,
+            });
+          }
+        }
+        return list;
+      })();
     const regions = cachedTargets
       ? cachedTargets.regions
       : boardRegionWorldRects();
@@ -17626,14 +17752,23 @@
   function buildMinimapEntityMarker(item, model, resolvedTitle = null) {
     const entity = item.entity;
     const isCard = Boolean(entity.classList?.contains?.('egd-canvas-card'));
-    const title = resolvedTitle !== null ? resolvedTitle : minimapEntityTitle(entity);
+    const isFrame = Boolean(entity.dataset?.minimapKind === 'entity-frame' || entity.classList?.contains?.('egd-entity-frame'));
+    const isBrief = Boolean(entity.dataset?.minimapKind === 'spatial-brief' || entity.classList?.contains?.('egd-brief-spatial-frame'));
+    const kindClass = isCard ? ' egd-minimap-entity-card'
+      : isFrame ? ' egd-minimap-entity-frame'
+        : isBrief ? ' egd-minimap-entity-brief'
+          : ' egd-minimap-entity-shape';
+    const title = resolvedTitle !== null ? resolvedTitle : (entity._minimapTitle || minimapEntityTitle(entity));
     return el('span', {
       class: 'egd-minimap-entity'
-        + (isCard ? ' egd-minimap-entity-card' : ' egd-minimap-entity-shape')
+        + kindClass
         + (entity.id === state.activeEntityId ? ' egd-minimap-entity-active' : '')
         + (state.cardFullscreen?.cardId === entity.id ? ' egd-minimap-entity-maximized' : ''),
       title: title + (state.cardFullscreen?.cardId === entity.id ? ' · 크게 보는 중' : ''),
-      data: { entityId: entity.id },
+      data: {
+        entityId: entity.id,
+        ...(isFrame ? { minimapKind: 'entity-frame' } : (isBrief ? { minimapKind: 'spatial-brief' } : {})),
+      },
       style: worldRectToMinimapStyle(item.rect, model),
     });
   }
@@ -17808,7 +17943,7 @@
       delete map._egdeskMinimapClientSize;
       return model;
     }
-    const entityTitles = model.entities.map(({ entity }) => minimapEntityTitle(entity));
+    const entityTitles = model.entities.map(({ entity }) => entity._minimapTitle || minimapEntityTitle(entity));
     const worldSignature = JSON.stringify([model.bounds, model.mapWidth, model.mapHeight,
       state.boards.activeProjectionId, state.activeEntityId, state.cardFullscreen?.cardId || null,
       model.regions, model.entities.map(({ entity, rect }, idx) => [entity.id, rect, entity.style.zIndex,
@@ -17887,8 +18022,14 @@
         const entity = item.entity;
         const mNode = prevEntityNodes[i].node;
         const isCard = Boolean(entity.classList?.contains?.('egd-canvas-card'));
+        const isFrame = Boolean(entity.dataset?.minimapKind === 'entity-frame' || entity.classList?.contains?.('egd-entity-frame'));
+        const isBrief = Boolean(entity.dataset?.minimapKind === 'spatial-brief' || entity.classList?.contains?.('egd-brief-spatial-frame'));
+        const kindClass = isCard ? ' egd-minimap-entity-card'
+          : isFrame ? ' egd-minimap-entity-frame'
+            : isBrief ? ' egd-minimap-entity-brief'
+              : ' egd-minimap-entity-shape';
         const nextClass = 'egd-minimap-entity'
-          + (isCard ? ' egd-minimap-entity-card' : ' egd-minimap-entity-shape')
+          + kindClass
           + (entity.id === activeEntityId ? ' egd-minimap-entity-active' : '')
           + (fullscreenCardId === entity.id ? ' egd-minimap-entity-maximized' : '');
         if (mNode.className !== nextClass) mNode.className = nextClass;
@@ -17966,6 +18107,7 @@
     // 크게 보는 중에 지도에서 다른 곳을 고르면 먼저 원래 크기로 되돌린 뒤 그곳으로 간다.
     if (state.cardFullscreen && state.cardFullscreen.cardId !== node?.id) exitCardFullscreen(null, { immediate: true }); // EGDESK_DESK_REVEAL_TRANSITION (default off)
     const rect = persistentEntityGeometry(node);
+    if (node?._minimapWorldRect && rect) Object.assign(rect, node._minimapWorldRect);
     if (typeof ontologyFitCardWidthToViewport === 'function' && ontologyFitCardWidthToViewport(node)) rect.width = persistentEntityGeometry(node).width; // EGDESK_ONTOLOGY_HUMAN_MAP (default on)
     const safe = safeViewportRect();
     let navSafe = safe;
@@ -18004,6 +18146,41 @@
 
   function focusEntityFromMinimap(entityId) {
     const entity = document.getElementById(entityId);
+    if (!entity && typeof entityId === 'string' && entityId) {
+      const frame = state.entityFrames?.getFrame?.(entityId)
+        || (state.entityFrames?.listFrames?.() || []).find(f => f?.frameId === entityId)
+        || null;
+      if (frame?.bounds) {
+        const b = frame.collapsed && frame.collapsedSize
+          ? { x: frame.bounds.x, y: frame.bounds.y, width: frame.collapsedSize.width, height: frame.collapsedSize.height }
+          : frame.bounds;
+        if (Number.isFinite(b.x) && Number.isFinite(b.y) && b.width > 0 && b.height > 0) {
+          closeMinimapStack();
+          moveCameraToMinimapNode({
+            id: entityId,
+            style: { left: `${b.x}px`, top: `${b.y}px`, width: `${b.width}px`, height: `${b.height}px` },
+            _minimapWorldRect: b,
+          });
+          refreshDeskMinimap();
+          return true;
+        }
+      }
+      if (entityId.startsWith('spatial-brief:') && typeof spatialBriefControllerInstance !== 'undefined') {
+        const briefId = entityId.slice('spatial-brief:'.length);
+        const rect = spatialBriefControllerInstance?.getState?.()?.frameBounds?.[briefId];
+        if (rect && Number.isFinite(rect.x) && Number.isFinite(rect.y) && rect.width > 0 && rect.height > 0) {
+          closeMinimapStack();
+          moveCameraToMinimapNode({
+            id: entityId,
+            style: { left: `${rect.x}px`, top: `${rect.y}px`, width: `${rect.width}px`, height: `${rect.height}px` },
+            _minimapWorldRect: rect,
+          });
+          refreshDeskMinimap();
+          return true;
+        }
+      }
+      return false;
+    }
     if (!minimapTargetAvailable(entity) || (!entity.classList.contains('egd-canvas-card')
         && !entity.classList.contains('egd-canvas-shape'))) return false;
     closeMinimapStack();
@@ -46385,13 +46562,18 @@
     const expanded = ctrl.expand(brief, { originX, originY, openCanvasCards, getZoom });
     if (brief?.id && typeof spatialBriefBoardByBriefId !== 'undefined') spatialBriefBoardByBriefId.set(brief.id, state.agenda?.activeAgendaId || null);
     if (typeof syncEmptyCanvasHint === 'function') syncEmptyCanvasHint();
+    if (typeof refreshDeskMinimap === 'function') refreshDeskMinimap();
+    const isRestoringState = typeof state !== 'undefined' && (state?.agenda?.restoreInProgress || state?.surface?.restoring);
+    if (!ctx?.isHydrate && !isRestoringState
+        && typeof scheduleDeskSessionSave === 'function') {
+      scheduleDeskSessionSave();
+    }
     const suppressCamera = Boolean(
       ctx?.skipCamera
       || ctx?.passive
       || ctx?.fromBridge
       || ctx?.isHydrate
-      || state?.agenda?.restoreInProgress
-      || state?.surface?.restoring,
+      || isRestoringState,
     );
     if (expanded?.plan?.frame && !suppressCamera) {
       glideCameraWithPreziArc(expanded.plan.frame, { paddingPx: 72, maxZoom: 0.95 });
@@ -46408,6 +46590,11 @@
     if (briefId && typeof spatialBriefBoardByBriefId !== 'undefined') spatialBriefBoardByBriefId.delete(briefId);
     const collapsed = spatialBriefControllerInstance?.collapse?.(briefId) || { collapsed: false, briefId: briefId || null };
     if (typeof syncEmptyCanvasHint === 'function') syncEmptyCanvasHint();
+    if (typeof refreshDeskMinimap === 'function') refreshDeskMinimap();
+    if (!(typeof state !== 'undefined' && (state?.agenda?.restoreInProgress || state?.surface?.restoring))
+        && typeof scheduleDeskSessionSave === 'function') {
+      scheduleDeskSessionSave();
+    }
     return collapsed;
   }
 
@@ -47590,6 +47777,11 @@
           const safeLabel = safePayload.label.trim().slice(0, 120);
           shape.title = safeLabel;
           shape.setAttribute('aria-label', safeLabel);
+          if (safePayload.kind === 'highlight') {
+            shape._labelText = safeLabel;
+            const lbl = shape.querySelector?.('.egd-canvas-shape-label-text');
+            if (lbl) lbl.textContent = safeLabel;
+          }
         }
         canvasLayer.appendChild(shape);
         updateCanvasShapeGeometry(
@@ -47669,7 +47861,23 @@
     const host = deskVisualBriefHost();
     if (!host) return false;
     const ok = await host.syncFromBridge(options);
-    if (ok) syncSideDockTriggers();
+    if (ok) {
+      const pending = Array.isArray(state.deskPendingExpandedSpatialBriefIds)
+        ? state.deskPendingExpandedSpatialBriefIds
+        : [];
+      if (pending.length > 0) {
+        const active = host.getActive?.();
+        if (active?.id && pending.includes(active.id)) {
+          try {
+            host.expandToSpatialCanvas?.(active, { skipCamera: true, isHydrate: true });
+            state.deskPendingExpandedSpatialBriefIds = pending.filter(id => id !== active.id);
+            if (typeof refreshDeskMinimap === 'function') refreshDeskMinimap();
+            state.canvasDesignBar?.scheduleClearance?.({ force: true });
+          } catch {}
+        }
+      }
+      syncSideDockTriggers();
+    }
     return ok;
   }
 
@@ -61304,6 +61512,16 @@
           if (regionEl && !regionEl.hidden) rects.push(persistentEntityGeometry(regionEl));
         }
       }
+      const spatialFrameBounds = typeof spatialBriefControllerInstance !== 'undefined'
+        ? spatialBriefControllerInstance?.getState?.()?.frameBounds
+        : null;
+      if (spatialFrameBounds && typeof spatialFrameBounds === 'object') {
+        for (const rect of Object.values(spatialFrameBounds)) {
+          if (rect && Number.isFinite(rect.x) && Number.isFinite(rect.y) && rect.width > 0 && rect.height > 0) {
+            rects.push(rect);
+          }
+        }
+      }
       state.rememberCanvasReturnView?.();
       if (!rects.length) {
         setCanvasViewportTarget({ pan: { x: 0, y: 0 }, zoom: 1 });
@@ -62038,10 +62256,22 @@
       if (!node?.isConnected) return null;
       const geom = persistentEntityGeometry(node);
       if (geom && node.classList?.contains?.('egd-canvas-card') && !isCardFullscreen(node) && !node._sideDockSnapshot) {
-        const ow = Number(node.offsetWidth) || 0;
-        const oh = Number(node.offsetHeight) || 0;
-        if (ow > geom.width) geom.width = Math.round(ow);
-        if (oh > geom.height) geom.height = Math.round(oh);
+        let ow = Number(node.offsetWidth) || 0;
+        let oh = Number(node.offsetHeight) || 0;
+        const view = node.ownerDocument?.defaultView || (typeof window !== 'undefined' ? window : null);
+        const cs = typeof view?.getComputedStyle === 'function' ? view.getComputedStyle(node) : null;
+        if (cs?.boxSizing === 'content-box') {
+          const insetX = (parseFloat(cs.borderLeftWidth) || 0) + (parseFloat(cs.borderRightWidth) || 0)
+            + (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0);
+          const insetY = (parseFloat(cs.borderTopWidth) || 0) + (parseFloat(cs.borderBottomWidth) || 0)
+            + (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0);
+          if (ow > 0) ow = Math.max(0, ow - insetX);
+          if (oh > 0) oh = Math.max(0, oh - insetY);
+        }
+        const roW = Math.round(ow);
+        const roH = Math.round(oh);
+        if (roW > geom.width) geom.width = roW;
+        if (roH > geom.height) geom.height = roH;
       }
       return CanvasLayout.toWorldRect(geom);
     };
@@ -62094,7 +62324,7 @@
       const safe = safeViewportRect();
       const box = worldBox({ left: safe.left, top: safe.top, right: safe.left + safe.width, bottom: safe.top + safe.height });
       if (typeof cardChromeLayerOn === 'function' && cardChromeLayerOn()) {
-        const zoom = Math.max(0.25, typeof canvasZoom === 'function' ? canvasZoom() : (Number(state?.zoom) || 1));
+        const zoom = Math.min(1, Math.max(0.25, typeof canvasZoom === 'function' ? canvasZoom() : (Number(state?.zoom) || 1)));
         const barH = Number((typeof cardChromeLayerModule !== 'undefined' ? cardChromeLayerModule : null)?.CHROME_BAR_HEIGHT) || 32;
         box.chromeTopInset = Math.ceil(barH / zoom);
       }
@@ -69235,6 +69465,12 @@
         if (state.canvasConnectors?.serialize && !state._unloadCanvasConnectorsSnapshot) {
           const snap = state.canvasConnectors.serialize();
           state._unloadCanvasConnectorsSnapshot = typeof cloneJson === 'function' ? cloneJson(snap) : JSON.parse(JSON.stringify(snap));
+        }
+        if (typeof spatialBriefControllerInstance !== 'undefined' && spatialBriefControllerInstance?.getState && !state._unloadExpandedSpatialBriefIds) {
+          const expandedIds = spatialBriefControllerInstance.getState()?.expandedBriefIds;
+          if (Array.isArray(expandedIds) && expandedIds.length) {
+            state._unloadExpandedSpatialBriefIds = expandedIds.filter(id => typeof id === 'string' && id.trim());
+          }
         }
       }
     } catch {}

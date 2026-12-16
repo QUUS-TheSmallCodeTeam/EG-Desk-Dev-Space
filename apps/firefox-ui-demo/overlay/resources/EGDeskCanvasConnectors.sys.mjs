@@ -681,7 +681,7 @@ export function resolveConnectorPillClearOfObstacles(pillPlacement, geom, {
   );
   const isNarrowGap = endpoints.length === 2
     && (facingHoriz || facingVert || sameSideCorridor)
-    && (portSpan < 64 || (pillTooWideForCorridor && (hasCompactEndpoint || safeZoom >= 0.75)));
+    && (portSpan < 64 || (pillTooWideForCorridor && (hasCompactEndpoint || safeZoom >= 0.45)));
   const endpointOverlapArea = (box) => endpoints.reduce((sum, r) => sum + measurePillRectOverlap(box, r, 0).area, 0);
   const narrowEndpointHit = isNarrowGap && endpointOverlapArea(initialBox) > 0;
   const enforceSafeTop = Number.isFinite(safeTopWorldY);
@@ -755,6 +755,7 @@ export function resolveConnectorPillClearOfObstacles(pillPlacement, geom, {
     const sideBackPenalty = facingHoriz ? (160 / safeZoom) : 0;
     const outerPoints = [
       { x: gapMidX, y: uMaxY + hh + pad, side: 'bottom', penalty: 0 },
+      { x: gapMidX, y: uMaxY + hh + 3 / safeZoom, side: 'bottom', penalty: 6 / safeZoom },
       { x: gapMidX - hw - pad, y: uMaxY + hh + pad, side: 'bottom', penalty: 32 / safeZoom },
       { x: gapMidX + hw + pad, y: uMaxY + hh + pad, side: 'bottom', penalty: 32 / safeZoom },
       { x: gapMidX, y: uMinY - hh - pad, side: 'top', penalty: 24 / safeZoom },
@@ -977,6 +978,128 @@ export function isConnectorPillOccluded(pillBox, connector, targets = [], {
     }
   }
   return false;
+}
+
+// 임시 이름(승인 대기): W15-07 — post-pass inter-pill collision de-conflictor for low-zoom (0.25x..0.45x)
+// shared corridors so sibling connector pills never stack on top of each other (0 px² pill-to-pill overlap).
+export function deconflictConnectorPillPlacements(entries = [], {
+  zoom = 1,
+  screenLabels = false,
+  screenBelow = false,
+  cardRects = [],
+  obstacleRects = [],
+  safeTopWorldY = null,
+  safeLeftWorldX = null,
+  editingConnectorId = null,
+} = {}) {
+  if (!Array.isArray(entries) || entries.length < 2) return 0;
+  const safeZoom = Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
+  const cssScale = screenLabels ? 1 / safeZoom : Math.max(1, Math.min(1.32, 1 / safeZoom));
+  const padX = 8 / safeZoom;
+  const padY = 6 / safeZoom;
+  const normCards = Array.isArray(cardRects) ? cardRects.map(readRawTargetRect).filter(Boolean) : [];
+  const normObstacles = Array.isArray(obstacleRects) ? obstacleRects.map(readRawTargetRect).filter(Boolean) : [];
+
+  const effBoxOf = (placement, labelText) => {
+    const base = computeConnectorPillWorldBox(placement, {
+      label: labelText,
+      zoom: safeZoom,
+      screenLabels,
+      screenBelow,
+    });
+    const labelStr = String(labelText || '');
+    const estScreenW = Math.max(60, Math.min(200, labelStr.length * 12.5 + 38));
+    const maxW = finiteOr(placement?.maxWidthPx, 0);
+    const effScreenW = maxW > 0 ? Math.min(estScreenW, maxW) : estScreenW;
+    return {
+      x: base.x,
+      y: base.y,
+      halfWidth: Math.max(base.halfWidth, round1((effScreenW * cssScale) / 2)),
+      halfHeight: Math.max(base.halfHeight, round1(14 * cssScale)),
+    };
+  };
+
+  const boxesOverlap = (a, b) => (
+    Math.abs(a.x - b.x) < (a.halfWidth + b.halfWidth + padX)
+    && Math.abs(a.y - b.y) < (a.halfHeight + b.halfHeight + padY)
+  );
+
+  const visible = [];
+  for (let i = 0; i < entries.length; i += 1) {
+    const entry = entries[i];
+    if (!entry?.resolvedPlacement || entry.occluded) continue;
+    if (editingConnectorId && entry.item?.id === editingConnectorId) continue;
+    const labelText = String(entry.item?.label || '');
+    const box = effBoxOf(entry.resolvedPlacement, labelText);
+    visible.push({ entry, labelText, box, id: String(entry.item?.id || i) });
+  }
+  if (visible.length < 2) return 0;
+
+  visible.sort((a, b) => a.box.y - b.box.y || a.box.x - b.box.x || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+
+  const placed = [];
+  let moved = 0;
+  for (let i = 0; i < visible.length; i += 1) {
+    const cur = visible[i];
+    if (!placed.some(prev => boxesOverlap(cur.box, prev))) {
+      placed.push(cur.box);
+      continue;
+    }
+    const stepY = Math.max(cur.box.halfHeight * 2 + padY * 1.5, 32 * cssScale);
+    const offsets = [];
+    for (let ring = 1; ring <= 6; ring += 1) {
+      offsets.push([0, ring * stepY], [0, -ring * stepY]);
+    }
+    for (let ring = 1; ring <= 3; ring += 1) {
+      const dx = ring * Math.max(cur.box.halfWidth * 0.85, 56 * cssScale);
+      offsets.push([dx, stepY], [-dx, stepY], [dx, -stepY], [-dx, -stepY], [dx, 0], [-dx, 0]);
+    }
+
+    let bestCand = null;
+    let bestBox = null;
+    let bestScore = Infinity;
+    for (let j = 0; j < offsets.length; j += 1) {
+      const [dx, dy] = offsets[j];
+      const cand = {
+        ...cur.entry.resolvedPlacement,
+        x: round1(cur.box.x + dx),
+        y: round1(cur.box.y + dy),
+        tight: false,
+        placement: 'center',
+      };
+      const candBox = effBoxOf(cand, cur.labelText);
+      if (placed.some(prev => boxesOverlap(candBox, prev))) continue;
+      if (Number.isFinite(safeTopWorldY) && (candBox.y - candBox.halfHeight) < safeTopWorldY) continue;
+      if (Number.isFinite(safeLeftWorldX) && (candBox.x - candBox.halfWidth) < safeLeftWorldX) continue;
+      let cardPenalty = 0;
+      for (let c = 0; c < normCards.length; c += 1) {
+        const m = measurePillRectOverlap(candBox, normCards[c], 0);
+        if (m.area > 0) cardPenalty += m.area * (m.centerInside ? 20 : 8);
+      }
+      for (let o = 0; o < normObstacles.length; o += 1) {
+        if (pillHitsObstacleRect(candBox, normObstacles[o], safeZoom)) cardPenalty += 50000;
+      }
+      const score = cardPenalty + Math.hypot(dx, dy);
+      if (score < bestScore) {
+        bestScore = score;
+        bestCand = cand;
+        bestBox = candBox;
+      }
+    }
+
+    if (bestCand && bestBox) {
+      cur.entry.resolvedPlacement = bestCand;
+      if (bestCand.outerEscaped && cur.entry.fromRect && cur.entry.toRect) {
+        const bridged = buildNarrowGapOuterBridgeGeom(cur.entry.geom, bestCand, cur.entry.fromRect, cur.entry.toRect);
+        if (bridged) cur.entry.geom = bridged;
+      }
+      placed.push(bestBox);
+      moved += 1;
+    } else {
+      placed.push(cur.box);
+    }
+  }
+  return moved;
 }
 
 /**
@@ -2015,6 +2138,29 @@ export function createCanvasConnectorController({
       entry.pillPlacement = pillPlacement;
       entry.resolvedPlacement = resolvedPlacement;
       entry.occluded = occluded;
+    }
+
+    if (activeItems.length >= 2) {
+      const nudgedCount = deconflictConnectorPillPlacements(activeItems, {
+        zoom: currentZoom,
+        screenLabels: screenLabelsOn,
+        screenBelow: screenBelowOn,
+        cardRects,
+        obstacleRects: pillObstacleRects,
+        safeTopWorldY,
+        safeLeftWorldX,
+        editingConnectorId,
+      });
+      if (nudgedCount > 0) {
+        for (const entry of activeItems) {
+          if (entry.geom?.midpoint) {
+            minX = Math.min(minX, entry.geom.from.x - 120, entry.geom.to.x - 120, entry.geom.midpoint.x - 120);
+            minY = Math.min(minY, entry.geom.from.y - 120, entry.geom.to.y - 120, entry.geom.midpoint.y - 120);
+            maxX = Math.max(maxX, entry.geom.from.x + 120, entry.geom.to.x + 120, entry.geom.midpoint.x + 120);
+            maxY = Math.max(maxY, entry.geom.from.y + 120, entry.geom.to.y + 120, entry.geom.midpoint.y + 120);
+          }
+        }
+      }
     }
 
     // =========================================================================

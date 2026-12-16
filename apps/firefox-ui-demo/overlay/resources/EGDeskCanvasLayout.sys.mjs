@@ -496,7 +496,7 @@ export function arrangeWithoutOverlap({
 // area's right edge. A group whose member is chosen moves as one block that
 // keeps its inner layout; Views not chosen and Board regions are obstacles.
 export function arrangeInVisibleArea({
-  items = [], groups = [], visible = null, obstacles = [], gap = CANVAS_GAP_PX, rowGap = null, chromeTopInset = 0, grid = CANVAS_GRID_PX, margin = CANVAS_GAP_PX,
+  items = [], groups = [], visible = null, obstacles = [], gap = CANVAS_GAP_PX, rowGap = null, chromeTopInset = 0, zoom = null, grid = CANVAS_GRID_PX, margin = CANVAS_GAP_PX,
 } = {}) {
   const empty = { placements: [], bounds: null, changed: false, start: null, wrapWidth: null };
   const views = [];
@@ -528,9 +528,11 @@ export function arrangeInVisibleArea({
   const step = Number.isFinite(grid) && grid > 0 ? grid : 1;
   const pad = Number.isFinite(margin) && margin >= 0 ? margin : CANVAS_GAP_PX;
   const baseGap = Number.isFinite(gap) && gap >= 0 ? gap : CANVAS_GAP_PX;
-  const topInset = Number.isFinite(chromeTopInset) && chromeTopInset > 0
+  const rawTopInset = Number.isFinite(chromeTopInset) && chromeTopInset > 0
     ? chromeTopInset
     : (Number.isFinite(visible?.chromeTopInset) && visible.chromeTopInset > 0 ? visible.chromeTopInset : 0);
+  const scaleZoom = Number.isFinite(zoom) && zoom > 0 && zoom < 1 ? Math.max(0.25, zoom) : 1;
+  const topInset = rawTopInset > 0 && scaleZoom < 1 ? Math.ceil(rawTopInset / scaleZoom) : rawTopInset;
   const effectiveRowGap = Math.max(
     baseGap,
     Number.isFinite(rowGap) && rowGap >= 0 ? rowGap : 0,
