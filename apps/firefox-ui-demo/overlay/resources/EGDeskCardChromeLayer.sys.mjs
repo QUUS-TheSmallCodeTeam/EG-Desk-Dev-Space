@@ -2384,18 +2384,18 @@ export function createCardChromeLayerController({
       }
     }
     const hudTopFloor = Number.isFinite(g.hudTopFloor) ? g.hudTopFloor : 0;
+    const totalBarH = g.baseBarHeight + g.effectiveSubbarHeight;
     const hudBarTopOffset = (
       !topClampEnabled
       && hudTopFloor > 0
       && !g.focusMode
       && g.baseBarHeight > 0
-      && g.effectiveSubbarHeight === 0
-      && (screenRect.top - g.baseBarHeight) < hudTopFloor
-      && screenRect.bottom >= (hudTopFloor + g.baseBarHeight)
+      && (screenRect.top - totalBarH) < hudTopFloor
+      && screenRect.bottom >= (hudTopFloor + totalBarH)
     ) ? (hudTopFloor - screenRect.top) : null;
     const hudChromeInsetPx = (() => {
       if (hudBarTopOffset === null) return null;
-      const overlapScreen = Math.min(g.baseBarHeight, Math.max(0, (hudTopFloor + g.baseBarHeight) - screenRect.top));
+      const overlapScreen = Math.min(totalBarH, Math.max(0, (hudTopFloor + totalBarH) - screenRect.top));
       if (!(overlapScreen > 0.5)) return null;
       return `${Math.round((overlapScreen / zoom) * 10) / 10}px`;
     })();
@@ -2407,6 +2407,10 @@ export function createCardChromeLayerController({
         entry.cache.barTop = barTopPx;
         entry.bar.style.top = barTopPx;
       }
+      if (entry.cache.barBottom) {
+        entry.cache.barBottom = '';
+        entry.bar.style.bottom = '';
+      }
       if (entry.cache.topClamped !== '1') {
         entry.cache.topClamped = '1';
         entry.item.setAttribute(CARD_CHROME_TOP_CLAMPED_ATTR, '1');
@@ -2414,6 +2418,10 @@ export function createCardChromeLayerController({
       if (entry.cache.hudTopClamped !== undefined) {
         delete entry.cache.hudTopClamped;
         entry.item.removeAttribute?.('data-egd-hud-top-clamped');
+      }
+      if (entry.subbarSlot) {
+        if (entry.cache.subbarTop) { entry.cache.subbarTop = ''; entry.subbarSlot.style.top = ''; }
+        if (entry.cache.subbarBottom) { entry.cache.subbarBottom = ''; entry.subbarSlot.style.bottom = ''; }
       }
       clearCardHudChromeInset(entry);
     } else if (!topClampEnabled && hudBarTopOffset !== null) {
@@ -2423,6 +2431,10 @@ export function createCardChromeLayerController({
         entry.cache.barTop = barTopPx;
         entry.bar.style.top = barTopPx;
       }
+      if (entry.cache.barBottom !== 'auto') {
+        entry.cache.barBottom = 'auto';
+        entry.bar.style.bottom = 'auto';
+      }
       if (entry.cache.hudTopClamped !== '1') {
         entry.cache.hudTopClamped = '1';
         entry.item.setAttribute('data-egd-hud-top-clamped', '1');
@@ -2431,11 +2443,25 @@ export function createCardChromeLayerController({
         delete entry.cache.topClamped;
         entry.item.removeAttribute?.(CARD_CHROME_TOP_CLAMPED_ATTR);
       }
+      if (entry.subbarSlot) {
+        if (g.effectiveSubbarHeight > 0) {
+          const subbarTopPx = `${Math.round(((clampedAbsTop + g.baseBarHeight) - topNum) * 10) / 10}px`;
+          if (entry.cache.subbarTop !== subbarTopPx) { entry.cache.subbarTop = subbarTopPx; entry.subbarSlot.style.top = subbarTopPx; }
+          if (entry.cache.subbarBottom !== 'auto') { entry.cache.subbarBottom = 'auto'; entry.subbarSlot.style.bottom = 'auto'; }
+        } else {
+          if (entry.cache.subbarTop) { entry.cache.subbarTop = ''; entry.subbarSlot.style.top = ''; }
+          if (entry.cache.subbarBottom) { entry.cache.subbarBottom = ''; entry.subbarSlot.style.bottom = ''; }
+        }
+      }
       syncCardHudChromeInset(entry, card, hudChromeInsetPx);
     } else {
       if (entry.cache.barTop) {
         entry.cache.barTop = '';
         entry.bar.style.top = '';
+      }
+      if (entry.cache.barBottom) {
+        entry.cache.barBottom = '';
+        entry.bar.style.bottom = '';
       }
       if (entry.cache.topClamped !== undefined) {
         delete entry.cache.topClamped;
@@ -2444,6 +2470,10 @@ export function createCardChromeLayerController({
       if (entry.cache.hudTopClamped !== undefined) {
         delete entry.cache.hudTopClamped;
         entry.item.removeAttribute?.('data-egd-hud-top-clamped');
+      }
+      if (entry.subbarSlot) {
+        if (entry.cache.subbarTop) { entry.cache.subbarTop = ''; entry.subbarSlot.style.top = ''; }
+        if (entry.cache.subbarBottom) { entry.cache.subbarBottom = ''; entry.subbarSlot.style.bottom = ''; }
       }
       clearCardHudChromeInset(entry);
     }
@@ -2455,6 +2485,7 @@ export function createCardChromeLayerController({
     }
     if (entry.dim && occludedBarDim) {
       const isTopClampedNow = Boolean(topClampEnabled && barTopOffset !== null);
+      const isHudTopClampedNow = Boolean(!topClampEnabled && hudBarTopOffset !== null);
       syncDimEntry(entry, {
         leftPx: `${leftNum}px`,
         topPx: `${topNum}px`,
@@ -2463,9 +2494,10 @@ export function createCardChromeLayerController({
         zStr,
         occlusion: g.occlusion,
         effectiveBarHeight: g.baseBarHeight,
-        barTopOffset: isTopClampedNow ? barTopOffset : null,
-        barTopPx: isTopClampedNow ? (entry.cache.barTop || '') : '',
+        barTopOffset: isTopClampedNow ? barTopOffset : (isHudTopClampedNow ? hudBarTopOffset : null),
+        barTopPx: (isTopClampedNow || isHudTopClampedNow) ? (entry.cache.barTop || '') : '',
         topClamped: isTopClampedNow,
+        hudTopClamped: isHudTopClampedNow,
         suppressInFocus: Boolean(state?.cardFullscreen?.cardId),
         activeAttr: g.activeAttr,
         selectedAttr: g.selectedAttr,
@@ -2893,6 +2925,7 @@ export function createCardChromeLayerController({
     barTopOffset = null,
     barTopPx = '',
     topClamped = false,
+    hudTopClamped = false,
     suppressInFocus = false,
     activeAttr,
     selectedAttr,
@@ -2906,9 +2939,10 @@ export function createCardChromeLayerController({
       if (entry.dim) removeDimEntry(entry);
       return;
     }
-    // 임시 이름 (Lane NB-DIMCLONE): 상단 고정이 아니고 둘째 줄이 보이면 원래 바는 그 높이만큼 위(CSS bottom: calc(100% + Npx))라 판정도 그 줄을 본다.
+    // 임시 이름 (Lane NB-DIMCLONE + Wave 16 W16-P1-1): 상단 고정(TOPCLAMP 또는 HUD 레일 클램프)이 아니고 둘째 줄이 보이면 원래 바는 그 높이만큼 위(CSS bottom: calc(100% + Npx))라 판정도 그 줄을 본다.
     // 고정이면 barTopOffset 그대로, 둘째 줄 0 이면 null 그대로라 지금과 같다.
-    const dimSubbarLift = (!topClamped && Number.isFinite(effectiveSubbarHeight) && effectiveSubbarHeight > 0) ? effectiveSubbarHeight : 0;
+    const isAnyTopClamped = Boolean(topClamped || hudTopClamped);
+    const dimSubbarLift = (!isAnyTopClamped && Number.isFinite(effectiveSubbarHeight) && effectiveSubbarHeight > 0) ? effectiveSubbarHeight : 0;
     const dimBarTopOffset = dimSubbarLift > 0 ? -((Number.isFinite(effectiveBarHeight) ? effectiveBarHeight : CARD_CHROME_BAR_HEIGHT_PX) + dimSubbarLift) : barTopOffset;
     if (!holesIntersectChromeBar(occlusion.holes, effectiveBarHeight, dimBarTopOffset)) {
       if (entry.dim) removeDimEntry(entry);
@@ -2928,8 +2962,8 @@ export function createCardChromeLayerController({
     if (dim.cache.width !== widthPx) { dim.cache.width = widthPx; dim.item.style.width = widthPx; }
     if (dim.cache.height !== heightPx) { dim.cache.height = heightPx; dim.item.style.height = heightPx; }
     if (dim.cache.zIndex !== zStr) { dim.cache.zIndex = zStr; dim.item.style.zIndex = zStr; }
-    const nextDimBarTop = topClamped ? barTopPx : '';
-    const nextDimBarBottom = topClamped ? 'auto' : (dimSubbarLift > 0 ? `calc(100% + ${dimSubbarLift}px)` : ''); // 임시 이름 (Lane NB-DIMCLONE): 원래 바 CSS(uc.css SUBBAR 규칙)와 같은 식
+    const nextDimBarTop = isAnyTopClamped ? barTopPx : '';
+    const nextDimBarBottom = isAnyTopClamped ? 'auto' : (dimSubbarLift > 0 ? `calc(100% + ${dimSubbarLift}px)` : ''); // 임시 이름 (Lane NB-DIMCLONE): 원래 바 CSS(uc.css SUBBAR 규칙)와 같은 식
     if (dim.cache.barTop !== nextDimBarTop) { dim.cache.barTop = nextDimBarTop; dim.bar.style.top = nextDimBarTop; }
     if (dim.cache.barBottom !== nextDimBarBottom) { dim.cache.barBottom = nextDimBarBottom; dim.bar.style.bottom = nextDimBarBottom; }
     if (topClamped) {
@@ -2940,6 +2974,15 @@ export function createCardChromeLayerController({
     } else if (dim.cache.topClamped !== undefined) {
       delete dim.cache.topClamped;
       dim.item.removeAttribute?.(CARD_CHROME_TOP_CLAMPED_ATTR);
+    }
+    if (hudTopClamped) {
+      if (dim.cache.hudTopClamped !== '1') {
+        dim.cache.hudTopClamped = '1';
+        dim.item.setAttribute('data-egd-hud-top-clamped', '1');
+      }
+    } else if (dim.cache.hudTopClamped !== undefined) {
+      delete dim.cache.hudTopClamped;
+      dim.item.removeAttribute?.('data-egd-hud-top-clamped');
     }
     const nextDimSubbarMode = dimSubbarLift > 0 ? 'visible' : '';
     if (dim.cache.subbarMode !== nextDimSubbarMode) {
@@ -3045,6 +3088,8 @@ export function createCardChromeLayerController({
       try { entry.item.removeAttribute?.('data-chrome-subbar'); } catch {}
     }
     delete entry.cache.memoAnchor;
+    delete entry.cache.subbarTop;
+    delete entry.cache.subbarBottom;
   };
   const restoreHeadRelocationForNode = (entry, node) => {
     const records = entry?.relocations;
@@ -4114,6 +4159,7 @@ export function createCardChromeLayerController({
         barHeight: effectiveBarHeight + effectiveSubbarHeight,
         topClamp: minimizedTileState?.active ? false : topClampEnabled,
       });
+      const totalBarH = effectiveBarHeight + effectiveSubbarHeight;
       const hudBarTopOffset = (
         !topClampEnabled
         && hudTopFloor > 0
@@ -4122,13 +4168,12 @@ export function createCardChromeLayerController({
         && !isFullscreen
         && layout.visible
         && effectiveBarHeight > 0
-        && effectiveSubbarHeight === 0
-        && (screenRect.top - effectiveBarHeight) < hudTopFloor
-        && screenRect.bottom >= (hudTopFloor + effectiveBarHeight)
+        && (screenRect.top - totalBarH) < hudTopFloor
+        && screenRect.bottom >= (hudTopFloor + totalBarH)
       ) ? (hudTopFloor - screenRect.top) : null;
       const hudChromeInsetPx = (() => {
         if (hudBarTopOffset === null) return null;
-        const overlapScreen = Math.min(effectiveBarHeight, Math.max(0, (hudTopFloor + effectiveBarHeight) - screenRect.top));
+        const overlapScreen = Math.min(totalBarH, Math.max(0, (hudTopFloor + totalBarH) - screenRect.top));
         if (!(overlapScreen > 0.5)) return null;
         const safeZoom = Number.isFinite(camera?.zoom) && camera.zoom > 0 ? camera.zoom : 1;
         return `${Math.round((overlapScreen / safeZoom) * 10) / 10}px`;
@@ -4137,11 +4182,11 @@ export function createCardChromeLayerController({
         ? layout.barTopOffset
         : hudBarTopOffset;
       const baseBarHeight = effectiveBarHeight;
-      const occBarHeight = barTopOffset !== null ? baseBarHeight : (baseBarHeight + effectiveSubbarHeight);
+      const occBarHeight = (barTopOffset !== null && topClampEnabled) ? baseBarHeight : totalBarH;
       const occBarMinWidth = Math.max(effectiveBarMinWidth, effectiveSubbarMinWidth);
       if (chromeBarClampedBounds && layout.visible && barTopOffset !== null) {
         const clampedTop = screenRect.top + barTopOffset;
-        chromeBarClampedBounds.set(card.id, { top: clampedTop, bottom: clampedTop + baseBarHeight });
+        chromeBarClampedBounds.set(card.id, { top: clampedTop, bottom: clampedTop + occBarHeight });
       }
       const zVal = parseInt(card.style?.zIndex, 10);
       const zIndex = Number.isFinite(zVal) ? zVal : 1;
@@ -4710,6 +4755,14 @@ export function createCardChromeLayerController({
             entry.cache.barTop = '';
             entry.bar.style.top = '';
           }
+          if (entry.cache.barBottom) {
+            entry.cache.barBottom = '';
+            entry.bar.style.bottom = '';
+          }
+          if (entry.subbarSlot) {
+            if (entry.cache.subbarTop) { entry.cache.subbarTop = ''; entry.subbarSlot.style.top = ''; }
+            if (entry.cache.subbarBottom) { entry.cache.subbarBottom = ''; entry.subbarSlot.style.bottom = ''; }
+          }
           if (entry.cache.topClamped !== undefined) {
             delete entry.cache.topClamped;
             entry.item.removeAttribute?.(CARD_CHROME_TOP_CLAMPED_ATTR);
@@ -4773,13 +4826,18 @@ export function createCardChromeLayerController({
       if (entry.cache.height !== heightPx) { entry.cache.height = heightPx; entry.item.style.height = heightPx; }
       if (entry.cache.zIndex !== zStr) { entry.cache.zIndex = zStr; entry.item.style.zIndex = zStr; }
 
-      // 임시 이름 (Lane TOPCLAMP + Wave 6 HUD clearance): TOPCLAMP 켜짐 또는 기본 상단 HUD(#egd-desk-rail) 회피 시 bar.style.top 을 쓴다.
+      // 임시 이름 (Lane TOPCLAMP + Wave 6 HUD clearance + Wave 16 W16-P1-1): TOPCLAMP 켜짐 또는 기본 상단 HUD(#egd-desk-rail) 회피 시 bar.style.top 을 쓴다.
+      let hudClampedAbsTop = null;
       if (topClampEnabled && m.barTopOffset !== null) {
         const clampedAbsTop = Math.round((screenRect.top + m.barTopOffset) * 10) / 10;
         const barTopPx = `${Math.round((clampedAbsTop - roundedItemTop) * 10) / 10}px`;
         if (entry.cache.barTop !== barTopPx) {
           entry.cache.barTop = barTopPx;
           entry.bar.style.top = barTopPx;
+        }
+        if (entry.cache.barBottom) {
+          entry.cache.barBottom = '';
+          entry.bar.style.bottom = '';
         }
         if (entry.cache.topClamped !== '1') {
           entry.cache.topClamped = '1';
@@ -4791,11 +4849,15 @@ export function createCardChromeLayerController({
         }
         clearCardHudChromeInset(entry);
       } else if (!topClampEnabled && m.hudBarTopOffset !== null) {
-        const clampedAbsTop = Math.round((screenRect.top + m.hudBarTopOffset) * 10) / 10;
-        const barTopPx = `${Math.round((clampedAbsTop - roundedItemTop) * 10) / 10}px`;
+        hudClampedAbsTop = Math.round((screenRect.top + m.hudBarTopOffset) * 10) / 10;
+        const barTopPx = `${Math.round((hudClampedAbsTop - roundedItemTop) * 10) / 10}px`;
         if (entry.cache.barTop !== barTopPx) {
           entry.cache.barTop = barTopPx;
           entry.bar.style.top = barTopPx;
+        }
+        if (entry.cache.barBottom !== 'auto') {
+          entry.cache.barBottom = 'auto';
+          entry.bar.style.bottom = 'auto';
         }
         if (entry.cache.hudTopClamped !== '1') {
           entry.cache.hudTopClamped = '1';
@@ -4810,6 +4872,10 @@ export function createCardChromeLayerController({
         if (entry.cache.barTop) {
           entry.cache.barTop = '';
           entry.bar.style.top = '';
+        }
+        if (entry.cache.barBottom) {
+          entry.cache.barBottom = '';
+          entry.bar.style.bottom = '';
         }
         if (entry.cache.topClamped !== undefined) {
           delete entry.cache.topClamped;
@@ -4855,6 +4921,16 @@ export function createCardChromeLayerController({
       }
       if (cardChromeSubbarOn || entry.subbarRelocation || entry.subbarSlot || entry.cache.subbarMode !== undefined) {
         syncSubbarRelocation(entry, card, m.subbarState); // 임시 이름 (Lane P7CHROME-A + P7CHROME-B)
+      }
+      if (entry.subbarSlot) {
+        if (hudClampedAbsTop !== null && m.subbarState?.visible && m.subbarState.height > 0) {
+          const subbarTopPx = `${Math.round(((hudClampedAbsTop + m.baseBarHeight) - roundedItemTop) * 10) / 10}px`;
+          if (entry.cache.subbarTop !== subbarTopPx) { entry.cache.subbarTop = subbarTopPx; entry.subbarSlot.style.top = subbarTopPx; }
+          if (entry.cache.subbarBottom !== 'auto') { entry.cache.subbarBottom = 'auto'; entry.subbarSlot.style.bottom = 'auto'; }
+        } else {
+          if (entry.cache.subbarTop) { entry.cache.subbarTop = ''; entry.subbarSlot.style.top = ''; }
+          if (entry.cache.subbarBottom) { entry.cache.subbarBottom = ''; entry.subbarSlot.style.bottom = ''; }
+        }
       }
       if (cardChromeSubbarOn || entry.minimizedRelocation || entry.minimizedSlot || entry.cache.minimizedMode !== undefined) {
         syncMinimizedTileRelocation(entry, card, m.minimizedTileState); // 임시 이름 (Lane P7CHROME-B)
@@ -4912,6 +4988,7 @@ export function createCardChromeLayerController({
       }
       if (occludedBarDim || entry.dim) {
         const isTopClampedNow = Boolean(topClampEnabled && m.barTopOffset !== null);
+        const isHudTopClampedNow = Boolean(!topClampEnabled && m.hudBarTopOffset !== null);
         const suppressInFocus = Boolean(state?.cardFullscreen?.cardId) && !isFullscreen;
         syncDimEntry(entry, {
           leftPx,
@@ -4921,9 +4998,10 @@ export function createCardChromeLayerController({
           zStr,
           occlusion,
           effectiveBarHeight: m.baseBarHeight,
-          barTopOffset: isTopClampedNow ? m.barTopOffset : null,
-          barTopPx: isTopClampedNow ? (entry.cache.barTop || '') : '',
+          barTopOffset: isTopClampedNow ? m.barTopOffset : (isHudTopClampedNow ? m.hudBarTopOffset : null),
+          barTopPx: (isTopClampedNow || isHudTopClampedNow) ? (entry.cache.barTop || '') : '',
           topClamped: isTopClampedNow,
+          hudTopClamped: isHudTopClampedNow,
           suppressInFocus,
           activeAttr,
           selectedAttr,

@@ -16868,6 +16868,7 @@
     panel?._disposeMinimapResizeObserver?.();
     panel?._disposeMinimapPan?.();
     panel?.remove();
+    if (panel) state.canvasDesignBar?.scheduleClearance?.({ force: true });
   }
 
   // 임시 이름: egdesk.escClearSelection (기본 꺼짐). 켜면 다른 Esc 층(메뉴·팝오버·패널·집중 보기 등)이
@@ -18731,6 +18732,7 @@
       };
     }
     refreshDeskMinimap();
+    state.canvasDesignBar?.scheduleClearance?.({ force: true });
   }
 
   function handleWindowControl(action) {
