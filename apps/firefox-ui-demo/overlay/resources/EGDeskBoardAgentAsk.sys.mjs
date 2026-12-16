@@ -32,9 +32,9 @@ function readPolicy(body) {
   return { policy, availability };
 }
 
-const requesterShape = v => v && typeof v === 'object' && Object.keys(v).length === 2 && typeof v.board === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(v.board) &&
+const requesterShape = v => v && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).length === 2 && Object.hasOwn(v, 'board') && Object.hasOwn(v, 'alias') && typeof v.board === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(v.board) &&
   typeof v.alias === 'string' && /^m-[0-9a-f]{16}$/.test(v.alias) ? { board: v.board, alias: v.alias } : null;
-const sameRequester = (a, b) => (a === null ? b == null : !!b && a.board === b.board && a.alias === b.alias && Object.keys(b).length === 2);
+const sameRequester = (a, b) => (a === null ? b == null : !!b && typeof b === 'object' && !Array.isArray(b) && Object.hasOwn(b, 'board') && Object.hasOwn(b, 'alias') && a.board === b.board && a.alias === b.alias && Object.keys(b).length === 2);
 // requester(review) -> { board, alias } | null: the presence alias the collaboration service vouched for as the sender of this request (optional).
 // It is carried with the ask (prepare, run, the answer handed on) and never shown or stored here.
 export function createBoardAgentAsk({ post, loadProfiles, isCurrent, onState, onAnswer, requester = null, now = Date.now }) {
@@ -75,7 +75,7 @@ export function createBoardAgentAsk({ post, loadProfiles, isCurrent, onState, on
   }
   const forStep = (s, step) => current(s) && s.view.step === step;
   async function open(binding) {
-    if (!binding || active || !isCurrent(binding)) return;
+    if (!binding || typeof binding !== 'object' || !isText(binding.board?.id) || typeof binding.board?.title !== 'string' || active || !isCurrent(binding)) return;
     const s = { binding, view: { boardTitle: binding.board.title, owner: !binding.review } };
     active = s;
     update(s, { step: 'loading' });
@@ -102,7 +102,7 @@ export function createBoardAgentAsk({ post, loadProfiles, isCurrent, onState, on
     if (forStep(s, 'policy') && Number.isInteger(index) && index >= 0 && index < s.view.inputs.length) s.view.inputs[index] = typeof text === 'string' ? text : '';
   }
   function editInstructions(value) {
-    if (forStep(active, 'policy')) active.view.publicInstructions = value;
+    if (forStep(active, 'policy')) active.view.publicInstructions = typeof value === 'string' ? value : '';
   }
   function addExcerpt() {
     const s = active;
@@ -170,6 +170,8 @@ export function createBoardAgentAsk({ post, loadProfiles, isCurrent, onState, on
     }
     const expiry = toDate(p?.expiresAt);
     if (!isText(p?.ticket) || !Number.isFinite(expiry) || expiry <= now() || p.mode !== mode ||
+      (p.boardId != null && p.boardId !== s.binding.board.id) ||
+      (p.profileId != null && p.profileId !== policy.profileId) ||
       p.question !== s.binding.review.question || p.profileName !== policy.profileName || p.profileRevision !== policy.profileRevision ||
       !validExcerpts(p.excerpts) || JSON.stringify(p.excerpts) !== JSON.stringify(policy.excerpts) ||
       !Object.hasOwn(styles, p.replyStyle) || p.publicInstructions !== (mode === 'draft' ? policy.publicInstructions : '') ||
@@ -306,7 +308,7 @@ export function boardAgentAskContent(el, view, flow, onClose) {
 const lifecycleWork = new Set();
 export const boardAskLifecycleBusy = id => lifecycleWork.has(id);
 export function claimBoardAskLifecycle(ids) {
-  if (!Array.isArray(ids)) return null;
+  if (!Array.isArray(ids) || !ids.length || ids.some(id => !isText(id))) return null;
   const claimed = [...new Set(ids)];
   if (claimed.some(boardAskLifecycleBusy)) return null;
   for (const id of claimed) lifecycleWork.add(id);
@@ -319,6 +321,7 @@ export function claimBoardAskLifecycle(ids) {
 }
 
 export async function transitionBoardAskLifecycle(post, boardId, action, current) {
+  if (typeof post !== 'function' || !isText(boardId) || !['trash', 'restore', 'purge'].includes(action) || typeof current !== 'function') return null;
   const path = `${route}lifecycle`;
   const expected = action === 'restore' ? 'active' : action;
   try {
@@ -340,7 +343,7 @@ export async function transitionBoardAskLifecycle(post, boardId, action, current
 const boardSaves = new Map();
 export function trackBoardAskLifecycleSave(id, save) {
   // A Board confirmed for deletion cannot enqueue another background create.
-  if (boardAskLifecycleBusy(id)) return Promise.resolve({ stored: 'local' });
+  if (!isText(id) || typeof save !== 'function' || boardAskLifecycleBusy(id)) return Promise.resolve({ stored: 'local' });
   const pending = boardSaves.get(id) || new Set();
   boardSaves.set(id, pending);
   const operation = Promise.resolve().then(save).finally(() => {
@@ -351,5 +354,6 @@ export function trackBoardAskLifecycleSave(id, save) {
   return operation;
 }
 export function settleBoardAskLifecycleSaves(ids) {
+  if (!Array.isArray(ids)) return Promise.resolve([]);
   return Promise.allSettled(ids.flatMap(id => [...boardSaves.get(id) || []]));
 }

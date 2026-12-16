@@ -27,8 +27,10 @@ const fail = code => { throw new TextFileFailure(code) }
 const safeFailure = (error, fallback) => error instanceof TextFileFailure ? error
   : new TextFileFailure(error?.name === 'NoModificationAllowedError' || error?.code === 'EEXIST' ? 'TEXT_FILE_EXISTS' : fallback)
 const wellFormed = text => !/[\uD800-\uDFFF]/u.test(text)
+const UNSAFE_PATH_CHARS = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/
 const basename = value => typeof value === 'string' && value.length > 0 && value.length <= 255
-  && value !== '.' && value !== '..' && !/[/\\\u0000-\u001f\u007f]/.test(value) && wellFormed(value)
+  && value !== '.' && value !== '..' && !/[/\\]/.test(value) && !UNSAFE_PATH_CHARS.test(value) && wellFormed(value)
+const safeAborted = signal => { try { return signal?.aborted === true } catch { return false } }
 function signalOption(signal) {
   if (signal != null && (typeof signal.aborted !== 'boolean' || typeof signal.addEventListener !== 'function'
     || typeof signal.removeEventListener !== 'function')) fail('TEXT_FILE_INPUT')
@@ -45,8 +47,8 @@ function selection(value) {
   // no later callback may substitute another target or its displayed filename.
   const path = value?.path, filename = value?.filename
   const segments = typeof path === 'string' ? path.split(/[/\\]/) : []
-  if (typeof path !== 'string' || !path || /[\u0000-\u001f\u007f]/.test(path) || !wellFormed(path)
-      || !(/^(?:\/|[A-Za-z]:[\\/]|\\\\[^\\]+\\)/.test(path)) || !basename(filename)
+  if (typeof path !== 'string' || !path || UNSAFE_PATH_CHARS.test(path) || !wellFormed(path)
+      || !(/^(?:\/(?!\/)|[A-Za-z]:[\\/]|\\\\[^\\/]+\\[^\\/]+\\)/.test(path)) || !basename(filename)
       || segments.some(seg => seg === '.' || seg === '..')
       || segments.at(-1) !== filename) fail('TEXT_FILE_SELECTION_INVALID')
   return Object.freeze({ path, filename })
@@ -163,7 +165,7 @@ export function createEGDeskTextFilePickers({ pickOpenFile, pickSaveFile, stat, 
       catch { fail('TEXT_FILE_UTF8') }
       return Object.freeze({ text, filename: chosen.filename })
     } catch (error) {
-      if (signal?.aborted) return CANCELLED
+      if (safeAborted(signal)) return CANCELLED
       throw safeFailure(error, phase)
     }
   }
@@ -176,7 +178,7 @@ export function createEGDeskTextFilePickers({ pickOpenFile, pickSaveFile, stat, 
       // to this action, even if the caller edits/rebinds its original object.
       const { fileName, text, contentType, beginWrite } = options ?? {}
       if (!basename(fileName) || typeof text !== 'string' || !wellFormed(text) || typeof contentType !== 'string'
-          || !contentType || /[\u0000-\u001f\u007f]/.test(contentType) || typeof beginWrite !== 'function') fail('TEXT_FILE_INPUT')
+          || !contentType || UNSAFE_PATH_CHARS.test(contentType) || !wellFormed(contentType) || typeof beginWrite !== 'function') fail('TEXT_FILE_INPUT')
       const picked = await interruptible(() => pickSaveFile(Object.freeze({ fileName, contentType, signal })), signal)
       if (picked === ABORTED || signal?.aborted || picked?.cancelled === true) return CANCELLED
       const chosen = selection(picked), bytes = new TextEncoder().encode(text), byteLength = bytes.byteLength
@@ -193,7 +195,7 @@ export function createEGDeskTextFilePickers({ pickOpenFile, pickSaveFile, stat, 
       if (signal?.aborted || written !== byteLength) fail('TEXT_FILE_WRITE_UNCONFIRMED')
       return SAVED
     } catch (error) {
-      if (!gateEntered && signal?.aborted) return CANCELLED
+      if (!gateEntered && safeAborted(signal)) return CANCELLED
       throw safeFailure(error, phase)
     }
   }

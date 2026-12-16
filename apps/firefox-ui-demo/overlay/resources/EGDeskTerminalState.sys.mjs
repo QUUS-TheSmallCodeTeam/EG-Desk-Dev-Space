@@ -1,26 +1,43 @@
 // Production close loop, with injected transport and clock for deterministic tests.
 import { extractErrorText } from './EGDeskErrorText.sys.mjs';
 
+function safeTerminalErrorText(error) {
+  const extracted = extractErrorText(error, { coercePrimitive: true });
+  if (extracted) return extracted;
+  if (error && typeof error === 'object') {
+    try {
+      const str = String(error);
+      if (str && str !== '[object Object]') return extractErrorText(str);
+    } catch {}
+  }
+  return '';
+}
+
 export const terminalResponsePacket = (body, httpStatus) => ({ ...body, httpStatus });
 export function terminalExitEvidence(result, sessionId) {
-  if (typeof sessionId !== 'string' || !sessionId || !result || result.httpStatus !== 200
-      || result.sessionId !== sessionId || result.status !== 'EXITED'
-      || result.exitConfirmed !== true || result.exited !== true || result.error) return null;
-  const workerFields = ['nativeExitConfirmed', 'workerCloseConfirmed', 'workerExitCode', 'workerExitSignal'];
-  const workerReceipt = String(result.exitSource || '').startsWith('conpty-worker')
-    || workerFields.some(field => Object.hasOwn(result, field));
-  if (workerReceipt && (result.exitSource !== 'conpty-worker.native-onExit'
-      || result.nativeExitConfirmed !== true || result.workerCloseConfirmed !== true
-      || result.workerExitCode !== 0 || result.workerExitSignal !== null)) return null;
-  return 'native-exit';
+  try {
+    if (typeof sessionId !== 'string' || !sessionId || !result || result.httpStatus !== 200
+        || result.sessionId !== sessionId || result.status !== 'EXITED'
+        || result.exitConfirmed !== true || result.exited !== true || result.error) return null;
+    const workerFields = ['nativeExitConfirmed', 'workerCloseConfirmed', 'workerExitCode', 'workerExitSignal'];
+    const workerReceipt = String(result.exitSource || '').startsWith('conpty-worker')
+      || workerFields.some(field => Object.hasOwn(result, field));
+    if (workerReceipt && (result.exitSource !== 'conpty-worker.native-onExit'
+        || result.nativeExitConfirmed !== true || result.workerCloseConfirmed !== true
+        || result.workerExitCode !== 0 || result.workerExitSignal !== null)) return null;
+    return 'native-exit';
+  } catch { return null; }
 }
 const responseFields = result => { const { data, ...fields } = result || {}; return fields; };
 const isUnknown = result => result?.status === 'UNKNOWN' || result?.code === 'UNKNOWN_SESSION' || result?.error === 'Session not found';
 
 export function createTerminalCloseController({ requestKill, readStatus, onState = () => {}, onOutput = () => {}, wait = ms => new Promise(resolve => setTimeout(resolve, ms)), intervalMs = 150, maxAttempts = 20, maxFailures = 3 }) {
+  const safeIntervalMs = Number.isFinite(intervalMs) && intervalMs >= 0 ? Math.min(intervalMs, 60_000) : 150;
+  const safeMaxAttempts = Number.isSafeInteger(maxAttempts) && maxAttempts >= 1 ? Math.min(maxAttempts, 200) : 20;
+  const safeMaxFailures = Number.isSafeInteger(maxFailures) && maxFailures >= 1 ? Math.min(maxFailures, 50) : 3;
   let state = { phase: 'idle', sessionId: null, killAccepted: false, evidence: null, attempts: 0, error: null };
   let pending = null;
-  const publish = patch => { state = { ...state, ...patch }; onState({ ...state }); };
+  const publish = patch => { state = { ...state, ...patch }; try { onState({ ...state }); } catch {} };
   const close = sessionId => {
     if (!sessionId) return Promise.resolve(false);
     if (pending) return state.sessionId === sessionId ? pending : Promise.resolve(false);
@@ -36,14 +53,14 @@ export function createTerminalCloseController({ requestKill, readStatus, onState
           if (evidence) { publish({ phase: 'confirmed', evidence, receipt: responseFields(result), error: null }); return true; }
           if (isUnknown(result)) { publish({ phase: 'unknown', error: '세션이 조회되지 않지만 실행 종료는 확인되지 않았습니다.' }); return false; }
           publish({ killAccepted: result?.httpStatus === 200 && result?.ok === true && result?.status === 'STOP_REQUESTED' && result?.stopRequested === true });
-        } catch (error) { publish({ error: extractErrorText(error) || String(error ?? '') }); }
+        } catch (error) { publish({ error: safeTerminalErrorText(error) }); }
       }
       let failures = 0;
-      for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      for (let attempt = 1; attempt <= safeMaxAttempts; attempt++) {
         try {
           const result = await readStatus(sessionId);
           publish({ lastResponse: responseFields(result) });
-          if (result?.data) onOutput(result.data);
+          if (result?.data) { try { onOutput(result.data); } catch {} }
           const evidence = terminalExitEvidence(result, sessionId);
           if (evidence) { publish({ phase: 'confirmed', evidence, receipt: responseFields(result), attempts: attempt, error: null }); return true; }
           if (isUnknown(result)) {
@@ -55,10 +72,10 @@ export function createTerminalCloseController({ requestKill, readStatus, onState
           publish({ attempts: attempt, error: null });
         } catch (error) {
           failures++;
-          publish({ attempts: attempt, error: extractErrorText(error) || String(error ?? '') });
-          if (failures >= maxFailures) { publish({ phase: 'offline' }); return false; }
+          publish({ attempts: attempt, error: safeTerminalErrorText(error) });
+          if (failures >= safeMaxFailures) { publish({ phase: 'offline' }); return false; }
         }
-        if (attempt < maxAttempts) await wait(intervalMs);
+        if (attempt < safeMaxAttempts) await wait(safeIntervalMs);
       }
       publish({ phase: 'timeout' });
       return false;
@@ -100,7 +117,7 @@ export function createTerminalWriteQueue({ write, onError = () => {} }) {
         } catch (error) {
           if (current(id, revision)) {
             sessionId = null; generation++;
-            onError(error, id);
+            try { onError(error, id); } catch {}
           }
           throw error;
         }
@@ -118,38 +135,43 @@ export function createTerminalWriteQueue({ write, onError = () => {} }) {
 export function createTerminalKeyEventGuard() {
   let keydown = null;
   const reset = () => { keydown = null; };
-  const sameKey = event => keydown && event.key === keydown.key
+  const sameKey = event => keydown && event && event.key === keydown.key
     && (!event.code || !keydown.code || event.code === keydown.code)
     && (event.location || 0) === keydown.location
     && !!event.shiftKey === keydown.shiftKey
-    && !event.ctrlKey && !event.altKey && !event.metaKey && !event.isComposing;
+    && !event.ctrlKey && !event.altKey && !event.metaKey && !event.isComposing
+    && event.keyCode !== 229 && event.which !== 229;
   return {
     keyEvent(event) {
+      if (!event || typeof event !== 'object') return true;
       if (event.type === 'keydown' || event.type === 'keyup') {
         reset();
         return true;
       }
       if (event.type === 'keypress' && sameKey(event) && !keydown.keypressSuppressed) {
         keydown.keypressSuppressed = true;
-        event.preventDefault();
+        event.preventDefault?.();
         return false;
       }
       return true;
     },
-    onKey({ key, domEvent: event }) {
-      if (event?.type !== 'keydown' || event.isComposing || event.keyCode === 229
+    onKey(payload) {
+      if (!payload || typeof payload !== 'object') return;
+      const { key, domEvent: event } = payload;
+      if (event?.type !== 'keydown' || event.isComposing || event.keyCode === 229 || event.which === 229
           || event.ctrlKey || event.altKey || event.metaKey || typeof event.key !== 'string'
           || Array.from(event.key).length !== 1 || key !== event.key) return;
       keydown = { key, code: event.code, location: event.location || 0,
         shiftKey: !!event.shiftKey, keypressSuppressed: false, inputSuppressed: false };
     },
     input(event) {
+      if (!event || typeof event !== 'object') return;
       if (!keydown || keydown.inputSuppressed || event.isComposing
           || event.inputType !== 'insertText' || event.data !== keydown.key) return;
       keydown.inputSuppressed = true;
       // input is already applied by the browser and is usually not cancelable.
       // Stop only xterm's second input path, not the original keydown or IME.
-      event.stopPropagation();
+      event.stopPropagation?.();
     },
     reset,
   };
@@ -164,6 +186,7 @@ export function createTerminalCompositionGate({
   schedule = (fn, ms) => setTimeout(fn, ms), cancel = id => clearTimeout(id), delayMs = 40,
 }) {
   let token = null, sequence = 0;
+  const safeDelayMs = Number.isFinite(delayMs) && delayMs >= 0 ? delayMs : 40;
   const valid = item => item && token === item && item.key === sessionKey();
   const stopTimer = item => { if (item?.timer != null) { cancel(item.timer); item.timer = null; } };
   const fallback = item => {
@@ -191,7 +214,7 @@ export function createTerminalCompositionGate({
       item.text = typeof text === 'string' ? text : '';
       stopTimer(item);
       if (!item.text || item.nativeSeen || !valid(item)) return;
-      item.timer = schedule(() => { item.timer = null; fallback(item); }, delayMs);
+      item.timer = schedule(() => { item.timer = null; fallback(item); }, safeDelayMs);
     },
     data(data) {
       const item = token;
@@ -223,7 +246,8 @@ export function createTerminalCompositionGate({
 // marker: it holds a format string or an expression, not the digits.
 export const TERMINAL_RUN_LIMITS = Object.freeze({ headChars: 8 * 1024, tailChars: 64 * 1024, timeoutMs: 10 * 60_000, maxCommandChars: 1000 });
 const RUN_NONCE = /^[a-z0-9]{8,32}$/;
-const COMMAND_BAD = /[\u0000-\u001f\u007f\u2028\u2029]/;
+const COMMAND_BAD = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/;
+const LONE_SURROGATE = /[\uD800-\uDFFF]/u;
 
 export function quotePosixShell(value) {
   return `'${String(value).replace(/'/g, `'\\''`)}'`;
@@ -235,10 +259,16 @@ export function quotePowerShell(value) {
   return `'${String(value).replace(/['\u2018\u2019\u201a\u201b]/g, '$&$&')}'`;
 }
 
-export function terminalRunNonce(random = () => Math.random()) {
+export function terminalRunNonce(random) {
+  if (typeof random !== 'function' && typeof globalThis.crypto?.getRandomValues === 'function') {
+    const bytes = new Uint8Array(16);
+    globalThis.crypto.getRandomValues(bytes);
+    return Array.from(bytes, b => (b % 36).toString(36)).join('');
+  }
+  const source = typeof random === 'function' ? random : () => Math.random();
   let nonce = '';
   while (nonce.length < 16) {
-    const sample = Number(random());
+    const sample = Number(source());
     const clamped = Number.isFinite(sample) ? Math.min(Math.max(sample, 0), 1 - Number.EPSILON) : 0;
     nonce += Math.floor(clamped * 36).toString(36);
   }
@@ -248,11 +278,11 @@ export function terminalRunNonce(random = () => Math.random()) {
 // {command, cwd, nonce, shell: 'posix'|'powershell'} → the line to type,
 // ending in '\r' (Enter). cwd is the project folder the File view shows.
 export function terminalScriptLine({ command, cwd, nonce, shell = 'posix' } = {}) {
-  if (typeof command !== 'string' || !command.trim() || command.length > TERMINAL_RUN_LIMITS.maxCommandChars || COMMAND_BAD.test(command)) {
+  if (typeof command !== 'string' || !command.trim() || command.length > TERMINAL_RUN_LIMITS.maxCommandChars || COMMAND_BAD.test(command) || LONE_SURROGATE.test(command)) {
     throw Object.assign(new Error('The project command must be one line'), { code: 'TERMINAL_RUN_COMMAND' });
   }
   if (typeof nonce !== 'string' || !RUN_NONCE.test(nonce)) throw Object.assign(new Error('A run nonce is required'), { code: 'TERMINAL_RUN_NONCE' });
-  if (cwd != null && (typeof cwd !== 'string' || !cwd || COMMAND_BAD.test(cwd))) throw Object.assign(new Error('Invalid project folder'), { code: 'TERMINAL_RUN_CWD' });
+  if (cwd != null && (typeof cwd !== 'string' || !cwd || COMMAND_BAD.test(cwd) || LONE_SURROGATE.test(cwd))) throw Object.assign(new Error('Invalid project folder'), { code: 'TERMINAL_RUN_CWD' });
   const text = command.trim();
   if (shell === 'posix') {
     const enter = cwd ? `cd -- ${quotePosixShell(cwd)} && ` : '';
@@ -327,6 +357,7 @@ export function createTerminalScriptRun({ write, command, cwd = null, shell = 'p
   if (typeof write !== 'function') throw new TypeError('A terminal write callback is required');
   const line = terminalScriptLine({ command, cwd, nonce, shell });
   const collector = createTerminalRunCollector({ nonce });
+  const safeTimeoutMs = Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.min(timeoutMs, 24 * 60 * 60_000) : TERMINAL_RUN_LIMITS.timeoutMs;
   let settle = null;
   let timer = null;
   let startedAt = null;
@@ -344,7 +375,7 @@ export function createTerminalScriptRun({ write, command, cwd = null, shell = 'p
     start() {
       if (startedAt != null || !settle) return finished;
       startedAt = now();
-      timer = schedule(() => finish({ exitCode: null, output: collector.output(), status: 'unknown' }), timeoutMs);
+      timer = schedule(() => finish({ exitCode: null, output: collector.output(), status: 'unknown' }), safeTimeoutMs);
       if (!settle) return finished;
       try {
         // A lost write acknowledgement must not hold the result hostage after

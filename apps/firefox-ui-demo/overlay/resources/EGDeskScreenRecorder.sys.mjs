@@ -16,6 +16,7 @@
 // - Cost: nothing runs until start(); stop() clears the timer, tracks and indicator.
 // - A recording is not success evidence for any work; it is a record to look at.
 import { normalizeMaskReport, maskRegionInViewport } from './EGDeskScreenshotMask.sys.mjs';
+import { extractErrorText } from './EGDeskErrorText.sys.mjs';
 
 export const SCREEN_RECORDING = Object.freeze({
   schema: 'egdesk-screen-recording/1',
@@ -28,21 +29,39 @@ export const SCREEN_RECORDING = Object.freeze({
 })
 
 const clamp = (value, min, max, fallback) => (Number.isFinite(value) ? Math.min(max, Math.max(min, value)) : fallback)
+const parseNum = value => (typeof value === 'number' ? value : (typeof value === 'string' && value.trim() !== '' ? Number(value) : NaN))
 const hex = bytes => Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2, '0')).join('')
+const UNSAFE_DIR_CHARS = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/
+const LONE_SURROGATE = /[\uD800-\uDFFF]/u
+function isSafeRecordingDir(dir) {
+  if (typeof dir !== 'string' || !dir || UNSAFE_DIR_CHARS.test(dir) || LONE_SURROGATE.test(dir)) return false
+  if (!/^\/(?!\/)/.test(dir) && !/^[A-Za-z]:[\\/]/.test(dir)) return false
+  return !dir.split(/[\\/]/).some(seg => seg === '..' || seg === '.')
+}
+function safeErrorDetail(error, maxLen = 200) {
+  const msg = extractErrorText(error, { coercePrimitive: true }) || 'unknown'
+  let cut = Math.min(msg.length, maxLen)
+  if (cut > 0 && cut < msg.length) {
+    const last = msg.charCodeAt(cut - 1)
+    if (last >= 0xd800 && last <= 0xdbff) cut -= 1
+  }
+  return msg.slice(0, cut)
+}
 
 /** The options a start command may set, clamped; anything else is the default. */
 export function recordingOptions(command = {}) {
+  const cmd = command && typeof command === 'object' ? command : {}
   return {
-    fps: clamp(Number(command.fps), 0.5, SCREEN_RECORDING.maxFps, SCREEN_RECORDING.fps),
-    scale: clamp(Number(command.scale), SCREEN_RECORDING.minScale, SCREEN_RECORDING.maxScale, SCREEN_RECORDING.scale),
-    timesliceMs: clamp(Number(command.timesliceMs), SCREEN_RECORDING.minTimesliceMs, 30_000, SCREEN_RECORDING.timesliceMs),
-    maxMs: clamp(Number(command.maxMs), 1000, SCREEN_RECORDING.maxMaxMs, SCREEN_RECORDING.maxMs),
+    fps: clamp(parseNum(cmd.fps), 0.5, SCREEN_RECORDING.maxFps, SCREEN_RECORDING.fps),
+    scale: clamp(parseNum(cmd.scale), SCREEN_RECORDING.minScale, SCREEN_RECORDING.maxScale, SCREEN_RECORDING.scale),
+    timesliceMs: clamp(parseNum(cmd.timesliceMs), SCREEN_RECORDING.minTimesliceMs, 30_000, SCREEN_RECORDING.timesliceMs),
+    maxMs: clamp(parseNum(cmd.maxMs), 1000, SCREEN_RECORDING.maxMaxMs, SCREEN_RECORDING.maxMs),
   }
 }
 
 /** First candidate WebM type the recorder supports, or null. */
 export function pickRecordingMime(MediaRecorderCtor, candidates = SCREEN_RECORDING.mimeCandidates) {
-  if (typeof MediaRecorderCtor !== 'function' || typeof MediaRecorderCtor.isTypeSupported !== 'function') return null
+  if (typeof MediaRecorderCtor !== 'function' || typeof MediaRecorderCtor.isTypeSupported !== 'function' || !Array.isArray(candidates)) return null
   for (const mime of candidates) { try { if (MediaRecorderCtor.isTypeSupported(mime)) return mime } catch {} }
   return null
 }
@@ -208,7 +227,9 @@ export function createScreenRecorder(deps) {
     } finally {
       try { bitmap?.close?.() } catch {}
       r.busy = false
-      if (r === run && r.state === 'recording') r.timer = setTimer(() => tick(r), Math.max(10, 1000 / r.options.fps))
+      let winClosed = false
+      try { winClosed = win?.closed === true } catch { winClosed = true }
+      if (!winClosed && r === run && r.state === 'recording') r.timer = setTimer(() => tick(r), Math.max(10, 1000 / r.options.fps))
     }
   }
 
@@ -226,18 +247,19 @@ export function createScreenRecorder(deps) {
 
   async function start(command = {}) {
     if (run && run.state !== 'finished' && run.state !== 'failed') return { ok: false, reason: 'already-recording', id: run.id }
-    const id = String(command.id || '')
+    const cmd = command && typeof command === 'object' ? command : {}
+    const id = typeof cmd.id === 'string' ? cmd.id : ''
     if (!SCREEN_RECORDING.idPattern.test(id)) return { ok: false, reason: 'bad-id' }
-    const dir = String(command.dir || '')
-    if (!dir.startsWith('/') && !/^[A-Za-z]:[\\/]/.test(dir)) return { ok: false, reason: 'bad-dir' }
+    const dir = typeof cmd.dir === 'string' ? cmd.dir : ''
+    if (!isSafeRecordingDir(dir)) return { ok: false, reason: 'bad-dir' }
     const mime = pickRecordingMime(MediaRecorder)
     if (!mime) return { ok: false, reason: 'encoder-unsupported' }
-    const options = recordingOptions(command)
+    const options = recordingOptions(cmd)
     const sep = dir.includes('\\') && !dir.includes('/') ? '\\' : '/'
     const filePath = `${dir.replace(/[\\/]+$/, '')}${sep}${id}.webm`, sidecarPath = `${dir.replace(/[\\/]+$/, '')}${sep}${id}.json`
-    const r = { id, label: String(command.label || '').slice(0, 120), state: 'starting', options, mime, filePath, sidecarPath,
-      owner: command.owner && typeof command.owner === 'object' ? command.owner : { kind: 'unknown' },
-      runtime: { ...(deps.runtime?.() || {}), bridgePid: command.bridgePid ?? null }, node: { kind: 'egdesk-window', surface: 'desk' },
+    const r = { id, label: String(cmd.label || '').slice(0, 120), state: 'starting', cancelled: false, options, mime, filePath, sidecarPath,
+      owner: cmd.owner && typeof cmd.owner === 'object' ? cmd.owner : { kind: 'unknown' },
+      runtime: { ...(deps.runtime?.() || {}), bridgePid: cmd.bridgePid ?? null }, node: { kind: 'egdesk-window', surface: 'desk' },
       startedAt: new Date(now()).toISOString(), startedMs: now(), segments: [], totalBytes: 0, framesDrawn: 0, framesDropped: 0, dropReasons: {},
       maskRevision: 0, maskRevisions: [], lastMaskKey: null, prevBoxes: [], busy: false, timer: null, maxTimer: null,
       segStartMs: 0, segRevMin: 0, segRevMax: 0, segDrawn: 0, segDropped: 0, chain: Promise.resolve(), windowCss: { width: win.innerWidth, height: win.innerHeight } }
@@ -245,6 +267,13 @@ export function createScreenRecorder(deps) {
       let tracks = []
       try { tracks = stream?.getTracks?.() || [] } catch {}
       for (const t of tracks) { try { t?.stop?.() } catch {} }
+    }
+    const abortStart = () => {
+      stopAllTracks(r.stream)
+      clearTimer(r.timer); clearTimer(r.maxTimer)
+      indicator(false)
+      if (run === r) run = null
+      return { ok: false, reason: 'cancelled' }
     }
     if (!(Number.isFinite(win?.innerWidth) && win.innerWidth > 0 && Number.isFinite(win?.innerHeight) && win.innerHeight > 0)) {
       return { ok: false, reason: 'no-window-size' }
@@ -258,25 +287,37 @@ export function createScreenRecorder(deps) {
     run = r
     try {
       await IOUtils.makeDirectory(dir, { createAncestors: true, ignoreExisting: true })
+      if (r.cancelled || run !== r) return abortStart()
       if (await IOUtils.exists(sidecarPath) || await IOUtils.exists(filePath)) {
         if (run === r) run = null
         return { ok: false, reason: 'exists' }
       }
+      if (r.cancelled || run !== r) return abortStart()
       // Node, owner and runtime are stored before the first frame exists (contract).
       await persist(r)
+      if (r.cancelled || run !== r) return abortStart()
       // Measured in Firefox: captureStream(0)+requestFrame reaches the encoder about once a second; captureStream(rate) follows the canvas.
       // The canvas only changes when a frame is drawn here, so a rate above fps costs nothing while nothing is drawn.
       const stream = r.canvas.captureStream(Math.min(30, Math.max(8, Math.ceil(options.fps * 2))))
       r.stream = stream
       r.track = stream.getVideoTracks()[0]
       r.recorder = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: SCREEN_RECORDING.bitsPerSecond })
-      r.recorder.ondataavailable = event => { if (event.data?.size) r.chain = r.chain.then(() => writeSegment(r, event.data)).catch(error => { r.error = `write-failed: ${error?.message || error}`.slice(0, 200) }) }
-      r.stopped = new Promise(resolve => { r.recorder.onstop = resolve; r.recorder.onerror = () => { r.error = 'recorder-error'; resolve() } })
+      r.recorder.ondataavailable = event => { if (event.data?.size) r.chain = r.chain.then(() => writeSegment(r, event.data)).catch(error => { r.error = `write-failed: ${safeErrorDetail(error, 180)}` }) }
+      r.stopped = new Promise(resolve => {
+        r.recorder.onstop = resolve
+        r.recorder.onerror = () => {
+          r.error = 'recorder-error'
+          clearTimer(r.timer); clearTimer(r.maxTimer)
+          indicator(false)
+          stopAllTracks(r.stream)
+          resolve()
+        }
+      })
       r.state = 'recording'
       r.startedMs = now()
       r.recorder.start(options.timesliceMs)
     } catch (error) {
-      r.state = 'failed'; r.error = `start-failed: ${error?.message || error}`.slice(0, 200)
+      r.state = 'failed'; r.error = `start-failed: ${safeErrorDetail(error, 180)}`
       stopAllTracks(r.stream)
       clearTimer(r.timer); clearTimer(r.maxTimer)
       indicator(false)
@@ -287,18 +328,29 @@ export function createScreenRecorder(deps) {
     r.maxTimer = setTimer(() => { stop('max-length') }, options.maxMs)
     r.timer = setTimer(() => tick(r), 0)
     await persist(r).catch(() => {})
+    if (r.cancelled || run !== r || r.state !== 'recording') return { ok: false, reason: 'cancelled' }
     report({ id, state: 'started', info: summary(r) })
     return { ok: true, id, mime, file: filePath, sidecar: sidecarPath }
   }
 
   async function stop(reason = 'requested') {
     const r = run
+    if (r && r.state === 'starting') {
+      r.cancelled = true
+      r.state = 'failed'
+      r.stopReason = String(reason).slice(0, 40)
+      clearTimer(r.timer); clearTimer(r.maxTimer)
+      indicator(false)
+      if (run === r) run = null
+      return { ok: false, reason: 'cancelled' }
+    }
     if (!r || r.state !== 'recording') return { ok: false, reason: 'not-recording' }
     r.state = 'stopping'; r.stopReason = String(reason).slice(0, 40)
     clearTimer(r.timer); clearTimer(r.maxTimer)
     indicator(false)
     try { r.recorder.state !== 'inactive' && r.recorder.stop() } catch {}
     let giveUp; await Promise.race([r.stopped, new Promise(resolve => { giveUp = setTimer(resolve, 5000) })]); clearTimer(giveUp)
+    try { r.recorder.ondataavailable = null; r.recorder.onstop = null; r.recorder.onerror = null } catch {}
     await r.chain
     let stopTracks = []
     try { stopTracks = r.stream?.getTracks?.() || [] } catch {}
@@ -309,7 +361,7 @@ export function createScreenRecorder(deps) {
       const stat = await IOUtils.stat(r.filePath)
       r.verification = { by: 'recorder', fileBytes: stat.size, segmentBytes: r.totalBytes, sizeMatches: stat.size === r.totalBytes }
       if (!r.verification.sizeMatches && !r.error) r.error = 'file-size-mismatch'
-    } catch (error) { r.verification = { by: 'recorder', error: String(error?.message || error).slice(0, 120) }; r.error ||= 'file-unreadable' }
+    } catch (error) { r.verification = { by: 'recorder', error: safeErrorDetail(error, 120) }; r.error ||= 'file-unreadable' }
     if (!r.segments.length && !r.error) r.error = 'no-data'
     r.state = r.error ? 'failed' : 'finished'
     await persist(r).catch(() => {})

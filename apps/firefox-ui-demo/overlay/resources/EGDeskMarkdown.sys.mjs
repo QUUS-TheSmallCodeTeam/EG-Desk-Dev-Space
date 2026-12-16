@@ -3,6 +3,8 @@ import { usableArtifact } from './EGDeskChatState.sys.mjs';
 // Deliberately small renderer: retain the existing fences, emphasis, code and
 // web links, while treating code/link destinations as opaque before emphasis.
 const control = /[\u0000-\u001f\u007f]/;
+const unsafeUrlChars = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/;
+const loneSurrogate = /[\uD800-\uDFFF]/u;
 const word = value => typeof value === 'string' && /[\p{L}\p{N}_]/u.test(value);
 const space = value => value === undefined || typeof value === 'string' && /\s/.test(value);
 const unescape = text => text.replace(/\\([\\`*_[\]()<> ])/g, '$1');
@@ -62,28 +64,64 @@ function indexBackticks(text) {
   return closeByStart;
 }
 
-function readLink(text, start, bracketClose, parenClose, lastLt, lastGt) {
+function indexAngleInfo(text) {
+  const angleParenClose = new Map();
+  const parensInAngle = new Set();
+  const unescapedGts = [];
+  const stack = [];
+  let angle = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === '\\') { i++; continue; }
+    if (ch === '<') { angle = true; continue; }
+    if (ch === '>') { angle = false; unescapedGts.push(i); continue; }
+    if (angle) {
+      if (ch === '(') parensInAngle.add(i);
+      continue;
+    }
+    if (ch === '(') stack.push(i);
+    else if (ch === ')' && stack.length) angleParenClose.set(stack.pop(), i);
+  }
+  return { angleParenClose, parensInAngle, unescapedGts };
+}
+
+function nextGtAfter(unescapedGts, pos) {
+  let lo = 0, hi = unescapedGts.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (unescapedGts[mid] <= pos) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo < unescapedGts.length ? unescapedGts[lo] : -1;
+}
+
+function readLink(text, start, bracketClose, parenClose, angleInfo, lastLt, lastGt, lastParen, budget) {
   const close = bracketClose ? bracketClose.get(start) : undefined;
   if (close === undefined || text[close] !== ']' || text[close + 1] !== '(') return null;
   const openParen = close + 1;
+  if (openParen >= lastParen) return null;
   let end = -1;
   const nextLt = openParen + 1 <= lastLt ? text.indexOf('<', openParen + 1) : -1;
   const fastEnd = parenClose ? parenClose.get(openParen) : undefined;
   if (nextLt < 0 || (fastEnd !== undefined && fastEnd < nextLt)) {
     end = fastEnd !== undefined ? fastEnd : -1;
+  } else if (angleInfo && !angleInfo.parensInAngle.has(openParen)) {
+    const mapped = angleInfo.angleParenClose.get(openParen);
+    end = mapped !== undefined ? mapped : -1;
   } else {
     let depth = 1;
-    let angle = false;
     for (let pos = openParen + 1; pos < text.length; pos++) {
+      if (budget && --budget.remaining < 0) break;
       if (text[pos] === '\\') { pos++; continue; }
       if (text[pos] === '<') {
-        angle = true;
         if (pos >= lastGt) break;
+        const gt = angleInfo ? nextGtAfter(angleInfo.unescapedGts, pos) : text.indexOf('>', pos + 1);
+        if (gt < 0) break;
+        pos = gt;
         continue;
       }
-      if (text[pos] === '>') { angle = false; continue; }
-      if (!angle && text[pos] === '(') depth++;
-      if (!angle && text[pos] === ')' && --depth === 0) { end = pos; break; }
+      if (text[pos] === '(') depth++;
+      if (text[pos] === ')' && --depth === 0) { end = pos; break; }
     }
   }
   if (end < 0 || text[end] !== ')') return null;
@@ -110,6 +148,9 @@ function protectedInline(text, allowLinks) {
   const parenClose = canLink ? indexParens(text) : null;
   const lastLt = text.lastIndexOf('<');
   const lastGt = lastLt >= 0 ? text.lastIndexOf('>') : -1;
+  const lastParen = canLink ? text.lastIndexOf(')') : -1;
+  const angleInfo = canLink && lastLt >= 0 ? indexAngleInfo(text) : null;
+  const linkBudget = { remaining: Math.max(8192, text.length * 4) };
   for (let i = 0; i < text.length;) {
     if (text[i] === '\\' && /[\\`*_[\]()<>]/.test(text[i + 1] || '')) {
       tokens.push({ type: 'literal', value: text[i + 1] }); i += 2; continue;
@@ -126,7 +167,7 @@ function protectedInline(text, allowLinks) {
       textToken(tokens, '`'.repeat(count)); i += count; continue;
     }
     if (canLink && text[i] === '[') {
-      const link = readLink(text, i, bracketClose, parenClose, lastLt, lastGt);
+      const link = readLink(text, i, bracketClose, parenClose, angleInfo, lastLt, lastGt, lastParen, linkBudget);
       if (link) { tokens.push(link.token); i = link.end; continue; }
     }
     if (text[i] === '<' && i < lastGt) {
@@ -205,23 +246,31 @@ function localPaths(destination) {
 }
 
 export function verifiedFileLink(destination, context = {}) {
-  if (!context.answerId || !context.conversationId || !context.runId) return null;
+  const ctx = context && typeof context === 'object' ? context : {};
+  if (!ctx.answerId || !ctx.conversationId || !ctx.runId) return null;
   for (const path of localPaths(destination)) {
-    const artifact = (context.artifacts || []).find(item => usableArtifact(item)
-      && item.answerId === context.answerId && item.conversationId === context.conversationId
-      && item.runId === context.runId && item.target.path === path);
+    const artifact = (Array.isArray(ctx.artifacts) ? ctx.artifacts : []).find(item => usableArtifact(item)
+      && item.answerId === ctx.answerId && item.conversationId === ctx.conversationId
+      && item.runId === ctx.runId && item.target.path === path);
     if (artifact) return artifact;
   }
   return null;
 }
 
-const webDestination = value => !control.test(value) && /^https?:\/\/[^\s/?#<>"']+[^\s<>"']*$/i.test(value);
+const webDestination = value => {
+  if (typeof value !== 'string' || !value || unsafeUrlChars.test(value) || loneSurrogate.test(value)) return false;
+  if (!/^https?:\/\/[^\s/?#<>"']+[^\s<>"']*$/i.test(value)) return false;
+  try {
+    const parsed = new URL(value);
+    return (parsed.protocol === 'http:' || parsed.protocol === 'https:') && Boolean(parsed.hostname) && !parsed.username && !parsed.password;
+  } catch { return false; }
+};
 function plainInline(tokens) {
   return tokens.map(token => token.children ? plainInline(token.children) : token.type === 'link' ? plainInline(inlineMarkdown(token.label, false)) : token.value || '').join('');
 }
 
 function parseFenceLang(info) {
-  const trimmed = String(info || '').trim();
+  const trimmed = String(info || '').replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '').replace(/[\uD800-\uDFFF]/gu, '').trim();
   if (!trimmed) return { label: '', className: '' };
   const token = trimmed.split(/\s+/)[0] || '';
   const safeClass = token.toLowerCase().replace(/[^a-z0-9_+#.-]/g, '');
@@ -293,6 +342,7 @@ export function appendCodeBlock(container, body, infoString = '', context = {}) 
 
 export function appendMarkdown(container, text, context = {}) {
   text = String(text || '');
+  const ctx = context && typeof context === 'object' ? context : {};
   const doc = container.ownerDocument;
   const element = (tag, className) => { const node = doc.createElement(tag); if (className) node.setAttribute('class', className); return node; };
   const literal = (parent, value, breaks = true) => {
@@ -304,9 +354,9 @@ export function appendMarkdown(container, text, context = {}) {
       if (token.type === 'text' || token.type === 'literal') { literal(parent, token.value); continue; }
       if (token.type === 'code') { const code = element('code', 'egd-codex-inline-code'); literal(code, token.value, false); parent.appendChild(code); continue; }
       if (token.children) { const node = element(token.type); render(node, token.children); parent.appendChild(node); continue; }
-      const artifact = verifiedFileLink(token.destination, context);
+      const artifact = verifiedFileLink(token.destination, ctx);
       const web = webDestination(token.destination);
-      const clickable = artifact && typeof context.openArtifact === 'function' || web && typeof context.openWeb === 'function';
+      const clickable = artifact && typeof ctx.openArtifact === 'function' || web && typeof ctx.openWeb === 'function';
       const node = element(clickable ? 'a' : 'span', clickable ? 'egd-codex-inline-link' : 'egd-codex-inline-unverified');
       node.setAttribute('title', artifact ? artifact.target.path : web ? token.destination : '연결을 확인하지 않은 참조');
       if (clickable) {
@@ -319,12 +369,12 @@ export function appendMarkdown(container, text, context = {}) {
         } else node.setAttribute('href', token.destination);
         const activate = event => {
           event.preventDefault(); event.stopPropagation();
-          if (artifact) { const current = verifiedFileLink(token.destination, context); if (current) context.openArtifact(current); }
-          else context.openWeb(token.destination);
+          if (artifact) { const current = verifiedFileLink(token.destination, ctx); if (current) ctx.openArtifact(current); }
+          else ctx.openWeb(token.destination);
         };
         node.addEventListener('click', activate);
         // File references have no href: every activation must use the verified object.
-        if (artifact) node.addEventListener('keydown', event => { if (event?.isComposing || event?.keyCode === 229) return; if (event.key === 'Enter') activate(event); });
+        if (artifact) node.addEventListener('keydown', event => { if (event?.isComposing || event?.keyCode === 229 || event?.which === 229) return; if (event.key === 'Enter') activate(event); });
       } else node.setAttribute('data-verification', 'unverified');
       render(node, inlineMarkdown(token.label, false));
       parent.appendChild(node);
@@ -340,7 +390,7 @@ export function appendMarkdown(container, text, context = {}) {
     const close = text.indexOf('```', bodyStart);
     if (close < 0) break;
     render(container, inlineMarkdown(text.slice(last, open)));
-    appendCodeBlock(container, text.slice(bodyStart, close), text.slice(open + 3, infoEnd), context);
+    appendCodeBlock(container, text.slice(bodyStart, close), text.slice(open + 3, infoEnd), ctx);
     last = close + 3;
   }
   render(container, inlineMarkdown(text.slice(last)));

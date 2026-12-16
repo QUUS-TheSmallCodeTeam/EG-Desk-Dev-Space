@@ -10,6 +10,25 @@ const object = value => value !== null && typeof value === 'object' && !Array.is
 const strings = value => Array.isArray(value) && value.every(item => typeof item === 'string')
 const revision = value => Number.isSafeInteger(value) && value > 0 && value <= 999999999
 const wellFormed = value => !/[\uD800-\uDFFF]/u.test(value)
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+const hasUnsafeGraph = (value, seen = new WeakSet(), depth = 0) => {
+  if (depth > 32) return true
+  if (value === null || typeof value !== 'object') return false
+  if (seen.has(value)) return true
+  seen.add(value)
+  try {
+    if (Array.isArray(value)) {
+      for (let i = 0; i < value.length; i++) if (hasUnsafeGraph(value[i], seen, depth + 1)) return true
+    } else {
+      for (const key of Object.keys(value)) {
+        if (FORBIDDEN_KEYS.has(key)) return true
+        if (hasUnsafeGraph(value[key], seen, depth + 1)) return true
+      }
+    }
+    return false
+  } catch { return true }
+  finally { seen.delete(value) }
+}
 const copy = value => JSON.parse(JSON.stringify(value))
 const freeze = value => {
   if (value && typeof value === 'object' && !Object.isFrozen(value)) {
@@ -18,11 +37,18 @@ const freeze = value => {
   }
   return value
 }
-const same = (a, b) => a === b || (a !== null && b !== null && typeof a === 'object' && typeof b === 'object'
+const same = (a, b, depth = 0) => depth <= 32 && (a === b || (a !== null && b !== null && typeof a === 'object' && typeof b === 'object'
   && Array.isArray(a) === Array.isArray(b) && Object.keys(a).length === Object.keys(b).length
-  && Object.keys(a).every(key => Object.hasOwn(b, key) && same(a[key], b[key])))
+  && Object.keys(a).every(key => Object.hasOwn(b, key) && same(a[key], b[key], depth + 1))))
 const fail = code => { throw Object.assign(new Error(code), { code }) }
-const errorCode = (error, fallback) => typeof error?.code === 'string' && /^[A-Z][A-Z0-9_]{0,79}$/.test(error.code) ? error.code : fallback
+const errorCode = (error, fallback) => {
+  try {
+    const code = error?.code
+    return typeof code === 'string' && /^[A-Z][A-Z0-9_]{0,79}$/.test(code) ? code : fallback
+  } catch { return fallback }
+}
+const errorHttpStatus = error => { try { return error?.httpStatus } catch { return undefined } }
+const hasRawErrorCode = error => { try { return typeof error?.code === 'string' } catch { return false } }
 
 const trimDotsSpaces = (value, leading = true) => {
   let start = 0, end = value.length
@@ -46,7 +72,7 @@ const stripProfileExts = value => {
 export function profileTransferFilename(filename, format = 'md') {
   if (!PROFILE_EXPORT_FORMATS.includes(format)) throw new TypeError('Unsupported profile export format')
   let base = (typeof filename === 'string' ? filename : '').normalize('NFC')
-    .replace(/[<>:"/\\|?*\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, '-')
+    .replace(/[<>:"/\\|?*\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, '-')
     .replace(/[\uD800-\uDFFF]/gu, '-').replace(/\s+/g, ' ').trim()
   base = trimDotsSpaces(stripProfileExts(base), true)
   const encoder = new TextEncoder()
@@ -62,12 +88,17 @@ export function profileTransferFilename(filename, format = 'md') {
 }
 
 function sourceCopy(input) {
-  return freeze({ text: typeof input?.text === 'string' ? input.text : '',
-    filename: input?.filename === undefined ? 'agent.md' : typeof input.filename === 'string' ? input.filename : '' })
+  let text = '', filename = 'agent.md'
+  try {
+    text = typeof input?.text === 'string' ? input.text : ''
+    const rawName = input?.filename
+    filename = rawName === undefined ? 'agent.md' : typeof rawName === 'string' ? rawName : ''
+  } catch { text = ''; filename = '' }
+  return freeze({ text, filename })
 }
 function validateSource(source) {
   if (!source.text.trim() || !source.filename || source.filename.length > 255
-      || /[/\\\u0000-\u001f\u007f]/.test(source.filename)) fail('PROFILE_IMPORT_INPUT')
+      || /[/\\\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/.test(source.filename)) fail('PROFILE_IMPORT_INPUT')
   if (!/\.md$/i.test(source.filename)) fail('PROFILE_IMPORT_FORMAT')
   if (!wellFormed(source.text) || !wellFormed(source.filename)) fail('PROFILE_IMPORT_ENCODING')
   if (new TextEncoder().encode(source.text).length > PROFILE_IMPORT_MAX_BYTES) fail('PROFILE_IMPORT_TOO_LARGE')
@@ -75,8 +106,8 @@ function validateSource(source) {
 function previewPayload(packet) {
   const p = packet?.preview, body = packet?.body
   if (packet?.dryRun !== true || packet.format !== 'md' || !FLAVORS.includes(packet.flavor)
-      || !object(body) || typeof body.name !== 'string' || !body.name || typeof body.instructions !== 'string'
-      || !object(p) || p.format !== 'md' || p.flavor !== packet.flavor || p.reviewRequired !== true
+      || !object(body) || hasUnsafeGraph(body) || typeof body.name !== 'string' || !body.name || typeof body.instructions !== 'string'
+      || !object(p) || hasUnsafeGraph(p) || p.format !== 'md' || p.flavor !== packet.flavor || p.reviewRequired !== true
       || p.name !== body.name || p.role !== body.role || !same(p.avatar, body.avatar) || !same(p.model, body.model)
       || !same(p.toolCeiling, body.toolCeiling ?? null) || p.instructionsChars !== Array.from(body.instructions).length
       || !Number.isSafeInteger(p.composedChars) || p.composedChars < 0 || !strings(p.unknownFields) || !strings(p.unmappedTools)
@@ -258,8 +289,8 @@ export function createEGDeskProfileTransfer({ request, readText, saveText, onSta
       if (!current(run)) return
       // These are explicit helper rejections, not ambiguous timeout/proxy/5xx
       // failures. The adapter must not turn a network failure into a 4xx.
-      const rejected = [400, 401, 403, 404, 405, 409, 413, 415, 422, 429].includes(error?.httpStatus)
-        && typeof error?.code === 'string'
+      const rejected = [400, 401, 403, 404, 405, 409, 413, 415, 422, 429].includes(errorHttpStatus(error))
+        && hasRawErrorCode(error)
       if (rejected) {
         run.ticket.attempted = false
         finish(run, 'failed', errorCode(error, 'PROFILE_IMPORT_REJECTED'), '초안 생성이 거절되었습니다. 원문과 미리보기를 유지했습니다.', { canConfirm: true, recoverable: true })
@@ -317,10 +348,16 @@ export function createEGDeskProfileTransfer({ request, readText, saveText, onSta
     if (!bound(binding)) return Promise.resolve(stale(binding))
     if (active) return active.promise
     selected = null
-    const hash = projection?.hash, format = projection?.format === undefined ? 'md' : projection.format
+    let hash, format, rawProfileId, rawRevision
+    try {
+      hash = projection?.hash
+      format = projection?.format === undefined ? 'md' : projection.format
+      rawProfileId = projection?.profileId
+      rawRevision = projection?.revision
+    } catch { hash = null; format = null; rawProfileId = null; rawRevision = null }
     // Never freeze an invalid caller-owned object while producing error state.
-    const target = { profileId: typeof projection?.profileId === 'string' ? projection.profileId : null,
-      revision: revision(projection?.revision) ? projection.revision : null, hash: typeof hash === 'string' ? hash : null,
+    const target = { profileId: typeof rawProfileId === 'string' ? rawProfileId : null,
+      revision: revision(rawRevision) ? rawRevision : null, hash: typeof hash === 'string' ? hash : null,
       format: typeof format === 'string' ? format : null }
     const run = start(binding, 'export', target)
     if (!PROFILE_ID.test(target.profileId ?? '') || !revision(target.revision) || !PROFILE_EXPORT_FORMATS.includes(target.format)

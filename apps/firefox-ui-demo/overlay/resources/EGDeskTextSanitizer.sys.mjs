@@ -31,7 +31,7 @@ export const SENSITIVE_BEARER_TOKEN_RE =
   /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi;
 
 export const SENSITIVE_URL_CREDENTIALS_RE =
-  /\b([a-z][a-z0-9+.-]{1,20}:\/\/)[^\s/"'<>?#]+:[^\s/"'<>?#]*@/gi;
+  /\b([a-z][a-z0-9+.-]{1,20}:\/\/)[^\s/"'<>?#:@]{1,128}:[^\s/"'<>?#@]{0,256}@/gi;
 
 export const SENSITIVE_URL_QUERY_SECRET_RE =
   /([?&](?:code|token|access_token|refresh_token|id_token|api_key|apikey|secret|password|passwd|auth|key)=)[^&#\s"'<>]+/gi;
@@ -131,14 +131,22 @@ export function redactLocalPathsInSnippet(raw, replacement = '[경로 숨김]') 
 export function clipSingleLineText(raw, maxLen = 220) {
   const clean = safeStr(raw).replace(/\s+/g, ' ').trim();
   if (!clean) return '';
-  return clean.length > maxLen
-    ? `${clean.slice(0, Math.max(1, maxLen - 1)).trimEnd()}…`
-    : clean;
+  const limit = Number.isFinite(maxLen) && maxLen > 0 ? Math.floor(maxLen) : 220;
+  if (clean.length <= limit) return clean;
+  let cut = Math.max(1, limit - 1);
+  if (cut > 0 && cut < clean.length) {
+    const last = clean.charCodeAt(cut - 1);
+    if (last >= 0xd800 && last <= 0xdbff) {
+      cut = cut > 1 ? cut - 1 : 0;
+    }
+  }
+  const head = clean.slice(0, cut).trimEnd();
+  return head ? `${head}…` : '…';
 }
 
 /**
  * Sanitizes card/snippet text dropped into Chat: redacts secrets/PII, strips
- * control chars and em-dashes, collapses whitespace, and bounds length.
+ * control chars, BiDi overrides, lone surrogates, and em-dashes, collapses whitespace, and bounds length.
  */
 export function sanitizeChatDropText(raw, maxLen = 220) {
   const redacted = redactSensitiveText(raw, {
@@ -149,22 +157,40 @@ export function sanitizeChatDropText(raw, maxLen = 220) {
     preserveBearerPrefix: true,
   })
     .replace(/\u2014/g, '-')
-    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '');
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/g, '')
+    .replace(/[\uD800-\uDFFF]/gu, '');
   return clipSingleLineText(redacted, maxLen);
 }
 
+const BLOCKED_CHAT_DROP_PROTOCOLS = new Set([
+  'data:',
+  'javascript:',
+  'vbscript:',
+  'chrome:',
+  'resource:',
+  'about:',
+  'moz-extension:',
+  'view-source:',
+  'jar:',
+  'blob:',
+  'filesystem:',
+]);
+
 /**
- * Sanitizes a browser URL for Chat drop prompts: rejects data:/javascript:/about:blank,
+ * Sanitizes a browser URL for Chat drop prompts: rejects dangerous/internal/wrapper schemes,
  * strips userinfo, query, and hash, and runs chat-drop text redaction.
  */
 export function sanitizeChatDropUrl(rawUrl, maxLen = 180) {
-  const trimmed = safeStr(rawUrl).replace(/[\u0000-\u001F\u007F]/g, '').trim();
+  const trimmed = safeStr(rawUrl)
+    .replace(/[\u0000-\u001F\u007F-\u009F\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/g, '')
+    .replace(/[\uD800-\uDFFF]/gu, '')
+    .trim();
   if (!trimmed || trimmed === 'about:blank') return '';
-  if (/^(?:(?:view-source|blob|jar):)*(?:javascript|data|vbscript):/i.test(trimmed)) return '';
+  if (/^(?:(?:view-source|blob|jar|filesystem):|(?:javascript|data|vbscript|chrome|resource|about|moz-extension):)/i.test(trimmed)) return '';
   let cleaned = '';
   try {
     const parsed = new URL(trimmed);
-    if (parsed.protocol === 'data:' || parsed.protocol === 'javascript:' || parsed.protocol === 'vbscript:') return '';
+    if (BLOCKED_CHAT_DROP_PROTOCOLS.has(parsed.protocol)) return '';
     parsed.username = '';
     parsed.password = '';
     parsed.search = '';
@@ -198,8 +224,13 @@ export function extractSafeFileBaseName(raw, {
   collapseAllSlashes = false,
   stripTraversal = true,
 } = {}) {
-  const value = safeStr(raw).replace(/\s+/g, ' ').trim();
+  const value = safeStr(raw)
+    .replace(/[\u0000-\u001F\u007F-\u009F\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/g, '')
+    .replace(/[\uD800-\uDFFF]/gu, '')
+    .replace(/\s+/g, ' ')
+    .trim();
   if (!value) return '';
+  if (stripTraversal && (value === '.' || value === '..')) return '';
   if (
     ABSOLUTE_OR_UNC_PATH_RE.test(value)
     || HOME_OR_TEMP_PATH_RE.test(value)

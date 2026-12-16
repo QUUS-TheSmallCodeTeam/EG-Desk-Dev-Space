@@ -34,7 +34,8 @@ const SHARE_ERROR_TEXT = Object.freeze({
   CHAT_STORE_UNAVAILABLE: '로컬 대화 기록을 쓸 수 없어 옮기지 못했습니다.',
 });
 export function shareErrorText(error) {
-  const code = typeof error === 'string' ? error : error?.code;
+  let code;
+  try { code = typeof error === 'string' ? error : error?.code; } catch { code = null; }
   return (typeof code === 'string' && Object.hasOwn(SHARE_ERROR_TEXT, code) && SHARE_ERROR_TEXT[code]) || '메시지를 옮기지 못했습니다. 잠시 뒤 다시 시도해 주세요.';
 }
 
@@ -52,8 +53,8 @@ export function shareableMessage(message) {
 export function resolveShareMessages(thread, selectedIds) {
   const wanted = new Set(Array.isArray(selectedIds) ? selectedIds : []);
   const messages = [], missing = [];
-  for (const message of thread?.messages || []) {
-    if (!wanted.has(message.id)) continue;
+  for (const message of Array.isArray(thread?.messages) ? thread.messages : []) {
+    if (!message || typeof message !== 'object' || !wanted.has(message.id)) continue;
     if (!shareableMessage(message)) { missing.push(message.id); continue; }
     if (idText(message.localMessageId)) messages.push({ id: message.id, localMessageId: message.localMessageId, role: message.role, text: message.content });
     else missing.push(message.id);
@@ -62,17 +63,18 @@ export function resolveShareMessages(thread, selectedIds) {
 }
 
 export function buildShareRequest(fromThread, toThread, localMessageIds, shareId = null) {
+  const safeIds = Array.isArray(localMessageIds) ? localMessageIds.filter(idText) : [];
   const body = { fromClientThreadId: clientThreadBinding(fromThread), toClientThreadId: clientThreadBinding(toThread),
-    localMessageIds: [...new Set(localMessageIds || [])].slice(0, MAX_SHARED_MESSAGES) };
+    localMessageIds: [...new Set(safeIds)].slice(0, MAX_SHARED_MESSAGES) };
   if (idText(shareId)) body.shareId = shareId;
   return body;
 }
 
 // Board Threads a DM can send to, newest work first; the DM itself never.
 export function boardThreadChoices(threads, fromThread) {
-  return (threads || []).filter(thread => thread && thread.type === 'group' && thread.id !== fromThread?.id)
+  return (Array.isArray(threads) ? threads : []).filter(thread => thread && thread.type === 'group' && thread.id !== fromThread?.id)
     .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
-    .map(thread => ({ id: thread.id, title: thread.title, memberCount: (thread.participants || []).length, saved: !!thread.localConversationId }));
+    .map(thread => ({ id: thread.id, title: thread.title, memberCount: (Array.isArray(thread.participants) ? thread.participants : []).length, saved: !!thread.localConversationId }));
 }
 
 // ── the routing view of one room ────────────────────────────────────────────
@@ -98,7 +100,7 @@ function withSharedIn(routing, entry) {
 }
 function withSharedOut(routing, { shareId, toClientThreadId, localMessageIds, ts }) {
   const base = routing || emptyRouting();
-  const sharedOut = { ...(base.sharedOut && typeof base.sharedOut === 'object' ? base.sharedOut : {}) };
+  const sharedOut = { ...(base.sharedOut && typeof base.sharedOut === 'object' && !Array.isArray(base.sharedOut) ? base.sharedOut : {}) };
   for (const localMessageId of Array.isArray(localMessageIds) ? localMessageIds : []) {
     if (idText(localMessageId)) {
       Object.defineProperty(sharedOut, localMessageId, {
@@ -150,11 +152,12 @@ export function sharedBlockPlacement(routing, messages) {
   const beforeMessageId = new Map();
   const trailing = [];
   const list = Array.isArray(messages) ? messages : [];
-  for (const share of routing?.sharedIn || []) {
+  for (const share of Array.isArray(routing?.sharedIn) ? routing.sharedIn : []) {
+    if (!share || typeof share !== 'object') continue;
     let anchor = null;
     if (Number.isSafeInteger(share.seq)) {
-      anchor = list.find(message => Number.isSafeInteger(message.localSeq) && message.localSeq > share.seq)
-        || (typeof share.ts === 'number' ? list.find(message => typeof message.createdAt === 'number' && message.createdAt > share.ts) : null) || null;
+      anchor = list.find(message => message && Number.isSafeInteger(message.localSeq) && message.localSeq > share.seq)
+        || (typeof share.ts === 'number' ? list.find(message => message && typeof message.createdAt === 'number' && message.createdAt > share.ts) : null) || null;
     }
     if (anchor) beforeMessageId.set(anchor.id, [...(beforeMessageId.get(anchor.id) || []), share]);
     else trailing.push(share);
@@ -165,14 +168,14 @@ export function sharedBlockPlacement(routing, messages) {
 // ── links between the rooms ─────────────────────────────────────────────────
 export function threadByClientId(threads, clientThreadId) {
   if (!idText(clientThreadId)) return null;
-  return (threads || []).find(thread => thread && (thread.id === clientThreadId || clientThreadBinding(thread) === clientThreadId)) || null;
+  return (Array.isArray(threads) ? threads : []).find(thread => thread && (thread.id === clientThreadId || clientThreadBinding(thread) === clientThreadId)) || null;
 }
 
 // The DM that most recently sent messages here, when it is still on this device.
 export function returnToDmTarget(thread, threads) {
   if (thread?.type !== 'group') return null;
-  for (const share of [...(thread.routing?.sharedIn || [])].reverse()) {
-    const origin = threadByClientId(threads, share.fromClientThreadId);
+  for (const share of [...(Array.isArray(thread.routing?.sharedIn) ? thread.routing.sharedIn : [])].reverse()) {
+    const origin = threadByClientId(threads, share?.fromClientThreadId);
     if (origin && origin.type === 'dm' && origin.id !== thread.id) return origin;
   }
   return null;
@@ -182,8 +185,8 @@ export function returnToDmTarget(thread, threads) {
 export function sharedOriginTarget(share, threads) {
   const origin = threadByClientId(threads, share?.fromClientThreadId);
   if (!origin) return null;
-  const wanted = new Set(share.localMessageIds || []);
-  const message = wanted.size ? (origin.messages || []).find(item => wanted.has(item.localMessageId) || wanted.has(item.id)) : null;
+  const wanted = new Set(Array.isArray(share?.localMessageIds) ? share.localMessageIds : []);
+  const message = wanted.size ? (Array.isArray(origin.messages) ? origin.messages : []).find(item => item && (wanted.has(item.localMessageId) || wanted.has(item.id))) : null;
   return { threadId: origin.id, messageId: message?.id || null };
 }
 
@@ -194,32 +197,78 @@ export function sharedOriginTarget(share, threads) {
 export const USER_MENTION_NAMES = Object.freeze(['나', '사용자', '사람']);
 const AGENT_MENTION_LINK = /\[([^\]\n]{0,200})\]\((agent:\/\/[^)\s]{1,200})\)/g;
 const BEFORE_OK = /[\s([{"'“‘]/u, AFTER_OK = /[\s.,!?;:)\]}"'”’·…]/u;
+const FORBIDDEN_MENTION_IDS = new Set(['__proto__', 'constructor', 'prototype']);
+const UNSAFE_MENTION_CHARS = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/;
+const COMBINING_MARK_RE = /\p{M}/u;
 
-export function mentionSpans(text, { selfNames = USER_MENTION_NAMES, agentNames = [] } = {}) {
+function isValidMentionProfileId(id) {
+  return typeof id === 'string' && id.length > 0 && id.length <= 128 && !FORBIDDEN_MENTION_IDS.has(id)
+    && !UNSAFE_MENTION_CHARS.test(id) && !/[\uD800-\uDFFF]/u.test(id);
+}
+
+function buildMentionClusters(source) {
+  const chars = [...source];
+  const clusters = [];
+  let unit = 0;
+  for (let i = 0; i < chars.length;) {
+    const startUnit = unit;
+    const cp = chars[i].codePointAt(0);
+    let endIdx = i + 1;
+    unit += chars[i].length;
+    // Combine NFD Hangul Jamo L + V (+ T) into one NFC syllable cluster with exact UTF-16 offsets
+    if (cp >= 0x1100 && cp <= 0x115f && endIdx < chars.length) {
+      const vCp = chars[endIdx].codePointAt(0);
+      if (vCp >= 0x1160 && vCp <= 0x11a7) {
+        unit += chars[endIdx].length;
+        endIdx++;
+        if (endIdx < chars.length) {
+          const tCp = chars[endIdx].codePointAt(0);
+          if (tCp >= 0x11a8 && tCp <= 0x11ff) {
+            unit += chars[endIdx].length;
+            endIdx++;
+          }
+        }
+      }
+    }
+    while (endIdx < chars.length && chars[endIdx].charCodeAt(0) >= 0x0300 && COMBINING_MARK_RE.test(chars[endIdx])) {
+      unit += chars[endIdx].length;
+      endIdx++;
+    }
+    const raw = endIdx === i + 1 ? chars[i] : source.slice(startUnit, unit);
+    const norm = endIdx === i + 1 ? raw : raw.normalize('NFC');
+    clusters.push({ norm, startUnit, endUnit: unit });
+    i = endIdx;
+  }
+  return clusters;
+}
+
+export function mentionSpans(text, options = {}) {
+  const opts = options && typeof options === 'object' ? options : {};
+  const selfNames = opts.selfNames === undefined ? USER_MENTION_NAMES : opts.selfNames;
+  const agentNames = opts.agentNames === undefined ? [] : opts.agentNames;
   const source = typeof text === 'string' ? text : '';
   const spans = [];
   for (const match of source.matchAll(AGENT_MENTION_LINK)) {
     const profileId = match[2].slice('agent://'.length).split(/[/?#]/)[0];
+    if (!isValidMentionProfileId(profileId)) continue;
     spans.push({ start: match.index, end: match.index + match[0].length, kind: 'agent', name: match[1].replace(/^@/, '') || profileId, profileId, text: match[0] });
   }
-  const chars = [...source];
-  // Indexes are code units (for slicing) but matching walks code points.
-  const unitIndex = []; let units = 0;
-  for (const char of chars) { unitIndex.push(units); units += char.length; }
-  unitIndex.push(units);
-  let spanIdx = 0;
-  const masked = chars.map((char, index) => {
-    const unit = unitIndex[index];
-    while (spanIdx < spans.length && spans[spanIdx].end <= unit) spanIdx++;
-    return spanIdx < spans.length && unit >= spans[spanIdx].start && unit < spans[spanIdx].end ? ' ' : char;
-  });
   const selfList = Array.isArray(selfNames) ? selfNames : [];
   const agentList = Array.isArray(agentNames) ? agentNames : [];
   const names = [...selfList.map(name => ({ name, kind: 'user' })), ...agentList.filter(Boolean).map(name => ({ name, kind: 'agent' }))]
     .filter(entry => typeof entry.name === 'string' && entry.name.trim())
-    .sort((a, b) => b.name.length - a.name.length);
+    .map(entry => ({ ...entry, normTokens: [...`@${entry.name.normalize('NFC')}`] }))
+    .sort((a, b) => b.normTokens.length - a.normTokens.length);
+  if (!names.length || !source.includes('@')) return spans.sort((a, b) => a.start - b.start);
+
+  const clusters = buildMentionClusters(source);
+  let spanIdx = 0;
+  const masked = clusters.map((cluster) => {
+    while (spanIdx < spans.length && spans[spanIdx].end <= cluster.startUnit) spanIdx++;
+    return spanIdx < spans.length && cluster.startUnit < spans[spanIdx].end && cluster.endUnit > spans[spanIdx].start ? ' ' : cluster.norm;
+  });
   for (const entry of names) {
-    const token = [...`@${entry.name}`];
+    const token = entry.normTokens;
     const tokenLen = token.length;
     for (let at = 0; at + tokenLen <= masked.length; at++) {
       if (masked[at] !== '@') continue;
@@ -232,7 +281,9 @@ export function mentionSpans(text, { selfNames = USER_MENTION_NAMES, agentNames 
         if (masked[at + offset] !== token[offset]) { matched = false; break; }
       }
       if (!matched) continue;
-      spans.push({ start: unitIndex[at], end: unitIndex[at + tokenLen], kind: entry.kind, name: entry.name, profileId: null, text: `@${entry.name}` });
+      const start = clusters[at].startUnit;
+      const end = clusters[at + tokenLen - 1].endUnit;
+      spans.push({ start, end, kind: entry.kind, name: entry.name, profileId: null, text: source.slice(start, end) });
       masked.fill(' ', at, at + tokenLen);
     }
   }
@@ -267,15 +318,19 @@ export function resolveMemoAskAgent(text, choices, defaultId) {
   const spans = mentionSpans(text, { selfNames: [], agentNames: list.map(choice => choice.name) });
   const named = new Map();
   for (const span of spans) {
-    const hits = span.profileId ? list.filter(choice => choice.id === span.profileId) : list.filter(choice => choice.name === span.name);
-    named.set(hits.length === 1 ? hits[0].id : `?${span.name}`, hits.length === 1 ? hits[0] : null);
+    const normSpan = span.name.normalize('NFC');
+    const hits = span.profileId ? list.filter(choice => choice.id === span.profileId) : list.filter(choice => choice.name.normalize('NFC') === normSpan);
+    named.set(hits.length === 1 ? hits[0].id : `?${normSpan}`, hits.length === 1 ? hits[0] : null);
   }
   const only = named.size === 1 ? [...named.values()][0] : null;
   return only ? { agent: only, matched: true } : { agent: fallback, matched: false };
 }
 
 // The Board Thread's Agent names: every participant but the person.
-export const threadAgentNames = (thread, selfMember = '나') => (thread?.participants || []).filter(name => name && name !== selfMember);
+export const threadAgentNames = (thread, selfMember = '나') => {
+  const selfNorm = typeof selfMember === 'string' ? selfMember.normalize('NFC') : '';
+  return (Array.isArray(thread?.participants) ? thread.participants : []).filter(name => typeof name === 'string' && name && name.normalize('NFC') !== selfNorm);
+};
 
 // How many unread Agent lines in this room call the person by name. The
 // badge clears with the room's unread count when the room opens.
@@ -285,6 +340,6 @@ export function userMentionBadge(thread, selfNames = USER_MENTION_NAMES) {
   return (Array.isArray(thread.messages) ? thread.messages : []).slice(-unread).filter(message => message && message.role !== 'user' && mentionsUser(message.content, selfNames)).length;
 }
 
-export const sharedCopyAuthor = message => message.role === 'assistant' ? 'Agent' : '나';
-export const sharedBlockTitle = share => `다른 대화에서 가져온 메시지 ${share.messages.length}개`;
+export const sharedCopyAuthor = message => message?.role === 'assistant' ? 'Agent' : '나';
+export const sharedBlockTitle = share => `다른 대화에서 가져온 메시지 ${Array.isArray(share?.messages) ? share.messages.length : 0}개`;
 export const moveDoneText = (count, title) => `메시지 ${count}개를 ‘${title}’ 보드 스레드로 옮겼습니다. 원래 대화는 그대로 남아 있습니다.`;

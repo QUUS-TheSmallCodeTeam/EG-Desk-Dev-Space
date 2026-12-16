@@ -17,8 +17,24 @@ function integerOrNull(value, minimum = 0) {
   return Number.isSafeInteger(value) && value >= minimum ? value : null;
 }
 
+const UNSAFE_DOWNLOAD_CHARS = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+const LONE_SURROGATE_RE = /[\uD800-\uDFFF]/gu;
+
+function isSafeHostPath(path) {
+  if (typeof path !== 'string' || !path) return false;
+  if (/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/.test(path) || /[\uD800-\uDFFF]/u.test(path)) {
+    return false;
+  }
+  return !path.split(/[\\/]/).some((seg) => seg === '..' || seg === '.');
+}
+
 function basename(path) {
-  return typeof path === 'string' ? path.split(/[\\/]/).at(-1) : null;
+  if (typeof path !== 'string' || !path) return null;
+  const leaf = path.split(/[\\/]/).at(-1);
+  if (!leaf) return null;
+  const cleaned = leaf.replace(UNSAFE_DOWNLOAD_CHARS, '').replace(LONE_SURROGATE_RE, '').trim();
+  if (!cleaned || cleaned === '.' || cleaned === '..') return null;
+  return cleaned;
 }
 
 function nativeState(download) {
@@ -91,7 +107,7 @@ export async function openDownloadsAdapter({ downloads, ioUtils, onChange } = {}
   const sessionId = globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${++adapterSequence}`;
   let byObject = new WeakMap();
   const byId = new Map();
-  const paused = new WeakSet();
+  let paused = new WeakSet();
 
   function remember(download) {
     if (!download || typeof download !== 'object') return null;
@@ -131,6 +147,7 @@ export async function openDownloadsAdapter({ downloads, ioUtils, onChange } = {}
     started = false;
     byId.clear();
     byObject = new WeakMap();
+    paused = new WeakSet();
   }
 
   function start() {
@@ -199,7 +216,7 @@ export async function openDownloadsAdapter({ downloads, ioUtils, onChange } = {}
   }
 
   async function statFile(path) {
-    if (typeof path !== 'string' || !path) return { state: 'unknown', metadata: null };
+    if (!isSafeHostPath(path)) return { state: 'unknown', metadata: null };
     try {
       const stat = await io.stat(path);
       if (stat?.type !== 'regular' || !Number.isSafeInteger(stat.size) || stat.size < 0) {
@@ -227,44 +244,48 @@ export async function openDownloadsAdapter({ downloads, ioUtils, onChange } = {}
     if (!started) return null;
     const download = byId.get(id);
     if (!download) return null;
-    const snapshot = capture(download);
-    const source = download.source ?? {};
-    const native = nativeState(download);
-    const finalFile = native === 'succeeded' ? await statFile(download.target?.path) :
-      { state: 'not-complete', metadata: null };
-    let canResume = await resumable(download);
-    if (!started || byId.get(id) !== download) return null;
-    const stable = unchanged(download, snapshot);
-    if (!stable) canResume = false;
-    const status = native === 'succeeded' ?
-      stable && finalFile.state === 'present' ? 'completed' : 'completed-file-unverified' :
-      native === 'cancelled' && canResume && paused.has(download) ? 'paused' : native;
-    const browsingContextId = stable ? integerOrNull(source.browsingContextId, 1) : null;
-    return {
-      id,
-      idScope: 'adapter-session',
-      nativeId: typeof download.guid === 'string' ? download.guid : null,
-      status: stable ? status : 'unverified',
-      nativeState: stable ? native : nativeState(download),
-      fileState: stable ? finalFile.state : 'changed-during-inspection',
-      file: stable ? finalFile.metadata : null,
-      contentVerification: 'not-performed',
-      filename: basename(download.target?.path),
-      currentBytes: integerOrNull(download.currentBytes),
-      totalBytes: download.hasProgress === true ? integerOrNull(download.totalBytes) : null,
-      progress: download.hasProgress === true && Number.isFinite(download.progress) ? download.progress : null,
-      hasPartialData: download.hasPartialData === true,
-      canResume,
-      canOpen: stable && status === 'completed',
-      error: download.error ? Object.fromEntries(ERROR_FLAGS.map((key) =>
-        [key, download.error[key] === true])) : null,
-      browsingContextId,
-      userContextId: stable ? integerOrNull(source.userContextId) : null,
-      cookieStoreId: stable && typeof source.cookieStoreId === 'string' ? source.cookieStoreId : null,
-      association: browsingContextId === null ? 'unknown' : 'browser-context',
-      boardRef: null,
-      isPrivate: source.isPrivate === true,
-    };
+    try {
+      const snapshot = capture(download);
+      const source = download.source ?? {};
+      const native = nativeState(download);
+      const finalFile = native === 'succeeded' ? await statFile(download.target?.path) :
+        { state: 'not-complete', metadata: null };
+      let canResume = await resumable(download);
+      if (!started || byId.get(id) !== download) return null;
+      const stable = unchanged(download, snapshot);
+      if (!stable) canResume = false;
+      const status = native === 'succeeded' ?
+        stable && finalFile.state === 'present' ? 'completed' : 'completed-file-unverified' :
+        native === 'cancelled' && canResume && paused.has(download) ? 'paused' : native;
+      const browsingContextId = stable ? integerOrNull(source.browsingContextId, 1) : null;
+      return {
+        id,
+        idScope: 'adapter-session',
+        nativeId: typeof download.guid === 'string' ? download.guid : null,
+        status: stable ? status : 'unverified',
+        nativeState: stable ? native : nativeState(download),
+        fileState: stable ? finalFile.state : 'changed-during-inspection',
+        file: stable ? finalFile.metadata : null,
+        contentVerification: 'not-performed',
+        filename: basename(download.target?.path),
+        currentBytes: integerOrNull(download.currentBytes),
+        totalBytes: download.hasProgress === true ? integerOrNull(download.totalBytes) : null,
+        progress: download.hasProgress === true && Number.isFinite(download.progress) ? download.progress : null,
+        hasPartialData: download.hasPartialData === true,
+        canResume,
+        canOpen: stable && status === 'completed',
+        error: download.error ? Object.fromEntries(ERROR_FLAGS.map((key) =>
+          [key, download.error[key] === true])) : null,
+        browsingContextId,
+        userContextId: stable ? integerOrNull(source.userContextId) : null,
+        cookieStoreId: stable && typeof source.cookieStoreId === 'string' ? source.cookieStoreId : null,
+        association: browsingContextId === null ? 'unknown' : 'browser-context',
+        boardRef: null,
+        isPrivate: source.isPrivate === true,
+      };
+    } catch {
+      return null;
+    }
   }
 
   async function listDownloads({ browsingContextId = null, includeUnknown = false } = {}) {
@@ -285,13 +306,15 @@ export async function openDownloadsAdapter({ downloads, ioUtils, onChange } = {}
 
   async function search(query, options = {}) {
     if (typeof query !== 'string' || query.length > 256) throw new TypeError('Invalid search text');
-    const term = query.trim().toLocaleLowerCase();
+    const term = query.normalize('NFC').trim().toLocaleLowerCase();
     const matches = [];
     for (const item of await listDownloads(options)) {
       const download = byId.get(item.id);
-      const sourceUrl = typeof download?.source?.url === 'string' ? download.source.url : '';
-      if (!term || item.filename?.toLocaleLowerCase().includes(term) ||
-          sourceUrl.toLocaleLowerCase().includes(term)) matches.push(item);
+      let sourceUrl = '';
+      try { sourceUrl = typeof download?.source?.url === 'string' ? download.source.url : ''; } catch { sourceUrl = ''; }
+      const normName = typeof item.filename === 'string' ? item.filename.normalize('NFC').toLocaleLowerCase() : '';
+      const normUrl = sourceUrl ? sourceUrl.normalize('NFC').toLocaleLowerCase() : '';
+      if (!term || normName.includes(term) || normUrl.includes(term)) matches.push(item);
     }
     return matches;
   }
@@ -312,6 +335,7 @@ export async function openDownloadsAdapter({ downloads, ioUtils, onChange } = {}
         typeof download.cancel !== 'function') return { status: 'unsupported' };
     download.tryToKeepPartialData = true;
     await download.cancel();
+    if (!started || byId.get(id) !== download) return { status: 'unavailable' };
     if (await resumable(download)) paused.add(download);
     return { status: (await describe(id))?.status ?? 'unavailable' };
   }
