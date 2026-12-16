@@ -15,7 +15,13 @@ const POST_FIELDS = new Map([
   ['/terminal/close-local-scope', []],
   ['/terminal/open-url', ['sessionId', 'token', 'url']],
 ])
+const PUBLIC_ERROR_CODE = /^[A-Z][A-Z0-9_]{1,63}$/
 const bad = (code, message, httpStatus = 400) => Object.assign(new Error(message), { code, httpStatus })
+const safeStatus = value => (Number.isInteger(value) && value >= 400 && value <= 599 ? value : 500)
+const safeCode = value => (typeof value === 'string' && PUBLIC_ERROR_CODE.test(value) ? value : 'TERMINAL_OPERATION_FAILED')
+const setAllow = (res, allow) => {
+  if (res && !res.destroyed && !res.writableEnded && !res.headersSent) res.setHeader?.('Allow', allow)
+}
 
 export function createTerminalHttpHandler({ registry, factory, port = 39218, urlOpen = null } = {}) {
   if (!registry || !factory || typeof factory.create !== 'function' || typeof factory.catalog !== 'function') {
@@ -24,10 +30,11 @@ export function createTerminalHttpHandler({ registry, factory, port = 39218, url
   const pendingScopes = new Map()
   const key = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/
   return async (req, res, url) => {
-    let route
+    let parsedUrl
     try {
-      route = url?.pathname || new URL(req.url, 'http://127.0.0.1').pathname
+      parsedUrl = url instanceof URL ? url : new URL(req.url, 'http://127.0.0.1')
     } catch { return false }
+    const route = parsedUrl.pathname
     if (route !== '/terminal/shells' && !POST_FIELDS.has(route)) return false
     if (route === '/terminal/open-url' && !urlOpen) return false // flag off: the route does not exist
     if (!guardBridgeRequest(req, typeof port === 'function' ? port() : port)) {
@@ -37,11 +44,19 @@ export function createTerminalHttpHandler({ registry, factory, port = 39218, url
     setBridgeCors(req, res)
     try {
       if (route === '/terminal/shells') {
-        if (req.method !== 'GET') throw bad('METHOD_NOT_ALLOWED', 'Use GET for terminal shell capabilities', 405)
+        if (req.method !== 'GET') {
+          setAllow(res, 'GET')
+          throw bad('METHOD_NOT_ALLOWED', 'Use GET for terminal shell capabilities', 405)
+        }
+        if (parsedUrl.search) throw bad('INVALID_TERMINAL_REQUEST', 'Unexpected query fields', 400)
         sendJson(res, 200, { ...factory.catalog(), ...(urlOpen ? { openUrl: true } : {}) }) // c34/c35: the card learns that addresses may open in an EG-Desk Browser Card
         return true
       }
-      if (req.method !== 'POST') throw bad('METHOD_NOT_ALLOWED', 'Use POST for terminal operations', 405)
+      if (req.method !== 'POST') {
+        setAllow(res, 'POST')
+        throw bad('METHOD_NOT_ALLOWED', 'Use POST for terminal operations', 405)
+      }
+      if (parsedUrl.search) throw bad('INVALID_TERMINAL_REQUEST', 'Unexpected query fields', 400)
       const body = await readJsonBody(req)
       if (Object.keys(body).some(key => !POST_FIELDS.get(route).includes(key))) {
         throw bad('INVALID_TERMINAL_REQUEST', 'Terminal request has an unsupported field')
@@ -106,8 +121,8 @@ export function createTerminalHttpHandler({ registry, factory, port = 39218, url
       }
       sendJson(res, terminalResponseStatus(result), result)
     } catch (error) {
-      sendJson(res, error?.httpStatus || 500, { ok: false,
-        code: error?.code || 'TERMINAL_OPERATION_FAILED',
+      sendJson(res, safeStatus(error?.httpStatus), { ok: false,
+        code: safeCode(error?.code),
         error: publicText(extractErrorText(error), 2000) || 'Terminal operation failed',
         ...(error?.transport ? { transport: error.transport, usePty: error.usePty, degraded: error.degraded } : {}),
         ...(error && typeof error === 'object' && Object.hasOwn(error, 'nativeCreated') ? { nativeCreated: error.nativeCreated } : {}),

@@ -1,3 +1,5 @@
+import { publicText, safeSlice } from './codex-chat-values.mjs'
+
 // c33 (L1 layer audit c31b item 3): the engine's own proposals and questions to the person ("이 순서대로 실행해도 될까요?", "A 아니면 B?", "직접 동의한 뒤 알려주시겠어요?")
 // live only in the engine's memory, so a short reply ("응", "ㅇㅇ", "근데 테스트는 빼고") is resolved by the engine. Behind a default-off flag (decisionContext.proposalRegistry,
 // EGDESK_PROPOSAL_REGISTRY=on) CODE and the Decision register, after each posted answer, what that answer left open to the person, as DEFINED items:
@@ -30,7 +32,7 @@ const safeStr = value => {
   if (value == null) return ''
   try { return String(value) } catch { return '' }
 }
-const clip = (text, n) => safeStr(text).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]+/g, ' ').replace(/[ \t]+/g, ' ').trim().slice(0, n)
+const clip = (text, n) => safeSlice(publicText(safeStr(text).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\u202a-\u202e\u2066-\u2069]+/g, ' ').replace(/[ \t]+/g, ' ').trim(), n * 2), n)
 const QUESTION_END = /[?？](?:\s*["'”’)）])?\s*$|(?:까요|나요|ㄴ가요|시겠어요|시겠습니까|할까|있을까요|될까요|줄래요|줄까요|드릴까요|하실래요|하시겠어요)[.!]?(?:\s*["'”’)）])?\s*$/
 const LIST_LINE = /^\s*(?:\d{1,2}[.)]|[-*•])\s+(.+?)\s*$/
 const ALTERNATION = /\s*(?:아니면|혹은|또는|\bor\b)\s*/i
@@ -38,7 +40,7 @@ const ALTERNATION = /\s*(?:아니면|혹은|또는|\bor\b)\s*/i
 /** The sentences of an answer (code): split at line breaks and sentence ends, the question mark kept with its sentence. */
 export function answerSentences(text) {
   const out = []
-  for (const line of safeStr(text).replace(/\r/g, '').slice(0, PROPOSAL_LIMITS.answerChars).split('\n')) {
+  for (const line of safeSlice(safeStr(text).replace(/\r/g, ''), PROPOSAL_LIMITS.answerChars).split('\n')) {
     const t = line.replace(/^\s*(?:\d{1,2}[.)]|[-*•])\s+/, '').trim()
     if (!t) continue
     for (const part of t.match(/[^.!?？。]+(?:[.!?？。]+|$)/g) ?? [t]) { const s = part.trim(); if (s) out.push(s) }
@@ -50,7 +52,7 @@ export function answerSentences(text) {
 export function lastList(text) {
   const blocks = []
   let current = []
-  for (const line of safeStr(text).replace(/\r/g, '').slice(0, PROPOSAL_LIMITS.answerChars).split('\n')) {
+  for (const line of safeSlice(safeStr(text).replace(/\r/g, ''), PROPOSAL_LIMITS.answerChars).split('\n')) {
     const m = LIST_LINE.exec(line)
     if (m) current.push(m[1])
     else if (line.trim() && current.length) { blocks.push(current); current = [] } // any other text line ends a list
@@ -67,7 +69,7 @@ export function alternatives(sentence) {
 
 /** The candidate spans of an answer (code): up to three question sentences (the last ones), the last list, and the last paragraph. */
 export function proposalCandidates(answer) {
-  const text = safeStr(answer).replace(/\r/g, '').trim().slice(0, PROPOSAL_LIMITS.answerChars)
+  const text = safeSlice(safeStr(answer).replace(/\r/g, '').trim(), PROPOSAL_LIMITS.answerChars)
   if (!text) return { sentences: [], steps: [], paragraph: null }
   const sentences = answerSentences(text).filter(s => QUESTION_END.test(s.normalize('NFC'))).slice(-PROPOSAL_LIMITS.sentences).map((s, index) => ({ index, text: clip(s, PROPOSAL_LIMITS.spanChars), options: alternatives(s) }))
   const paragraphs = text.split(/\n(?:[ \t]*\n)+/).map(p => p.trim()).filter(Boolean)
@@ -82,11 +84,11 @@ export function registrationRequest({ request, candidates, questionOf } = {}) {
   const questions = []
   const sentences = Array.isArray(candidates?.sentences) ? candidates.sentences : []
   for (const s of sentences) {
-    if (!s || typeof s !== 'object') continue
-    input.push({ role: 'user', content: `Sentence ${s.index + 1} of the assistant's answer:\n"""\n${s.text}\n"""` })
+    if (!s || typeof s !== 'object' || !Number.isSafeInteger(s.index) || s.index < 0) continue
+    input.push({ role: 'user', content: `Sentence ${s.index + 1} of the assistant's answer:\n"""\n${clip(s.text, PROPOSAL_LIMITS.spanChars)}\n"""` })
     for (const kind of ['proposal', 'request']) { const pred = PROPOSAL_PREDICATES[kind](s.index); questions.push(questionOf(pred.name, pred.instructions)) }
   }
-  if (candidates?.paragraph) { input.push({ role: 'user', content: `The last paragraph of the assistant's answer:\n"""\n${candidates.paragraph}\n"""` }); for (const w of [PROPOSAL_PREDICATES.holdAsked, PROPOSAL_PREDICATES.waiting]) questions.push(questionOf(w.name, w.instructions)) }
+  if (candidates?.paragraph) { input.push({ role: 'user', content: `The last paragraph of the assistant's answer:\n"""\n${clip(candidates.paragraph, PROPOSAL_LIMITS.paragraphChars)}\n"""` }); for (const w of [PROPOSAL_PREDICATES.holdAsked, PROPOSAL_PREDICATES.waiting]) questions.push(questionOf(w.name, w.instructions)) }
   return { input, questions }
 }
 
@@ -103,14 +105,14 @@ export function readRegistration({ candidates, answers, runId = null, answerId =
   const sentences = Array.isArray(candidates?.sentences) ? candidates.sentences : []
   const steps = Array.isArray(candidates?.steps) ? candidates.steps : []
   for (const s of sentences) {
-    if (!s || typeof s !== 'object') continue
+    if (!s || typeof s !== 'object' || !Number.isSafeInteger(s.index) || s.index < 0) continue
     const proposes = p(answers, PROPOSAL_PREDICATES.proposal(s.index).name), asks = p(answers, PROPOSAL_PREDICATES.request(s.index).name)
     const kind = proposes !== null && proposes >= PROPOSAL_YES ? 'proposal' : asks !== null && asks >= PROPOSAL_YES ? 'person_request' : null
-    if (kind) items.push({ id: idOf(s.text), kind, text: s.text, steps: kind === 'proposal' ? steps : [], options: kind === 'proposal' && Array.isArray(s.options) ? s.options : [], runId, answerId, at: safeAt })
+    if (kind) items.push({ id: idOf(s.text), kind, text: clip(s.text, PROPOSAL_LIMITS.spanChars), steps: kind === 'proposal' ? steps : [], options: kind === 'proposal' && Array.isArray(s.options) ? s.options : [], runId, answerId, at: safeAt })
   }
   if (!items.length && candidates?.paragraph) {
     const asked = p(answers, PROPOSAL_PREDICATES.holdAsked.name), waits = p(answers, PROPOSAL_PREDICATES.waiting.name)
-    if (asked !== null && asked >= PROPOSAL_YES && waits !== null && waits >= PROPOSAL_YES) items.push({ id: idOf(candidates.paragraph), kind: 'waiting_action', text: candidates.paragraph, steps, options: [], runId, answerId, at: safeAt })
+    if (asked !== null && asked >= PROPOSAL_YES && waits !== null && waits >= PROPOSAL_YES) items.push({ id: idOf(candidates.paragraph), kind: 'waiting_action', text: clip(candidates.paragraph, PROPOSAL_LIMITS.paragraphChars), steps, options: [], runId, answerId, at: safeAt })
   }
   return items.slice(0, PROPOSAL_LIMITS.items)
 }

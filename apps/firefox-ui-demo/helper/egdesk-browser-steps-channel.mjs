@@ -19,7 +19,12 @@ export const browserStepsUiMode = (env = process.env) => (env?.[BROWSER_STEPS_UI
 
 /** The frame the overlay receives for one step, or null when the step cannot be placed. */
 export function browserStepFrame(step, { now = Date.now, runId = null } = {}) {
-  const normalized = normalizeBrowserStep(step, { live: true, ts: Number.isFinite(step?.ts) ? step.ts : now() })
+  let fallbackTs = Number.NaN
+  if (!Number.isFinite(step?.ts)) {
+    try { fallbackTs = typeof now === 'function' ? now() : Date.now() } catch { fallbackTs = Number.NaN }
+  }
+  const ts = Number.isFinite(step?.ts) ? step.ts : Number.isFinite(fallbackTs) ? fallbackTs : Date.now()
+  const normalized = normalizeBrowserStep(step, { live: true, ts })
   if (!normalized) return null
   const { clientThreadId, ...rest } = normalized
   const frame = { type: BROWSER_STEP_FRAME_TYPE, v: 1, clientThreadId, ...rest }

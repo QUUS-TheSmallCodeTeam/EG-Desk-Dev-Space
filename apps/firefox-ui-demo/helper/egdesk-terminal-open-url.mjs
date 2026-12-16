@@ -1,6 +1,7 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { closeSync, constants as fsConstants, fchmodSync, lstatSync, mkdirSync, openSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
+import { hasSymlinkAncestorSync } from './egdesk-private-files.mjs'
 
 // L1 c34 (owner: "Claude login must happen INSIDE EG-Desk, it is the browser"): URLs that a program in a Terminal card asks the system to open (the Claude CLI's
 // `claude auth login` opens its sign-in page that way) open in an EG-Desk Browser card on the same Desk instead of the system's default browser.
@@ -18,12 +19,62 @@ import path from 'node:path'
 export const OPEN_URL_FLAG = 'EGDESK_TERMINAL_OPEN_URL'
 export const OPEN_URL_LIMITS = Object.freeze({ urlChars: 2048, perSession: 4, ttlMs: 60_000, sessions: 32 })
 
-/** The URL a card may open: absolute http(s), no credentials, no whitespace or control characters, bounded. Returns the normalized href or null. */
+const METADATA_HOSTS = new Set(['localhost', 'metadata.google.internal', 'metadata.goog', 'instance-data', 'instance-data.ec2.internal'])
+
+function isPrivateOrReservedIpv4(host) {
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host)
+  if (!m) return false
+  const [a, b] = [Number(m[1]), Number(m[2])]
+  if ([a, b, Number(m[3]), Number(m[4])].some(n => n > 255)) return true
+  return a === 0 || a === 10 || a === 127 || (a === 169 && b === 254)
+    || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168)
+    || (a === 100 && b >= 64 && b <= 127)
+}
+
+function mappedIpv4FromIpv6(host) {
+  const m = /^\[::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})\]$/i.exec(host)
+  if (m) {
+    const hi = parseInt(m[1], 16), lo = parseInt(m[2], 16)
+    return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`
+  }
+  const m2 = /^\[::ffff:(\d{1,3}(?:\.\d{1,3}){3})\]$/i.exec(host)
+  return m2 ? m2[1] : null
+}
+
+function isBlockedOpenUrlHost(rawHostname) {
+  const host = String(rawHostname || '').toLowerCase().replace(/\.$/, '')
+  if (!host) return true
+  if (host.startsWith('[')) {
+    const mapped = mappedIpv4FromIpv6(host)
+    if (mapped) return isPrivateOrReservedIpv4(mapped)
+    const inner = host.slice(1, -1)
+    if (inner === '::' || inner === '::1' || /^(?:0+:){0,7}0*1?$/.test(inner)) return true
+    if (/^(?:fe[89ab][0-9a-f]|f[cd][0-9a-f]{2}):/i.test(inner)) return true
+    return false
+  }
+  if (host.split('.').some(label => !label)) return true
+  if (METADATA_HOSTS.has(host) || host.endsWith('.localhost') || host.endsWith('.local')) return true
+  return isPrivateOrReservedIpv4(host)
+}
+
+function validPort(value) {
+  const resolved = typeof value === 'function' ? value() : value
+  if (!Number.isSafeInteger(resolved) || resolved < 1 || resolved > 65535) {
+    throw new TypeError('createTerminalOpenUrl needs a valid TCP port')
+  }
+  return resolved
+}
+
+/** The URL a card may open: absolute public http(s), no credentials, no whitespace/control/bidi/surrogates, no private/metadata hosts, bounded. Returns the normalized href or null. */
 export function normalizeOpenUrl(value) {
-  if (typeof value !== 'string' || !value || value.length > OPEN_URL_LIMITS.urlChars || /[\u0000-\u0020\u007f]/.test(value)) return null
+  if (typeof value !== 'string' || !value || value.length > OPEN_URL_LIMITS.urlChars
+    || !value.isWellFormed()
+    || /[\u0000-\u0020\u007f-\u009f\u202a-\u202e\u2066-\u2069]/.test(value)) return null
   let url
   try { url = new URL(value) } catch { return null }
-  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || !url.hostname || url.href.length > OPEN_URL_LIMITS.urlChars) return null
+  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password
+    || !url.hostname || isBlockedOpenUrlHost(url.hostname)
+    || url.href.length > OPEN_URL_LIMITS.urlChars) return null
   return url.href
 }
 
@@ -71,12 +122,15 @@ function writeOwnerExecutable(file, content) {
  */
 export function createTerminalOpenUrl({ dir, port, now = Date.now, newToken = () => randomBytes(24).toString('hex'), write = true, basePath = process.env.PATH ?? '' } = {}) {
   if (typeof dir !== 'string' || !dir || !path.isAbsolute(dir) || dir.includes('\0')) throw new TypeError('createTerminalOpenUrl needs an absolute directory')
+  if (typeof port !== 'function') validPort(port)
   const cleanDir = path.resolve(dir)
   const opener = path.join(cleanDir, 'egdesk-open-url'), shims = path.join(cleanDir, 'bin')
   const sessions = new Map() // id -> { token, urls: [{ url, at }] }
+  const safeNow = () => { try { const t = now(); return typeof t === 'number' && Number.isFinite(t) ? t : Date.now() } catch { return Date.now() } }
   const fail = (code, httpStatus, message) => Object.assign(new Error(message), { code, httpStatus })
   const install = () => {
     if (write) {
+      if (hasSymlinkAncestorSync(cleanDir)) throw new Error('terminal opener directory must not have a symlink ancestor')
       let existingDir = null
       try { existingDir = lstatSync(cleanDir) } catch (error) { if (error?.code !== 'ENOENT') throw error }
       if (existingDir && (!existingDir.isDirectory() || existingDir.isSymbolicLink())) throw new Error('terminal opener directory must not be a symlink')
@@ -84,6 +138,7 @@ export function createTerminalOpenUrl({ dir, port, now = Date.now, newToken = ()
       try { existingShims = lstatSync(shims) } catch (error) { if (error?.code !== 'ENOENT') throw error }
       if (existingShims && (!existingShims.isDirectory() || existingShims.isSymbolicLink())) throw new Error('terminal opener bin directory must not be a symlink')
       if (!existingShims) mkdirSync(shims, { recursive: true, mode: 0o700 })
+      if (hasSymlinkAncestorSync(shims)) throw new Error('terminal opener bin directory must not have a symlink ancestor')
       const dirStat = lstatSync(cleanDir)
       if (!dirStat.isDirectory() || dirStat.isSymbolicLink()) throw new Error('terminal opener directory must not be a symlink')
       const shimsStat = lstatSync(shims)
@@ -95,16 +150,18 @@ export function createTerminalOpenUrl({ dir, port, now = Date.now, newToken = ()
     return { opener, shims }
   }
   const prune = () => {
-    for (const [id, entry] of sessions) entry.urls = entry.urls.filter(item => now() - item.at <= OPEN_URL_LIMITS.ttlMs)
+    const current = safeNow()
+    for (const [id, entry] of sessions) entry.urls = entry.urls.filter(item => current - item.at <= OPEN_URL_LIMITS.ttlMs)
     while (sessions.size > OPEN_URL_LIMITS.sessions) sessions.delete(sessions.keys().next().value)
   }
   return {
     install,
     envFor(sessionId) {
-      if (typeof sessionId !== 'string' || !sessionId || /[\u0000-\u001f\u007f]/.test(sessionId)) throw new TypeError('createTerminalOpenUrl needs a valid sessionId')
+      if (typeof sessionId !== 'string' || !sessionId || !sessionId.isWellFormed() || /[\u0000-\u001f\u007f]/.test(sessionId)) throw new TypeError('createTerminalOpenUrl needs a valid sessionId')
+      const resolvedPort = validPort(port)
       const token = newToken()
       sessions.set(sessionId, { token, urls: [] }); prune()
-      return { BROWSER: opener, PATH: `${shims}${path.delimiter}${basePath}`, EGDESK_OPEN_URL_ENDPOINT: `http://127.0.0.1:${typeof port === 'function' ? port() : port}/terminal/open-url`,
+      return { BROWSER: opener, PATH: `${shims}${path.delimiter}${basePath}`, EGDESK_OPEN_URL_ENDPOINT: `http://127.0.0.1:${resolvedPort}/terminal/open-url`,
         EGDESK_OPEN_URL_SESSION: sessionId, EGDESK_OPEN_URL_TOKEN: token }
     },
     accept(payload) {
@@ -116,7 +173,7 @@ export function createTerminalOpenUrl({ dir, port, now = Date.now, newToken = ()
       prune()
       if (entry.urls.some(item => item.url === href)) return { ok: true, duplicate: true }
       if (entry.urls.length >= OPEN_URL_LIMITS.perSession) throw fail('OPEN_URL_BUSY', 429, 'Too many addresses are waiting')
-      entry.urls.push({ url: href, at: now() })
+      entry.urls.push({ url: href, at: safeNow() })
       return { ok: true }
     },
     take(sessionId) {

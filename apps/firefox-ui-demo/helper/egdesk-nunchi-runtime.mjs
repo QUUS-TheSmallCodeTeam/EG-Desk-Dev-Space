@@ -12,6 +12,21 @@ import { createUserGuidanceStore } from './egdesk-user-guidance.mjs'
 export { NUNCHI_KEY }
 export const NUNCHI_CAPS = Object.freeze({ firstMs: 4000, midMs: 2500 }) // the turn-memory caps (TURN_MEMORY_CAPS); a test keeps them equal
 const MAX_THREADS = 50
+const safeClockOf = rawClock => {
+  const base = rawClock && typeof rawClock.now === 'function' ? rawClock : REAL_CLOCK
+  const readNow = () => {
+    try {
+      const v = base.now()
+      return typeof v === 'number' && Number.isFinite(v) ? v : Date.now()
+    } catch { return Date.now() }
+  }
+  return {
+    ...base,
+    now: readNow,
+    setTimer: typeof base.setTimer === 'function' ? (fn, ms) => base.setTimer(fn, ms) : REAL_CLOCK.setTimer,
+    clearTimer: typeof base.clearTimer === 'function' ? handle => base.clearTimer(handle) : REAL_CLOCK.clearTimer,
+  }
+}
 
 export function nunchiOn(rt) {
   try {
@@ -93,7 +108,7 @@ export const nunchiRecent = (rt, n = 5) => (!rt || typeof rt !== 'object' ? Obje
  */
 export function nunchiEligible(body, context) {
   if (!context || typeof context !== 'object') return false
-  return !context.stateless && !context.board && body?.boardId == null && context.channelKind !== 'board'
+  return !context.stateless && !context.board && context.boardId == null && !body?.board && body?.boardId == null && context.channelKind !== 'board'
 }
 
 export function beginNunchi(rt, body, context, { bounded = false } = {}) {
@@ -101,7 +116,7 @@ export function beginNunchi(rt, body, context, { bounded = false } = {}) {
     if (!nunchiOn(rt) || !context || typeof context !== 'object') return null
     const cfg = rt.decisionContext.nunchi, setup = rt.decisionContext
     const thread = threadOf(context)
-    const clock = cfg.clock && typeof cfg.clock.now === 'function' ? cfg.clock : REAL_CLOCK
+    const clock = safeClockOf(cfg.clock)
     const base = { at: Date.now(), conversation: tagOf(thread), engine: context.engine?.id ?? null, position: null }
     const skip = reason => { remember(rt, { ...base, started: false, reason }); return null }
     const message = typeof body?.message === 'string' ? body.message.normalize('NFC') : ''

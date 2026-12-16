@@ -3,6 +3,10 @@ import { publicText } from './codex-chat-values.mjs'
 import { extractErrorText } from './egdesk-error-text.mjs'
 
 const MAX_EXPIRE_KILL_RETRIES = 12
+const safeInt = (value, fallback, min = 0, max = Number.MAX_SAFE_INTEGER) =>
+  (Number.isSafeInteger(value) && value >= min && value <= max ? value : fallback)
+const safeDuration = (value, fallback, min = 0, max = 0x7fffffff) =>
+  (typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max ? value : fallback)
 
 // Return the byte prefix length of `buf` that ends on a complete UTF-8 codepoint boundary.
 // Leaves at most 1..3 trailing incomplete multi-byte bytes in the active buffer until the next chunk arrives.
@@ -44,14 +48,31 @@ export class TerminalSessionRegistry {
   // lines to prepare a test/build result that read() hands out once.
   constructor({ now = Date.now, maxExitReceipts = 128, exitReceiptTtlMs = 10 * 60 * 1000, maxOutputBytes = 256 * 1024, onExit = null, runWatch = null,
     detachedTtlMs = 10 * 60_000, maxDetached = 8, schedule = setTimeout, cancel = clearTimeout, urlOpen = null } = {}) {
-    Object.assign(this, { now, maxExitReceipts, exitReceiptTtlMs, maxOutputBytes, onExit, runWatch, urlOpen })
-    Object.assign(this, { detachedTtlMs, maxDetached, schedule, cancel, bridgeInstance: randomUUID() })
+    Object.assign(this, {
+      now: typeof now === 'function' ? now : Date.now,
+      maxExitReceipts: safeInt(maxExitReceipts, 128, 0, 10_000),
+      exitReceiptTtlMs: safeDuration(exitReceiptTtlMs, 10 * 60 * 1000, 0),
+      maxOutputBytes: safeInt(maxOutputBytes, 256 * 1024, 1, 64 * 1024 * 1024),
+      onExit, runWatch, urlOpen,
+    })
+    Object.assign(this, {
+      detachedTtlMs: safeDuration(detachedTtlMs, 10 * 60_000, 0),
+      maxDetached: safeInt(maxDetached, 8, 0, 1024),
+      schedule, cancel, bridgeInstance: randomUUID(),
+    })
     this.active = new Map()
     this.exitReceipts = new Map()
   }
 
+  #safeNow() {
+    try {
+      const ts = this.now()
+      return typeof ts === 'number' && Number.isFinite(ts) ? ts : Date.now()
+    } catch { return Date.now() }
+  }
+
   pruneReceipts() {
-    const now = this.now()
+    const now = this.#safeNow()
     for (const [id, receipt] of this.exitReceipts) {
       if (now - receipt.exitedAt >= this.exitReceiptTtlMs) this.exitReceipts.delete(id)
     }
@@ -66,7 +87,7 @@ export class TerminalSessionRegistry {
     const entry = {
       id, process: nativeProcess, usePty, shell, cols, rows,
       shellId, shellLabel, transport, transportReason, windowsBuildNumber,
-      createdAt: this.now(), stopRequested: false, stopRequestedAt: null,
+      createdAt: this.#safeNow(), stopRequested: false, stopRequestedAt: null,
       nativeError: null, processClosed: false, output: Buffer.alloc(0), outputTruncated: false,
     }
     this.active.set(id, entry)
@@ -168,7 +189,7 @@ export class TerminalSessionRegistry {
     if (!entry) return this.localError('ORIGINAL_UNAVAILABLE')
     const lease = entry.local
     if (!lease || lease.owner !== owner || lease.view !== view) return this.localError('TERMINAL_IDENTITY_CHANGED')
-    if (lease.phase === 'held' && this.now() >= lease.expiresAt) this.expireLocal(entry)
+    if (lease.phase === 'held' && this.#safeNow() >= lease.expiresAt) this.expireLocal(entry)
     if (lease.phase === 'expired' || lease.phase === 'closing') return this.localError('TERMINAL_DETACH_EXPIRED')
     if (!this.localSnapshot(id).detachSupported) return this.localError('TERMINAL_DETACH_UNAVAILABLE')
     if (lease.phase !== 'held') {
@@ -176,7 +197,7 @@ export class TerminalSessionRegistry {
       if (held.length >= this.maxDetached) return this.localError('TERMINAL_DETACH_LIMIT')
       this.cancel(lease.timer)
       lease.phase = 'held'
-      lease.expiresAt = this.now() + this.detachedTtlMs
+      lease.expiresAt = this.#safeNow() + this.detachedTtlMs
       this.runWatch?.forget?.(id)
       lease.timer = this.schedule(() => this.expireLocal(entry), this.detachedTtlMs)
       lease.timer?.unref?.()
@@ -193,7 +214,7 @@ export class TerminalSessionRegistry {
     const lease = (entry || receipt)?.local
     if (!lease) return this.localError('ORIGINAL_UNAVAILABLE')
     if (lease.owner !== owner) return this.localError('TERMINAL_IDENTITY_CHANGED')
-    if (lease.phase === 'expired' || lease.phase === 'closing' || (lease.phase === 'held' && this.now() >= lease.expiresAt)) {
+    if (lease.phase === 'expired' || lease.phase === 'closing' || (lease.phase === 'held' && this.#safeNow() >= lease.expiresAt)) {
       if (entry && lease.phase === 'held') this.expireLocal(entry)
       return this.localError('TERMINAL_DETACH_EXPIRED')
     }
@@ -206,7 +227,7 @@ export class TerminalSessionRegistry {
     this.cancel(lease.timer)
     // Until the explicit claimant actually reads its channel, retain a short
     // cleanup deadline in case the attach reply or destination view was lost.
-    const timer = this.schedule(() => this.expireLocal(entry), Math.min(15_000, lease.expiresAt - this.now()))
+    const timer = this.schedule(() => this.expireLocal(entry), Math.max(0, Math.min(15_000, lease.expiresAt - this.#safeNow())))
     timer?.unref?.()
     Object.assign(lease, { view, resumedView: view, phase: 'attached', timer, expiresAt: null })
     return this.localSnapshot(id)
@@ -265,7 +286,7 @@ export class TerminalSessionRegistry {
       outputTruncated: entry.outputTruncated,
       exitCode: Number.isInteger(exitCode) ? exitCode : null,
       signal: typeof signal === 'string' || Number.isInteger(signal) ? signal : null,
-      exitedAt: this.now(), exitSource, ...(driverEvidence || {}),
+      exitedAt: this.#safeNow(), exitSource, ...(driverEvidence || {}),
     })
     this.pruneReceipts()
     if (typeof this.onExit === 'function') {
@@ -332,7 +353,7 @@ export class TerminalSessionRegistry {
     if (!entry || entry.stopRequested) return state
     const previousTime = entry.stopRequestedAt
     entry.stopRequested = true
-    entry.stopRequestedAt = this.now()
+    entry.stopRequestedAt = this.#safeNow()
     const failed = error => {
       const observed = this.snapshot(id)
       if (observed.exitConfirmed === true) return observed

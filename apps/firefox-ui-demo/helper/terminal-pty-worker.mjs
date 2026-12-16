@@ -132,10 +132,14 @@ export function runTerminalPtyWorker({ parent = process, loadPty = () => import(
           cwd: message.cwd, env: windowsNativeShellEnvironment(message.env, choice),
           useConpty: true, conptyInheritCursor: false })
         subscriptions.push(native.onData(nativeOutput), native.onExit(nativeExit))
-        native.on?.('error', () => {
-          void send({ type: 'runtime-error' }).catch(() => {})
-          stopOwnedNative()
-        })
+        if (typeof native.on === 'function') {
+          const onNativeError = () => {
+            void send({ type: 'runtime-error' }).catch(() => {})
+            stopOwnedNative()
+          }
+          native.on('error', onNativeError)
+          subscriptions.push({ dispose: () => native?.removeListener?.('error', onNativeError) })
+        }
         await send({ type: 'ready', shellId: choice.id, transport: 'conpty', usePty: true })
       } catch {
         try { await send({ type: 'spawn-error', nativeCreated: nativeSpawnAttempted ? native ? true : null : false }) } catch {}
@@ -169,7 +173,13 @@ export function runTerminalPtyWorker({ parent = process, loadPty = () => import(
   parent.on('SIGINT', onDisconnect)
   return { dispose() {
     detachParent()
-    onDisconnect()
+    disconnected = true
+    try { requestNativeStop() } catch {}
+    if (orphanTimer) { clearTimer(orphanTimer); orphanTimer = null }
+    for (const disposable of subscriptions) {
+      try { disposable?.dispose?.() } catch {}
+    }
+    subscriptions.length = 0
   } }
 }
 

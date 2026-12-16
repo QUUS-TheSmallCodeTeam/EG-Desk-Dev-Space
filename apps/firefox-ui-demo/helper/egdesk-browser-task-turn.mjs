@@ -7,6 +7,7 @@
 //      (decisionContext.browserSteps.publish, egdesk-browser-steps-channel.mjs; it sends nothing while EGDESK_BROWSER_STEPS_UI is off), whatever the entry value
 //      ('on' or 'alternate'): browserStepFor below. Closed words, counts, ids and the control's own label only: never a typed value, an address or page text.
 // Pure: no I/O.
+import { publicText, safeSlice } from './codex-chat-values.mjs'
 import { BROWSER_DONE_RULE, BROWSER_TASK_TOOL_NAME } from './egdesk-browser-task-tool.mjs'
 
 export { BROWSER_TASK_TOOL_NAME } // L8's name, the one constant
@@ -56,7 +57,7 @@ const HANDOFF_OF = Object.freeze(Object.assign(Object.create(null), { needs_valu
   choice_needed: 'needs_user', confirm_needed: 'needs_user', need_context: 'needs_user', human_step: 'human_step', person_only_controls: 'human_step', sensitive_flow: 'human_step', login_required: 'human_step', two_factor_required: 'human_step', bot_check: 'human_step' }))
 const WORD = /^[A-Za-z][A-Za-z0-9_]{0,39}$/
 const ID = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,159}$/
-const short = (value, max) => (typeof value === 'string' ? value.replace(/\s+/g, ' ').trim().slice(0, max) : '')
+const short = (value, max) => (typeof value === 'string' ? safeSlice(publicText(value.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim(), max * 2), max) : '')
 const count = value => (Number.isSafeInteger(value) && value >= 0 ? value : null)
 
 /**

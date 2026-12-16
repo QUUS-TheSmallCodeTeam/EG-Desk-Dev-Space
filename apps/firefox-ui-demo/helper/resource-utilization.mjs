@@ -23,8 +23,10 @@ import os from 'node:os'
 import path from 'node:path'
 
 import { guardBridgeRequest, readJsonBody, sendJson } from './codex-bridge-http.mjs'
+import { publicText } from './codex-chat-values.mjs'
 import { findNearDuplicateSubjects } from './egdesk-ontology-lint.mjs'
 import { OntologyStore } from './egdesk-ontology-store.mjs'
+import { hasSymlinkAncestorSync } from './egdesk-private-files.mjs'
 
 const HOUR_MS = 60 * 60 * 1000
 const DAY_MS = 24 * HOUR_MS
@@ -1775,6 +1777,9 @@ function validateLocalQuotaWindowRecord(raw, { nowMs }) {
 
 function ensureSafeQuotaDir(dir, { create = false } = {}) {
   const cleanDir = path.resolve(dir)
+  if (hasSymlinkAncestorSync(cleanDir)) {
+    throw Object.assign(new Error('Local quota store directory must not have a symbolic link ancestor'), { code: 'INVALID_DATA_DIR' })
+  }
   let existing = null
   try { existing = lstatSync(cleanDir) } catch (error) { if (error?.code !== 'ENOENT') throw error }
   if (existing && (existing.isSymbolicLink() || !existing.isDirectory())) {
@@ -1783,6 +1788,9 @@ function ensureSafeQuotaDir(dir, { create = false } = {}) {
   if (!existing) {
     if (!create) return null
     mkdirSync(cleanDir, { recursive: true, mode: 0o700 })
+    if (hasSymlinkAncestorSync(cleanDir)) {
+      throw Object.assign(new Error('Local quota store directory must not have a symbolic link ancestor'), { code: 'INVALID_DATA_DIR' })
+    }
     const created = lstatSync(cleanDir)
     if (created.isSymbolicLink() || !created.isDirectory()) {
       throw Object.assign(new Error('Local quota store directory must not be a symbolic link'), { code: 'INVALID_DATA_DIR' })
@@ -3305,7 +3313,8 @@ export function createResourceUtilizationHttpHandler({
     return { effectiveNowMs, sampledAt, telemetry, localQuotas, quotas, backlog, policy, evaluation, projection, surplusSandboxPlan }
   }
 
-  const sendMethodNotAllowed = (res, message) => {
+  const sendMethodNotAllowed = (res, message, allow = 'GET') => {
+    if (res && !res.destroyed && !res.writableEnded && !res.headersSent) res.setHeader?.('Allow', allow)
     send(res, 405, { ok: false, code: 'METHOD_NOT_ALLOWED', error: message })
     return true
   }
@@ -3316,13 +3325,16 @@ export function createResourceUtilizationHttpHandler({
   }
 
   const sendQuotaMutationError = (res, error, { defaultCode, clientFallback, serverFallback, includeDetails = false }) => {
-    const status = Number.isInteger(error?.httpStatus) ? error.httpStatus : 500
-    const code = typeof error?.code === 'string' ? error.code : defaultCode
+    const status = Number.isInteger(error?.httpStatus) && error.httpStatus >= 400 && error.httpStatus <= 599 ? error.httpStatus : 500
+    const code = typeof error?.code === 'string' && /^[A-Z][A-Z0-9_]{1,63}$/.test(error.code) ? error.code : defaultCode
+    const safeDetails = includeDetails && Array.isArray(error?.details)
+      ? error.details.slice(0, 16).map(item => publicText(String(item ?? ''), 500))
+      : null
     send(res, status, {
       ok: false,
       code,
-      error: status < 500 ? (extractErrorText(error) || clientFallback) : serverFallback,
-      ...(includeDetails && Array.isArray(error?.details) ? { details: error.details } : {}),
+      error: status < 500 ? (publicText(extractErrorText(error), 500) || clientFallback) : serverFallback,
+      ...(safeDetails ? { details: safeDetails } : {}),
     })
     return true
   }
@@ -3336,7 +3348,8 @@ export function createResourceUtilizationHttpHandler({
 
     if (!isMainRoute && !isBriefRoute && !isQuotasCollection && !quotaItemMatch) return false
 
-    if (!guard(req, port)) {
+    const activePort = typeof port === 'function' ? port() : port
+    if (!guard(req, activePort)) {
       send(res, 403, { ok: false, code: 'LOOPBACK_REQUIRED', error: 'Loopback origin required' })
       return true
     }
@@ -3377,21 +3390,22 @@ export function createResourceUtilizationHttpHandler({
         }
         return true
       }
-      return sendMethodNotAllowed(res, 'Use GET or POST /v1/resource-utilization/quotas')
+      return sendMethodNotAllowed(res, 'Use GET or POST /v1/resource-utilization/quotas', 'GET, POST')
     }
 
     if (quotaItemMatch) {
-      if (req.method !== 'DELETE') return sendMethodNotAllowed(res, 'Use DELETE /v1/resource-utilization/quotas/:id')
+      if (req.method !== 'DELETE') return sendMethodNotAllowed(res, 'Use DELETE /v1/resource-utilization/quotas/:id', 'DELETE')
       if (!quotaStore || typeof quotaStore.remove !== 'function') return sendQuotaStoreUnavailable(res)
       let decodedId = ''
       try { decodedId = decodeURIComponent(quotaItemMatch[1]) } catch { decodedId = '' }
       try {
         const result = quotaStore.remove(decodedId)
         if (!result.deleted) {
+          const safeId = publicText(String(result.id ?? ''), 120)
           send(res, 404, {
             ok: false,
             code: 'QUOTA_WINDOW_NOT_FOUND',
-            error: `Quota window '${result.id}' not found`,
+            error: `Quota window '${safeId}' not found`,
           })
           return true
         }
@@ -3416,7 +3430,7 @@ export function createResourceUtilizationHttpHandler({
     }
 
     if (req.method !== 'GET') {
-      return sendMethodNotAllowed(res, isBriefRoute ? 'Use GET /v1/resource-utilization/brief' : 'Use GET /v1/resource-utilization')
+      return sendMethodNotAllowed(res, isBriefRoute ? 'Use GET /v1/resource-utilization/brief' : 'Use GET /v1/resource-utilization', 'GET')
     }
 
     const snap = await evaluateSnapshot()

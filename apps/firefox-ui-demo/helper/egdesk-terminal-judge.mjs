@@ -40,6 +40,7 @@ const STRUCTURED_SECRETS = [
   /(?<![A-Za-z0-9_./-])1\/\/0[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])/g,
   /\beyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{5,}={0,2}/g,
   /\bBearer[ \t]{1,8}[A-Za-z0-9._\-~+/=]{8,}/gi,
+  /(^|[\s([{"',;])(?:set-)?cookie[ \t]{0,4}:[ \t]{0,4}[^"'\r\n]{1,512}/gi,
   /(^|[\s([{"',;])(?:password|passwd|passphrase|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|비밀번호|패스워드|비번|암호|인증번호|토큰|인증[ \t]?키|api[ \t]?키)[ \t]{0,8}[=:][ \t]{0,8}(?:"[^"\n]{1,512}"|'[^'\n]{1,512}'|[^\s"'`,;]{1,512})/gi,
 ]
 const GENERIC_LONG_TOKEN = /\b[A-Za-z0-9+/_\-]{40,}={0,2}/g
@@ -221,6 +222,24 @@ export function stateResponse(state, { agentOwned = false } = {}) {
   }
 }
 
+const boundJudgeNum = (value, fallback, min = 1, max = 1_000_000) =>
+  (typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max ? Math.floor(value) : fallback)
+function safeJudgeLimits(limits) {
+  const src = limits && typeof limits === 'object' ? limits : TERMINAL_JUDGE_LIMITS
+  return {
+    tailLines: boundJudgeNum(src.tailLines, TERMINAL_JUDGE_LIMITS.tailLines, 1, 200),
+    tailChars: boundJudgeNum(src.tailChars, TERMINAL_JUDGE_LIMITS.tailChars, 1, 32_768),
+    lineChars: boundJudgeNum(src.lineChars, TERMINAL_JUDGE_LIMITS.lineChars, 1, 4096),
+    blocks: boundJudgeNum(src.blocks, TERMINAL_JUDGE_LIMITS.blocks, 1, 64),
+    blockChars: boundJudgeNum(src.blockChars, TERMINAL_JUDGE_LIMITS.blockChars, 1, 16_384),
+    picked: boundJudgeNum(src.picked, TERMINAL_JUDGE_LIMITS.picked, 1, 32),
+    pickedChars: boundJudgeNum(src.pickedChars, TERMINAL_JUDGE_LIMITS.pickedChars, 1, 65_536),
+    quietMs: boundJudgeNum(src.quietMs, TERMINAL_JUDGE_LIMITS.quietMs, 0, 3_600_000),
+    maxQuietMs: boundJudgeNum(src.maxQuietMs, TERMINAL_JUDGE_LIMITS.maxQuietMs, 1, 3_600_000),
+  }
+}
+const safeErrorCode = value => (typeof value === 'string' && /^[A-Za-z0-9_.-]{1,64}$/.test(value) ? value : 'unreachable')
+
 const hashOf = text => createHash('sha256').update(text).digest('hex').slice(0, 16)
 const fallbackState = ({ alive, exitCode, failed, quietMs }, limits) => {
   if (!alive) return failed === true || (Number.isInteger(exitCode) && exitCode !== 0) ? 'completed_error' : 'completed_ok'
@@ -238,10 +257,12 @@ function record(calibration, mode, judgments, fallback) {
  */
 export async function judgeTerminalState({ tail = '', alive, exitCode = null, failed = false, egressKind = 'terminal_output', quietMs = 0, mode = 'off', client = null, thresholds, timeoutMs = TERMINAL_JUDGE_TIMEOUT_MS,
   signal, calibration = null, egress = null, cache = null, limits = TERMINAL_JUDGE_LIMITS } = {}) {
+  const lim = safeJudgeLimits(limits)
+  const safeTimeoutMs = boundJudgeNum(timeoutMs, TERMINAL_JUDGE_TIMEOUT_MS, 1, 60_000)
   const safeQuietMs = Number.isFinite(quietMs) && quietMs >= 0 ? quietMs : 0
   const options = enumerateStateOptions({ alive, exitCode, failed })
-  const base = fallbackState({ alive, exitCode, failed, quietMs: safeQuietMs }, limits)
-  const text = redactTail(tail, limits)
+  const base = fallbackState({ alive, exitCode, failed, quietMs: safeQuietMs }, lim)
+  const text = redactTail(tail, lim)
   // Rule first: a secret prompt is never sent to a model.
   const rawTail = String(tail ?? '')
   const promptSample = rawTail.length > 4096 ? rawTail.slice(-4096) : rawTail
@@ -249,11 +270,12 @@ export async function judgeTerminalState({ tail = '', alive, exitCode = null, fa
   if (alive && PASSWORD_PROMPT.test(lastLine.slice(-512))) return { state: 'waiting_password', source: 'rule', requests: 0 }
   if (options.length === 1) return { state: options[0], source: 'runtime', requests: 0 }
   // Silence has not lasted long enough to say anything yet; a still-running process with no output is just running.
-  if (alive && (safeQuietMs < limits.quietMs || !text)) return { state: 'running_output', source: 'runtime', requests: 0 }
+  if (alive && (safeQuietMs < lim.quietMs || !text)) return { state: 'running_output', source: 'runtime', requests: 0 }
   if (mode !== 'advisory' && mode !== 'on') return { state: base, source: 'fallback', fallback: 'mode_off', requests: 0 }
   if (!client?.decide) return { state: base, source: 'fallback', fallback: 'not_configured', requests: 0 }
   if (egress?.allows?.(egressKind) !== true) return { state: base, source: 'fallback', fallback: 'evidence_unavailable', requests: 0 }
-  const key = `${mode}|${Boolean(alive)}|${exitCode}|${failed === true}|${safeQuietMs >= limits.maxQuietMs}|${hashOf(text)}`
+  if (signal?.aborted) return { state: base, source: 'fallback', fallback: 'aborted', requests: 0 }
+  const key = `${mode}|${Boolean(alive)}|${exitCode}|${failed === true}|${safeQuietMs >= lim.maxQuietMs}|${hashOf(text)}`
   if (mode === 'on') {
     const cached = cache?.get(key)
     if (cached) return { ...cached, requests: 0, cached: true }
@@ -266,9 +288,9 @@ export async function judgeTerminalState({ tail = '', alive, exitCode = null, fa
       input: [{ role: 'user', content: [{ type: 'input_json', data: { process: { alive, exit_code: exitCode, quiet_ms: Math.round(safeQuietMs) }, output_tail: text } }] }],
       questions: [choiceQuestion('terminal_state', 'Which state is this terminal process in, judging from the output tail and process facts? Pick only a listed state.',
         tableOptions(Object.fromEntries(options.map(name => [name, TERMINAL_STATES[name]]))))],
-      timeoutMs, signal })
+      timeoutMs: safeTimeoutMs, signal })
   } catch (error) {
-    const code = typeof error?.code === 'string' ? error.code : 'unreachable'
+    const code = safeErrorCode(error?.code)
     record(calibration, mode, [], code)
     return { state: base, source: 'fallback', fallback: code, requests: 1 }
   }
@@ -305,6 +327,7 @@ function blockHead(text, limits) {
   return (cut ? safeSliceStart(out, blockChars) : out) + (cut || lines.length > BLOCK_LINES ? '\n…' : '')
 }
 export function enumerateLogBlocks(output, limits = TERMINAL_JUDGE_LIMITS) {
+  const lim = safeJudgeLimits(limits)
   const cleaned = normalizeNfcFast(stripAnsi(String(output ?? '')).replace(/\r\n?/g, '\n'))
     .replace(PEM_FULL, '[redacted]')
     .replace(PEM_TAIL, '\n[redacted]')
@@ -320,11 +343,11 @@ export function enumerateLogBlocks(output, limits = TERMINAL_JUDGE_LIMITS) {
   }
   flush()
   for (let index = blocks.length - 1; index >= 0; index--) if (runtimeReadable(blocks[index])) blocks.splice(index, 1)
-  // At most limits.blocks blocks, in output order: the blocks the runtime marks as failures are kept first, the rest are the latest ones.
-  const marked = blocks.map((text, index) => (FAILURE_WORDS.test(text) ? index : -1)).filter(index => index >= 0).slice(-limits.blocks)
+  // At most lim.blocks blocks, in output order: the blocks the runtime marks as failures are kept first, the rest are the latest ones.
+  const marked = blocks.map((text, index) => (FAILURE_WORDS.test(text) ? index : -1)).filter(index => index >= 0).slice(-lim.blocks)
   const keep = new Set(marked)
-  for (let index = blocks.length - 1; index >= 0 && keep.size < limits.blocks; index--) keep.add(index)
-  return [...keep].sort((x, y) => x - y).map((index, i) => ({ id: `b${i + 1}`, text: blockHead(blocks[index], limits), failureMarker: FAILURE_WORDS.test(blocks[index]) }))
+  for (let index = blocks.length - 1; index >= 0 && keep.size < lim.blocks; index--) keep.add(index)
+  return [...keep].sort((x, y) => x - y).map((index, i) => ({ id: `b${i + 1}`, text: blockHead(blocks[index], lim), failureMarker: FAILURE_WORDS.test(blocks[index]) }))
 }
 
 /**
@@ -333,37 +356,39 @@ export function enumerateLogBlocks(output, limits = TERMINAL_JUDGE_LIMITS) {
  */
 export async function pickRelevantBlocks({ blocks = [], mode = 'off', client = null, thresholds, timeoutMs = TERMINAL_JUDGE_TIMEOUT_MS, signal, calibration = null,
   egress = null, egressKind = 'terminal_output', limits = TERMINAL_JUDGE_LIMITS } = {}) {
+  const lim = safeJudgeLimits(limits)
+  const safeTimeoutMs = boundJudgeNum(timeoutMs, TERMINAL_JUDGE_TIMEOUT_MS, 1, 60_000)
   const safeBlocks = Array.isArray(blocks) ? blocks.filter(b => b && typeof b.id === 'string' && typeof b.text === 'string') : []
   const fallback = () => {
     const marked = safeBlocks.filter(b => b.failureMarker), last = safeBlocks.at(-1)
-    return [...new Map([...marked, ...(last ? [last] : [])].map(b => [b.id, b])).values()].slice(0, limits.picked)
+    return [...new Map([...marked, ...(last ? [last] : [])].map(b => [b.id, b])).values()].slice(0, lim.picked)
   }
   const trim = list => {
     let total = 0
     const out = []
     for (const b of list) {
-      if (total + b.text.length > limits.pickedChars) continue
+      if (total + b.text.length > lim.pickedChars) continue
       total += b.text.length
       out.push(b)
     }
     return out
   }
   if (!safeBlocks.length) return { blocks: [], source: 'runtime', requests: 0 }
-  if ((mode !== 'advisory' && mode !== 'on') || !client?.decide || egress?.allows?.(egressKind) !== true) return { blocks: trim(fallback()), source: 'fallback', requests: 0 }
+  if ((mode !== 'advisory' && mode !== 'on') || !client?.decide || egress?.allows?.(egressKind) !== true || signal?.aborted) return { blocks: trim(fallback()), source: 'fallback', requests: 0 }
   const th = decisionThresholds(thresholds)
   let answer
   try {
-    const safe = safeBlocks // already bounded, head-kept and secret-masked by enumerateLogBlocks
-    answer = await client.decide({ input: [{ role: 'user', content: [{ type: 'input_json', data: { blocks: safe.map(b => ({ id: b.id, text: b.text })) } }] }],
-      questions: safe.map(b => predicateQuestion(`log_${b.id}`, `Is log block ${b.id} needed to understand and fix the failure of this command?`)), timeoutMs, signal })
+    const safe = safeBlocks.slice(0, lim.blocks).map(b => ({ id: b.id, text: safeSliceStart(redactStructuredSecrets(b.text), lim.blockChars) }))
+    answer = await client.decide({ input: [{ role: 'user', content: [{ type: 'input_json', data: { blocks: safe } }] }],
+      questions: safe.map(b => predicateQuestion(`log_${b.id}`, `Is log block ${b.id} needed to understand and fix the failure of this command?`)), timeoutMs: safeTimeoutMs, signal })
   } catch (error) {
-    const code = typeof error?.code === 'string' ? error.code : 'unreachable'
+    const code = safeErrorCode(error?.code)
     try { calibration?.record?.({ feature: 'terminal_state', mode, judgments: [], fallback: code }) } catch { /* ignore */ }
     return { blocks: trim(fallback()), source: 'fallback', requests: 1 }
   }
   const verdicts = safeBlocks.map(b => ({ id: b.id, ...readPredicate(answer?.answers, `log_${b.id}`, th.relevant) }))
   try { calibration?.record?.({ feature: 'terminal_state', mode, judgments: verdicts.map(v => ({ q: 'log_block', would: v.state === 'yes' ? 'attach' : 'skip', p: v.probability ?? undefined, threshold: th.relevant })) }) } catch { /* ignore */ }
-  const picked = safeBlocks.filter(b => verdicts.find(v => v.id === b.id)?.state === 'yes').slice(0, limits.picked)
+  const picked = safeBlocks.filter(b => verdicts.find(v => v.id === b.id)?.state === 'yes').slice(0, lim.picked)
   // Advisory acts on the runtime's own marks; `shadow` says which blocks the model's answers would have chosen.
   if (mode === 'advisory') return { blocks: trim(fallback()), source: 'fallback', requests: 1, shadow: trim(picked).map(b => b.id) }
   return { blocks: trim(picked.length ? picked : fallback()), source: picked.length ? 'decision' : 'fallback', requests: 1 }

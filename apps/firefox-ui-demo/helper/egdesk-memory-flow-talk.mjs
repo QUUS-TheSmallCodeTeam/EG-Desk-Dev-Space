@@ -1,3 +1,4 @@
+import { publicText, safeSlice } from './codex-chat-values.mjs'
 import { FOREGROUND_DECISION_TIMEOUT_MS } from './egdesk-decision-client.mjs'
 import { memoryShowConcepts, memoryShowInput } from './egdesk-memory-show-talk.mjs'
 import { choiceQuestion, decisionThresholds, readChoice } from './egdesk-decision-questions.mjs'
@@ -6,7 +7,32 @@ export const MEMORY_FLOW_QUESTION = 'Does the person ask to arrange a remembered
 
 const list = value => Array.isArray(value) ? value : []
 const isObj = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value)
-const clip = (value, max = 160) => (typeof value === 'string' ? value.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, max) : '')
+const clip = (value, max = 160) => (typeof value === 'string' ? safeSlice(value.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim(), max) : '')
+const clipPublic = (value, max = 160) => (typeof value === 'string' ? safeSlice(publicText(value.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim(), max * 2), max) : '')
+const PROHIBITED_STATES = new Set(['prohibited', 'forbidden', 'do_not_remember', 'forbid', 'prohibit', 'tombstoned', 'tombstone', 'prohibition', 'never'])
+const normPolicyKey = v => (typeof v === 'string' ? v.normalize('NFKC').trim().toLowerCase() : '')
+function isProhibitedRecord(rec) {
+  return Boolean(rec && typeof rec === 'object' && (
+    rec.prohibited === true || rec.forbidden === true || rec.forbid === true || rec.doNotRemember === true || rec.deleted === true
+    || PROHIBITED_STATES.has(normPolicyKey(rec.status))
+    || PROHIBITED_STATES.has(normPolicyKey(rec.type))
+    || PROHIBITED_STATES.has(normPolicyKey(rec.kind))
+    || PROHIBITED_STATES.has(normPolicyKey(rec.memoryPolicy))
+  ))
+}
+function collectBlockedIds(graph) {
+  const blocked = new Set()
+  for (const col of [graph?.prohibitions, graph?.tombstones, graph?.doNotRemember, graph?.forbidRules]) {
+    for (const rule of list(col)) {
+      const id = typeof rule === 'string' ? rule : (rule?.factId ?? rule?.nodeId ?? rule?.targetId ?? rule?.id)
+      if (typeof id === 'string' && id) blocked.add(id)
+    }
+  }
+  for (const row of list(graph?.membrainLog)) {
+    if (row?.kind === 'forbid' && typeof row.targetId === 'string' && row.targetId) blocked.add(row.targetId)
+  }
+  return blocked
+}
 const normalizedConceptTitle = title => (typeof title === 'string' ? title.normalize('NFKC').toLowerCase() : '')
 const conceptTitleAmbiguous = (concepts, target) => {
   const key = normalizedConceptTitle(target?.title)
@@ -18,6 +44,7 @@ export function buildMemoryFlow(graph, id) {
   if (!isObj(graph) || typeof id !== 'string' || !id) return null
   const concept = memoryShowConcepts(graph).find(c => c.id === id)
   if (!concept) return null
+  const blocked = collectBlockedIds(graph)
   const rows = list(graph.membrainLog), sources = new Map()
   for (const row of rows) {
     if (!isObj(row)) continue
@@ -30,19 +57,19 @@ export function buildMemoryFlow(graph, id) {
   const source = (key) => { const row = sources.get(key); return row ? { at: row.at, conversationId: row.conversationId, answerId: row.answerId } : null }
   const occurrences = new Map()
   for (const item of list(graph.occurrences)) {
-    if (!isObj(item) || typeof item.snapshotId !== 'string' || !item.snapshotId) continue
+    if (!isObj(item) || typeof item.snapshotId !== 'string' || !item.snapshotId || isProhibitedRecord(item) || blocked.has(item.refId) || blocked.has(item.conceptId)) continue
     if (!occurrences.has(item.snapshotId)) occurrences.set(item.snapshotId, [])
     occurrences.get(item.snapshotId).push(item)
   }
-  const local = s => (occurrences.get(s.snapshotId) || list(s.occurrences)).filter(isObj)
-  const matches = list(graph.snapshots).filter(s => isObj(s) && typeof s.snapshotId === 'string' && s.snapshotId && slices.includes(s.timeSlice) && local(s).some(o => o.refId === s.rootRef && o.conceptId === id))
+  const local = s => (occurrences.get(s.snapshotId) || list(s.occurrences)).filter(o => isObj(o) && !isProhibitedRecord(o) && !blocked.has(o.refId) && !blocked.has(o.conceptId))
+  const matches = list(graph.snapshots).filter(s => isObj(s) && typeof s.snapshotId === 'string' && s.snapshotId && !isProhibitedRecord(s) && !blocked.has(s.snapshotId) && slices.includes(s.timeSlice) && local(s).some(o => o.refId === s.rootRef && o.conceptId === id))
   const bands = slices.map(slice => matches.filter(s => s.timeSlice === slice).sort((a,b) => (source(`snapshots/${a.snapshotId}`)?.at || '').localeCompare(source(`snapshots/${b.snapshotId}`)?.at || '')))
   // Reserve a slot per represented time band, then prefer its latest remaining records.
   let spare = 4 - bands.filter(b => b.length).length
   const counts = bands.map(b => +!!b.length)
   for (const i of [1,0,2]) { const n = Math.min(spare, Math.max(0,bands[i].length-1)); counts[i] += n; spare -= n }
-  const snapshots = bands.flatMap((b,i) => b.slice(-counts[i]).map(s => ({ id: s.snapshotId, time: s.timeSlice, title: clip(s.label,80), source: source(`snapshots/${s.snapshotId}`), parts: local(s).filter(o => o.parentRef != null).sort((a,b) => orderOf(a.order) - orderOf(b.order)).slice(0,8).map(o => ({ title: clip(o.label,80), layer: clip(o.layer,32), source: typeof o.refId === 'string' ? source(`occurrences/${o.refId}`) : null })) })))
-  const facts = list(graph.nodes).filter(n => isObj(n) && n.type === 'fact' && n.about === id && typeof n.id === 'string' && n.id).map(n => ({ id:n.id, text:clip(n.value || n.summary), source:source(`nodes/${n.id}`), next: typeof n.supersededBy === 'string' ? n.supersededBy : null })).sort((a,b) => (a.source?.at || '').localeCompare(b.source?.at || '')).slice(-8)
+  const snapshots = bands.flatMap((b,i) => b.slice(-counts[i]).map(s => ({ id: s.snapshotId, time: s.timeSlice, title: clipPublic(s.label,80), source: source(`snapshots/${s.snapshotId}`), parts: local(s).filter(o => o.parentRef != null).sort((a,b) => orderOf(a.order) - orderOf(b.order)).slice(0,8).map(o => ({ title: clipPublic(o.label,80), layer: clip(o.layer,32), source: typeof o.refId === 'string' ? source(`occurrences/${o.refId}`) : null })) })))
+  const facts = list(graph.nodes).filter(n => isObj(n) && n.type === 'fact' && !isProhibitedRecord(n) && n.about === id && typeof n.id === 'string' && n.id && !blocked.has(n.id)).map(n => ({ id:n.id, text:clipPublic(n.value || n.summary), source:source(`nodes/${n.id}`), next: typeof n.supersededBy === 'string' ? n.supersededBy : null })).sort((a,b) => (a.source?.at || '').localeCompare(b.source?.at || '')).slice(-8)
   const ids = new Set(facts.map(f => f.id))
   return { title:concept.title, snapshots, facts:facts.map(({next,...f}) => ({...f, next:ids.has(next) ? next : null})) }
 }
@@ -50,7 +77,7 @@ export function buildMemoryFlow(graph, id) {
 export async function askMemoryFlow({ message, graph, client, thresholds: overrides, timeoutMs, signal } = {}) {
   if (!client || typeof client.decide !== 'function') return { status: 'fallback', reason: 'not_configured' }
   if (signal?.aborted) return { status: 'fallback', reason: 'aborted' }
-  const text = clip(message, 4000)
+  const text = clip(typeof message === 'string' ? message.normalize('NFC') : '', 4000)
   if (!text || typeof message !== 'string' || message.length > 4000) return { status: 'none', reason: 'invalid_input' }
   const concepts = memoryShowConcepts(graph)
   if (!concepts.length) return { status: 'none', reason: 'no_concepts' }
@@ -59,8 +86,9 @@ export async function askMemoryFlow({ message, graph, client, thresholds: overri
     { value: 'none', description: 'No visual Desk diagram or timeline requested (including plain text summaries, opening the memory map, pure negations, quoted examples, or ambiguity).' },
   ])
   const t = decisionThresholds(overrides)
+  const safeTimeoutMs = timeoutMs === undefined ? undefined : (typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.min(timeoutMs, 120_000) : undefined)
   let result
-  try { result = await client.decide({ input: memoryShowInput({ message: text, concepts }), questions: [question], timeoutMs, signal }) }
+  try { result = await client.decide({ input: memoryShowInput({ message: text, concepts }), questions: [question], timeoutMs: safeTimeoutMs, signal }) }
   catch { return { status: 'fallback', reason: signal?.aborted ? 'aborted' : 'unreachable' } }
   const r = readChoice(result?.answers, 'memory_flow_pick', { minConfidence: t.choice, minMargin: t.margin })
   const receipt = { useCase: 'chat.memory_flow', usage: result?.usage, value: r.value, state: r.state, confidence: r.confidence }

@@ -100,10 +100,53 @@ function siteWith(siteForHost, hostname) {
   } catch { return null }
 }
 
+function mappedIpv4Host(hostname) {
+  const host = typeof hostname === 'string' ? hostname.toLowerCase() : ''
+  const hex = /^\[::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})\]$/.exec(host)
+  if (hex) {
+    const hi = parseInt(hex[1], 16), lo = parseInt(hex[2], 16)
+    return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`
+  }
+  const dotted = /^\[::ffff:(\d{1,3}(?:\.\d{1,3}){3})\]$/.exec(host)
+  return dotted ? dotted[1] : null
+}
+
+function isAlwaysBlockedIpHost(hostname) {
+  const host = canonicalHost(hostname)
+  const ip = mappedIpv4Host(host) || host
+  if (IPV4.test(ip)) {
+    const parts = ip.split('.').map(Number)
+    if (parts.length !== 4 || parts.some(n => !Number.isInteger(n) || n < 0 || n > 255)) return true
+    if (parts[0] === 0) return true // 0.0.0.0/8 unspecified
+    if (parts[0] === 169 && parts[1] === 254) return true // 169.254.0.0/16 link-local / cloud metadata
+    return false
+  }
+  if (host.startsWith('[') && host.endsWith(']')) {
+    const inner = host.slice(1, -1)
+    if (inner === '::' || /^(?:0+:){0,7}0+$/.test(inner)) return true
+    if (/^fe[89ab][0-9a-f]:/i.test(inner)) return true // fe80::/10 link-local IPv6
+  }
+  return false
+}
+
+function rawAuthorityHost(value) {
+  const m = /^[a-z][a-z0-9+.-]*:\/\/([^/?#]*)/i.exec(value)
+  if (!m) return null
+  const auth = m[1]
+  const at = auth.lastIndexOf('@')
+  const hostPort = at >= 0 ? auth.slice(at + 1) : auth
+  if (hostPort.startsWith('[')) {
+    const end = hostPort.indexOf(']')
+    return end >= 0 ? hostPort.slice(0, end + 1).toLowerCase() : null
+  }
+  const colon = hostPort.indexOf(':')
+  return (colon >= 0 ? hostPort.slice(0, colon) : hostPort).toLowerCase().replace(/\.$/, '')
+}
+
 // An http(s) URL the navigate tool accepts today (runtime safeUrl), or the reason it is not one.
 function parseWebUrl(value) {
   if (typeof value !== 'string' || !value || value.length > NAVIGATION_POLICY_LIMITS.url ||
-      /[\u0000- \u007f]/.test(value)) return { error: 'invalid-url' }
+      !value.isWellFormed() || /[\u0000- \u007f-\u009f\u202a-\u202e\u2066-\u2069]/.test(value)) return { error: 'invalid-url' }
   let url
   try { url = new URL(value) } catch { return { error: 'invalid-url' } }
   if (url.protocol !== 'http:' && url.protocol !== 'https:') {
@@ -111,6 +154,11 @@ function parseWebUrl(value) {
   }
   if (url.username || url.password) return { error: 'credentials-in-url' }
   if (hasEmptyDomainLabel(url.hostname)) return { error: 'invalid-url' }
+  const canon = canonicalHost(url.hostname)
+  if (IPV4.test(canon)) {
+    const rawHost = rawAuthorityHost(value)
+    if (rawHost !== canon) return { error: 'invalid-url' }
+  }
   return { url }
 }
 
@@ -153,8 +201,16 @@ function normalizeHostPattern(raw, kind) {
 }
 
 function matchingRule(host, rules) {
+  const mapped = mappedIpv4Host(host)
   for (const rule of rules) {
-    if (rule.startsWith('*.') ? (host.length > rule.length - 1 && host.endsWith(rule.slice(1))) : host === rule) return rule
+    if (rule.startsWith('*.')) {
+      if (host.length > rule.length - 1 && host.endsWith(rule.slice(1))) return rule
+      continue
+    }
+    if (host === rule) return rule
+    if (mapped && mapped === rule) return rule
+    const ruleMapped = mappedIpv4Host(rule)
+    if (ruleMapped && (host === ruleMapped || mapped === ruleMapped)) return rule
   }
   return null
 }
@@ -230,6 +286,7 @@ export function evaluateNavigation(url, policy, context = {}) {
   const facts = { host, scope: rules.scope }
   const blockedBy = matchingRule(host, rules.block)
   if (blockedBy) return decide(false, 'blocked-host', layer, { ...facts, rule: blockedBy })
+  if (isAlwaysBlockedIpHost(host)) return decide(false, 'blocked-host', layer, facts)
   const from = webUrlOrNull(ctx.fromUrl)
   if (from?.protocol === 'https:' && target.url.protocol === 'http:' && !rules.allowDowngrade) {
     return decide(false, 'insecure-downgrade', layer, facts)

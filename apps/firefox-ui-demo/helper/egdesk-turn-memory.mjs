@@ -100,7 +100,21 @@ export const RECORD_WITH_PREVIOUS = 'Judge only what the person\'s own message s
 
 export const TN_ACTION = 'Does the message ask the assistant to carry out an operation outside the conversation, such as running a command or tests, building, deploying, opening a page or sending something, rather than to answer, explain, summarize or recall something?'
 
+const safeTailSlice = (text, max) => {
+  if (typeof text !== 'string' || !Number.isFinite(max) || max <= 0) return ''
+  if (text.length <= max) return text
+  let start = text.length - Math.floor(max)
+  if (start > 0 && start < text.length && text.charCodeAt(start - 1) >= 0xd800 && text.charCodeAt(start - 1) <= 0xdbff && text.charCodeAt(start) >= 0xdc00 && text.charCodeAt(start) <= 0xdfff) start++
+  return text.slice(start)
+}
+const safeIsoEpoch = value => (Number.isSafeInteger(value) && Math.abs(value) <= 8.64e15 ? new Date(value).toISOString() : null)
+const safeDecisionTimeout = (value, fallback) => (typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.min(value, 120_000) : fallback)
+
 export async function triageTurn({ message, heldTitles = [], heldDigest = null, stored = null, live = null, client, askedAt = null, signal, timeoutMs = 2000, extraQuestions = [], extraEvidence = '', ruleSet = 'default', previousReply = null } = {}) {
+  if (signal?.aborted) {
+    return { status: 'fallback', reason: 'aborted', courtesy: { state: 'unknown', p: null }, need: { state: 'unknown', p: null }, recall: { state: 'unknown', p: null }, record: { state: 'unknown', p: null }, catalog: null, usage: null }
+  }
+  const safeTimeoutMs = safeDecisionTimeout(timeoutMs, 2000)
   // extraQuestions: self-contained questions of another turn-start judgment (the browser entry) that ride on this one request. They are
   // appended AFTER the triage questions, never named tn_*, and their answers are returned untouched in `extra`; the triage reading ignores them.
   const withPrevious = previousReplyInput(previousReply).length > 0
@@ -119,13 +133,13 @@ export async function triageTurn({ message, heldTitles = [], heldDigest = null, 
   const input = [{ role: 'developer', content: ruleSet === 'action' ? `${TRIAGE_RULES}\n${ACTION_MEMORY_RULE}` : TRIAGE_RULES },
     { role: 'user', content: `Held in the answering model's context:\n${heldBlock(heldTitles, heldDigest)}` },
     ...(Array.isArray(stored) ? [{ role: 'user', content: `Stored pages that are not held (titles only):\n${catalogBlock(stored)}` }] : []),
-    ...(typeof live === 'string' && live.trim() ? [{ role: 'user', content: `Live conversation (recent turns, bounded):\n${live.slice(-3000)}` }] : []),
+    ...(typeof live === 'string' && live.trim() ? [{ role: 'user', content: `Live conversation (recent turns, bounded):\n${safeTailSlice(live, 3000)}` }] : []),
     ...previousReplyInput(previousReply),
     { role: 'user', content: `${clockLine(askedAt)}\nMessage:\n${message}` },
     // c28: the evidence of the riding questions (the browser entry's open pages), after the message; absent: the request is as before, byte for byte
     ...(typeof extraEvidence === 'string' && extraEvidence.trim() ? [{ role: 'user', content: extraEvidence }] : [])]
   try {
-    const result = await client.decide({ input, questions, timeoutMs, signal })
+    const result = await client.decide({ input, questions, timeoutMs: safeTimeoutMs, signal })
     return { status: 'ready', courtesy: ternary(result.answers?.tn_courtesy), need: ternary(result.answers?.tn_need), recall: ternary(result.answers?.tn_recall), record: ternary(result.answers?.tn_record),
       ...(ruleSet === 'action' ? { action: ternary(result.answers?.tn_action) } : {}),
       catalog: Array.isArray(stored) ? { listed: Math.min(stored.length, CATALOG_LIMIT), complete: stored.length <= CATALOG_LIMIT } : null, usage: result.usage ?? null,
@@ -244,14 +258,15 @@ async function secondLabelStep({ design, wording, answers, spans, message, input
  * The pages kept are listed in the old order. Nothing here reads page text or asks a model.
  */
 export function writeCandidateOrder({ message = '', picks = [], held = [], previous = [], pages, scope = null, max = 8 } = {}) {
-  const all = [...new Set([...picks, ...held])].map(id => pages?.get?.(id)).filter(p => p && allowsPage(p, scope))
-  if (all.length <= max) return all
-  const ids = new Set(all.map(p => p.id)), pickSet = new Set(picks)
-  const text = String(message || '').toLowerCase()
-  const named = p => { const t = String(p.title ?? '').trim().toLowerCase(); return t.length >= (/^[\x00-\x7f]+$/.test(t) ? 3 : 2) && text.includes(t) }
-  const rank = [...picks.filter(id => ids.has(id)), ...all.filter(p => !pickSet.has(p.id) && named(p)).map(p => p.id),
-    ...(Array.isArray(previous) ? previous : []).filter(id => ids.has(id)), ...[...held].reverse().filter(id => ids.has(id))]
-  const keep = new Set([...new Set(rank)].slice(0, max))
+  const safeMax = Number.isSafeInteger(max) && max >= 0 ? Math.min(max, 64) : 8
+  const all = [...new Set([...(Array.isArray(picks) ? picks : []), ...(Array.isArray(held) ? held : [])])].map(id => pages?.get?.(id)).filter(p => p && allowsPage(p, scope))
+  if (all.length <= safeMax) return all
+  const ids = new Set(all.map(p => p.id)), pickSet = new Set(Array.isArray(picks) ? picks : [])
+  const text = String(message || '').normalize('NFC').toLowerCase()
+  const named = p => { const t = String(p.title ?? '').normalize('NFC').trim().toLowerCase(); return t.length >= (/^[\x00-\x7f]+$/.test(t) ? 3 : 2) && text.includes(t) }
+  const rank = [...(Array.isArray(picks) ? picks : []).filter(id => ids.has(id)), ...all.filter(p => !pickSet.has(p.id) && named(p)).map(p => p.id),
+    ...(Array.isArray(previous) ? previous : []).filter(id => ids.has(id)), ...[...(Array.isArray(held) ? held : [])].reverse().filter(id => ids.has(id))]
+  const keep = new Set([...new Set(rank)].slice(0, safeMax))
   return all.filter(p => keep.has(p.id))
 }
 
@@ -266,11 +281,14 @@ export async function judgeTurnWrite({ message, candidates = [], client, askedAt
   // The two-step hybrid's second step uses the measured per-predicate choice (SPLIT_WORDING_CHOICE: v2, own v3) unless a wording is given;
   // every other design keeps v1 unless asked (L7 c24, Main's rule after terse-record-v1).
   const wording = SPLIT_WORDINGS.includes(splitWording) ? splitWording : isHybridTwoStep(design) ? 'v2' : 'v1'
-  const pages = candidates.slice(0, maxCandidates)
+  const safeMaxCandidates = Number.isSafeInteger(maxCandidates) && maxCandidates >= 0 ? Math.min(maxCandidates, 64) : 8
+  const safeTimeoutMs = safeDecisionTimeout(timeoutMs, 3000)
+  const pages = (Array.isArray(candidates) ? candidates : []).slice(0, safeMaxCandidates)
   const spans = speechSegments(message)
   const none = (reason, extra = {}) => ({ proposal: { op: 'none', reason }, receipt: { reason, ...extra } })
   if (!client || typeof message !== 'string' || !message.trim()) return none('not_configured')
-  if (targetDesign === 'about') return judgeWriteAbout({ message, pages, spans, client, askedAt, signal, timeoutMs, none, design, wording })
+  if (signal?.aborted) return none('judge_failed', { code: 'aborted' })
+  if (targetDesign === 'about') return judgeWriteAbout({ message, pages, spans, client, askedAt, signal, timeoutMs: safeTimeoutMs, none, design, wording })
   const options = [...pages.map((p, i) => ({ value: stableAlias(i), description: `Record this as a status change of page ${stableAlias(i)}.` })),
     { value: 'new', description: 'Add a new page for this message.' }, { value: 'none', description: 'Do not add anything.' },
     { value: 'unsure', description: 'The options do not fit, or it cannot be told.' }]
@@ -284,8 +302,8 @@ export async function judgeTurnWrite({ message, candidates = [], client, askedAt
     { role: 'user', content: `Candidate pages:\n${pages.length ? pages.map((p, i) => pageBlock(stableAlias(i), p, 500)).join('\n\n') : '(none)'}` },
     { role: 'user', content: `${clockLine(askedAt)}\nMessage:\n${message}` }]
   let result
-  try { result = await client.decide({ input, questions, timeoutMs, signal }) } catch (error) { return none('judge_failed', { code: error?.code ?? 'unreachable' }) }
-  const speechAnswers = await secondLabelStep({ design, wording, answers: result.answers, spans, message, input, client, signal, timeoutMs })
+  try { result = await client.decide({ input, questions, timeoutMs: safeTimeoutMs, signal }) } catch (error) { return none('judge_failed', { code: error?.code ?? 'unreachable' }) }
+  const speechAnswers = await secondLabelStep({ design, wording, answers: result.answers, spans, message, input, client, signal, timeoutMs: safeTimeoutMs })
   const target = readChoice(result.answers, 'tw_target', { minConfidence: 0.75, minMargin: 0.2 })
   // One entry per sentence that got at least one label above its bar: offsets and label words only, never text, scores or runner-ups.
   const installed = speechDesignInterpretations(design, speechAnswers.answers, spans)
@@ -298,7 +316,7 @@ export async function judgeTurnWrite({ message, candidates = [], client, askedAt
   const receipt = { target: { value: target.state === 'accepted' ? target.value : null, confidence: target.confidence, margin: target.margin, top: rows[0] ?? null, second: rows[1] ?? null, options: options.length }, labels, spans: installed, sentences: spans.length, status: said.state === 'accepted' ? said.value : null, usage: result.usage ?? null, questions: questions.length }
   if (target.state !== 'accepted' || target.value === 'none' || target.value === 'unsure') return { proposal: { op: 'none', reason: target.state !== 'accepted' ? 'target_undecided' : target.value === 'none' ? 'not_recorded' : 'unsure' }, receipt }
   if (!rec.recordable) return { proposal: { op: 'none', reason: 'question' }, receipt }
-  const spokenAt = Number.isSafeInteger(askedAt) ? new Date(askedAt).toISOString() : null
+  const spokenAt = safeIsoEpoch(askedAt)
   if (target.value === 'new') {
     if (rec.slice === 'unknown') return { proposal: { op: 'none', reason: 'time_slice_unclear' }, receipt }
     const links = pages.map((p, i) => ({ p, i })).filter(({ i }) => ternary(result.answers?.[`tw_link_${i}`]).state === 'yes').map(({ p }) => ({ type: 'same_task', to: p.id }))
@@ -353,7 +371,7 @@ async function judgeWriteAbout({ message, pages, spans, client, askedAt, signal,
     labels, spans: installed, sentences: spans.length, status: state, usage: result.usage ?? null, questions: questions.length, ...(speechAnswers.second ? { speechSecond: speechAnswers.second } : {}) }
   if (derived.target === null) return { proposal: { op: 'none', reason: derived.reason }, receipt }
   if (!rec.recordable) return { proposal: { op: 'none', reason: 'question' }, receipt }
-  const spokenAt = Number.isSafeInteger(askedAt) ? new Date(askedAt).toISOString() : null
+  const spokenAt = safeIsoEpoch(askedAt)
   if (derived.target === 'new') {
     if (rec.slice === 'unknown') return { proposal: { op: 'none', reason: 'time_slice_unclear' }, receipt }
     const links = await related(-1)
@@ -525,16 +543,23 @@ export function createWikiWriter(wiki, { enabled = false, canWrite = () => false
  *   awaited inside judgeWrite (triage is then null in the result and `triageLater` is its promise). It is not bound by the packet deadline.
  */
 export async function prepareTurnMemory({ message, wiki, client, scope = null, askedAt = null, position, delivered = null, threadKey = null, live = null, budget = {}, ontologyWrite = false, skipOnNeed = true, heldExcerpts = true, signal, deadlineMs = null, packetFirst = false, clock = REAL_CLOCK, extraQuestions = [], extraEvidence = '', writeTarget = TURN_MEMORY_WRITE_TARGET, previous = null, speechDesign = 'axes-isolated', splitWording = null, ruleSet = 'default', previousReply = null } = {}) {
+  const baseClock = clock && typeof clock.now === 'function' ? clock : REAL_CLOCK
+  const safeClock = {
+    ...baseClock,
+    now: () => { try { const v = baseClock.now(); return typeof v === 'number' && Number.isFinite(v) ? v : Date.now() } catch { return Date.now() } },
+    setTimer: typeof baseClock.setTimer === 'function' ? (fn, ms) => baseClock.setTimer(fn, ms) : REAL_CLOCK.setTimer,
+    clearTimer: typeof baseClock.clearTimer === 'function' ? handle => baseClock.clearTimer(handle) : REAL_CLOCK.clearTimer,
+  }
   // The deadline is ONE point on ONE clock, fixed here. Everything below asks that clock; a timer only wakes the wait up.
-  const deadlineAt = Number.isFinite(deadlineMs) ? clock.now() + Math.max(0, deadlineMs) : null
-  const remaining = () => (deadlineAt === null ? null : Math.max(0, deadlineAt - clock.now()))
+  const deadlineAt = Number.isFinite(deadlineMs) ? safeClock.now() + Math.max(0, deadlineMs) : null
+  const remaining = () => (deadlineAt === null ? null : Math.max(0, deadlineAt - safeClock.now()))
   const loopBudget = () => (deadlineAt === null ? budget : { ...budget, deadlineAt })
-  const minCallMs = Number.isFinite(budget?.minCallMs) ? budget.minCallMs : MIN_CALL_MS
+  const minCallMs = Number.isFinite(budget?.minCallMs) && budget.minCallMs >= 0 ? budget.minCallMs : MIN_CALL_MS
   const pos = position?.kind === 'mid' ? position : { kind: 'first', reason: position?.reason ?? 'unspecified' }
   const receipts = usableReceipts(delivered, pos, threadKey)
   const heldPages = Object.keys(receipts.pages ?? {}).map(id => wiki.pages.get(id)).filter(p => p && allowsPage(p, scope))
   // Held AND unchanged: the receipt's revision and content key still match the page as it is now (the loop's own test of "already delivered").
-  const heldSame = heldPages.filter(p => receipts.pages[p.id]?.revision === p.revision && receipts.pages[p.id]?.hash === (p.contentKey ?? sha256Hex(p.body))).map(p => p.id)
+  const heldSame = heldPages.filter(p => Object.hasOwn(receipts.pages, p.id) && receipts.pages[p.id]?.revision === p.revision && receipts.pages[p.id]?.hash === (p.contentKey ?? sha256Hex(p.body))).map(p => p.id)
   const heldDigest = heldExcerpts !== false ? heldPages.map(p => ({ title: p.title, status: p.status, excerpt: p.body })) : null
   // Mid-session triage also sees what else is stored (titles only). The first-turn triage only decides recording, so it does not carry the list.
   const heldIds = new Set(heldPages.map(p => p.id))
@@ -550,7 +575,7 @@ export async function prepareTurnMemory({ message, wiki, client, scope = null, a
     // code cut with a timer and asked the clock what was left; a timer can fire up to a millisecond early, and that leftover started a fetch.
     let cutByDeadline = false
     const cut = () => { cutByDeadline = true; return { status: 'fallback', reason: 'timeout', courtesy: { state: 'unknown', p: null }, need: { state: 'unknown', p: null }, recall: { state: 'unknown', p: null }, record: { state: 'unknown', p: null }, catalog: null, usage: null } }
-    triage = deadlineAt === null ? await triageCall() : remaining() < minCallMs ? cut() : await settleBefore(triageCall(), deadlineAt, clock).catch(cut)
+    triage = deadlineAt === null ? await triageCall() : remaining() < minCallMs ? cut() : await settleBefore(triageCall(), deadlineAt, safeClock).catch(cut)
     // A decided courtesy "yes" skips the fetch. A decided need "no" skips it too, but only when ALL of these hold: the held pages' content was shown
     // (titles alone gave a wrong need 0.02 for T4), the complete list of the other stored pages was shown, and recall is a decided "no" (a request to
     // go over earlier material cannot be judged covered from a few held pages: the j-mid wrong skip). Anything else fetches: a wrong skip loses
@@ -558,14 +583,14 @@ export async function prepareTurnMemory({ message, wiki, client, scope = null, a
     memory = cutByDeadline ? { status: 'empty', partial: true, reason: 'deadline', packet: null, picks: [], calls: 0, receipts: { mode: 'next', calls: 0, skippedDelivered: [], deadlineHit: true }, nextDelivered: () => receipts }
       : triageSkipsFetch(triage, { skipOnNeed, heldExcerpts }) ? { status: 'skipped', reason: 'nothing_needed', packet: null, picks: [], calls: 0, receipts: { mode: 'next', calls: 0, skippedDelivered: [] }, nextDelivered: () => receipts }
       : ruleSet === 'action' && triage?.action?.state === 'yes' ? { status: 'skipped', reason: 'action_request', packet: null, picks: [], calls: 0, receipts: { mode: 'next', calls: 0, skippedDelivered: [] }, nextDelivered: () => receipts }
-      : await reconstructMemory({ message, wiki, client, scope, askedAt, delivered: receipts, budget: loopBudget(), signal, clock, mode: 'next', live, previous, ruleSet })
+      : await reconstructMemory({ message, wiki, client, scope, askedAt, delivered: receipts, budget: loopBudget(), signal, clock: safeClock, mode: 'next', live, previous, ruleSet })
   } else if (packetFirst === true) {
     triageLater = ontologyWrite ? triageCall() : null
     triage = null
-    memory = await reconstructMemory({ message, wiki, client, scope, askedAt, delivered: receipts, budget: loopBudget(), signal, clock, mode: 'first', ruleSet })
+    memory = await reconstructMemory({ message, wiki, client, scope, askedAt, delivered: receipts, budget: loopBudget(), signal, clock: safeClock, mode: 'first', ruleSet })
   } else {
     ;[triage, memory] = await Promise.all([ontologyWrite ? triageCall() : Promise.resolve(null),
-      reconstructMemory({ message, wiki, client, scope, askedAt, delivered: receipts, budget: loopBudget(), signal, clock, mode: 'first', ruleSet })])
+      reconstructMemory({ message, wiki, client, scope, askedAt, delivered: receipts, budget: loopBudget(), signal, clock: safeClock, mode: 'first', ruleSet })])
     // first turn: the fetch ran beside the triage; for a decided action request its pages are not sent (the packet-first path cannot wait)
     if (ruleSet === 'action' && triage?.action?.state === 'yes') memory = { status: 'skipped', reason: 'action_request', packet: null, picks: [], calls: memory.calls ?? 0, receipts: { mode: 'first', calls: memory.calls ?? 0, skippedDelivered: [] }, nextDelivered: () => receipts }
   }

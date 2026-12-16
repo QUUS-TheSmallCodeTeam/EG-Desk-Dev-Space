@@ -170,11 +170,15 @@ export function createMemoryEvidenceHttpHandler({ port = 39218, ensureAuth, reso
     if (!ours(path) && !ours(raw.split(/[?#]/, 1)[0])) return false
     let fresh
     try {
-      need(guardBridgeRequest(req, port), 403)
+      const activePort = typeof port === 'function' ? port() : port
+      need(guardBridgeRequest(req, activePort), 403)
       need(raw === path && !url?.search && !url?.hash, 400)
       const action = path.slice(ROOT.length + 1)
       need(ACTIONS.has(action) && path === `${ROOT}/${action}`)
-      need(req.method === 'POST', 405)
+      if (req.method !== 'POST') {
+        if (res && !res.destroyed && !res.writableEnded && !res.headersSent) res.setHeader?.('Allow', 'POST')
+        throw new Problem(405)
+      }
       need(typeof req.headers['content-type'] === 'string' && /^application\/json(?:\s*;\s*charset\s*=\s*(?:utf-8|"utf-8"))?$/i.test(req.headers['content-type']) && !Object.hasOwn(req.headers, 'content-encoding'), 415)
       const len = req.headers['content-length']
       if (len !== undefined) need(/^\d+$/.test(len) && Number(len) <= MAX_BODY, 413)
