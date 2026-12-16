@@ -4,6 +4,41 @@
 
 import { clipSingleLineText, extractSafeFileBaseName } from './EGDeskTextSanitizer.sys.mjs';
 
+const SIDE_DOCK_FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const SIDE_DOCK_UNSAFE_CTRL_RE = /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]+/g;
+
+function isSafeSideDockKey(key) {
+  return typeof key === 'string' && key.length > 0 && !SIDE_DOCK_FORBIDDEN_KEYS.has(key);
+}
+
+function ownSideDockWeight(map, key) {
+  if (!map || typeof map !== 'object' || !isSafeSideDockKey(key) || !Object.hasOwn(map, key)) return undefined;
+  return map[key];
+}
+
+function sanitizeSideDockLabel(raw, maxChars = 0) {
+  let s = '';
+  if (typeof raw === 'string') s = raw;
+  else if (raw !== null && raw !== undefined) {
+    try { s = String(raw); } catch { s = ''; }
+  }
+  const clean = s.replace(SIDE_DOCK_UNSAFE_CTRL_RE, ' ').replace(/\s+/g, ' ').trim();
+  if (!clean || !(maxChars > 0)) return clean;
+  const chars = Array.from(clean);
+  if (chars.length <= maxChars) return clean;
+  return `${chars.slice(0, Math.max(1, maxChars - 1)).join('').trimEnd()}…`;
+}
+
+function isSideDockImeEvent(ev) {
+  return Boolean(ev?.isComposing || ev?.keyCode === 229 || ev?.which === 229);
+}
+
+function resolveSideDockKindLabel(kind) {
+  return typeof kind === 'string' && Object.hasOwn(SIDE_DOCK_TEXT.kindLabels, kind)
+    ? SIDE_DOCK_TEXT.kindLabels[kind]
+    : SIDE_DOCK_TEXT.kindLabels.card;
+}
+
 export const SIDE_DOCK_MIN_WIDTH = 320;
 export const SIDE_DOCK_MAX_WIDTH = 640;
 export const SIDE_DOCK_DEFAULT_WIDTH = 420;
@@ -195,7 +230,7 @@ export function normalizeSideDockPrefs(raw, viewportWidth = 1440) {
     for (const [rawKey, rawVal] of Object.entries(obj.stackWeights)) {
       const id = typeof rawKey === 'string' ? rawKey.trim() : '';
       const num = Number(rawVal);
-      if (!id || id.length > 128 || !Number.isFinite(num) || num <= 0) continue;
+      if (!isSafeSideDockKey(id) || id.length > 128 || !Number.isFinite(num) || num <= 0) continue;
       stackWeights[id] = Math.round(Math.max(SIDE_DOCK_STACK_MIN_RATIO, Math.min(1, num)) * 10000) / 10000;
       count += 1;
       if (count >= 12) break;
@@ -235,12 +270,12 @@ export function computeSideDockStackVisibleIds(entries = [], activeId = null, ma
  * so they sum to 1.0 and every pane satisfies the minimum height ratio floor.
  */
 export function normalizeSideDockStackWeights(ids = [], savedWeights = {}, minRatio = SIDE_DOCK_STACK_MIN_RATIO) {
-  const list = Array.isArray(ids) ? ids.filter(id => typeof id === 'string' && id) : [];
+  const list = Array.isArray(ids) ? ids.filter(isSafeSideDockKey) : [];
   if (!list.length) return {};
   if (list.length === 1) return { [list[0]]: 1 };
   const floor = Math.min(Number.isFinite(minRatio) && minRatio > 0 ? minRatio : SIDE_DOCK_STACK_MIN_RATIO, 1 / list.length);
   const raw = list.map(id => {
-    const val = Number(savedWeights?.[id]);
+    const val = Number(ownSideDockWeight(savedWeights, id));
     return Number.isFinite(val) && val > 0 ? val : (1 / list.length);
   });
   let sum = raw.reduce((acc, v) => acc + v, 0);
@@ -280,19 +315,26 @@ export function normalizeSideDockStackWeights(ids = [], savedWeights = {}, minRa
  * their combined weight and keeping both panes above `minRatio`.
  */
 export function resizeSideDockStackPair(weights, upperId, lowerId, deltaRatio, minRatio = SIDE_DOCK_STACK_MIN_RATIO) {
-  if (!weights || typeof weights !== 'object' || !upperId || !lowerId || upperId === lowerId) {
-    return { ...(weights || {}) };
+  const safeCopy = {};
+  if (weights && typeof weights === 'object') {
+    for (const [k, v] of Object.entries(weights)) {
+      if (isSafeSideDockKey(k)) safeCopy[k] = v;
+    }
   }
+  if (!weights || typeof weights !== 'object' || !isSafeSideDockKey(upperId) || !isSafeSideDockKey(lowerId) || upperId === lowerId) {
+    return safeCopy;
+  }
+  if (!Object.hasOwn(weights, upperId) || !Object.hasOwn(weights, lowerId)) return safeCopy;
   const upper = Number(weights[upperId]);
   const lower = Number(weights[lowerId]);
-  if (!Number.isFinite(upper) || !Number.isFinite(lower)) return { ...weights };
+  if (!Number.isFinite(upper) || !Number.isFinite(lower)) return safeCopy;
   const combined = upper + lower;
   const floor = Math.min(Number.isFinite(minRatio) && minRatio > 0 ? minRatio : SIDE_DOCK_STACK_MIN_RATIO, combined / 2);
   const delta = Number.isFinite(Number(deltaRatio)) ? Number(deltaRatio) : 0;
   const nextUpper = Math.round(Math.max(floor, Math.min(combined - floor, upper + delta)) * 10000) / 10000;
   const nextLower = Math.round((combined - nextUpper) * 10000) / 10000;
   return {
-    ...weights,
+    ...safeCopy,
     [upperId]: nextUpper,
     [lowerId]: nextLower,
   };
@@ -309,7 +351,7 @@ export function sideDockReservedWidth({ open = false, collapsed = false, width =
  * onto the Canvas.
  */
 export function computeSideDockMenuBounds(dockRect, { viewportWidth = 1440, viewportHeight = 900, pad = 8 } = {}) {
-  if (!dockRect || !Number.isFinite(dockRect.left) || !Number.isFinite(dockRect.right) || dockRect.width <= 0) {
+  if (!dockRect || !Number.isFinite(dockRect.left) || !Number.isFinite(dockRect.right) || !Number.isFinite(dockRect.width) || dockRect.width <= 0) {
     return null;
   }
   const margin = Number.isFinite(pad) && pad >= 0 ? Math.round(pad) : 8;
@@ -346,7 +388,7 @@ export function nextSideDockTabIndex(key, current, count) {
  * Returns -1 for Alt+[, +1 for Alt+], or 0 otherwise.
  */
 export function sideDockCycleKeyDelta(ev) {
-  if (!ev || ev.isComposing || ev.keyCode === 229 || ev.repeat || ev.defaultPrevented) return 0;
+  if (!ev || isSideDockImeEvent(ev) || ev.repeat || ev.defaultPrevented) return 0;
   if (!ev.altKey || ev.ctrlKey || ev.metaKey || ev.shiftKey) return 0;
   if (ev.code === 'BracketLeft' || ev.key === '[') return -1;
   if (ev.code === 'BracketRight' || ev.key === ']') return 1;
@@ -394,7 +436,9 @@ function clearPinnedCardInlineBox(card) {
 }
 
 function clipSideDockLabel(raw, maxLen = 22) {
-  return clipSingleLineText(raw, maxLen);
+  const clean = sanitizeSideDockLabel(raw);
+  if (!clean) return '';
+  return sanitizeSideDockLabel(clipSingleLineText(clean, Math.max(maxLen, 64)), maxLen);
 }
 
 function safeFileBaseName(raw) {
@@ -446,8 +490,8 @@ function resolveLiveFileCardLabel(card) {
 }
 
 export function formatSideDockStackHeaderTitle(label, kind = 'card', { card = null } = {}) {
-  const kindLabel = SIDE_DOCK_TEXT.kindLabels[kind] || SIDE_DOCK_TEXT.kindLabels.card;
-  const raw = String(label || '').replace(/\s+/g, ' ').trim();
+  const kindLabel = resolveSideDockKindLabel(kind);
+  const raw = sanitizeSideDockLabel(label);
   if (kind === 'file' && (!raw || raw === kindLabel) && card) {
     const live = resolveLiveFileCardLabel(card);
     if (live) return live;
@@ -464,7 +508,7 @@ export function formatSideDockStackHeaderTitle(label, kind = 'card', { card = nu
 }
 
 function defaultLabelForCard(card, kind) {
-  const mapped = SIDE_DOCK_TEXT.kindLabels[kind] || SIDE_DOCK_TEXT.kindLabels.card;
+  const mapped = resolveSideDockKindLabel(kind);
   if (kind === 'file' || card?.classList?.contains?.('egd-file-card')) {
     const fileLabel = resolveLiveFileCardLabel(card);
     if (fileLabel) return fileLabel;
@@ -493,7 +537,9 @@ export function createSideDock({
   quickActions = [],
 } = {}) {
   const viewportWidth = () => Number(win?.innerWidth) || Number(doc?.documentElement?.clientWidth) || 1440;
-  const initial = normalizeSideDockPrefs(readPref(SIDE_DOCK_PREF_KEY), viewportWidth());
+  let initialRawPref = null;
+  try { initialRawPref = readPref(SIDE_DOCK_PREF_KEY); } catch { initialRawPref = null; }
+  const initial = normalizeSideDockPrefs(initialRawPref, viewportWidth());
 
   let width = initial.width;
   let collapsed = initial.collapsed;
@@ -824,7 +870,7 @@ export function createSideDock({
   };
 
   const onStackResizerMove = (ev) => {
-    if (!stackDragState) return;
+    if (!stackDragState || !Number.isFinite(ev?.clientY)) return;
     const dy = ev.clientY - stackDragState.startY;
     const deltaRatio = dy / Math.max(120, stackDragState.stageHeight);
     const updated = resizeSideDockStackPair(
@@ -923,7 +969,7 @@ export function createSideDock({
       data: { testid: 'side-dock-stack-head', stackId: entry.id },
       onclick: () => toggleStackItemCollapsed(entry.id),
       onkeydown: (ev) => {
-        if (ev.isComposing || ev.keyCode === 229) return;
+        if (isSideDockImeEvent(ev)) return;
         if (ev.target && ev.target !== headEl && ev.target.closest?.('button, a, input, textarea, select')) return;
         if (ev.key !== 'Enter' && ev.key !== ' ') return;
         ev.preventDefault();
@@ -1008,7 +1054,7 @@ export function createSideDock({
         notifyLayout('stack-resize-reset');
       },
       onkeydown: (ev) => {
-        if (ev.isComposing || ev.keyCode === 229) return;
+        if (isSideDockImeEvent(ev)) return;
         if (ev.key !== 'ArrowUp' && ev.key !== 'ArrowDown' && ev.key !== 'Home' && ev.key !== 'End') return;
         ev.preventDefault();
         ev.stopPropagation();
@@ -1095,7 +1141,7 @@ export function createSideDock({
         },
         onclick: () => selectTab(entry.id),
         onkeydown: (ev) => {
-          if (ev.isComposing || ev.keyCode === 229) return;
+          if (isSideDockImeEvent(ev)) return;
           if (ev.target && ev.target !== tab && ev.target.closest?.('button, a, input, textarea, select')) return;
           if (ev.key === 'Enter' || ev.key === ' ') {
             ev.preventDefault();
@@ -1150,7 +1196,7 @@ export function createSideDock({
         const itemEl = ensureStackItem(entry);
         const isItemCollapsed = stackCollapsedIds.has(entry.id);
         const isActive = entry.id === activeId;
-        const kindLabel = SIDE_DOCK_TEXT.kindLabels[entry.kind] || SIDE_DOCK_TEXT.kindLabels.card;
+        const kindLabel = resolveSideDockKindLabel(entry.kind);
         const closeLabel = entry.card ? SIDE_DOCK_TEXT.tabUnpinTitle : SIDE_DOCK_TEXT.closeTabTitle;
         const toggleTitle = isItemCollapsed ? SIDE_DOCK_TEXT.stackExpandTitle : SIDE_DOCK_TEXT.stackCollapseTitle;
 
@@ -1243,7 +1289,7 @@ export function createSideDock({
   };
 
   const onSplitterMove = (ev) => {
-    if (!dragState) return;
+    if (!dragState || !Number.isFinite(ev?.clientX)) return;
     const dx = side === 'left' ? (ev.clientX - dragState.startX) : (dragState.startX - ev.clientX);
     const next = clampSideDockWidth(dragState.startWidth + dx, viewportWidth());
     if (next === width) return;
@@ -1293,7 +1339,7 @@ export function createSideDock({
         setWidth(SIDE_DOCK_DEFAULT_WIDTH, { persist: true });
       },
       onkeydown: (ev) => {
-        if (ev.isComposing || ev.keyCode === 229) return;
+        if (isSideDockImeEvent(ev)) return;
         if (ev.key !== 'ArrowLeft' && ev.key !== 'ArrowRight' && ev.key !== 'Home' && ev.key !== 'End') return;
         ev.preventDefault();
         ev.stopPropagation();
@@ -1325,7 +1371,7 @@ export function createSideDock({
       },
       onkeydown: (ev) => {
         if (layoutMode !== 'stack' || entries.length <= getStackVisibleIds().length) return;
-        if (ev.isComposing || ev.keyCode === 229) return;
+        if (isSideDockImeEvent(ev)) return;
         if (ev.key !== 'Enter' && ev.key !== ' ') return;
         ev.preventDefault();
         ev.stopPropagation();
@@ -1489,9 +1535,10 @@ export function createSideDock({
     card.querySelector?.('.egd-desk-window-pin-side')?.setAttribute?.('aria-pressed', 'true');
 
     const hookLabel = typeof onCardLabel === 'function' ? onCardLabel(card, cardKind) : null;
-    const resolvedLabel = label
+    const rawResolvedLabel = label
       || (cardKind === 'file' && hookLabel === SIDE_DOCK_TEXT.kindLabels.file ? '' : hookLabel)
       || defaultLabelForCard(card, cardKind);
+    const resolvedLabel = sanitizeSideDockLabel(rawResolvedLabel, 64) || resolveSideDockKindLabel(cardKind);
     const id = card.id || `side-dock-${entries.length + 1}`;
     const entry = { id, kind: cardKind, label: resolvedLabel, explicitLabel: Boolean(label), card, customNode: null, snapshot, onRemove: null, onActivate: null };
     entries.push(entry);
@@ -1552,16 +1599,17 @@ export function createSideDock({
   function mountCustomTab({ id, kind = 'brief', label = SIDE_DOCK_TEXT.kindLabels.brief, node, activate = true, hidden = false, onRemove = null, onActivate = null } = {}) {
     if (disposed || !id || !node) return false;
     ensureMounted();
+    const safeLabel = sanitizeSideDockLabel(label, 64) || resolveSideDockKindLabel(kind);
     const existing = findEntry(id);
     if (existing) {
       if (existing.customNode && existing.customNode !== node) existing.customNode.remove?.();
       existing.customNode = node;
-      existing.label = label;
+      existing.label = safeLabel;
       existing.kind = kind;
       existing.onRemove = onRemove;
       existing.onActivate = onActivate;
     } else {
-      entries.push({ id, kind, label, card: null, customNode: node, snapshot: null, onRemove, onActivate });
+      entries.push({ id, kind, label: safeLabel, card: null, customNode: node, snapshot: null, onRemove, onActivate });
     }
     node.classList?.add?.('egd-side-dock-custom');
     if (hidden === true) {
@@ -1768,7 +1816,7 @@ export function createSideDock({
     const merged = { ...stackWeights };
     for (const [id, val] of Object.entries(nextWeights)) {
       const num = Number(val);
-      if (id && Number.isFinite(num) && num > 0) merged[id] = num;
+      if (isSafeSideDockKey(id) && Number.isFinite(num) && num > 0) merged[id] = num;
     }
     stackWeights = merged;
     if (layoutMode === 'stack') applyStackWeightsToDOM();
@@ -1779,9 +1827,10 @@ export function createSideDock({
 
   function refreshTabLabel(cardOrId, label) {
     const entry = findEntry(cardOrId);
-    if (!entry || !label) return false;
-    if (entry.label === label) return true;
-    entry.label = label;
+    const cleanLabel = sanitizeSideDockLabel(label, 64);
+    if (!entry || !cleanLabel) return false;
+    if (entry.label === cleanLabel) return true;
+    entry.label = cleanLabel;
     renderTabsAndStage();
     return true;
   }
@@ -1793,7 +1842,9 @@ export function createSideDock({
     cancelPendingRestore();
     restoreSessionCancelled = false;
 
-    const saved = normalizeSideDockPrefs(readPref(SIDE_DOCK_PREF_KEY) || initial, viewportWidth());
+    let rawSavedPref = null;
+    try { rawSavedPref = readPref(SIDE_DOCK_PREF_KEY); } catch { rawSavedPref = null; }
+    const saved = normalizeSideDockPrefs(rawSavedPref || initial, viewportWidth());
     width = saved.width;
     side = saved.side;
     layoutMode = saved.layoutMode;
@@ -1808,7 +1859,7 @@ export function createSideDock({
 
     const restoredByTargetIndex = new Map();
     const restoredIds = [];
-    const delays = Array.isArray(retryDelaysMs) ? retryDelaysMs.filter(n => typeof n === 'number' && n > 0) : [];
+    const delays = Array.isArray(retryDelaysMs) ? retryDelaysMs.filter(n => typeof n === 'number' && Number.isFinite(n) && n > 0) : [];
 
     const runAttempt = (attemptIndex) => {
       if (disposed || restoreSessionCancelled) return { restored: restoredIds.length, restoredIds: [...restoredIds], pending: 0 };
@@ -1837,8 +1888,8 @@ export function createSideDock({
             if (savedCollapsedSet.has(desc.id) || savedCollapsedSet.has(actualId)) {
               stackCollapsedIds.add(actualId);
             }
-            const savedWeight = savedWeightsMap[actualId] ?? savedWeightsMap[desc.id];
-            if (Number.isFinite(savedWeight) && savedWeight > 0) {
+            const savedWeight = ownSideDockWeight(savedWeightsMap, actualId) ?? ownSideDockWeight(savedWeightsMap, desc.id);
+            if (Number.isFinite(savedWeight) && savedWeight > 0 && isSafeSideDockKey(actualId)) {
               stackWeights[actualId] = savedWeight;
             }
             restoredByTargetIndex.set(i, actualId);
@@ -1905,7 +1956,16 @@ export function createSideDock({
     tabsEl = null;
     stackSummaryEl = null;
     stageEl = null;
+    emptyEl = null;
+    layoutToggleBtn = null;
+    unpinBtn = null;
+    flipSideBtn = null;
+    collapseBtn = null;
+    splitterEl = null;
     collapsedTabEl = null;
+    stackResizers = [];
+    stackCollapsedIds.clear();
+    hiddenTabIds.clear();
     syncRootState();
   }
 

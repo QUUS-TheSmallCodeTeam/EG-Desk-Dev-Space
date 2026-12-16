@@ -163,6 +163,43 @@ const FALLBACK_TITLE_BY_KIND = Object.freeze({
   brief: '브리프',
 });
 
+const CHROME_UNSAFE_CTRL_RE = /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g;
+const CHROME_LONE_SURROGATE_RE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
+
+function ownKindLookup(table, key, fallback = '') {
+  if (typeof key !== 'string' || !key) return fallback;
+  return Object.hasOwn(table, key) ? table[key] : fallback;
+}
+
+function sanitizeChromeTitle(value) {
+  if (value === null || value === undefined) return '';
+  let raw = '';
+  try {
+    raw = String(value);
+  } catch {
+    return '';
+  }
+  return raw
+    .replace(CHROME_UNSAFE_CTRL_RE, ' ')
+    .replace(CHROME_LONE_SURROGATE_RE, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function isFiniteChromeRect(r) {
+  return Boolean(
+    r
+    && Number.isFinite(r.left)
+    && Number.isFinite(r.top)
+    && Number.isFinite(r.width)
+    && Number.isFinite(r.height)
+    && r.width > 0
+    && r.height > 0
+    && Number.isFinite(r.right)
+    && Number.isFinite(r.bottom),
+  );
+}
+
 const CHROME_BUTTON_SPECS = Object.freeze([
   Object.freeze({
     key: 'maximize',
@@ -673,7 +710,7 @@ export function readOccluderScreenRect(card, vpRect, camera) {
   if (typeof card?.getBoundingClientRect === 'function') {
     try {
       const r = card.getBoundingClientRect();
-      if (!r || !(r.width > 0) || !(r.height > 0) || !Number.isFinite(r.left) || !Number.isFinite(r.top)) return null;
+      if (!r || !Number.isFinite(r.width) || !Number.isFinite(r.height) || !(r.width > 0) || !(r.height > 0) || !Number.isFinite(r.left) || !Number.isFinite(r.top)) return null;
       const left = r.left - parseNum(vpRect?.left, 0);
       const top = r.top - parseNum(vpRect?.top, 0);
       return { left, top, width: r.width, height: r.height, right: left + r.width, bottom: top + r.height };
@@ -1283,7 +1320,7 @@ export function computeCardScreenRect(card, viewportRect = { left: 0, top: 0 }, 
   if (typeof card.getBoundingClientRect === 'function') {
     try {
       const r = card.getBoundingClientRect();
-      if (r && Number.isFinite(r.left) && Number.isFinite(r.top) && r.width > 0 && r.height > 0) {
+      if (r && Number.isFinite(r.left) && Number.isFinite(r.top) && Number.isFinite(r.width) && Number.isFinite(r.height) && r.width > 0 && r.height > 0) {
         const left = r.left - vpLeft;
         const top = r.top - vpTop;
         return {
@@ -1335,7 +1372,7 @@ export function computeChromeLayoutState(screenRect, {
   margin = CARD_CHROME_OFFSCREEN_MARGIN_PX,
   topClamp = false, // 임시 이름 (Lane TOPCLAMP, 기본 꺼짐): 카드 윗변이 화면(또는 2분할 창) 위로 나가면 크롬 바를 화면 위쪽 안에 붙임
 } = {}) {
-  if (!screenRect || screenRect.width <= 0 || screenRect.height <= 0) {
+  if (!isFiniteChromeRect(screenRect)) {
     return {
       visible: false,
       narrow: false,
@@ -1410,19 +1447,24 @@ export function computeChromeLayoutState(screenRect, {
 }
 
 export function extractCardTitle(card, kind = detectCardKind(card)) {
+  const fallbackTitle = ownKindLookup(FALLBACK_TITLE_BY_KIND, kind, '');
   if (!card || typeof card.querySelector !== 'function') {
-    return FALLBACK_TITLE_BY_KIND[kind] || '';
+    return fallbackTitle;
   }
   const readText = (sel) => {
-    const node = card.querySelector(sel);
-    return node ? String(node.textContent || '').trim() : '';
+    try {
+      const node = card.querySelector(sel);
+      return node ? sanitizeChromeTitle(node.textContent) : '';
+    } catch {
+      return '';
+    }
   };
   if (card.classList?.contains?.('egd-board-missing')) {
-    return readText('strong') || FALLBACK_TITLE_BY_KIND[kind] || '창';
+    return readText('strong') || fallbackTitle || '창';
   }
   if (kind === 'chat') {
     const relocatedTitleNode = card._egdChromeSubbarNode?.querySelector?.('.egd-codex-conversation-hud-title');
-    const relocatedTitle = relocatedTitleNode ? String(relocatedTitleNode.textContent || '').trim() : '';
+    const relocatedTitle = relocatedTitleNode ? sanitizeChromeTitle(relocatedTitleNode.textContent) : '';
     return readText('.egd-chat-card-title')
       || readText('.egd-codex-conversation-hud-title')
       || relocatedTitle
@@ -1433,7 +1475,7 @@ export function extractCardTitle(card, kind = detectCardKind(card)) {
     const pageTitle = readText('.egd-card-page-title');
     if (pageTitle) return pageTitle;
     const urlInput = card.querySelector('.egd-card-url') || card._deskWindowShell?.slots?.toolbar?.querySelector?.('.egd-card-url');
-    const urlVal = urlInput ? String(urlInput.value || '').trim() : '';
+    const urlVal = urlInput ? sanitizeChromeTitle(urlInput.value) : '';
     return urlVal || FALLBACK_TITLE_BY_KIND.browser;
   }
   if (kind === 'terminal') {
@@ -1457,8 +1499,8 @@ export function extractCardTitle(card, kind = detectCardKind(card)) {
   // read the title element first and fall back to the box only when there is none.
   return readText('.egd-desk-window-identity strong')
     || readText('.egd-desk-window-identity')
-    || String(card.getAttribute?.('aria-label') || '').trim()
-    || FALLBACK_TITLE_BY_KIND[kind]
+    || sanitizeChromeTitle(card.getAttribute?.('aria-label'))
+    || fallbackTitle
     || '창';
 }
 
@@ -1587,16 +1629,25 @@ export function isCardContentMoveBlocked({ enabled, target, event = null }) {
 export function computeResizedWorldRect(start, edges, dx, dy, limits = { minWidth: 320, minHeight: 250 }) {
   const minW = Math.max(120, parseNum(limits?.minWidth, 320));
   const minH = Math.max(120, parseNum(limits?.minHeight, 250));
-  let { left, top, width, height } = start;
-  if (edges?.right) width = Math.max(minW, start.width + dx);
-  if (edges?.bottom) height = Math.max(minH, start.height + dy);
+  const startLeft = parseNum(start?.left, 0);
+  const startTop = parseNum(start?.top, 0);
+  const startWidth = Math.max(minW, parseNum(start?.width, minW));
+  const startHeight = Math.max(minH, parseNum(start?.height, minH));
+  const safeDx = parseNum(dx, 0);
+  const safeDy = parseNum(dy, 0);
+  let left = startLeft;
+  let top = startTop;
+  let width = startWidth;
+  let height = startHeight;
+  if (edges?.right) width = Math.max(minW, startWidth + safeDx);
+  if (edges?.bottom) height = Math.max(minH, startHeight + safeDy);
   if (edges?.left) {
-    width = Math.max(minW, start.width - dx);
-    left = start.left + (start.width - width);
+    width = Math.max(minW, startWidth - safeDx);
+    left = startLeft + (startWidth - width);
   }
   if (edges?.top) {
-    height = Math.max(minH, start.height - dy);
-    top = start.top + (start.height - height);
+    height = Math.max(minH, startHeight - safeDy);
+    top = startTop + (startHeight - height);
   }
   return { left, top, width, height };
 }
@@ -2658,7 +2709,7 @@ export function createCardChromeLayerController({
     const kindIconWrap = doc.createElement('span');
     kindIconWrap.className = 'egd-card-chrome-kind-icon';
     kindIconWrap.setAttribute('aria-hidden', 'true');
-    kindIconWrap.appendChild(iconOf(KIND_ICON_BY_CARD_KIND[kind] || 'square', 'egd-ui-icon'));
+    kindIconWrap.appendChild(iconOf(ownKindLookup(KIND_ICON_BY_CARD_KIND, kind, 'square'), 'egd-ui-icon'));
 
     const titleEl = doc.createElement('div');
     titleEl.className = 'egd-card-chrome-title';
@@ -2788,7 +2839,7 @@ export function createCardChromeLayerController({
     const dimKindIcon = doc.createElement('span');
     dimKindIcon.className = 'egd-card-chrome-dim-kind-icon';
     dimKindIcon.setAttribute('aria-hidden', 'true');
-    dimKindIcon.appendChild(iconOf(KIND_ICON_BY_CARD_KIND[entry.kind] || 'square', 'egd-ui-icon'));
+    dimKindIcon.appendChild(iconOf(ownKindLookup(KIND_ICON_BY_CARD_KIND, entry.kind, 'square'), 'egd-ui-icon'));
 
     const dimTitle = doc.createElement('span');
     dimTitle.className = 'egd-card-chrome-dim-title';
@@ -5385,12 +5436,14 @@ export function createCardChromeLayerController({
   };
 
   const setEnabled = (next) => {
+    if (destroyed) return false;
     requested = Boolean(next);
     return applyEffectiveEnabled();
   };
 
   // 임시 이름 (Lane LOOKOFFCHROME): 룩 꺼짐 화면 고정 크롬 유지 플래그 동적 전환(기본 꺼짐).
   const setKeepInLookOff = (next) => {
+    if (destroyed) return keepInLookOff;
     const target = next === true;
     if (target === keepInLookOff) return keepInLookOff;
     keepInLookOff = target;
@@ -5400,6 +5453,7 @@ export function createCardChromeLayerController({
 
   // 임시 이름 (Lane FOCUSTAB): 플래그 동적 전환(기본 꺼짐; 꺼지면 즉시 기존 동작으로 복원).
   const setFocusTabPolicyEnabled = (next) => {
+    if (destroyed) return focusTabPolicyEnabled;
     const target = Boolean(next);
     if (target === focusTabPolicyEnabled) return focusTabPolicyEnabled;
     focusTabPolicyEnabled = target;
@@ -5412,6 +5466,7 @@ export function createCardChromeLayerController({
   };
 
   const setLowZoomGripHybrid = (next) => {
+    if (destroyed) return lowZoomGripHybrid;
     const target = next === true;
     if (target === lowZoomGripHybrid) return lowZoomGripHybrid;
     lowZoomGripHybrid = target;
@@ -5425,6 +5480,7 @@ export function createCardChromeLayerController({
 
   // 임시 이름 (Lane N6CORNER): NW/NE 모서리 손잡이 외곽 이동 단독 플래그 동적 전환(기본 꺼짐).
   const setCornerHandleOutset = (next) => {
+    if (destroyed) return cornerHandleOutset;
     const target = next === true;
     if (target === cornerHandleOutset) return cornerHandleOutset;
     cornerHandleOutset = target;
@@ -5434,6 +5490,7 @@ export function createCardChromeLayerController({
 
   // 임시 이름 (Lane GRIP50): 저배율 손잡이 띠 적용 경계 동적 변경(미지정·범위 밖이면 기본 0.405 유지).
   const setLowZoomGripHybridThreshold = (next) => {
+    if (destroyed) return lowZoomGripHybridThreshold;
     const target = resolveLowZoomHybridThreshold(next, CARD_CHROME_LOWZOOM_HYBRID_THRESHOLD);
     if (target === lowZoomGripHybridThreshold) return lowZoomGripHybridThreshold;
     lowZoomGripHybridThreshold = target;
@@ -5444,6 +5501,7 @@ export function createCardChromeLayerController({
 
   // 임시 이름 (Lane BACKBARDIM): 가려진 뒤 카드 바 흐림 표시 단독 플래그 동적 전환(기본 꺼짐).
   const setOccludedBarDim = (next) => {
+    if (destroyed) return occludedBarDim;
     const target = next === true;
     if (target === occludedBarDim) return occludedBarDim;
     occludedBarDim = target;
@@ -5457,6 +5515,7 @@ export function createCardChromeLayerController({
 
   // 임시 이름 (Lane TOPCLAMP): 상단 고정 플래그 동적 전환(기본 꺼짐; 꺼지면 즉시 기존 동작·DOM 으로 복원).
   const setTopClampEnabled = (next) => {
+    if (destroyed) return topClampEnabled;
     const target = next === true;
     if (target === topClampEnabled) return topClampEnabled;
     topClampEnabled = target;
@@ -5480,6 +5539,7 @@ export function createCardChromeLayerController({
 
   // 임시 이름 (Lane ACTIVEBAR, 결정 16번 대안 (나)): 활성 카드 크롬 바 배경 그라데이션 플래그 동적 전환(기본 꺼짐).
   const setActiveBarHead = (next) => {
+    if (destroyed) return activeBarHead;
     const target = next === true;
     if (target === activeBarHead) return activeBarHead;
     activeBarHead = target;
@@ -5489,6 +5549,7 @@ export function createCardChromeLayerController({
 
   // 임시 이름 (Lane PERFXLATE): translate3d 위치 갱신 동적 전환(기본 꺼짐; 꺼지면 즉시 left/top 으로 복귀).
   const setTranslatePositionEnabled = (next) => {
+    if (destroyed) return translatePositionEnabled;
     const target = next === true;
     if (target === translatePositionEnabled) return translatePositionEnabled;
     translatePositionEnabled = target;
@@ -5500,6 +5561,7 @@ export function createCardChromeLayerController({
 
   // 임시 이름 (Lane PERFOCC): 순수 팬 가림 캐시·부분 dirty 빠른 카메라 경로 동적 전환(기본 꺼짐).
   const setOcclusionCacheEnabled = (next) => {
+    if (destroyed) return occlusionCacheEnabled;
     const target = next === true;
     if (target === occlusionCacheEnabled) return occlusionCacheEnabled;
     occlusionCacheEnabled = target;
@@ -5516,6 +5578,7 @@ export function createCardChromeLayerController({
 
   // 임시 이름 (Lane P7CHROME-A + P7CHROME-B): 브라우저 툴바·메모 타깃바·온톨로지 렌즈 줄·채팅 대화 머리줄·최소화 타일 화면 고정 크기 분리 플래그 동적 전환(기본 꺼짐).
   const setCardChromeSubbar = (next) => {
+    if (destroyed) return cardChromeSubbarOn;
     const target = next === true;
     if (target === cardChromeSubbarOn) return cardChromeSubbarOn;
     cardChromeSubbarOn = target;
@@ -5546,6 +5609,7 @@ export function createCardChromeLayerController({
 
   // 임시 이름 (Lane PERFCHROME): 부분 동기화 플래그 동적 전환(기본 꺼짐). 끄면 남은 표시를 전체 동기화 쪽으로 넘기고 끌기 표를 버린다.
   const setPartialSyncEnabled = (next) => {
+    if (destroyed) return partialSyncEnabled;
     const target = next === true;
     if (target === partialSyncEnabled) return partialSyncEnabled;
     partialSyncEnabled = target;
@@ -5574,18 +5638,26 @@ export function createCardChromeLayerController({
   const destroy = () => {
     if (destroyed) return;
     destroyed = true;
+    enabled = false;
+    requested = false;
     syncPartner = null;
+    prevOccSnapshot = null;
+    vpRectCache = null;
+    dragRectSession = null;
     cancelCameraSettleSync(); // 임시 이름 (Lane R6CACHE)
     try { relocationFocusObserver?.disconnect(); } catch {} // 임시 이름 (Lane N4FIX)
+    relocationFocusObserver = null;
     endActivePointerOp(false);
     if (rafId && typeof win?.cancelAnimationFrame === 'function') {
       win.cancelAnimationFrame(rafId);
       rafId = 0;
     }
     disconnectLayerObserver();
+    layerObserver = null;
     disconnectHybridListeners(); // 임시 이름 (Lane N3OPT-D)
     syncPartialSyncMotionListeners(); // 임시 이름 (Lane M6 / PERFCHROME)
     try { lookObserver?.disconnect(); } catch {}
+    lookObserver = null;
     clearAllEntries();
     syncHostFocusTabListeners(); // 임시 이름 (Lane FOCUSTAB, R7-L1)
     layer.removeEventListener?.('click', guardLegacyControlEvent, true);
@@ -5644,6 +5716,7 @@ export function createCardChromeLayerController({
     setEnabled,
     // 임시 이름 (Lane N4FIX2): A안 플래그. 화면 스크립트가 브리지 능력이 바뀔 때 부른다.
     setWidgetTitleEditButton: (next) => {
+      if (destroyed) return widgetTitleEditButtonOn;
       const on = next === true;
       if (on === widgetTitleEditButtonOn) return widgetTitleEditButtonOn;
       widgetTitleEditButtonOn = on;
@@ -5654,6 +5727,7 @@ export function createCardChromeLayerController({
     isWidgetTitleEditButtonOn: () => widgetTitleEditButtonOn, // 임시 이름 (Lane N4FIX2)
     // 임시 이름 (Lane WIDGETC): C안 플래그. 화면 스크립트가 브리지 능력이 바뀔 때 부른다.
     setWidgetTitleNameBox: (next) => {
+      if (destroyed) return widgetTitleNameBoxOn;
       const on = next === true;
       if (on === widgetTitleNameBoxOn) return widgetTitleNameBoxOn;
       widgetTitleNameBoxOn = on;

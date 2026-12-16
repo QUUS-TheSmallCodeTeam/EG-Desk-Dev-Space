@@ -275,6 +275,92 @@ const RETRACTED_STATUSES = new Set(['cancelled', 'canceled', 'retracted']);
 const DEFERRED_STATUSES = new Set(['deferred', 'on_hold', 'paused', 'hold']);
 
 const str = (v) => (typeof v === 'string' && v.trim() ? v.trim() : '');
+const ONTOLOGY_UNSAFE_CTRL_RE = /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g;
+const ONTOLOGY_LONE_SURROGATE_RE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
+const ONTOLOGY_SECRET_QUICK_RE = /(?:PRIVATE KEY|Bearer|Basic|eyJ|sk-|sk_|pk_|rk_|gh[pousr]_|github_pat_|xox[abprs]-|AKIA|ASIA|AIza|ya29\.|1\/\/0|:\/\/[^\s@]*:[^\s@]*@|(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|secret[_-]?key|client[_-]?secret|password|passwd|pwd)\s*[:=]|비밀번호|패스워드|암호|시크릿|토큰|키|[\u1100-\u11ff])/i;
+const ONTOLOGY_SECRET_PEM_RE = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----|$)/g;
+const ONTOLOGY_SECRET_URL_CREDS_RE = /\b([a-z][a-z0-9+.-]{1,20}:\/\/)[^\s/"'<>?#]+:[^\s/"'<>?#]*@/gi;
+const ONTOLOGY_SECRET_BEARER_RE = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi;
+const ONTOLOGY_SECRET_JWT_RE = /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\b/g;
+const ONTOLOGY_SECRET_TOKEN_RE = /\b(?:sk-[A-Za-z0-9_-]{12,}|(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9_-]{10,}|AIza[0-9A-Za-z_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|(?:AKIA|ASIA)[0-9A-Z]{16}|ya29\.[A-Za-z0-9._-]{20,}|1\/\/0[A-Za-z0-9._-]{20,})\b/gi;
+const ONTOLOGY_SECRET_KV_RE = /\b(api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|secret[_-]?key|client[_-]?secret|password|passwd|pwd)\s*([:=])\s*(?:"[^"\n]+"|'[^'\n]+'|[^\s,;]+)/gi;
+const ONTOLOGY_SECRET_KO_KV_RE = /(?<![0-9.,kKmM만천백억\p{L}])(비밀번호|패스워드|암호|인증\s*토큰|액세스\s*토큰|리프레시\s*토큰|API\s*키|시크릿\s*키|비밀\s*키)\s*([:=])\s*(?:"[^"\n]+"|'[^'\n]+'|[^\s,;]+)/giu;
+
+const isValidOntologyDateMs = (v) => typeof v === 'number' && Number.isFinite(v) && Math.abs(v) <= 8.64e15;
+
+function sliceOntologyUtf16Safe(s, max) {
+  if (typeof s !== 'string' || !s || !(max > 0)) return '';
+  if (s.length <= max) return s;
+  let cut = max;
+  const last = s.charCodeAt(cut - 1);
+  if (last >= 0xd800 && last <= 0xdbff) cut -= 1;
+  return s.slice(0, cut);
+}
+
+function redactOntologySecrets(value, placeholder = '[REDACTED]') {
+  if (typeof value !== 'string' || !value || !ONTOLOGY_SECRET_QUICK_RE.test(value)) {
+    return typeof value === 'string' ? value : '';
+  }
+  let out = value
+    .replace(ONTOLOGY_SECRET_PEM_RE, placeholder)
+    .replace(ONTOLOGY_SECRET_URL_CREDS_RE, `$1${placeholder}@`)
+    .replace(ONTOLOGY_SECRET_BEARER_RE, `$1 ${placeholder}`)
+    .replace(ONTOLOGY_SECRET_JWT_RE, placeholder)
+    .replace(ONTOLOGY_SECRET_TOKEN_RE, placeholder)
+    .replace(ONTOLOGY_SECRET_KV_RE, `$1$2${placeholder}`);
+  if (/[\u1100-\u11ff]/.test(out)) {
+    const nfc = out.normalize('NFC');
+    const replaced = nfc.replace(ONTOLOGY_SECRET_KO_KV_RE, `$1$2 ${placeholder}`);
+    if (replaced !== nfc) out = replaced;
+  } else {
+    out = out.replace(ONTOLOGY_SECRET_KO_KV_RE, `$1$2 ${placeholder}`);
+  }
+  return out;
+}
+
+function safeOntologyProp(obj, key, fallback = undefined) {
+  if (!obj || typeof obj !== 'object') return fallback;
+  try {
+    return obj[key];
+  } catch {
+    return fallback;
+  }
+}
+
+function safeCloneOntologyGraph(value, depth = 0, seen = new WeakSet()) {
+  if (value === null || value === undefined || typeof value !== 'object') return value;
+  if (depth > 10 || seen.has(value)) return Array.isArray(value) ? [] : {};
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) {
+      const arr = [];
+      for (let i = 0; i < value.length; i += 1) {
+        let elem;
+        try { elem = value[i]; } catch { continue; }
+        arr.push(safeCloneOntologyGraph(elem, depth + 1, seen));
+      }
+      return arr;
+    }
+    const out = {};
+    let keys;
+    try { keys = Object.keys(value); } catch { return out; }
+    for (let i = 0; i < keys.length; i += 1) {
+      const k = keys[i];
+      let prop;
+      try { prop = value[k]; } catch { continue; }
+      const cloned = safeCloneOntologyGraph(prop, depth + 1, seen);
+      if (k === '__proto__') {
+        Object.defineProperty(out, k, { value: cloned, enumerable: true, writable: true, configurable: true });
+      } else {
+        out[k] = cloned;
+      }
+    }
+    return out;
+  } finally {
+    seen.delete(value);
+  }
+}
+
 const normTopic = (v) => str(v).normalize('NFKC').toLowerCase().replace(/\s+/g, '');
 const normSubjectCompact = (v) => str(v).normalize('NFKC').toLowerCase().replace(/[\s_·•/\p{Pd}]+/gu, '');
 const normSearch = (v) => str(v).normalize('NFKC').toLowerCase();
@@ -292,7 +378,14 @@ const matchesTokens = (tokens, fields) => {
   });
 };
 export function splitTextBySearchQuery(text, query) {
-  const raw = text == null ? '' : String(text);
+  let raw = '';
+  if (text != null) {
+    try {
+      raw = String(text);
+    } catch {
+      return [];
+    }
+  }
   if (!raw) return [];
   const tokens = searchTokens(query);
   if (!tokens.length) return [{ text: raw, match: false }];
@@ -726,7 +819,17 @@ function buildSnapshotParts(snapshot, ownOccurrences, nodesById, logsByRef, logs
  * buildOntologyWorldModel(graph, { roomId = 'all', subjectId = null })
  * Builds the complete power-user debugging view model from a stored ontology graph.
  */
-export function buildOntologyWorldModel(graph, { roomId = 'all', subjectId = null, factSplit, resolveRoomName = null, query = '', _alreadyFiltered = false } = {}) {
+export function buildOntologyWorldModel(graph, options = {}) {
+  const safeOpts = options && typeof options === 'object' ? options : {};
+  try {
+    return _buildOntologyWorldModelImpl(graph, safeOpts);
+  } catch (err) {
+    if (safeOpts._sanitized === true) throw err;
+    return _buildOntologyWorldModelImpl(safeCloneOntologyGraph(graph), { ...safeOpts, _sanitized: true });
+  }
+}
+
+function _buildOntologyWorldModelImpl(graph, { roomId = 'all', subjectId = null, factSplit, resolveRoomName = null, query = '', _alreadyFiltered = false } = {}) {
   const factSplitOn = factSplit === undefined ? graph?.factSplit === true : factSplit === true;
   const tokens = searchTokens(query);
   let safeGraph = graph;
@@ -1046,7 +1149,7 @@ export function buildOntologyWorldModel(graph, { roomId = 'all', subjectId = nul
       itemKey: `fact:${node.id}`,
       id: node.id,
       kind: node.type,
-      kindLabel: ONTOLOGY_MAP_V2_TEXT.kinds[node.type] || ONTOLOGY_MAP_V2_TEXT.kinds.fact,
+      kindLabel: own(ONTOLOGY_MAP_V2_TEXT.kinds, node.type) || ONTOLOGY_MAP_V2_TEXT.kinds.fact,
       subjectId: ownerId,
       snapshotId: snap?.snapshotId || str(node.snapshotId) || null,
       occurrenceId: occ?.refId || str(node.occurrenceId) || null,
@@ -1246,7 +1349,7 @@ export function buildOntologyWorldModel(graph, { roomId = 'all', subjectId = nul
       itemKey: `claim:${node.id}`,
       id: node.id,
       kind: node.type,
-      kindLabel: ONTOLOGY_MAP_V2_TEXT.kinds[node.type],
+      kindLabel: own(ONTOLOGY_MAP_V2_TEXT.kinds, node.type) || ONTOLOGY_MAP_V2_TEXT.kinds.fact,
       title: isClaim ? (str(node.concept) || str(node.label) || node.id) : (str(node.term) || str(node.label) || node.id),
       context: isClaim
         ? ONTOLOGY_MAP_V2_TEXT.evidenceFields.carrierLabel(str(node.carrier), str(node.locator))
@@ -1267,7 +1370,7 @@ export function buildOntologyWorldModel(graph, { roomId = 'all', subjectId = nul
       id: logItem.changeId,
       changeId: logItem.changeId,
       kind: qk,
-      kindLabel: ONTOLOGY_MAP_V2_TEXT.kinds[qk],
+      kindLabel: own(ONTOLOGY_MAP_V2_TEXT.kinds, qk) || '',
       about: logItem.about || ONTOLOGY_MAP_V2_TEXT.evidenceFields.unnamed,
       reason: logItem.reason || '',
       at: logItem.at,
@@ -1309,15 +1412,15 @@ export function buildOntologyWorldModel(graph, { roomId = 'all', subjectId = nul
     subjects.push({
       ...rest,
       layer,
-      layerLabel: ONTOLOGY_MAP_V2_TEXT.layers[layer],
-      kindLabel: ONTOLOGY_MAP_V2_TEXT.kinds[subj.kind] || ONTOLOGY_MAP_V2_TEXT.kinds.world,
+      layerLabel: own(ONTOLOGY_MAP_V2_TEXT.layers, layer) || '',
+      kindLabel: own(ONTOLOGY_MAP_V2_TEXT.kinds, subj.kind) || ONTOLOGY_MAP_V2_TEXT.kinds.world,
       evidence: mergeEvidence(uniqueLogs, { path: str(node?.ontologyPath || node?.path) || null }),
     });
   }
 
   // Order: snapshot subjects first, then world subjects, then concepts; stable alphabetical within kind.
   const kindRank = { snapshot: 0, world: 1, concept: 2 };
-  subjects.sort((a, b) => (kindRank[a.kind] ?? 3) - (kindRank[b.kind] ?? 3) || a.label.localeCompare(b.label, 'ko'));
+  subjects.sort((a, b) => (own(kindRank, a.kind) ?? 3) - (own(kindRank, b.kind) ?? 3) || a.label.localeCompare(b.label, 'ko'));
 
   // 10b. Compute cross-subject relationships (direct edges, referenceEdges, shared concept occurrences)
   const subjectInfoById = new Map(subjects.map((s) => [s.id, s]));
@@ -1496,17 +1599,17 @@ export function buildOntologyWorldModel(graph, { roomId = 'all', subjectId = nul
     for (const snap of subj.snapshots) {
       register(snap, { title: snap.label, subtitle: `${snap.timeSliceLabel} · ${snap.statusLabel}`, kind: 'snapshot' });
       for (const part of snap.parts.all) {
-        register(part, { title: part.label, subtitle: `${ONTOLOGY_MAP_V2_TEXT.layers[part.layer]} · ${part.relation} (${snap.timeSliceLabel})`, kind: 'part' });
+        register(part, { title: part.label, subtitle: `${own(ONTOLOGY_MAP_V2_TEXT.layers, part.layer) || ''} · ${part.relation} (${snap.timeSliceLabel})`, kind: 'part' });
       }
     }
     for (const part of [...subj.parts.physical, ...subj.parts.virtual]) {
       if (!itemsByKey.has(part.itemKey)) {
-        register(part, { title: part.label, subtitle: `${ONTOLOGY_MAP_V2_TEXT.layers[part.layer]} · ${part.relation}`, kind: 'part' });
+        register(part, { title: part.label, subtitle: `${own(ONTOLOGY_MAP_V2_TEXT.layers, part.layer) || ''} · ${part.relation}`, kind: 'part' });
       }
     }
   }
   for (const f of outFacts) {
-    const parts = [f.kindLabel, f.timeSliceLabel, ONTOLOGY_MAP_V2_TEXT.layers[f.layer]];
+    const parts = [f.kindLabel, f.timeSliceLabel, own(ONTOLOGY_MAP_V2_TEXT.layers, f.layer) || ''];
     if (f.occurrenceLabel) parts.push(f.occurrenceLabel);
     if (f.time) parts.push(f.time);
     register(f, { title: f.displayFact || (f.attribute ? `${f.attribute}: ${f.value}` : f.value), subtitle: parts.join(' · '), kind: f.kind });
@@ -1742,8 +1845,8 @@ export function sanitizeHumanLabel(value, fallback = ONTOLOGY_HUMAN_MAP_TEXT.unn
 export function formatHumanTime(input, nowMs = Date.now()) {
   const T = ONTOLOGY_HUMAN_MAP_TEXT.relTime;
   const ms = typeof input === 'number' ? input : (typeof input === 'string' && input.trim() ? Date.parse(input) : NaN);
-  if (!Number.isFinite(ms)) return '';
-  const now = Number.isFinite(nowMs) ? nowMs : Date.now();
+  if (!isValidOntologyDateMs(ms)) return '';
+  const now = isValidOntologyDateMs(nowMs) ? nowMs : Date.now();
   const diff = Math.max(0, now - ms);
   const minutes = Math.floor(diff / 60000);
   if (minutes < 1) return T.justNow;
@@ -1754,6 +1857,7 @@ export function formatHumanTime(input, nowMs = Date.now()) {
   if (days < 7) return T.daysAgo(days);
   const d = new Date(ms);
   const ref = new Date(now);
+  if (!Number.isFinite(d.getTime()) || !Number.isFinite(ref.getTime())) return '';
   if (d.getFullYear() === ref.getFullYear()) return T.dateShort(d.getMonth() + 1, d.getDate());
   return T.dateFull(d.getFullYear(), d.getMonth() + 1, d.getDate());
 }
@@ -2039,7 +2143,7 @@ export function buildOntologyHumanModel(graph, {
         s,
         idx,
         conflicts: stats.conflicts,
-        kindRank: subjectKindRank[s?.kind] ?? 2,
+        kindRank: own(subjectKindRank, s?.kind) ?? 2,
         updatedMs: stats.updatedMs,
       };
     })
@@ -2069,7 +2173,7 @@ export function buildOntologyHumanModel(graph, {
       label: sanitizeHumanLabel(subj.label),
       active: subj.id === resolvedSubjectId,
       conflictCount: stats.conflicts,
-      kindRank: subjectKindRank[subj?.kind] ?? 2,
+      kindRank: own(subjectKindRank, subj?.kind) ?? 2,
       lastUpdatedMs: stats.updatedMs,
       activeFactCount: stats.activeFacts,
     };
@@ -2102,7 +2206,7 @@ export function buildOntologyHumanModel(graph, {
 
     const slices = TIME_COLUMNS.map((slice) => {
       const col = subj.timeColumns[slice];
-      const sliceName = T.slices[slice];
+      const sliceName = own(T.slices, slice) || '';
       const entries = [];
 
       // 1. Facts (current first, superseded receded behind)
@@ -2443,7 +2547,7 @@ export function fitOntologyCardWidth(rect, safe, { zoom = 1, minWidth = 680 } = 
     : (Number.isFinite(safe?.right) && Number.isFinite(safe?.left) ? Number(safe.right) - Number(safe.left) : NaN);
   const scale = Number(zoom);
   const floor = Number.isFinite(minWidth) && minWidth > 0 ? Math.round(minWidth) : 680;
-  if (!(width > 0) || !(safeWidth > 0) || !(scale > 0)) return null;
+  if (!Number.isFinite(width) || !(width > 0) || !Number.isFinite(safeWidth) || !(safeWidth > 0) || !Number.isFinite(scale) || !(scale > 0)) return null;
   const maxWorldWidth = Math.max(floor, Math.floor(safeWidth / scale));
   return width > maxWorldWidth ? maxWorldWidth : null;
 }
@@ -2493,9 +2597,13 @@ const WORLD_LOOP_PROHIBITED_LOG_KINDS = new Set(['forbid', 'dream_forbid', 'memo
 const WORLD_LOOP_HUMAN_OWNERS = new Set(['person', 'human', 'user']);
 
 function clipWorldLoopText(value, max = 80) {
-  const clean = str(value).replace(/\s+/g, ' ');
+  const clean = redactOntologySecrets(str(value))
+    .replace(ONTOLOGY_UNSAFE_CTRL_RE, ' ')
+    .replace(ONTOLOGY_LONE_SURROGATE_RE, '')
+    .replace(/\s+/g, ' ')
+    .trim();
   if (!clean) return '';
-  return clean.length > max ? `${clean.slice(0, max - 1)}…` : clean;
+  return clean.length > max ? `${sliceOntologyUtf16Safe(clean, Math.max(1, max - 1))}…` : clean;
 }
 
 export function isProhibitedMemoryNode(node) {
@@ -2527,36 +2635,59 @@ export function collectProhibitedRecords(graph) {
     hasProhibited = true;
     const primary = str(rawId);
     const all = [primary, ...extraIds.map(str)].filter(Boolean);
-    for (const k of all) ids.add(k);
+    for (const k of all) {
+      ids.add(k);
+      const nfc = k.normalize('NFC');
+      if (nfc !== k) ids.add(nfc);
+    }
   };
-  for (const node of Array.isArray(graph?.nodes) ? graph.nodes : []) {
-    if (isProhibitedMemoryNode(node)) markProhibited(node.id);
+  const gNodes = safeOntologyProp(graph, 'nodes');
+  for (const node of Array.isArray(gNodes) ? gNodes : []) {
+    if (isProhibitedMemoryNode(node)) markProhibited(safeOntologyProp(node, 'id'));
   }
-  for (const snap of Array.isArray(graph?.snapshots) ? graph.snapshots : []) {
-    if (isProhibitedMemoryNode(snap)) markProhibited(snap.snapshotId || snap.id, snap.rootRef);
+  const gSnaps = safeOntologyProp(graph, 'snapshots');
+  for (const snap of Array.isArray(gSnaps) ? gSnaps : []) {
+    if (isProhibitedMemoryNode(snap)) markProhibited(safeOntologyProp(snap, 'snapshotId') || safeOntologyProp(snap, 'id'), safeOntologyProp(snap, 'rootRef'));
   }
-  for (const occ of Array.isArray(graph?.occurrences) ? graph.occurrences : []) {
-    if (isProhibitedMemoryNode(occ)) markProhibited(occ.refId || occ.id);
+  const gOccs = safeOntologyProp(graph, 'occurrences');
+  for (const occ of Array.isArray(gOccs) ? gOccs : []) {
+    if (isProhibitedMemoryNode(occ)) markProhibited(safeOntologyProp(occ, 'refId') || safeOntologyProp(occ, 'id'));
   }
-  for (const fact of Array.isArray(graph?.facts) ? graph.facts : []) {
-    if (isProhibitedMemoryNode(fact)) markProhibited(fact.id, fact.factId, fact.nodeId);
+  const gFacts = safeOntologyProp(graph, 'facts');
+  for (const fact of Array.isArray(gFacts) ? gFacts : []) {
+    if (isProhibitedMemoryNode(fact)) markProhibited(safeOntologyProp(fact, 'id'), safeOntologyProp(fact, 'factId'), safeOntologyProp(fact, 'nodeId'));
   }
-  for (const edge of Array.isArray(graph?.edges) ? graph.edges : []) {
-    if (isProhibitedMemoryNode(edge)) markProhibited(edge.id);
+  const gEdges = safeOntologyProp(graph, 'edges');
+  for (const edge of Array.isArray(gEdges) ? gEdges : []) {
+    if (isProhibitedMemoryNode(edge)) markProhibited(safeOntologyProp(edge, 'id'));
   }
-  for (const edge of Array.isArray(graph?.referenceEdges) ? graph.referenceEdges : []) {
-    if (isProhibitedMemoryNode(edge)) markProhibited(edge.id);
+  const gRefEdges = safeOntologyProp(graph, 'referenceEdges');
+  for (const edge of Array.isArray(gRefEdges) ? gRefEdges : []) {
+    if (isProhibitedMemoryNode(edge)) markProhibited(safeOntologyProp(edge, 'id'));
   }
-  for (const list of [graph?.prohibitions, graph?.tombstones, graph?.doNotRemember, graph?.forbidRules]) {
+  for (const list of [
+    safeOntologyProp(graph, 'prohibitions'),
+    safeOntologyProp(graph, 'tombstones'),
+    safeOntologyProp(graph, 'doNotRemember'),
+    safeOntologyProp(graph, 'forbidRules'),
+  ]) {
     if (!Array.isArray(list)) continue;
     for (const item of list) {
       if (typeof item === 'string') markProhibited(item);
       else if (item && typeof item === 'object') {
-        markProhibited(item.factId || item.nodeId || item.targetId || item.snapshotId || item.refId || item.id);
+        markProhibited(
+          safeOntologyProp(item, 'factId')
+          || safeOntologyProp(item, 'nodeId')
+          || safeOntologyProp(item, 'targetId')
+          || safeOntologyProp(item, 'snapshotId')
+          || safeOntologyProp(item, 'refId')
+          || safeOntologyProp(item, 'id'),
+        );
       }
     }
   }
-  for (const entry of Array.isArray(graph?.membrainLog) ? graph.membrainLog : []) {
+  const gLog = safeOntologyProp(graph, 'membrainLog');
+  for (const entry of Array.isArray(gLog) ? gLog : []) {
     if (!isProhibitedLogEntry(entry)) continue;
     let addedAny = false;
     for (const item of Array.isArray(entry.added) ? entry.added : []) {
@@ -2576,12 +2707,17 @@ export function collectProhibitedRecords(graph) {
 function isBlockedMemoryId(blocked, raw) {
   const s = str(raw);
   if (!s) return false;
-  if (blocked.has(s)) return true;
-  if (s.startsWith(WORLD_LOOP_ONTOLOGY_PREFIX) && blocked.has(s.slice(WORLD_LOOP_ONTOLOGY_PREFIX.length))) return true;
-  if (s.startsWith(WORLD_LOOP_SNAPSHOT_PREFIX) && blocked.has(s.slice(WORLD_LOOP_SNAPSHOT_PREFIX.length))) return true;
-  if (blocked.has(`${WORLD_LOOP_ONTOLOGY_PREFIX}${s}`)) return true;
-  if (blocked.has(`${WORLD_LOOP_SNAPSHOT_PREFIX}${s}`)) return true;
-  return false;
+  const check = (key) => {
+    if (blocked.has(key)) return true;
+    if (key.startsWith(WORLD_LOOP_ONTOLOGY_PREFIX) && blocked.has(key.slice(WORLD_LOOP_ONTOLOGY_PREFIX.length))) return true;
+    if (key.startsWith(WORLD_LOOP_SNAPSHOT_PREFIX) && blocked.has(key.slice(WORLD_LOOP_SNAPSHOT_PREFIX.length))) return true;
+    if (blocked.has(`${WORLD_LOOP_ONTOLOGY_PREFIX}${key}`)) return true;
+    if (blocked.has(`${WORLD_LOOP_SNAPSHOT_PREFIX}${key}`)) return true;
+    return false;
+  };
+  if (check(s)) return true;
+  const nfc = s.normalize('NFC');
+  return nfc !== s ? check(nfc) : false;
 }
 
 function collectTransitiveProhibitedIds(graph, initialProhibitedIds = null) {
@@ -2589,7 +2725,10 @@ function collectTransitiveProhibitedIds(graph, initialProhibitedIds = null) {
   const addBlocked = (...vals) => {
     for (const v of vals) {
       const s = str(v);
-      if (s) blocked.add(s);
+      if (!s) continue;
+      blocked.add(s);
+      const nfc = s.normalize('NFC');
+      if (nfc !== s) blocked.add(nfc);
     }
   };
   if (initialProhibitedIds && typeof initialProhibitedIds[Symbol.iterator] === 'function') {
@@ -3021,7 +3160,7 @@ export function extractUsedMemoriesFromRun(run, { prohibitedIds = null, graph = 
     const title = resolveUsedMemoryLabel(item, { nodeId, snapshotId, isInternalMeta, graphIndex, blocked });
     const dedupKey = snapshotId ? `s:${snapshotId}` : `n:${nodeId}`;
     const snapDocKey = graphSnap?.id ? `n:${str(graphSnap.id)}` : '';
-    const titleKey = !isInternalMeta && title ? `t:${title.replace(/\s+/g, ' ').trim().toLowerCase()}` : '';
+    const titleKey = !isInternalMeta && title ? `t:${title.normalize('NFC').replace(/\s+/g, ' ').trim().toLowerCase()}` : '';
     if (seen.has(dedupKey) || (snapDocKey && seen.has(snapDocKey)) || (titleKey && seen.has(titleKey))) continue;
     seen.add(dedupKey);
     if (nodeId) seen.add(`n:${nodeId}`);
@@ -4253,11 +4392,21 @@ export const ONTOLOGY_AGENCY_TEXT = Object.freeze({
 });
 
 function briefSingleLine(value, max = 140) {
-  return String(value ?? '')
-    .replace(/[\u0000-\u001f\u007f]/g, ' ')
+  let raw = '';
+  if (value != null) {
+    try {
+      raw = String(value);
+    } catch {
+      return '';
+    }
+  }
+  if (!raw) return '';
+  const cleaned = redactOntologySecrets(raw)
+    .replace(ONTOLOGY_UNSAFE_CTRL_RE, ' ')
+    .replace(ONTOLOGY_LONE_SURROGATE_RE, '')
     .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, max);
+    .trim();
+  return sliceOntologyUtf16Safe(cleaned, max);
 }
 
 const BRIEF_URL_RE = /https?:\/\/[^\s"'<>)\]}]+/gi;
@@ -4424,7 +4573,7 @@ export function buildSubjectVisualBrief(modelOrGraph, subjectId = null, options 
   const allEntries = [];
   for (const sl of Array.isArray(focused.slices) ? focused.slices : []) {
     for (const entry of Array.isArray(sl.entries) ? sl.entries : []) {
-      if (!entry) continue;
+      if (!entry || isProhibitedMemoryNode(entry)) continue;
       allEntries.push({ ...entry, _slice: sl.slice, _sliceLabel: sl.label || own(slicesCopy, sl.slice) || '' });
     }
   }
@@ -4441,7 +4590,7 @@ export function buildSubjectVisualBrief(modelOrGraph, subjectId = null, options 
   const supersededEntries = allEntries.filter((e) => e.superseded && !isCancelledEntry(e));
   const confirmedEntries = activeEntries.filter((e) => e.humanProtected === true || e.humanConfirmed === true);
   const conflictEntries = activeEntries.filter((e) => e.conflictKind === 'contradicts' || e.conflictKind === 'protected_conflict' || e.contradicts === true);
-  const extras = Array.isArray(focused.extras) ? focused.extras.filter((x) => x && !x.superseded && !isCancelledEntry(x)) : [];
+  const extras = Array.isArray(focused.extras) ? focused.extras.filter((x) => x && !x.superseded && !isCancelledEntry(x) && !isProhibitedMemoryNode(x)) : [];
   const nearDupPeers = Array.isArray(focused.nearDuplicatePeers)
     ? focused.nearDuplicatePeers.filter((peer) => peer && sanitizeHumanLabel(peer.label, ''))
     : [];
@@ -4901,7 +5050,7 @@ export function formatSubjectMemoryMarkdown(modelOrGraph, subjectId = null, opti
   const allEntries = [];
   for (const sl of Array.isArray(focused.slices) ? focused.slices : []) {
     for (const entry of Array.isArray(sl.entries) ? sl.entries : []) {
-      if (!entry) continue;
+      if (!entry || isProhibitedMemoryNode(entry)) continue;
       allEntries.push({ ...entry, _slice: sl.slice });
     }
   }
@@ -4911,7 +5060,7 @@ export function formatSubjectMemoryMarkdown(modelOrGraph, subjectId = null, opti
   const presentActive = active.filter((e) => e._slice === 'present');
   const pastAndOld = allEntries.filter((e) => e._slice === 'past' || (e._slice === 'present' && e.superseded));
   const futureActive = active.filter((e) => e._slice === 'future');
-  const extras = Array.isArray(focused.extras) ? focused.extras.filter((x) => x && !x.superseded) : [];
+  const extras = Array.isArray(focused.extras) ? focused.extras.filter((x) => x && !x.superseded && !isProhibitedMemoryNode(x)) : [];
 
   const formatEntryLine = (e) => {
     const tags = [];
@@ -4959,7 +5108,7 @@ export function formatSubjectMemoryMarkdown(modelOrGraph, subjectId = null, opti
  * Strips raw internal IDs/UUIDs/chg- markers while preserving the topic context and origin line.
  */
 export function formatSingleMemoryCopyText(item, topicLabel = '') {
-  if (!item || typeof item !== 'object') return '';
+  if (!item || typeof item !== 'object' || isProhibitedMemoryNode(item)) return '';
   const safeTopic = briefSingleLine(topicLabel, 120);
   const safeTitle = briefSingleLine(item.title || item.label || '', 240);
   if (!safeTitle) return '';
@@ -5007,7 +5156,7 @@ export function formatAllMemoriesMarkdown(graphOrModel, options = {}) {
       s,
       idx,
       conflicts: Array.isArray(s.facts) ? s.facts.filter((f) => Array.isArray(f.contradicts) && f.contradicts.length > 0).length : 0,
-      kindRank: subjectKindRank[s?.kind] ?? 2,
+      kindRank: own(subjectKindRank, s?.kind) ?? 2,
     }))
     .sort((a, b) => {
       const ca = a.conflicts > 0 ? 1 : 0;
@@ -5828,9 +5977,12 @@ function isPaidCreditResource(node) {
 }
 
 function quotaReferenceStamp(resetsAtMs) {
-  return Number.isFinite(resetsAtMs)
-    ? new Date(resetsAtMs).toISOString().slice(0, 16).replaceAll('-', '.').replace('T', ' ')
-    : '';
+  if (!isValidOntologyDateMs(resetsAtMs)) return '';
+  try {
+    return new Date(resetsAtMs).toISOString().slice(0, 16).replaceAll('-', '.').replace('T', ' ');
+  } catch {
+    return '';
+  }
 }
 
 function paidCreditReference(node, resetFact, resetsAtMs) {
@@ -5841,8 +5993,8 @@ function paidCreditReference(node, resetFact, resetsAtMs) {
 
 function indexResourceFacts(nodes) {
   const resets = new Map(), states = new Map(), capacities = new Map();
-  for (const fact of nodes) {
-    if (fact.type !== 'fact') continue;
+  for (const fact of Array.isArray(nodes) ? nodes : []) {
+    if (!fact || typeof fact !== 'object' || fact.type !== 'fact') continue;
     const sid = str(fact.subjectId) || str(fact.about);
     if (!sid) continue;
     if (fact.predicate === 'resets_at' || fact.timeSlice === 'future') resets.set(sid, fact);
@@ -6823,7 +6975,8 @@ export const ONTOLOGY_GRAPH_LAYOUT_METRICS = Object.freeze({
 
 export function resolveOntologyGraphLabelY(node) {
   if (Number.isFinite(node?.labelDy)) return node.labelDy;
-  const r = Number(node?.radius) || 0;
+  const rawR = Number(node?.radius);
+  const r = Number.isFinite(rawR) ? rawR : 0;
   const offset = node?.kind === 'subject'
     ? ONTOLOGY_GRAPH_LAYOUT_METRICS.subjectLabelOffset
     : (node?.isLiveResource
@@ -6871,7 +7024,9 @@ function visualGraphInputStamp(g) {
     h = fnv1aHashStep(h, n.label);
     if (n.value !== undefined) h = fnv1aHashStep(h, n.value);
     if (n.displayFact !== undefined) h = fnv1aHashStep(h, n.displayFact);
-    if (n.prohibited) h = fnv1aHashStep(h, 'P1');
+    if (n.prohibited || n.forbidden || n.doNotRemember) h = fnv1aHashStep(h, 'P1');
+    if (n.status) h = fnv1aHashStep(h, n.status);
+    if (n.memoryPolicy) h = fnv1aHashStep(h, n.memoryPolicy);
     if (n.supersededBy) h = fnv1aHashStep(h, n.supersededBy);
     if (n.resetsAt || n.resets_at) h = fnv1aHashStep(h, n.resetsAt || n.resets_at);
     if (n.remainingPct !== undefined) h = fnv1aHashStep(h, n.remainingPct);
@@ -6883,6 +7038,20 @@ function visualGraphInputStamp(g) {
     h = fnv1aHashStep(h, e.source);
     h = fnv1aHashStep(h, e.target);
     h = fnv1aHashStep(h, e.relation);
+  }
+  for (const list of [g.prohibitions, g.tombstones, g.doNotRemember, g.forbidRules]) {
+    if (!Array.isArray(list) || !list.length) continue;
+    h = fnv1aHashStep(h, `pr:${list.length}`);
+    for (let i = 0; i < list.length; i += 1) {
+      const item = list[i];
+      if (typeof item === 'string') h = fnv1aHashStep(h, item);
+      else if (item && typeof item === 'object') {
+        h = fnv1aHashStep(h, item.factId || item.nodeId || item.targetId || item.snapshotId || item.refId || item.id);
+      }
+    }
+  }
+  if (Array.isArray(g.membrainLog) && g.membrainLog.length) {
+    h = fnv1aHashStep(h, `ml:${g.membrainLog.length}`);
   }
   return `${nodes.length}:${edges.length}:${snaps.length}:${occs.length}:${refs.length}:${h.toString(36)}`;
 }
@@ -6913,6 +7082,20 @@ function estimateVisualGraphLabelPx(text, fontSize) {
  * No DOM, no timers, no mutation of the input graph.
  */
 export function buildOntologyVisualGraphModel(graph, options = {}) {
+  const safeOpts = options && typeof options === 'object' ? options : {};
+  try {
+    return _buildOntologyVisualGraphModelImpl(graph, safeOpts);
+  } catch (err) {
+    if (safeOpts._sanitized === true) throw err;
+    const nextOpts = { ...safeOpts, _sanitized: true };
+    if (nextOpts.resourceGraph && typeof nextOpts.resourceGraph === 'object') {
+      nextOpts.resourceGraph = safeCloneOntologyGraph(nextOpts.resourceGraph);
+    }
+    return _buildOntologyVisualGraphModelImpl(safeCloneOntologyGraph(graph), nextOpts);
+  }
+}
+
+function _buildOntologyVisualGraphModelImpl(graph, options = {}) {
   const {
     hvm = null,
     resourceGraph = null,
