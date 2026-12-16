@@ -3540,9 +3540,35 @@ export function createCardChromeLayerController({
     }
   };
 
+  const clearCardHudChromeInset = (entry) => {
+    if (!entry || entry.cache?.hudChromeInset === undefined) return;
+    delete entry.cache.hudChromeInset;
+    const card = entry.card;
+    if (!card) return;
+    try { card.removeAttribute?.('data-egd-hud-chrome-inset'); } catch {}
+    try { card.style?.removeProperty?.('--egd-hud-chrome-inset'); } catch {}
+    try { cardObservers.get(card.id)?.observer?.takeRecords?.(); } catch {}
+  };
+
+  const syncCardHudChromeInset = (entry, card, insetPx) => {
+    if (!entry || !card) return;
+    if (activeDrag?.card === card) return;
+    const next = insetPx || undefined;
+    if (entry.cache.hudChromeInset === next) return;
+    if (next) {
+      entry.cache.hudChromeInset = next;
+      try { card.setAttribute?.('data-egd-hud-chrome-inset', '1'); } catch {}
+      try { card.style?.setProperty?.('--egd-hud-chrome-inset', next); } catch {}
+      try { cardObservers.get(card.id)?.observer?.takeRecords?.(); } catch {}
+    } else {
+      clearCardHudChromeInset(entry);
+    }
+  };
+
   const clearAllEntries = () => {
     cancelCameraSettleSync(); // 임시 이름 (Lane R6CACHE)
     for (const entry of entries.values()) {
+      clearCardHudChromeInset(entry);
       try { entry.item.remove(); } catch {}
     }
     entries.clear();
@@ -3985,6 +4011,13 @@ export function createCardChromeLayerController({
         && (screenRect.top - effectiveBarHeight) < hudTopFloor
         && screenRect.bottom >= (hudTopFloor + effectiveBarHeight)
       ) ? (hudTopFloor - screenRect.top) : null;
+      const hudChromeInsetPx = (() => {
+        if (hudBarTopOffset === null) return null;
+        const overlapScreen = Math.min(effectiveBarHeight, Math.max(0, (hudTopFloor + effectiveBarHeight) - screenRect.top));
+        if (!(overlapScreen > 0.5)) return null;
+        const safeZoom = Number.isFinite(camera?.zoom) && camera.zoom > 0 ? camera.zoom : 1;
+        return `${Math.round((overlapScreen / safeZoom) * 10) / 10}px`;
+      })();
       const barTopOffset = (!minimizedTileState?.active && topClampEnabled && layout.topClamped)
         ? layout.barTopOffset
         : hudBarTopOffset;
@@ -4012,6 +4045,7 @@ export function createCardChromeLayerController({
         effectiveBarMinWidth: occBarMinWidth,
         barTopOffset,
         hudBarTopOffset,
+        hudChromeInsetPx,
         subbarState,
         minimizedTileState,
         occlusion: null,
@@ -4569,6 +4603,7 @@ export function createCardChromeLayerController({
             delete entry.cache.hudTopClamped;
             entry.item.removeAttribute?.('data-egd-hud-top-clamped');
           }
+          clearCardHudChromeInset(entry);
           if (entry.cache.offscreen !== '1') {
             entry.cache.offscreen = '1';
             if (entry.item.dataset) entry.item.dataset.chromeOffscreen = '1';
@@ -4639,6 +4674,7 @@ export function createCardChromeLayerController({
           delete entry.cache.hudTopClamped;
           entry.item.removeAttribute?.('data-egd-hud-top-clamped');
         }
+        clearCardHudChromeInset(entry);
       } else if (!topClampEnabled && m.hudBarTopOffset !== null) {
         const clampedAbsTop = Math.round((screenRect.top + m.hudBarTopOffset) * 10) / 10;
         const barTopPx = `${Math.round((clampedAbsTop - roundedItemTop) * 10) / 10}px`;
@@ -4654,6 +4690,7 @@ export function createCardChromeLayerController({
           delete entry.cache.topClamped;
           entry.item.removeAttribute?.(CARD_CHROME_TOP_CLAMPED_ATTR);
         }
+        syncCardHudChromeInset(entry, card, m.hudChromeInsetPx);
       } else {
         if (entry.cache.barTop) {
           entry.cache.barTop = '';
@@ -4667,6 +4704,7 @@ export function createCardChromeLayerController({
           delete entry.cache.hudTopClamped;
           entry.item.removeAttribute?.('data-egd-hud-top-clamped');
         }
+        clearCardHudChromeInset(entry);
       }
 
       // 임시 이름 (Lane P1F-d, R2-H1 + Lane PERF): Phase 1 에서 계산된 가림 clip-path 를 Phase 2 에서 일괄 쓰기.
@@ -4822,6 +4860,7 @@ export function createCardChromeLayerController({
 
     for (const [id, entry] of entries) {
       if (activeIds.has(id)) continue;
+      clearCardHudChromeInset(entry);
       try { entry.item.remove(); } catch {}
       entries.delete(id);
     }

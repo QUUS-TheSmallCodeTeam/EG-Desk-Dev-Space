@@ -3200,16 +3200,17 @@
   // The verified binding becomes the Board's saved reference so the next Board
   // save carries it. Like any composition change it marks the Board unsaved;
   // restore marks nothing, and a reconnect-required folder keeps the old reference.
-  function adoptBoardProjectReference(projection, presentation) {
+  function adoptBoardProjectReference(projection, presentation, { quietDirty = false } = {}) {
     if (presentation.status !== 'connected' || state.agenda.restoreInProgress || state.surface?.restoring) return;
     const next = SurfaceState.boardProjectReference({ projectId: presentation.projectId, title: presentation.name });
     if (projection.project?.projectId === next.projectId && projection.project.title === next.title) return;
     projection.project = next;
-    markAgendaDirty('board-project', document.getElementById(projection.id));
+    if (!quietDirty) markAgendaDirty('board-project', document.getElementById(projection.id));
   }
 
   async function refreshBoardProject(boardId, { force = false } = {}) {
     if (typeof boardId !== 'string' || !boardId) return null;
+    const initiatedDuringRestore = !force && Boolean(state.agenda?.restoreInProgress || state.surface?.restoring);
     const pending = boardProjectReads.get(boardId);
     if (pending && !force) return pending.promise;
     const entry = { promise: null };
@@ -3230,7 +3231,7 @@
       const folderKey = value => JSON.stringify([value?.status, value?.projectId ?? null, value?.displayPath ?? null]);
       if (previous && !failed && folderKey(previous) !== folderKey(presentation)) void followBoardProjectInFileCards(boardId);
       for (const projection of projections) {
-        adoptBoardProjectReference(projection, presentation);
+        adoptBoardProjectReference(projection, presentation, { quietDirty: initiatedDuringRestore });
         const region = document.getElementById(projection.id);
         if (region) syncBoardRegionProject(region, projection);
       }
@@ -12367,6 +12368,7 @@
 
   function retargetRestoredEntityId(entity, savedId, reservedIds = null) {
     if (!entity || !savedId) return;
+    const prevId = entity.id || null;
     unregisterSourceRefCard(entity);
     const occupant = document.getElementById(savedId);
     if (!occupant || occupant === entity) {
@@ -12379,6 +12381,11 @@
     }
     const suffix = String(entity.id || '').match(/-(\d+)$/);
     if (suffix) cardSeq = Math.max(cardSeq, Number(suffix[1]));
+    if (prevId && prevId !== entity.id) {
+      if (state.activeEntityId === prevId) state.activeEntityId = entity.id;
+      if (state.cardFullscreen?.cardId === prevId) state.cardFullscreen.cardId = entity.id;
+      if (state.cardFullscreen?.split?.cardId === prevId) state.cardFullscreen.split.cardId = entity.id;
+    }
     if (entity.classList.contains('egd-chat-card')) state.codex.chatCardEntityId = entity.id;
     syncDeskWindowBoardMetadata(entity);
   }
@@ -16689,6 +16696,7 @@
   function closeDeskMinimap() {
     closeMinimapStack();
     const panel = document.getElementById('egd-desk-minimap');
+    panel?._disposeMinimapResizeObserver?.();
     panel?._disposeMinimapPan?.();
     panel?.remove();
   }
@@ -17467,10 +17475,16 @@
     const cachedSize = state._minimapGlideCache && !panel?._minimapSizingChanged ? map?._egdeskMinimapClientSize : null; // 임시 이름 (Lane EDGEDOTS)
     const canReuseSize = Boolean(
       cachedSize && cachedSize.winW === window.innerWidth && cachedSize.winH === window.innerHeight
-      && cachedSize.mapWidth > 1 && cachedSize.mapHeight > 1,
+      && cachedSize.mapWidth >= 16 && cachedSize.mapHeight >= 16,
     );
-    const mapWidth = canReuseSize ? cachedSize.mapWidth : Math.max(1, map?.clientWidth || 1);
-    const mapHeight = canReuseSize ? cachedSize.mapHeight : Math.max(1, map?.clientHeight || 1);
+    const rawW = canReuseSize ? cachedSize.mapWidth : (map?.clientWidth || 0);
+    const rawH = canReuseSize ? cachedSize.mapHeight : (map?.clientHeight || 0);
+    if (!canReuseSize && (rawW < 16 || rawH < 16)) {
+      if (map) delete map._egdeskMinimapClientSize;
+      return { ...modelBase, dimensions, scale: 1, offsetX: 0, offsetY: 0, mapWidth: 0, mapHeight: 0, unmeasured: true };
+    }
+    const mapWidth = Math.max(16, rawW);
+    const mapHeight = Math.max(16, rawH);
     if (map && !canReuseSize) {
       map._egdeskMinimapClientSize = { mapWidth, mapHeight, winW: window.innerWidth, winH: window.innerHeight };
     }
@@ -17699,6 +17713,12 @@
     const map = panel?.querySelector('.egd-minimap-map');
     if (!map) return null;
     const model = minimapWorldModel(map);
+    if (model?.unmeasured) {
+      delete map._egdeskMinimapSignature;
+      delete map._egdeskMinimapWorldSignature;
+      delete map._egdeskMinimapClientSize;
+      return model;
+    }
     const entityTitles = model.entities.map(({ entity }) => minimapEntityTitle(entity));
     const worldSignature = JSON.stringify([model.bounds, model.mapWidth, model.mapHeight,
       state.boards.activeProjectionId, state.activeEntityId, state.cardFullscreen?.cardId || null,
@@ -18409,6 +18429,41 @@
     document.documentElement.appendChild(panel);
     if (typeof stateTokenSyncSurfaceAttrs === 'function' && stateTokenUnificationOn()) stateTokenSyncSurfaceAttrs(true); // EGDESK_STATE_TOKEN_UNIFICATION (default off)
     installDeskMinimapPan(panel);
+    const mapNode = panel.querySelector('.egd-minimap-map');
+    if (mapNode && typeof ResizeObserver === 'function') {
+      let minimapResizeRaf = 0;
+      const minimapResizeObserver = new ResizeObserver(() => {
+        if (!panel.isConnected) return;
+        const w = Math.round(mapNode.clientWidth || 0);
+        const h = Math.round(mapNode.clientHeight || 0);
+        if (w < 16 || h < 16) {
+          delete mapNode._egdeskMinimapClientSize;
+          delete mapNode._egdeskMinimapSignature;
+          delete mapNode._egdeskMinimapWorldSignature;
+          return;
+        }
+        const curModel = mapNode._egdeskMinimapModel;
+        if (curModel && curModel.mapWidth === w && curModel.mapHeight === h && mapNode._egdeskMinimapSignature) return;
+        if (minimapResizeRaf) return;
+        if (typeof window.requestAnimationFrame === 'function') {
+          minimapResizeRaf = window.requestAnimationFrame(() => {
+            minimapResizeRaf = 0;
+            if (panel.isConnected) refreshDeskMinimap();
+          });
+        } else {
+          refreshDeskMinimap();
+        }
+      });
+      try { minimapResizeObserver.observe(mapNode); } catch {}
+      panel._disposeMinimapResizeObserver = () => {
+        if (minimapResizeRaf) {
+          try { window.cancelAnimationFrame?.(minimapResizeRaf); } catch {}
+          minimapResizeRaf = 0;
+        }
+        try { minimapResizeObserver.disconnect(); } catch {}
+        delete panel._disposeMinimapResizeObserver;
+      };
+    }
     refreshDeskMinimap();
   }
 
@@ -19749,35 +19804,62 @@
         const r = isBoxVis(cb);
         if (r) obstacles.push(r);
       }
+      const dockRect = isBoxVis(document.getElementById('egd-dock'));
+      const minimapRect = isBoxVis(document.getElementById('egd-desk-minimap'));
+      const bagRect = isBoxVis(document.getElementById('egd-preset-bag'));
+      const zoomRect = isBoxVis(document.getElementById('egd-zoom-indicator'));
+      const railRect = isBoxVis(document.getElementById('egd-desk-rail'));
+      const hudObstacles = [dockRect, minimapRect, bagRect, zoomRect, railRect].filter(Boolean);
+      const bottomRowOffset = minimapRect ? 86 : 14;
       const vertW = 60;
       const vertH = 196;
       const rowW = 264;
       const rowH = 40;
       const rightPad = 14;
-      const defaultBox = {
-        left: vw - rightPad - vertW,
-        right: vw - rightPad,
-        top: Math.round((vh - vertH) / 2),
-        bottom: Math.round((vh + vertH) / 2),
-      };
-      const defaultHit = obstacles.reduce((sum, r) => sum + overlap(defaultBox, r), 0);
+      const defaultBox = minimapRect
+        ? {
+          left: vw - rightPad - vertW,
+          right: vw - rightPad,
+          top: vh - 86 - vertH,
+          bottom: vh - 86,
+        }
+        : {
+          left: vw - rightPad - vertW,
+          right: vw - rightPad,
+          top: Math.round((vh - vertH) / 2),
+          bottom: Math.round((vh + vertH) / 2),
+        };
+      const scoreBox = (box) => (
+        obstacles.reduce((sum, r) => sum + overlap(box, r), 0)
+        + hudObstacles.reduce((sum, r) => sum + overlap(box, r) * 2, 0)
+      );
+      const defaultHit = scoreBox(defaultBox);
       if (defaultHit === 0) {
         delete bar.dataset.egdAvoid;
+        bar.style?.removeProperty?.('--egd-design-bar-avoid-top');
+        bar.style?.removeProperty?.('--egd-design-bar-avoid-bottom');
         bar.setAttribute('aria-orientation', 'vertical');
         return;
       }
-      const dockRect = isBoxVis(document.getElementById('egd-dock'));
+      const leftEdgeTop = Math.max(60, Math.ceil((bagRect ? bagRect.bottom : 52) + 12));
       const candidates = [
         { mode: 'top-row', orient: 'horizontal', box: { left: vw - rightPad - rowW, right: vw - rightPad, top: 60, bottom: 60 + rowH } },
-        { mode: 'bottom-row', orient: 'horizontal', box: { left: vw - rightPad - rowW, right: vw - rightPad, top: vh - 14 - rowH, bottom: vh - 14 } },
+        { mode: 'bottom-row', orient: 'horizontal', bottomOffset: bottomRowOffset, box: { left: vw - rightPad - rowW, right: vw - rightPad, top: vh - bottomRowOffset - rowH, bottom: vh - bottomRowOffset } },
         { mode: 'top-right', orient: 'vertical', box: { left: vw - rightPad - vertW, right: vw - rightPad, top: 60, bottom: 60 + vertH } },
         { mode: 'bottom-right', orient: 'vertical', box: { left: vw - rightPad - vertW, right: vw - rightPad, top: vh - 86 - vertH, bottom: vh - 86 } },
       ];
+      if (leftEdgeTop + vertH <= vh - 14) {
+        candidates.push({
+          mode: 'left-edge',
+          orient: 'vertical',
+          avoidTop: leftEdgeTop,
+          box: { left: 10, right: 10 + vertW, top: leftEdgeTop, bottom: leftEdgeTop + vertH },
+        });
+      }
       let best = null;
       let bestScore = defaultHit;
       for (const cand of candidates) {
-        let score = obstacles.reduce((sum, r) => sum + overlap(cand.box, r), 0);
-        if (dockRect) score += overlap(cand.box, dockRect) * 2;
+        const score = scoreBox(cand.box);
         if (score < bestScore) {
           bestScore = score;
           best = cand;
@@ -19786,9 +19868,15 @@
       }
       if (best) {
         bar.dataset.egdAvoid = best.mode;
+        if (Number.isFinite(best.avoidTop)) bar.style?.setProperty?.('--egd-design-bar-avoid-top', `${best.avoidTop}px`);
+        else bar.style?.removeProperty?.('--egd-design-bar-avoid-top');
+        if (Number.isFinite(best.bottomOffset)) bar.style?.setProperty?.('--egd-design-bar-avoid-bottom', `${best.bottomOffset}px`);
+        else bar.style?.removeProperty?.('--egd-design-bar-avoid-bottom');
         bar.setAttribute('aria-orientation', best.orient);
       } else {
         delete bar.dataset.egdAvoid;
+        bar.style?.removeProperty?.('--egd-design-bar-avoid-top');
+        bar.style?.removeProperty?.('--egd-design-bar-avoid-bottom');
         bar.setAttribute('aria-orientation', 'vertical');
       }
     };
@@ -39714,7 +39802,7 @@
             void loadLocalHistory([], { force: true });
           }
         } else void loadLocalHistory();
-        if (typeof syncVisualBriefFromBridge === 'function') void syncVisualBriefFromBridge();
+        if (typeof syncVisualBriefFromBridge === 'function') void syncVisualBriefFromBridge({ skipCamera: true, isHydrate: true });
       });
 
       const fileEventStreamCurrent = () => epochScope.valid(streamEpoch) && source === connectionSource && streamReady &&
@@ -44679,10 +44767,15 @@
     if (focusCapsule) {
       focusCapsule.hidden = !inFocus;
       if (focusCapsule.style) {
+        const vw = Math.max(320, Math.round(Number.isFinite(window?.innerWidth) ? window.innerWidth : 1440));
+        const stageW = Math.max(0, vw - leftInset - rightInset);
         focusCapsule.style.left = `calc(${leftInset}px + (100vw - ${leftInset + rightInset}px) / 2)`;
         focusCapsule.style.right = 'auto';
         focusCapsule.style.transform = 'translateX(-50%)';
         focusCapsule.style.maxWidth = `calc(100vw - ${leftInset + rightInset + 36}px)`;
+        focusCapsule.style.setProperty?.('--egd-focus-stage-w', `${stageW}px`);
+        if (stageW > 0 && stageW < 460) focusCapsule.setAttribute?.('data-egd-capsule-compact', '1');
+        else focusCapsule.removeAttribute?.('data-egd-capsule-compact');
       }
     }
     const focusToggle = document.getElementById('egd-focus-side-dock-toggle');
@@ -46021,7 +46114,13 @@
     const expanded = ctrl.expand(brief, { originX, originY, openCanvasCards, getZoom });
     if (brief?.id && typeof spatialBriefBoardByBriefId !== 'undefined') spatialBriefBoardByBriefId.set(brief.id, state.agenda?.activeAgendaId || null);
     if (typeof syncEmptyCanvasHint === 'function') syncEmptyCanvasHint();
-    if (expanded?.plan?.frame) {
+    const suppressCamera = Boolean(
+      ctx?.skipCamera
+      || ctx?.isHydrate
+      || state?.agenda?.restoreInProgress
+      || state?.surface?.restoring,
+    );
+    if (expanded?.plan?.frame && !suppressCamera) {
       glideCameraWithPreziArc(expanded.plan.frame, { paddingPx: 72, maxZoom: 0.95 });
     }
     return expanded;
@@ -47288,11 +47387,11 @@
     inspect: buildLiveDeskInspectSnapshot,
   };
 
-  async function syncVisualBriefFromBridge() {
+  async function syncVisualBriefFromBridge(options = {}) {
     if (visualBriefLastCaps && visualBriefLastCaps.visualBrief === false) return false;
     const host = deskVisualBriefHost();
     if (!host) return false;
-    const ok = await host.syncFromBridge();
+    const ok = await host.syncFromBridge(options);
     if (ok) syncSideDockTriggers();
     return ok;
   }
@@ -47448,7 +47547,7 @@
       const capsuleEl = document.getElementById(FocusStage?.FOCUS_CAPSULE_ID || 'egd-focus-capsule');
       const exitEl = document.getElementById('egd-focus-view-exit');
       const capsuleWasHidden = capsuleEl?.hidden === true;
-      if (capsuleWasHidden && typeof syncSideDockTriggers === 'function') syncSideDockTriggers();
+      if (typeof syncSideDockTriggers === 'function') syncSideDockTriggers();
       const tempUnhide = capsuleEl?.hidden === true;
       if (tempUnhide) capsuleEl.hidden = false;
       const safeTop = Number.isFinite(safe?.top) ? safe.top : 0;
@@ -48848,11 +48947,11 @@
       try { state.canvasConnectors?.attachMagneticPorts?.(root, 'card', root.id); } catch {}
     }
     if (options.sourceRef) bindCardSourceRef(root, options.sourceRef);
-    markAgendaDirty(options.createDirtyReason || `create-${kind}-window`, root);
+    if (!options.quietDirty) markAgendaDirty(options.createDirtyReason || `create-${kind}-window`, root);
     if (options.activate !== false) setActiveEntity(root);
     // D-V2: a View opened inside a Board region is only offered membership,
     // once its opener has placed it. Restored Views are bound by their record.
-    const quietOpen = !!(state.agenda?.suppressDirty || state.agenda?.restoreInProgress || state.surface?.restoring);
+    const quietOpen = !!(state.agenda?.suppressDirty || state.agenda?.restoreInProgress || state.surface?.restoring || options.quietDirty || options.restore);
     if (!quietOpen) setTimeout(() => { if (root.isConnected && !root.dataset.projectionId) state.offerBoardMembership?.(root, 'open'); }, 0);
 
     const startPanIfNeeded = (ev) => {
@@ -61608,6 +61707,45 @@
     const liveCards = () => Array.from(layer.querySelectorAll(':scope > .egd-canvas-card')).filter(card => card.isConnected && card.id);
     const liveRegions = () => Array.from(layer.querySelectorAll(':scope > .egd-board-region')).filter(region => region.isConnected && region.id);
     const rectOf = node => (node?.isConnected ? CanvasLayout.toWorldRect(persistentEntityGeometry(node)) : null);
+    // W10-07: run anchored memo repinMemoCard (_egdOnChromeDragEnd) before committing move history
+    // (kept outside applyGestureSnap..// --- undo / redo for v9-glide off-identity).
+    let gestureCancelPending = false;
+    window.addEventListener('pointercancel', () => { gestureCancelPending = true; }, true);
+    window.addEventListener('blur', () => { gestureCancelPending = true; });
+    const rawStartGesture = history.startGesture.bind(history);
+    history.startGesture = (label, items = []) => {
+      gestureCancelPending = false;
+      const step = rawStartGesture(label, items);
+      if (label !== 'move') return step;
+      return {
+        commit(afterItems = []) {
+          const cancelled = gestureCancelPending;
+          gestureCancelPending = false;
+          let resolvedAfter = afterItems;
+          if (!cancelled && Array.isArray(afterItems) && afterItems.length) {
+            let repinnedAny = false;
+            for (const item of afterItems) {
+              const node = item?.id ? document.getElementById(item.id) : null;
+              if (node?.isConnected && node._memoRecord && typeof node._egdOnChromeDragEnd === 'function') {
+                try { node._egdOnChromeDragEnd(); repinnedAny = true; } catch {}
+              }
+            }
+            if (repinnedAny) {
+              resolvedAfter = afterItems.map(item => {
+                const node = item?.id ? document.getElementById(item.id) : null;
+                const live = node?.isConnected ? rectOf(node) : null;
+                return live ? { id: item.id, rect: live } : item;
+              });
+            }
+          }
+          return step.commit(resolvedAfter);
+        },
+        cancel() {
+          gestureCancelPending = false;
+          return step.cancel();
+        },
+      };
+    };
     const worldBox = client => {
       const a = viewportToCanvasPoint(client.left, client.top);
       const b = viewportToCanvasPoint(client.right, client.bottom);
