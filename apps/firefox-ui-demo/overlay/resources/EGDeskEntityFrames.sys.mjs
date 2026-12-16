@@ -875,6 +875,30 @@ export function createEntityFrameStore(options = {}) {
     };
   };
 
+  const setFrameBounds = (frameId, bounds) => {
+    const frame = frames.get(cleanString(frameId));
+    if (!frame || !bounds || typeof bounds !== 'object') return null;
+    const x = toFiniteNumber(bounds.x);
+    const y = toFiniteNumber(bounds.y);
+    const width = toFiniteNumber(bounds.width);
+    const height = toFiniteNumber(bounds.height);
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(width) || !Number.isFinite(height)) return null;
+    if (!(width > 0 && height > 0)) return null;
+    const next = { x, y, width, height };
+    const changed = (
+      next.x !== frame.bounds.x
+      || next.y !== frame.bounds.y
+      || next.width !== frame.bounds.width
+      || next.height !== frame.bounds.height
+    );
+    if (changed) {
+      frame.bounds = next;
+      frame.updatedAt = now();
+      emit({ type: 'bounds', frameId: frame.frameId, subjectId: frame.subjectId, frame: cloneFrame(frame) });
+    }
+    return cloneFrame(frame);
+  };
+
   const recomputeFrameBounds = (frameId, cardRects = null) => {
     const frame = frames.get(cleanString(frameId));
     if (!frame) return null;
@@ -1091,6 +1115,7 @@ export function createEntityFrameStore(options = {}) {
     unbindCardFromFrame,
     moveFrameWithCards,
     toggleFrameCollapsed,
+    setFrameBounds,
     recomputeFrameBounds,
     updateFrameMetadata,
     removeFrame,

@@ -657,9 +657,25 @@ export function resolveConnectorPillClearOfObstacles(pillPlacement, geom, {
   const portSpan = geom?.from && geom?.to
     ? Math.hypot((geom.to.x || 0) - (geom.from.x || 0), (geom.to.y || 0) - (geom.from.y || 0))
     : Infinity;
+  const axisGap = endpoints.length === 2
+    ? (facingHoriz
+      ? Math.max(0, Math.max(normTo.x - (normFrom.x + normFrom.width), normFrom.x - (normTo.x + normTo.width)))
+      : facingVert
+        ? Math.max(0, Math.max(normTo.y - (normFrom.y + normFrom.height), normFrom.y - (normTo.y + normTo.height)))
+        : portSpan)
+    : Infinity;
+  const pillTooWideForCorridor = endpoints.length === 2 && (
+    (facingHoriz && axisGap < initialBox.halfWidth * 2 + 4 / safeZoom)
+    || (facingVert && axisGap < initialBox.halfHeight * 2 + 4 / safeZoom)
+  );
+  const hasCompactEndpoint = endpoints.length === 2 && (
+    normFrom.height <= 96 || normTo.height <= 96
+    || normFrom.width <= 96 || normTo.width <= 96
+    || Math.min(normFrom.height, normTo.height) < Math.max(normFrom.height, normTo.height) * 0.65
+  );
   const isNarrowGap = endpoints.length === 2
     && (facingHoriz || facingVert || sameSideCorridor)
-    && portSpan < 64;
+    && (portSpan < 64 || (pillTooWideForCorridor && (hasCompactEndpoint || safeZoom >= 0.75)));
   const endpointOverlapArea = (box) => endpoints.reduce((sum, r) => sum + measurePillRectOverlap(box, r, 0).area, 0);
   const narrowEndpointHit = isNarrowGap && endpointOverlapArea(initialBox) > 0;
 
@@ -732,6 +748,29 @@ export function resolveConnectorPillClearOfObstacles(pillPlacement, geom, {
       { x: uMaxX + hw + pad, y: gapMidY, side: 'right', penalty: sideBackPenalty },
       { x: uMinX - hw - pad, y: gapMidY, side: 'left', penalty: sideBackPenalty },
     ];
+    // W11-08: When one endpoint is compact (collapsed Entity Frame or minimized tile) across a horizontal corridor
+    // narrower than the zoom-scaled pill, prefer the clean open L-pocket directly below/above the compact endpoint
+    // beside the taller endpoint's facing side (0px² overlap with both endpoints & neighbor cards).
+    if (facingHoriz && axisGap >= 48) {
+      const leftCard = normFrom.x <= normTo.x ? normFrom : normTo;
+      const rightCard = leftCard === normFrom ? normTo : normFrom;
+      const leftIsFrom = leftCard === normFrom;
+      const pocketPadX = 14 / safeZoom;
+      const pocketPadY = 12 / safeZoom;
+      if (rightCard.height < leftCard.height * 0.65) {
+        const px = leftCard.x + leftCard.width + hw + pocketPadX;
+        outerPoints.unshift(
+          { x: px, y: Math.max(gapMidY, rightCard.y + rightCard.height + hh + pocketPadY), side: leftIsFrom ? 'pocket-below-to' : 'pocket-below-from', penalty: 0 },
+          { x: px, y: Math.min(gapMidY, rightCard.y - hh - pocketPadY), side: leftIsFrom ? 'pocket-above-to' : 'pocket-above-from', penalty: 18 / safeZoom },
+        );
+      } else if (leftCard.height < rightCard.height * 0.65) {
+        const px = rightCard.x - hw - pocketPadX;
+        outerPoints.unshift(
+          { x: px, y: Math.max(gapMidY, leftCard.y + leftCard.height + hh + pocketPadY), side: leftIsFrom ? 'pocket-below-from' : 'pocket-below-to', penalty: 0 },
+          { x: px, y: Math.min(gapMidY, leftCard.y - hh - pocketPadY), side: leftIsFrom ? 'pocket-above-from' : 'pocket-above-to', penalty: 18 / safeZoom },
+        );
+      }
+    }
     let bestOuter = null;
     let bestScore = Infinity;
     for (const pt of outerPoints) {
@@ -815,6 +854,58 @@ export function buildNarrowGapOuterBridgeGeom(geom, resolvedPlacement, fromRect,
       midpoint: { x: round1(mx), y: round1(my) },
       angleDeg: round1(Math.atan2(y3 - c2y, x3 - cx) * (180 / Math.PI)),
       startAngleDeg: round1(Math.atan2(y0 - c1y, x0 - cx) * (180 / Math.PI)),
+    };
+  }
+  if (side === 'pocket-below-to' || side === 'pocket-above-to') {
+    const isBelow = side === 'pocket-below-to';
+    const fromCx = normFrom.x + normFrom.width * 0.5;
+    const toCx = normTo.x + normTo.width * 0.5;
+    const fromSide = fromCx <= toCx ? 'right' : 'left';
+    const toSide = isBelow ? 'bottom' : 'top';
+    const fromPadY = Math.min(24, Math.max(8, normFrom.height * 0.12));
+    const toPadX = Math.min(28, Math.max(12, normTo.width * 0.16));
+    const x0 = fromSide === 'right' ? (normFrom.x + normFrom.width) : normFrom.x;
+    const y0 = Math.min(normFrom.y + normFrom.height - fromPadY, Math.max(normFrom.y + fromPadY, my));
+    const x3 = normTo.width <= 140
+      ? (normTo.x + normTo.width * 0.5)
+      : Math.min(normTo.x + normTo.width - toPadX, Math.max(normTo.x + toPadX, mx));
+    const y3 = isBelow ? (normTo.y + normTo.height) : normTo.y;
+    const c1x = (mx - 0.125 * x0 - 0.5 * x3) / 0.375;
+    const c2y = (my - 0.5 * y0 - 0.125 * y3) / 0.375;
+    return {
+      ...geom,
+      d: `M ${round1(x0)} ${round1(y0)} C ${round1(c1x)} ${round1(y0)}, ${round1(x3)} ${round1(c2y)}, ${round1(x3)} ${round1(y3)}`,
+      from: { ...geom.from, side: fromSide, x: round1(x0), y: round1(y0) },
+      to: { ...geom.to, side: toSide, x: round1(x3), y: round1(y3) },
+      midpoint: { x: round1(mx), y: round1(my) },
+      angleDeg: round1(Math.atan2(y3 - c2y, 0) * (180 / Math.PI)),
+      startAngleDeg: round1(Math.atan2(0, x0 - c1x) * (180 / Math.PI)),
+    };
+  }
+  if (side === 'pocket-below-from' || side === 'pocket-above-from') {
+    const isBelow = side === 'pocket-below-from';
+    const fromCx = normFrom.x + normFrom.width * 0.5;
+    const toCx = normTo.x + normTo.width * 0.5;
+    const fromSide = isBelow ? 'bottom' : 'top';
+    const toSide = fromCx <= toCx ? 'left' : 'right';
+    const fromPadX = Math.min(28, Math.max(12, normFrom.width * 0.16));
+    const toPadY = Math.min(24, Math.max(8, normTo.height * 0.12));
+    const x0 = normFrom.width <= 140
+      ? (normFrom.x + normFrom.width * 0.5)
+      : Math.min(normFrom.x + normFrom.width - fromPadX, Math.max(normFrom.x + fromPadX, mx));
+    const y0 = isBelow ? (normFrom.y + normFrom.height) : normFrom.y;
+    const x3 = toSide === 'left' ? normTo.x : (normTo.x + normTo.width);
+    const y3 = Math.min(normTo.y + normTo.height - toPadY, Math.max(normTo.y + toPadY, my));
+    const c1y = (my - 0.125 * y0 - 0.5 * y3) / 0.375;
+    const c2x = (mx - 0.5 * x0 - 0.125 * x3) / 0.375;
+    return {
+      ...geom,
+      d: `M ${round1(x0)} ${round1(y0)} C ${round1(x0)} ${round1(c1y)}, ${round1(c2x)} ${round1(y3)}, ${round1(x3)} ${round1(y3)}`,
+      from: { ...geom.from, side: fromSide, x: round1(x0), y: round1(y0) },
+      to: { ...geom.to, side: toSide, x: round1(x3), y: round1(y3) },
+      midpoint: { x: round1(mx), y: round1(my) },
+      angleDeg: round1(Math.atan2(0, x3 - c2x) * (180 / Math.PI)),
+      startAngleDeg: round1(Math.atan2(y0 - c1y, 0) * (180 / Math.PI)),
     };
   }
   return geom;
@@ -1621,6 +1712,8 @@ export function createCanvasConnectorController({
     const targetRectCache = new Map();
     const cardRectById = new Map();
     const excludedTargetKeys = new Set();
+    const trulyHiddenEndpointKeys = new Set();
+    const minimizedTileObstacles = [];
     if (typeof listTargets === 'function') {
       try {
         for (const t of listTargets() || []) {
@@ -1629,17 +1722,33 @@ export function createCanvasConnectorController({
           if (t.kind && t.id && t.rect) {
             targetRectCache.set(`${t.kind}:${t.id}`, t.rect);
           }
+          const el = t.element;
+          const isTrulyHiddenCard = Boolean(
+            t.kind === 'card' && (
+              t.hidden === true
+              || el?.hidden === true
+              || el?.isConnected === false
+              || el?.dataset?.closeState
+              || el?.classList?.contains?.('egd-side-dock-card')
+              || el?.dataset?.sideDockPinned === 'true'
+            ),
+          );
           if (t.kind === 'card' && t.rect) {
             const nr = normalizeConnectorRect(t.rect);
             if (nr) {
               pushCardRect(nr);
               if (t.id) cardRectById.set(t.id, nr);
+              if (!isTrulyHiddenCard && (t.collapsed === true || t.minimized === true || el?.classList?.contains?.('egd-card-collapsed'))) {
+                minimizedTileObstacles.push(nr);
+              }
             }
           }
           if (t.kind === 'card' && isOccluderCardExcluded(t)) excludedTargetKeys.add(endpointKey(t));
           else if (t.kind === 'frame' && (t.hidden === true || t.element?.hidden === true || t.element?.isConnected === false)) {
             excludedTargetKeys.add(endpointKey(t));
+            trulyHiddenEndpointKeys.add(endpointKey(t));
           }
+          if (isTrulyHiddenCard) trulyHiddenEndpointKeys.add(endpointKey(t));
         }
       } catch {}
     }
@@ -1677,7 +1786,14 @@ export function createCanvasConnectorController({
       maxY = Math.max(maxY, fromRect.y + fromRect.height + 120, toRect.y + toRect.height + 120, geom.midpoint.y + 120);
       if (item.from.kind === 'card') pushCardRect(fromRect);
       if (item.to.kind === 'card') pushCardRect(toRect);
-      activeItems.push({ item, geom, fromRect, toRect });
+      activeItems.push({
+        item,
+        geom,
+        fromRect,
+        toRect,
+        fromCollapsedProxy: Boolean(rawFrom?._collapsedProxyFrameId),
+        toCollapsedProxy: Boolean(rawTo?._collapsedProxyFrameId),
+      });
     }
 
     const pillScreenOn = connectorPillScreenFlagOn(doc?.documentElement); // 임시 이름 (Lane P7CHROME-D): false unless EGDESK_CARD_CHROME_PILL is on
@@ -1687,6 +1803,9 @@ export function createCanvasConnectorController({
     const screenLabelsOn = isScreenLabelsModeOn();
     const screenBelowOn = doc?.documentElement?.getAttribute?.('data-egd-card-chrome-pill') === '1';
     const layer2Obstacles = collectLayer2ChromeObstacleRects(currentZoom, cardRectById);
+    const pillObstacleRects = minimizedTileObstacles.length > 0
+      ? [...layer2Obstacles, ...minimizedTileObstacles]
+      : layer2Obstacles;
 
     // =========================================================================
     // PHASE 2: COMPUTE PHASE — pure math (ZERO DOM reads or writes)
@@ -1753,8 +1872,8 @@ export function createCanvasConnectorController({
         cardRects,
         screenBelow: pillScreenOn, // 임시 이름 (Lane P7CHROME-D)
       });
-      const fromExcluded = excludedTargetKeys.has(endpointKey(item.from));
-      const toExcluded = excludedTargetKeys.has(endpointKey(item.to));
+      const fromEndpointHidden = trulyHiddenEndpointKeys.has(endpointKey(item.from)) && !entry.fromCollapsedProxy;
+      const toEndpointHidden = trulyHiddenEndpointKeys.has(endpointKey(item.to)) && !entry.toCollapsedProxy;
       const initialPillBox = computeConnectorPillWorldBox(pillPlacement, {
         label: item.label,
         zoom: currentZoom,
@@ -1768,10 +1887,10 @@ export function createCanvasConnectorController({
         zoom: currentZoom,
       });
       const resolvedPlacement = resolveConnectorPillClearOfObstacles(pillPlacement, geom, {
-        fromRect: fromExcluded ? null : fromRect,
-        toRect: toExcluded ? null : toRect,
+        fromRect: fromEndpointHidden ? null : fromRect,
+        toRect: toEndpointHidden ? null : toRect,
         cardRects,
-        obstacleRects: layer2Obstacles,
+        obstacleRects: pillObstacleRects,
         label: item.label,
         zoom: currentZoom,
         screenLabels: screenLabelsOn,
@@ -1791,7 +1910,7 @@ export function createCanvasConnectorController({
         extraObstacleRects: layer2Obstacles,
         zoom: currentZoom,
       });
-      if (resolvedPlacement?.outerEscaped && !fromExcluded && !toExcluded) {
+      if (resolvedPlacement?.outerEscaped && !fromEndpointHidden && !toEndpointHidden) {
         const bridgedGeom = buildNarrowGapOuterBridgeGeom(geom, resolvedPlacement, fromRect, toRect);
         if (bridgedGeom && bridgedGeom !== geom) {
           entry.geom = bridgedGeom;

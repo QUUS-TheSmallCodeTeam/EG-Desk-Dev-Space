@@ -37082,10 +37082,11 @@
             // open '@' list takes the key before the send does.
             input.addEventListener('keydown', (ev) => {
               if (boardDestination && (ev.isComposing || compositionInProgress || ev.keyCode === 229
-                  || (ev.key === 'Enter' && Date.now() - boardCompositionEnded < 60))) return;
+                  || (ev.key === 'Enter' && Date.now() - boardCompositionEnded <= 60))) return;
               if (input._mentionKeydown?.(ev)) return;
               if (ev.key !== 'Enter' || ev.shiftKey || ev.altKey) return;
-              if (ev.isComposing || compositionInProgress || ev.keyCode === 229) return;
+              if (ev.isComposing || compositionInProgress || ev.keyCode === 229
+                  || (Number.isFinite(input._egdCompositionEndedAt) && Date.now() - input._egdCompositionEndedAt <= 60)) return;
               ev.preventDefault();
               if (ev.repeat) return;
               if (sendButton.disabled) {
@@ -37095,9 +37096,10 @@
               submitComposer();
             });
             input.addEventListener('compositionstart', () => { composerViewport.cancel(input); compositionInProgress = true; choice.sync(); if (boardDestination) beginBoardComposition(); });
-            input.addEventListener('compositionend', () => {
+            input.addEventListener('compositionend', (ev) => {
               compositionInProgress = false;
               boardCompositionEnded = Date.now();
+              if (ev && typeof ev === 'object') input._egdCompositionEndedAt = boardCompositionEnded;
               if (boardDestination) finishBoardComposition?.();
               composerViewport.cancel(input);
               codexBridge.setDraft(input.value, activeThread.id);
@@ -50506,10 +50508,13 @@
 
     // Thread: replies by author, then a user reply box and the ask row.
     const thread = el('div', { class: 'egd-memo-thread', role: 'list', 'aria-label': '메모 답글', data: { testid: 'memo-thread' } });
+    let replyComposing = false;
+    let replyCompositionEndedAt = -Infinity;
     const replyInput = el('input', { type: 'text', class: 'egd-memo-reply-input', placeholder: '답글 달기 (Enter)', 'aria-label': '내 답글', maxlength: String(MemoState.MEMO_LIMITS.reply),
       data: { testid: 'memo-reply-input' },
       onkeydown: (ev) => {
         if (ev.key !== 'Enter' || ev.isComposing || ev.keyCode === 229 || ev.shiftKey) return;
+        if (replyComposing || ev.which === 229 || (Date.now() - replyCompositionEndedAt <= 60)) return;
         ev.preventDefault();
         if (!replyInput.value.trim()) return;
         try {
@@ -50517,14 +50522,19 @@
           if (result.appended) { replyInput.value = ''; updateMemoRecord(root, result.memo, 'memo-reply'); }
         } catch (error) { boardNotice(ErrorText.extractErrorText(error)); }
       } });
+    replyInput.addEventListener('compositionstart', () => { replyComposing = true; });
+    replyInput.addEventListener('compositionend', () => { replyComposing = false; replyCompositionEndedAt = Date.now(); });
     const askStatus = el('div', { class: 'egd-memo-ask-status', hidden: true, data: { testid: 'memo-ask-status' } });
     const select = el('select', { class: 'egd-memo-ask-agent', 'aria-label': '질문을 받을 Agent', data: { testid: 'memo-ask-agent' },
       onchange: () => { delete root._memoAskNotice; renderMemoCard(root); } });
+    let questionComposing = false;
+    let questionCompositionEndedAt = -Infinity;
     const question = el('input', { type: 'text', class: 'egd-memo-ask-question', placeholder: '질문 (선택)', 'aria-label': '질문', maxlength: String(MemoState.MEMO_LIMITS.question),
       data: { testid: 'memo-ask-question' },
       oninput: () => { if (root._memoAskNotice || state.codex?.memoAskTalkUi === true) { delete root._memoAskNotice; renderMemoCard(root); } },
       onkeydown: (ev) => {
         if (ev.key !== 'Enter' || ev.isComposing || ev.keyCode === 229 || ev.shiftKey) return;
+        if (questionComposing || ev.which === 229 || (Date.now() - questionCompositionEndedAt <= 60)) return;
         ev.preventDefault();
         ev.stopPropagation();
         if (askButton.disabled) {
@@ -50536,6 +50546,8 @@
         }
         askButton.click();
       } });
+    question.addEventListener('compositionstart', () => { questionComposing = true; });
+    question.addEventListener('compositionend', () => { questionComposing = false; questionCompositionEndedAt = Date.now(); });
     const askButton = el('button', { type: 'button', class: 'egd-memo-ask-send', disabled: true, data: { testid: 'memo-ask-send' },
       title: '선택한 Agent의 대화방으로 이 메모와 질문을 보냅니다. 저장만으로는 아무 Agent도 부르지 않습니다.',
       onclick: async (ev) => {
@@ -60450,7 +60462,10 @@
       apply();
       } finally { state._minimapGlideMoving = false; if (typeof cameraBatchInsideTick !== 'undefined' && cameraBatchInsideTick) cameraBatchInsideTick = false; } // EGDESK_PERF_CAMERA_BATCH
       if (!settled) frame = window.requestAnimationFrame(animateToTargets);
-      else { try { state.canvasDesignBar?.flushDeferredClearance?.(); } catch {} }
+      else {
+        try { state.canvasDesignBar?.flushDeferredClearance?.(); } catch {}
+        state.syncConnectorsOnZoomSettled?.();
+      }
     };
     const scheduleAnimate = () => {
       if ((typeof panZoomDisposed !== 'undefined' && panZoomDisposed) || frame) return;
@@ -60500,11 +60515,20 @@
         state.pan = { ...state.panTarget };
         state.zoom = state.zoomTarget;
         apply();
+        state.syncConnectorsOnZoomSettled?.();
         return;
       }
       scheduleAnimate();
     };
     state.setCanvasViewportTarget = setCanvasViewportTarget;
+    let lastConnectorSyncZoom = state.zoom;
+    state.syncConnectorsOnZoomSettled = () => {
+      if (Math.abs(state.zoom - lastConnectorSyncZoom) <= 0.005) return;
+      lastConnectorSyncZoom = state.zoom;
+      if ((state.canvasConnectors?.list?.()?.length || 0) > 0) {
+        try { state.canvasConnectors?.syncAll?.(); } catch {}
+      }
+    };
 
     // [돌아가기]: 전체 보기 · 미니맵 · 찾기 remember the view they leave; one
     // press returns there. Nothing else moves the camera on its own here.
@@ -62053,7 +62077,8 @@
 
     // --- the pointer gesture: snap while dragging, one undo step on release ---
     let gesture = null;
-    state.canvasPlacementDragActive = () => Boolean(gesture); // 임시 이름 (Lane ESCCOMBO)
+    let dragCancelledPointerHeld = false;
+    state.canvasPlacementDragActive = () => Boolean(gesture || dragCancelledPointerHeld); // 임시 이름 (Lane ESCCOMBO)
     const gestureObserver = new MutationObserver(() => applyGestureSnap());
     const applyGestureSnap = () => {
       const g = gesture;
@@ -62314,6 +62339,7 @@
       if (!active || active === document.body || active === document.documentElement || active === viewport) return true;
       if (active.closest?.('input, textarea, select, [contenteditable], browser, iframe, .egd-card-body, .egd-chat-card-body, '
         + '.egd-desk-window-body, #egd-hud, #egd-codex-input-panel, #egd-dock, #egd-preset-bag, #egd-desk-rail, #egd-canvas-design-bar, #egd-canvas-widget-menu, #egd-storyline-hud')) return false;
+      if (active.closest?.('.egd-entity-frame')) return true;
       return !!active.closest?.(VIEW_BAR_FOCUS_SELECTOR) || !!active.classList?.contains('egd-canvas-card');
     };
     const applyHistoryStep = (result, verb) => {
@@ -62491,10 +62517,16 @@
             }
           }
           if (typeof keepRiddenLabelsAutoSized === 'function') keepRiddenLabelsAutoSized(result.rects); // 임시 이름 (Lane MARQUEESHAPE, default off)
+          if (result.extra?.entityFrameMove === true && result.extra.frameId && result.extra.bounds) {
+            try { state.entityFrames?.setFrameBounds?.(result.extra.frameId, result.extra.bounds); } catch {}
+          }
           try { state.cardChromeLayer?.syncNow?.(); } catch {}
           try { state.cardChromeOverlays?.scheduleSync?.(); } catch {}
           state.entityFrames?.syncAll?.();
           state.canvasConnectors?.syncAll?.();
+          if (typeof scheduleSpatialBriefCardEdgesRefresh === 'function') {
+            scheduleSpatialBriefCardEdgesRefresh({ immediate: true });
+          }
         }
         return ok;
       }
@@ -62615,10 +62647,7 @@
       const ride = shapeRide;
       // 임시 이름 (Lane ESCCOMBO): 위 capture 층(메뉴·다이얼로그 등)이 이미 Esc를 소비했으면 동시 취소하지 않는다.
       if (!ride || gesture !== ride.g || ev.defaultPrevented) return;
-      const isCancel = canvasMarquee?.isMarqueeCancelKey
-        ? canvasMarquee.isMarqueeCancelKey(ev)
-        : (ev.key === 'Escape' && ev.isComposing !== true && ev.keyCode !== 229 && ev.which !== 229);
-      if (!isCancel) return;
+      if (!canvasMarquee?.isMarqueeCancelKey?.(ev)) return;
       const g = ride.g;
       gestureObserver.takeRecords?.();
       gesture = null;
@@ -62632,12 +62661,35 @@
       g.step.cancel();
       fadeGuides();
       scheduleGroupFrames();
+      try { state.dragSnap?.cancelActiveDrag?.(); } catch {}
+      try { state.cardChromeLayer?.syncNow?.(); } catch {}
+      try { state.cardChromeOverlays?.scheduleSync?.(); } catch {}
       try { state.entityFrames?.syncAll?.(); } catch {}
       try { state.canvasConnectors?.syncAll?.(); } catch {}
       if (typeof scheduleSpatialBriefCardEdgesRefresh === 'function') scheduleSpatialBriefCardEdgesRefresh();
       ev.preventDefault();
       ev.stopPropagation();
     }, true);
+    state.cancelActivePlacementGesture = () => {
+      if (!gesture || gesture.mode !== 'move') return false;
+      const g = gesture;
+      const ride = shapeRide && shapeRide.g === g ? shapeRide : null;
+      gestureObserver.takeRecords?.();
+      gesture = null;
+      gestureObserver.disconnect();
+      dragCancelledPointerHeld = true;
+      if (ride) endShapeRide();
+      for (const item of [{ node: g.card, start: g.start }, ...g.members, ...(ride ? ride.shapes : [])]) {
+        if (item.node?.isConnected && item.start) applyPersistentEntityGeometry(item.node, { x: item.start.x, y: item.start.y });
+      }
+      g.step.cancel();
+      fadeGuides();
+      scheduleGroupFrames();
+      return true;
+    };
+    const clearDragCancelledPointerHeld = () => { dragCancelledPointerHeld = false; };
+    for (const type of ['pointerup', 'pointercancel', 'mouseup']) window.addEventListener(type, clearDragCancelledPointerHeld, true);
+    window.addEventListener('blur', clearDragCancelledPointerHeld);
 
     // --- [선택 N개 겹침 없이 정리] ---
     const arrangeSelection = () => {
@@ -64047,6 +64099,15 @@
         onclick: () => actions.onClose?.() }, deskIcon('close')));
     const error = view.error ? el('p', { class: 'egd-store-panel-status egd-portable-error', role: 'alert', data: { testid: 'portable-error' } }, view.error) : null;
     const status = (text) => el('p', { class: 'egd-store-panel-status', role: 'status', data: { testid: 'portable-status' } }, text);
+    const trackPortableIme = (input) => {
+      input._egdImeComposing = false;
+      input._egdImeEndedAt = -Infinity;
+      input.addEventListener('compositionstart', () => { input._egdImeComposing = true; });
+      input.addEventListener('compositionend', () => { input._egdImeComposing = false; input._egdImeEndedAt = Date.now(); });
+    };
+    const portableImeBlocksEnter = (input, ev) => Boolean(
+      input?._egdImeComposing || ev?.which === 229 || (Date.now() - (input?._egdImeEndedAt ?? -Infinity) <= 60),
+    );
     const field = (name, label, { autofocus = false, invalid = false } = {}) => {
       const input = el('input', {
         type: 'password', class: 'egd-portable-input', autocomplete: 'new-password', spellcheck: 'false', disabled: busy,
@@ -64097,7 +64158,8 @@
         submit.textContent = plain ? '암호 없이 내보내기' : '암호로 잠가 내보내기';
       };
       pass.input.addEventListener('input', sync);
-      for (const input of [pass.input, confirm.input]) input.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' && !ev.isComposing && ev.keyCode !== 229) { ev.preventDefault(); submit.click(); } });
+      for (const input of [pass.input, confirm.input]) trackPortableIme(input);
+      for (const input of [pass.input, confirm.input]) input.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' && !ev.isComposing && ev.keyCode !== 229) { ev.preventDefault(); if (portableImeBlocksEnter(input, ev)) { ev.stopPropagation?.(); return; } submit.click(); } });
       sync();
       return { label: title, children: [
         head(title),
@@ -64124,7 +64186,8 @@
       const pass = field('unlockPassphrase', '암호', { autofocus: true, invalid: view.errorField === 'passphrase' });
       const unlock = el('button', { type: 'button', class: 'egd-store-primary', disabled: busy, data: { focusKey: 'unlock', testid: 'portable-unlock' },
         onclick: () => actions.onUnlock?.(pass.input.value) }, '확인');
-      pass.input.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' && !ev.isComposing && ev.keyCode !== 229) { ev.preventDefault(); unlock.click(); } });
+      trackPortableIme(pass.input);
+      pass.input.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' && !ev.isComposing && ev.keyCode !== 229) { ev.preventDefault(); if (portableImeBlocksEnter(pass.input, ev)) { ev.stopPropagation?.(); return; } unlock.click(); } });
       return { label: '암호로 잠긴 파일', children: [
         head('암호로 잠긴 파일'),
         el('p', { class: 'egd-store-panel-copy' }, [view.source?.fileName, view.preview?.sizeText].filter(Boolean).join(' · ')),
@@ -65820,6 +65883,7 @@
       },
       onStep: ({ dxPan, dyPan, dxWorld, dyWorld }) => {
         if (!activeDrag || !activeDrag.card?.isConnected) return;
+        activeDrag.edgePanned = true;
         state.setCanvasPanTarget?.({ x: state.pan.x + dxPan, y: state.pan.y + dyPan }, { immediate: true });
         if (dxWorld !== 0 || dyWorld !== 0) {
           const cur = cardRect(activeDrag.card);
@@ -65928,16 +65992,22 @@
       const members = memberIds
         .map(id => document.getElementById(id))
         .filter(node => node && node !== card && node.isConnected && !isCardFullscreen(node));
+      const memberStarts = members
+        .map(node => ({ node, start: cardRect(node) }))
+        .filter(item => item.start);
       activeDrag = {
         card,
         start,
         members,
+        memberStarts,
         free: ev.altKey === true,
         startClientX: ev.clientX,
         startClientY: ev.clientY,
         lastClientX: ev.clientX,
         lastClientY: ev.clientY,
         moved: false,
+        edgePanned: false,
+        startPan: state.pan ? { x: state.pan.x, y: state.pan.y } : null,
         snapZone: null,
         chatDropTarget: null,
         snapCancelled: false,
@@ -65995,6 +66065,38 @@
         dragSnapPreview?.hide?.();
         edgePanLoop?.stop?.();
         state.entityFrames?.setDropHighlight?.(null);
+        const activeCancelFn = activeDrag.card?._egdCancelDrag;
+        if (!ev.defaultPrevented && typeof activeCancelFn === 'function') {
+          const drag = activeDrag;
+          activeDrag = null;
+          if (drag.edgePanned && drag.startPan) {
+            try {
+              state.setCanvasViewportTarget?.({ pan: { x: drag.startPan.x, y: drag.startPan.y }, zoom: state.zoom }, { immediate: true });
+            } catch {}
+          }
+          try { state.cancelActivePlacementGesture?.(); } catch {}
+          try { activeCancelFn?.(); } catch {}
+          if (drag.card._egdLayerChromeDragActive) delete drag.card._egdLayerChromeDragActive;
+          if (drag.card.classList) drag.card.classList.remove('egd-card-dragging', 'egd-card-dragging-over-chat');
+          if (drag.start && drag.card.isConnected && drag.card.style) {
+            if (Number.isFinite(drag.start.x)) drag.card.style.left = `${drag.start.x}px`;
+            if (Number.isFinite(drag.start.y)) drag.card.style.top = `${drag.start.y}px`;
+          }
+          for (const item of drag.memberStarts || []) {
+            if (item.node?.isConnected && item.node.style && item.start) {
+              if (Number.isFinite(item.start.x)) item.node.style.left = `${item.start.x}px`;
+              if (Number.isFinite(item.start.y)) item.node.style.top = `${item.start.y}px`;
+            }
+          }
+          try { state.cardChromeLayer?.syncNow?.(); } catch {}
+          try { state.cardChromeOverlays?.scheduleSync?.(); } catch {}
+          try { state.entityFrames?.syncAll?.(); } catch {}
+          try { state.canvasConnectors?.syncAll?.(); } catch {}
+          if (typeof scheduleSpatialBriefCardEdgesRefresh === 'function') scheduleSpatialBriefCardEdgesRefresh();
+          ev.preventDefault?.();
+          ev.stopPropagation?.();
+          return;
+        }
         if (hadSnapOrPan) {
           ev.preventDefault?.();
           ev.stopPropagation?.();
@@ -66028,11 +66130,29 @@
     for (const type of ['pointerup', 'pointercancel', 'mouseup']) window.addEventListener(type, endCardDrag, true);
     window.addEventListener('blur', endCardDrag);
 
+    const cancelActiveDrag = () => {
+      const drag = activeDrag;
+      if (!drag) return false;
+      activeDrag = null;
+      drag.snapCancelled = true;
+      drag.snapZone = null;
+      drag.chatDropTarget = setCanvasChatDropHighlight(drag.chatDropTarget, null);
+      setDraggedCardOverChat(drag.card, false);
+      dragSnapPreview?.hide?.();
+      edgePanLoop?.stop?.();
+      state.entityFrames?.setDropHighlight?.(null);
+      if (drag.edgePanned && drag.startPan) {
+        state.setCanvasPanTarget?.({ x: drag.startPan.x, y: drag.startPan.y }, { immediate: true });
+      }
+      return true;
+    };
+
     state.dragSnap = {
       resolveZone: (opts) => DragSnap?.resolveDragSnapZone?.(opts) || null,
       preview: dragSnapPreview,
       isActive: () => dragSnapPreview?.isVisible?.() === true,
       isDragging: () => Boolean(activeDrag), // 임시 이름 (Lane ESCCOMBO)
+      cancelActiveDrag,
       getCurrent: () => dragSnapPreview?.getCurrent?.() || null,
     };
     state.edgePan = {
@@ -67107,6 +67227,15 @@
     });
 
     let draggingFrame = null;
+    const toFrameCardRect = (node) => {
+      if (!node?.isConnected) return null;
+      const g = persistentEntityGeometry(node);
+      if (!g) return null;
+      if (typeof CanvasLayout !== 'undefined' && typeof CanvasLayout?.toWorldRect === 'function') {
+        return CanvasLayout.toWorldRect(g);
+      }
+      return { x: g.x, y: g.y, w: g.width ?? g.w ?? 0, h: g.height ?? g.h ?? 0 };
+    };
     const syncFrameChatDropState = (drag, clientX, clientY) => {
       if (!drag || !drag.moved || !state.cardDragToChat?.findChatDropTarget) return;
       if (drag.free || drag.chatCancelled) {
@@ -67147,6 +67276,12 @@
       if (!frameId) return;
       const startFrame = store.getFrame(frameId);
       const startBounds = startFrame?.bounds ? { ...startFrame.bounds } : null;
+      const startCardRects = new Map();
+      for (const cid of startFrame?.cardIds || []) {
+        const node = document.getElementById(cid);
+        const rect = toFrameCardRect(node);
+        if (rect) startCardRects.set(cid, rect);
+      }
       if (controller.beginFrameDrag(frameId, ev.clientX, ev.clientY)) {
         draggingFrame = {
           frameId,
@@ -67156,6 +67291,7 @@
           lastClientX: ev.clientX,
           lastClientY: ev.clientY,
           startBounds,
+          startCardRects,
           free: ev.altKey === true,
           chatCancelled: false,
           moved: false,
@@ -67209,7 +67345,8 @@
       state.cardDragToChat?.setDraggedOverChat?.(drag.frameEl, false);
       controller.endFrameDrag();
       const cancelled = !ev || ev.type === 'pointercancel' || ev.type === 'blur';
-      if (!cancelled && !drag.free && !drag.chatCancelled && drag.moved && drag.chatDropTarget) {
+      const droppedOnChat = !cancelled && !drag.free && !drag.chatCancelled && drag.moved && drag.chatDropTarget;
+      if (droppedOnChat) {
         const curFrame = store.getFrame(drag.frameId);
         if (curFrame?.bounds && drag.startBounds) {
           const undoDx = Math.round(drag.startBounds.x - curFrame.bounds.x);
@@ -67220,6 +67357,29 @@
           }
         }
         state.cardDragToChat?.discussCardInChat?.(drag.frameEl, drag.chatDropTarget, { frameId: drag.frameId });
+      } else if (!cancelled && drag.moved && state.canvasLayoutHistory?.record) {
+        const curFrame = store.getFrame(drag.frameId);
+        const afterBounds = curFrame?.bounds ? { ...curFrame.bounds } : null;
+        const movedItems = [];
+        for (const [cid, beforeRect] of drag.startCardRects || []) {
+          const node = document.getElementById(cid);
+          const afterRect = toFrameCardRect(node);
+          if (afterRect) movedItems.push({ id: cid, before: beforeRect, after: afterRect });
+        }
+        const frameMoved = Boolean(
+          drag.startBounds && afterBounds
+          && (Math.abs(afterBounds.x - drag.startBounds.x) > 0.5 || Math.abs(afterBounds.y - drag.startBounds.y) > 0.5),
+        );
+        if (frameMoved || movedItems.length > 0) {
+          state.canvasLayoutHistory.record({
+            label: 'move',
+            items: movedItems,
+            extra: drag.startBounds && afterBounds ? {
+              before: { entityFrameMove: true, frameId: drag.frameId, bounds: { ...drag.startBounds } },
+              after: { entityFrameMove: true, frameId: drag.frameId, bounds: { ...afterBounds } },
+            } : null,
+          });
+        }
       }
       persistEntityFrames();
       try { state.canvasConnectors?.syncAll?.(); } catch {}
@@ -67303,6 +67463,12 @@
         return res;
       },
       adoptCardIntoFrame: (frameId, cardId, opts) => controller.adoptCardIntoFrame(frameId, cardId, opts),
+      setFrameBounds: (frameId, bounds) => {
+        const res = store.setFrameBounds(frameId, bounds);
+        controller.syncAll();
+        persistEntityFrames();
+        return res;
+      },
       recomputeFrameBounds: (frameId, cardRects) => {
         const res = store.recomputeFrameBounds(frameId, cardRects);
         controller.syncAll();
