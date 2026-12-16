@@ -49770,7 +49770,7 @@
       try { stageText(); } catch {}
     };
     const textarea = el('textarea', {
-      class: 'egd-memo-text', placeholder: '메모를 입력합니다', 'aria-label': '메모 본문', maxlength: String(MemoState.MEMO_LIMITS.text),
+      class: 'egd-memo-text', placeholder: '메모를 입력합니다', dir: 'auto', 'aria-label': '메모 본문', maxlength: String(MemoState.MEMO_LIMITS.text),
       data: { testid: 'memo-text' },
       oninput: () => {
         try { stageText(); } catch (error) { boardNotice(ErrorText.extractErrorText(error)); return; }
@@ -52298,11 +52298,30 @@
     const renderTabs = () => {
       syncProfileDuplicate();
       tabs.textContent = '';
-      for (const t of tabDefs) {
+      for (let tabIdx = 0; tabIdx < tabDefs.length; tabIdx += 1) {
+        const t = tabDefs[tabIdx];
+        const isCurrent = activeTab === t.id;
         tabs.appendChild(el('button', {
-          class: 'egd-settings-tab' + (activeTab === t.id ? ' egd-settings-tab-active' : ''), role: 'tab',
-          'aria-selected': String(activeTab === t.id), data: { testid: `settings-tab-${t.id}` },
+          class: 'egd-settings-tab' + (isCurrent ? ' egd-settings-tab-active' : ''), role: 'tab',
+          'aria-selected': String(isCurrent), tabindex: isCurrent ? '0' : '-1', data: { testid: `settings-tab-${t.id}` },
           onclick: () => { activeTab = t.id; profileTransfer.sync(); renderTabs(); t.render(); },
+          onkeydown: (ev) => {
+            if (ev.isComposing || ev.keyCode === 229 || ev.ctrlKey || ev.metaKey || ev.altKey) return;
+            let nextIdx = -1;
+            if (ev.key === 'ArrowRight') nextIdx = (tabIdx + 1) % tabDefs.length;
+            else if (ev.key === 'ArrowLeft') nextIdx = (tabIdx - 1 + tabDefs.length) % tabDefs.length;
+            else if (ev.key === 'Home') nextIdx = 0;
+            else if (ev.key === 'End') nextIdx = tabDefs.length - 1;
+            if (nextIdx < 0) return;
+            ev.preventDefault();
+            ev.stopPropagation();
+            const nextDef = tabDefs[nextIdx];
+            activeTab = nextDef.id;
+            profileTransfer.sync();
+            renderTabs();
+            nextDef.render();
+            tabs.querySelector?.(`[data-testid="settings-tab-${nextDef.id}"]`)?.focus?.({ preventScroll: true });
+          },
         }, t.label));
       }
     };
@@ -63291,7 +63310,7 @@
     if (typeof progressiveDisclosureOnSignal === 'function') progressiveDisclosureOnSignal('debug_opened'); // EGDESK_PROGRESSIVE_DISCLOSURE (default off)
     if (typeof closeUnifiedDebugDrawer === 'function') closeUnifiedDebugDrawer({ restoreFocus: false });
     if (typeof closeJointPanelIfOpen === 'function') closeJointPanelIfOpen();
-    if (deskStoreSync().status().ready) return openDeskHistoryPanel();
+    if (deskStoreSync().status().ready) return openDeskHistoryPanel({ opener: typeof document !== 'undefined' ? document.getElementById('egd-recovery-open') : null });
     renderDeskRecoveryNotice(true);
     return null;
   }
@@ -63306,6 +63325,10 @@
     deskHistory.loading = false;
     const savedOpener = deskHistoryOpener;
     deskHistoryOpener = null;
+    if (panel?._egdDeskHistoryTabTrapCleanup) {
+      try { panel._egdDeskHistoryTabTrapCleanup(); } catch {}
+      panel._egdDeskHistoryTabTrapCleanup = null;
+    }
     if (!panel) return;
     if (typeof drawerReuseOn === 'function' && drawerReuseOn()) closeDeskHistoryPanel.cache = panel; // DRAWER-REUSE
     panel.remove();
@@ -63334,8 +63357,9 @@
 
   async function openDeskHistoryPanel() {
     closeDeskHistoryPanel();
+    const options = arguments[0] && typeof arguments[0] === 'object' ? arguments[0] : {};
     if (typeof dismissTransientDeskPopovers === 'function') dismissTransientDeskPopovers({ except: 'desk-history' });
-    const rawOpener = typeof document !== 'undefined' ? document.activeElement : null;
+    const rawOpener = options?.opener || (typeof document !== 'undefined' ? document.activeElement : null);
     deskHistoryOpener = rawOpener && rawOpener !== document.body && rawOpener !== document.documentElement
       && !rawOpener.closest?.('#egd-desk-history') ? rawOpener : null;
     document.getElementById('egd-board-notice')?.remove();
@@ -63343,11 +63367,56 @@
     if (typeof closeJointPanelIfOpen === 'function') closeJointPanelIfOpen();
     Object.assign(deskHistory, { rows: [], generations: [], page: null, selected: null, record: null, confirming: false, busy: false, loading: false,
       message: '복구 기록을 불러오는 중입니다…', failed: false });
+    const attachDeskHistoryTrap = (dlg) => {
+      if (dlg._egdDeskHistoryTabTrapCleanup) {
+        try { dlg._egdDeskHistoryTabTrapCleanup(); } catch {}
+        dlg._egdDeskHistoryTabTrapCleanup = null;
+      }
+      const win = (typeof window !== 'undefined' && window) || document?.defaultView || null;
+      const collectFocusables = () => [...(dlg.querySelectorAll?.(
+        'button:not([disabled]), input:not([disabled]):not([type="hidden"]), textarea:not([disabled]), select:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])',
+      ) || [])].filter((node) => {
+        if (!node || node.hidden || node.disabled || node.closest?.('[hidden], [inert]')) return false;
+        if (typeof getComputedStyle === 'function') {
+          try { const cs = getComputedStyle(node); if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) return false; } catch {}
+        }
+        if (typeof node.getBoundingClientRect === 'function') {
+          try { const r = node.getBoundingClientRect(); if (r && r.width === 0 && r.height === 0) return false; } catch {}
+        }
+        return true;
+      });
+      const onGlobalTabTrap = (ev) => {
+        if (!dlg.isConnected || dlg.hidden || document.getElementById('egd-desk-history') !== dlg) return;
+        if (ev.isComposing || ev.keyCode === 229) return;
+        if (ev.key !== 'Tab' || ev.ctrlKey || ev.metaKey || ev.altKey) return;
+        const focusables = collectFocusables();
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (focusables.length > 0) {
+          const cur = document.activeElement;
+          const idx = focusables.indexOf(cur);
+          const nextIdx = ev.shiftKey
+            ? (idx <= 0 ? focusables.length - 1 : idx - 1)
+            : (idx < 0 || idx >= focusables.length - 1 ? 0 : idx + 1);
+          focusables[nextIdx]?.focus?.({ preventScroll: true });
+        }
+      };
+      const stopTrap = () => {
+        try { win?.removeEventListener?.('keydown', onGlobalTabTrap, true); } catch {}
+        try { win?.removeEventListener?.('unload', stopTrap); } catch {}
+      };
+      if (win && typeof win.addEventListener === 'function') {
+        win.addEventListener('keydown', onGlobalTabTrap, true);
+        win.addEventListener('unload', stopTrap, { once: true });
+        dlg._egdDeskHistoryTabTrapCleanup = stopTrap;
+      }
+    };
   // DRAWER-REUSE-BEGIN
     if (typeof drawerReuseOn === 'function' && drawerReuseOn() && closeDeskHistoryPanel.cache) {
       const panel = closeDeskHistoryPanel.cache; closeDeskHistoryPanel.cache = null;
       panel.setAttribute?.('aria-modal', 'true');
       document.documentElement.appendChild(panel);
+      attachDeskHistoryTrap(panel);
       renderDeskHistoryPanel('close');
       await requestDeskHistoryPage({ focusFirst: true });
       return panel;
@@ -63392,6 +63461,7 @@
       }
     });
     document.documentElement.appendChild(panel);
+    attachDeskHistoryTrap(panel);
     renderDeskHistoryPanel('close');
     await requestDeskHistoryPage({ focusFirst: true });
     return panel;
@@ -63501,7 +63571,13 @@
       const safeKey = typeof focusKey === 'string' && /^[A-Za-z0-9:_-]+$/.test(focusKey);
       const hit = [...(panel.querySelectorAll?.('[data-focus-key]') || [])].find(n => n.dataset?.focusKey === focusKey)
         || (safeKey ? panel.querySelector?.(`[data-focus-key="${focusKey}"]`) : null);
-      hit?.focus();
+      if (hit) {
+        hit.focus();
+      } else if (!panel.contains?.(document.activeElement)) {
+        panel.querySelector?.('[data-focus-key]:not([disabled]), button:not([disabled])')?.focus?.();
+      }
+    } else if (!panel.contains?.(document.activeElement)) {
+      panel.querySelector?.('[data-focus-key]:not([disabled]), button:not([disabled])')?.focus?.();
     }
   }
 

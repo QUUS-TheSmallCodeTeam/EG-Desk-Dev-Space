@@ -2052,17 +2052,24 @@ export function createOntologyZone(deps) {
       humanRerender();
     };
 
+    const normalizeGraphDisplayLabel = (text) => {
+      const raw = String(text || '');
+      return typeof raw.normalize === 'function' ? raw.normalize('NFC') : raw;
+    };
+
     const estimateTextPx = (text, fs) => {
-      const s = String(text || '');
+      const s = normalizeGraphDisplayLabel(text);
       let px = 0;
-      for (let i = 0; i < s.length; i += 1) {
-        const code = s.charCodeAt(i);
-        if ((code >= 0x1100 && code <= 0x11FF) || (code >= 0x3000 && code <= 0x9FFF) || (code >= 0xAC00 && code <= 0xD7AF)) px += fs * 1.02;
+      for (const ch of s) {
+        const code = ch.codePointAt(0) || 0;
+        if ((code >= 0x0300 && code <= 0x036F) || code === 0x200D || code === 0xFE0F || code === 0xFE0E) continue;
+        if ((code >= 0x1100 && code <= 0x11FF) || (code >= 0x3000 && code <= 0x9FFF) || (code >= 0xAC00 && code <= 0xD7AF) || code >= 0x1F300) px += fs * 1.02;
         else if ((code >= 65 && code <= 90) || (code >= 48 && code <= 57) || code === 37) px += fs * 0.78;
         else px += fs * 0.62;
       }
       return px;
     };
+    const renderedLabelBoxes = [];
 
     for (const node of gvm.nodes) {
       const palette = visualGraphNodeColors(node);
@@ -2167,8 +2174,10 @@ export function createOntologyZone(deps) {
       const labelFsNum = Number(labelFontSize) || 13.5;
       const subFsNum = Number(layoutMetrics?.subLabelFontSize ?? 12.5) || 12.5;
       const hasSubLabel = Boolean(isLiveRes && node.subLabel);
-      const primaryW = estimateTextPx(node.shortLabel, labelFsNum);
-      const subW = hasSubLabel ? estimateTextPx(node.subLabel, subFsNum) : 0;
+      const displayShortLabel = normalizeGraphDisplayLabel(node.shortLabel);
+      const displaySubLabel = hasSubLabel ? normalizeGraphDisplayLabel(node.subLabel) : '';
+      const primaryW = estimateTextPx(displayShortLabel, labelFsNum);
+      const subW = hasSubLabel ? estimateTextPx(displaySubLabel, subFsNum) : 0;
       const bgW = Math.ceil(Math.max(primaryW, subW) + 18);
       const bgTop = Math.round(labelY - labelFsNum - 2);
       const bgBottom = hasSubLabel ? Math.ceil(labelY + subLabelGap + 7) : Math.ceil(labelY + 5);
@@ -2176,6 +2185,15 @@ export function createOntologyZone(deps) {
       const bgX = labelAnchor === 'start'
         ? Math.round(labelX - 7)
         : (labelAnchor === 'end' ? Math.round(labelX - bgW + 7) : Math.round(labelX - bgW / 2));
+      renderedLabelBoxes.push({
+        nodeId: node.id,
+        subjectId: node.subjectId || '',
+        isSelected,
+        x1: node.x + Math.min(-node.radius - 4, bgX),
+        y1: node.y + Math.min(-node.radius - 4, bgTop),
+        x2: node.x + Math.max(node.radius + 4, bgX + bgW),
+        y2: node.y + Math.max(node.radius + 4, bgTop + bgH),
+      });
       const labelBgEl = svgEl('rect', {
         class: 'egd-ontology-graph-label-bg',
         x: String(bgX),
@@ -2198,7 +2216,7 @@ export function createOntologyZone(deps) {
         'font-size': labelFontSize,
         'font-weight': node.kind === 'subject' || isLiveRes ? (isSelected || isSearchMatch ? '700' : '600') : '500',
         style: { pointerEvents: 'none' },
-      }, node.shortLabel);
+      }, displayShortLabel);
       children.push(labelEl);
 
       if (isLiveRes && node.subLabel) {
@@ -2564,6 +2582,88 @@ export function createOntologyZone(deps) {
         }
       }
 
+      let desktopCardPlacement = v2._graphCardOpposite
+        ? { right: '12px', bottom: '56px' }
+        : { left: '12px', bottom: '12px' };
+      let desktopCardMaxHeight = 'min(260px, calc(100% - 64px))';
+      if (!narrowGraphCard) {
+        const boxW = stageW > 0 ? stageW : 920;
+        const boxH = stageH > 0 ? Math.max(260, stageH - 80) : 440;
+        const svgScale = vb.width > 0 && vb.height > 0 ? Math.min(boxW / vb.width, boxH / vb.height) : 1;
+        const offX = (boxW - vb.width * svgScale) * 0.5;
+        const offY = (boxH - vb.height * svgScale) * 0.5;
+        const projX = (sx) => offX + ((vbCx + (sx - vbCx) * cam.zoom + cam.x) - vb.x) * svgScale;
+        const projY = (sy) => offY + ((vbCy + (sy - vbCy) * cam.zoom + cam.y) - vb.y) * svgScale;
+        const stageBoxes = renderedLabelBoxes.map((b) => ({
+          x1: projX(b.x1) - 8,
+          y1: projY(b.y1) - 8,
+          x2: projX(b.x2) + 8,
+          y2: projY(b.y2) + 8,
+          weight: (b.isSelected || (selectedNode.subjectId && b.subjectId === selectedNode.subjectId)) ? 6 : 1,
+        }));
+        const cardW = Math.min(300, Math.max(240, Math.round(boxW * 0.31)));
+        const fullH = Math.min(246, Math.max(170, Math.round(boxH * 0.5)));
+        const minFitH = 148;
+        const overlapFor = (x1, y1, x2, y2) => {
+          let total = 0;
+          for (const b of stageBoxes) {
+            const ix = Math.max(0, Math.min(x2, b.x2) - Math.max(x1, b.x1));
+            const iy = Math.max(0, Math.min(y2, b.y2) - Math.max(y1, b.y1));
+            if (ix > 0 && iy > 0) total += ix * iy * b.weight;
+          }
+          return total;
+        };
+        const buildSlot = (edge, style, x1, x2, anchorY, dir, tie) => {
+          const y1Full = dir > 0 ? anchorY : anchorY - fullH;
+          const y2Full = dir > 0 ? anchorY + fullH : anchorY;
+          const fullOverlap = overlapFor(x1, y1Full, x2, y2Full);
+          if (fullOverlap === 0) {
+            return { style, overlap: 0, maxH: null, heightPenalty: 0, tie };
+          }
+          // Compute exact obstacle-free vertical clearance inside [x1, x2]
+          let clearH = fullH;
+          for (const b of stageBoxes) {
+            if (Math.min(x2, b.x2) <= Math.max(x1, b.x1)) continue;
+            if (dir > 0 && b.y2 > anchorY) {
+              clearH = Math.min(clearH, Math.floor(b.y1 - anchorY - 6));
+            } else if (dir < 0 && b.y1 < anchorY) {
+              clearH = Math.min(clearH, Math.floor(anchorY - b.y2 - 6));
+            }
+          }
+          if (clearH >= minFitH && clearH < fullH) {
+            const y1Fit = dir > 0 ? anchorY : anchorY - clearH;
+            const y2Fit = dir > 0 ? anchorY + clearH : anchorY;
+            const fitOverlap = overlapFor(x1, y1Fit, x2, y2Fit);
+            if (fitOverlap < fullOverlap) {
+              return { style, overlap: fitOverlap, maxH: `${clearH}px`, heightPenalty: (fullH - clearH) * 0.001, tie };
+            }
+          }
+          return { style, overlap: fullOverlap, maxH: null, heightPenalty: 0, tie };
+        };
+        const slots = v2._graphCardOpposite
+          ? [
+            buildSlot('br', { right: '12px', bottom: '56px' }, boxW - 12 - cardW, boxW - 12, boxH - 56, -1, 0),
+            buildSlot('tr', { right: '12px', top: '12px' }, boxW - 12 - cardW, boxW - 12, 12, 1, 1),
+          ]
+          : [
+            buildSlot('bl', { left: '12px', bottom: '12px' }, 12, 12 + cardW, boxH - 12, -1, 0),
+            buildSlot('tr', { right: '12px', top: '12px' }, boxW - 12 - cardW, boxW - 12, 12, 1, 1),
+            buildSlot('tl', { left: '12px', top: '44px' }, 12, 12 + cardW, 44, 1, 2),
+            buildSlot('br', { right: '12px', bottom: '56px' }, boxW - 12 - cardW, boxW - 12, boxH - 56, -1, 3),
+          ];
+        let bestSlot = slots[0];
+        let bestScore = Infinity;
+        for (const slot of slots) {
+          const score = slot.overlap + slot.heightPenalty + slot.tie * 0.0001;
+          if (score < bestScore) {
+            bestScore = score;
+            bestSlot = slot;
+          }
+        }
+        desktopCardPlacement = bestSlot.style;
+        if (bestSlot.maxH) desktopCardMaxHeight = bestSlot.maxH;
+      }
+
       floatingCardEl = el('aside', {
         class: 'egd-ontology-graph-node-card egd-ontology-graph-detail',
         data: {
@@ -2576,11 +2676,12 @@ export function createOntologyZone(deps) {
         },
         style: {
           position: 'absolute',
+          boxSizing: 'border-box',
           ...(narrowGraphCard
             ? { left: '12px', right: '12px', ...(v2._graphCardOpposite ? { top: '44px', maxHeight: 'calc(50% - 52px)' }
               : { bottom: '56px', maxHeight: 'calc(100% - 104px)' }), overflowY: 'auto' }
-            : { ...(v2._graphCardOpposite ? { right: '12px', bottom: '56px' } : { left: '12px', bottom: '12px' }),
-              maxWidth: '340px', maxHeight: 'calc(100% - 64px)', overflowY: 'auto' }),
+            : { ...desktopCardPlacement,
+              maxWidth: '300px', maxHeight: desktopCardMaxHeight, overflowY: 'auto' }),
           zIndex: '5',
           padding: '10px 12px',
           borderRadius: '12px',
@@ -2589,14 +2690,17 @@ export function createOntologyZone(deps) {
           display: 'flex',
           flexDirection: 'column',
           gap: '6px',
+          overflowWrap: 'anywhere',
+          wordBreak: 'break-word',
         },
         onclick: (ev) => ev?.stopPropagation?.(),
       },
         el('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' } },
           el('strong', {
             class: 'egd-ontology-graph-node-card-title',
+            dir: 'auto',
             data: { testid: 'ontology-graph-node-card-title' },
-            style: { fontSize: '13px', color: 'var(--egd-on-surface, currentColor)' },
+            style: { fontSize: '13px', color: 'var(--egd-on-surface, currentColor)', unicodeBidi: 'isolate' },
           }, selectedNode.label),
           el('button', {
             type: 'button',
@@ -2624,6 +2728,8 @@ export function createOntologyZone(deps) {
             style: { display: 'flex', flexDirection: 'column', gap: '3px', fontSize: '12px', color: 'var(--egd-on-surface, currentColor)' },
           }, ...selectedNode.topSnippets.slice(0, 3).map((snip) => el('div', {
             class: 'egd-ontology-graph-node-card-snippet',
+            dir: 'auto',
+            style: { unicodeBidi: 'isolate' },
           }, snip)))]
           : []),
         ...(cardActions.length ? [el('div', {
