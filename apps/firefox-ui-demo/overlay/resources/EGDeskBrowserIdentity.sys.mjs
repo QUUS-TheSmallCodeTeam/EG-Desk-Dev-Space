@@ -1,5 +1,19 @@
 // EG-Desk's browser authority context is not an Engine or site-account login.
 // This module deliberately moves no cookies and makes no login claim.
+import { extractErrorText } from './EGDeskErrorText.sys.mjs';
+
+const UNSAFE_IDENTITY_CHARS = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/;
+const LONE_SURROGATE = /[\uD800-\uDFFF]/u;
+
+function safeErrorText(error, maxLen = 500) {
+  const msg = extractErrorText(error, { coercePrimitive: true }) || 'cleanup-failed';
+  let cut = Math.min(msg.length, maxLen);
+  if (cut > 0 && cut < msg.length) {
+    const last = msg.charCodeAt(cut - 1);
+    if (last >= 0xd800 && last <= 0xdbff) cut -= 1;
+  }
+  return msg.slice(0, cut);
+}
 
 const IDENTITY_TOPICS = [
   'contextual-identity-created',
@@ -20,10 +34,10 @@ function sameFrame(left, right) {
 }
 
 function safeHttpUrl(value) {
-  if (typeof value !== 'string' || /[\u0000-\u0020\u007f]/.test(value)) return false;
+  if (typeof value !== 'string' || !value || /[\u0000-\u0020\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/.test(value) || LONE_SURROGATE.test(value)) return false;
   try {
     const parsed = new URL(value);
-    return ['http:', 'https:'].includes(parsed.protocol) && !parsed.username && !parsed.password;
+    return ['http:', 'https:'].includes(parsed.protocol) && Boolean(parsed.hostname) && !parsed.username && !parsed.password;
   } catch {
     return false;
   }
@@ -66,13 +80,17 @@ export function configureBrowser(browser, userContextId) {
 
 export function browserUserContextId(browser) {
   if (!browser || typeof browser.getAttribute !== 'function') return null;
-  const raw = browser.getAttribute('usercontextid');
-  if (raw !== null && raw !== '' && !/^\d+$/.test(raw)) return null;
-  const attributeId = raw === null || raw === '' ? 0 : Number(raw);
-  if (!validUserContextId(attributeId)) return null;
-  const originId = browser.browsingContext?.originAttributes?.userContextId;
-  if (originId !== undefined && originId !== attributeId) return null;
-  return attributeId;
+  try {
+    const raw = browser.getAttribute('usercontextid');
+    if (raw !== null && raw !== '' && !/^\d+$/.test(raw)) return null;
+    const attributeId = raw === null || raw === '' ? 0 : Number(raw);
+    if (!validUserContextId(attributeId)) return null;
+    const originId = browser.browsingContext?.originAttributes?.userContextId;
+    if (originId !== undefined && originId !== attributeId) return null;
+    return attributeId;
+  } catch {
+    return null;
+  }
 }
 
 /** Pass this userContextId to openWebLinkIn or configureBrowser for native popups. */
@@ -106,7 +124,8 @@ export function popupContextOptions(openerBrowser) {
  * Native API reference (interface use only; no Mozilla implementation copied):
  * https://firefox-source-docs.mozilla.org/browser/components/tabbrowser/docs/opening-tabs.html
  */
-export function createBrowserIdentityAdapter({ identityService, services, lifecycle } = {}) {
+export function createBrowserIdentityAdapter(options = {}) {
+  const { identityService, services, lifecycle } = options && typeof options === 'object' ? options : {};
   const native = identityService === undefined && services === undefined ? nativeParts() : {};
   const service = identityService ?? native.identityService;
   const gecko = services ?? native.services;
@@ -143,14 +162,15 @@ export function createBrowserIdentityAdapter({ identityService, services, lifecy
         pendingCleanup.delete(record.id);
         return true;
       } catch (error) {
-        record.error = String(error?.message || error).slice(0, 500);
+        record.error = safeErrorText(error, 500);
         return false;
       } finally { record.pending = null; }
     });
     return record.pending;
   }
 
-  async function retryCleanup({ cleanupId, cardId } = {}) {
+  async function retryCleanup(options = {}) {
+    const { cleanupId, cardId } = options && typeof options === 'object' ? options : {};
     const records = [...pendingCleanup.values()].filter(record =>
       (!cleanupId || record.id === cleanupId) && (!cardId || record.cardId === cardId));
     await Promise.all(records.map(discardOwnedCandidate));
@@ -240,12 +260,15 @@ export function createBrowserIdentityAdapter({ identityService, services, lifecy
     }));
   }
 
-  function createContainer({ name, icon, color, explicitUserRequest } = {}) {
+  function createContainer(options = {}) {
+    const { name, icon, color, explicitUserRequest } = options && typeof options === 'object' ? options : {};
     if (explicitUserRequest !== true) return { status: 'denied', reason: 'explicit-user-request-required' };
     if (closed) return { status: 'unavailable' };
     if (!supported()) return { status: 'unsupported' };
     if (typeof name !== 'string' || !name.trim() || name.length > 64 ||
-        typeof icon !== 'string' || typeof color !== 'string') {
+        UNSAFE_IDENTITY_CHARS.test(name) || LONE_SURROGATE.test(name) ||
+        typeof icon !== 'string' || UNSAFE_IDENTITY_CHARS.test(icon) ||
+        typeof color !== 'string' || UNSAFE_IDENTITY_CHARS.test(color)) {
       return { status: 'invalid-container' };
     }
     const existing = listContainers().containers;
@@ -280,9 +303,11 @@ export function createBrowserIdentityAdapter({ identityService, services, lifecy
       .every((name) => typeof lifecycle?.[name] === 'function');
   }
 
-  async function switchCardContext({ cardId, expectedBrowser, expectedRevision,
-    targetUserContextId, explicitUserRequest, signal } = {}) {
+  async function switchCardContext(options = {}) {
+    const { cardId, expectedBrowser, expectedRevision,
+      targetUserContextId, explicitUserRequest, signal } = options && typeof options === 'object' ? options : {};
     if (explicitUserRequest !== true) return { status: 'denied', reason: 'explicit-user-request-required' };
+    if (typeof cardId !== 'string' || !cardId) return { status: 'unsupported' };
     const remainingCleanup = cleanupState().filter(record => record.cardId === cardId);
     if (remainingCleanup.length) return { status: 'cleanup-required', cardId, pendingCleanup: remainingCleanup };
     if (closed) return { status: 'unavailable' };
@@ -290,7 +315,8 @@ export function createBrowserIdentityAdapter({ identityService, services, lifecy
         !listContainers().containers.some((item) => item.userContextId === targetUserContextId)) {
       return { status: 'unsupported' };
     }
-    if (signal?.aborted) return { status: 'cancelled' };
+    const signalAborted = () => { try { return signal?.aborted === true; } catch { return true; } };
+    if (signalAborted()) return { status: 'cancelled' };
     let cancelWait;
     let finish;
     const cancellation = new Promise((resolve) => { cancelWait = resolve; });
@@ -300,16 +326,24 @@ export function createBrowserIdentityAdapter({ identityService, services, lifecy
     switches.get(cardId)?.cancel();
     switches.set(cardId, token);
     pendingSwitches.add(token);
-    signal?.addEventListener('abort', token.cancel, { once: true });
-    const cancelled = () => signal?.aborted || epoch !== switchEpoch || switches.get(cardId) !== token;
+    const cancelled = () => signalAborted() || epoch !== switchEpoch || switches.get(cardId) !== token;
     try {
-      const raw = lifecycle.snapshot(cardId);
-      if (!raw || raw.then || raw.browser !== expectedBrowser || raw.revision !== expectedRevision) {
-        return { status: 'stale-original' };
+      if (signal != null) {
+        if (typeof signal.addEventListener !== 'function') return { status: 'unavailable' };
+        try { signal.addEventListener('abort', token.cancel, { once: true }); } catch { return { status: 'unavailable' }; }
       }
-      const before = { ...raw, frame: { ...raw.frame } };
-      const original = before?.browser;
-      const currentUrl = original?.currentURI?.spec;
+      let raw, before, original, currentUrl;
+      try {
+        raw = lifecycle.snapshot(cardId);
+        if (!raw || raw.then || raw.browser !== expectedBrowser || raw.revision !== expectedRevision) {
+          return { status: 'stale-original' };
+        }
+        before = { ...raw, frame: { ...raw.frame } };
+        original = before?.browser;
+        currentUrl = original?.currentURI?.spec;
+      } catch {
+        return { status: 'unavailable' };
+      }
       if (!before || before.cardId !== cardId || !original ||
           original.isConnected !== true || !original.browsingContext ||
           !['string', 'number'].includes(typeof before.revision) ||
@@ -327,7 +361,7 @@ export function createBrowserIdentityAdapter({ identityService, services, lifecy
       }
       if (cancelled()) return { status: 'cancelled' };
       if (formState === 'entered') {
-        await lifecycle.warnEnteredForm?.({ cardId });
+        try { await lifecycle.warnEnteredForm?.({ cardId }); } catch {}
         return { status: 'blocked', reason: 'entered-form' };
       }
       if (formState !== 'clean') return { status: 'blocked', reason: 'form-inspection-unavailable' };
@@ -335,7 +369,8 @@ export function createBrowserIdentityAdapter({ identityService, services, lifecy
       const securityManager = gecko?.scriptSecurityManager;
       if (typeof securityManager?.createNullPrincipal !== 'function' ||
           typeof gecko?.io?.newURI !== 'function') return { status: 'unsupported' };
-      const privateBrowsingId = original.browsingContext?.originAttributes?.privateBrowsingId ?? 0;
+      let privateBrowsingId = 0;
+      try { privateBrowsingId = original.browsingContext?.originAttributes?.privateBrowsingId ?? 0; } catch { return { status: 'unsupported' }; }
       let triggeringPrincipal;
       let uri;
       try {
@@ -354,11 +389,13 @@ export function createBrowserIdentityAdapter({ identityService, services, lifecy
       if (uri?.spec !== currentUrl) return { status: 'unsupported' };
 
       function originalMatches() {
-        const now = lifecycle.snapshot(cardId);
-        return now && !now.then && now.cardId === cardId && now.browser === original &&
-          now.revision === before.revision && sameFrame(before.frame, now.frame) &&
-          original.currentURI?.spec === currentUrl &&
-          browserUserContextId(original) === before.userContextId;
+        try {
+          const now = lifecycle.snapshot(cardId);
+          return now && !now.then && now.cardId === cardId && now.browser === original &&
+            now.revision === before.revision && sameFrame(before.frame, now.frame) &&
+            original.currentURI?.spec === currentUrl &&
+            browserUserContextId(original) === before.userContextId;
+        } catch { return false; }
       }
 
       let candidate;
@@ -406,10 +443,11 @@ export function createBrowserIdentityAdapter({ identityService, services, lifecy
         if (cancelled()) return { status: 'cancelled' };
         if (loaded !== true) return { status: 'unavailable' };
         if (!originalMatches()) return { status: 'stale-original' };
-        const finalFormState = await lifecycle.inspectForm(original);
+        let finalFormState;
+        try { finalFormState = await lifecycle.inspectForm(original); } catch { finalFormState = 'unknown'; }
         if (cancelled()) return { status: 'cancelled' };
         if (finalFormState === 'entered') {
-          await lifecycle.warnEnteredForm?.({ cardId });
+          try { await lifecycle.warnEnteredForm?.({ cardId }); } catch {}
           return { status: 'blocked', reason: 'entered-form' };
         }
         if (finalFormState !== 'clean') {
@@ -461,7 +499,7 @@ export function createBrowserIdentityAdapter({ identityService, services, lifecy
         }
       }
     } finally {
-      signal?.removeEventListener('abort', token.cancel);
+      try { signal?.removeEventListener?.('abort', token.cancel); } catch {}
       if (switches.get(cardId) === token) switches.delete(cardId);
       pendingSwitches.delete(token);
       finish();

@@ -1,4 +1,5 @@
 import {teamAppTypes,isAppState,isAppRef} from './EGDeskJointMiniappSchema.sys.mjs';
+import { extractErrorText } from './EGDeskErrorText.sys.mjs';
 // Remote authority is never consulted for ordinary local Boards. No cookies, Agent token or automatic retries.
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const acct = /^[a-z][a-z0-9._-]{0,39}$/;
@@ -9,7 +10,33 @@ const ident = (v) => (typeof v === 'string' && uuid.test(v) ? v : bad());
 const user = (v) => (typeof v === 'string' && acct.test(v) ? v : bad());
 const str = (v, max) => (typeof v === 'string' && v.length && v.length <= max ? v : bad());
 const list = (v, max = 500) => (Array.isArray(v) && v.length <= max ? v : bad());
+const BLOCKED_ORIGIN_HOSTS = new Set(['0.0.0.0', '[::]', 'metadata.google.internal', 'metadata.goog']);
+function isBlockedOriginHost(hostname) {
+  const host = String(hostname || '').toLowerCase();
+  if (!host || BLOCKED_ORIGIN_HOSTS.has(host)) return true;
+  if (/^169\.254\./.test(host)) return true;
+  if (/^\[fe[89ab][0-9a-f]:/.test(host)) return true;
+  if (/^\[::ffff:(?:0:|a9fe:|0\.|169\.254\.)/.test(host)) return true;
+  return false;
+}
+function safeErrorCode(raw) {
+  if (typeof raw !== 'string') return 'unconfirmed';
+  const cleaned = raw
+    .replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, ' ')
+    .replace(/\bjb1\.[A-Za-z0-9_-]{20,}/g, '[token]');
+  const redacted = extractErrorText(cleaned);
+  if (!redacted) return 'unconfirmed';
+  let cut = Math.min(redacted.length, 120);
+  if (cut > 0 && cut < redacted.length) {
+    const last = redacted.charCodeAt(cut - 1);
+    if (last >= 0xd800 && last <= 0xdbff) cut -= 1;
+  }
+  return redacted.slice(0, cut).trim() || 'unconfirmed';
+}
 export function serviceOrigin(value) {
+  if (typeof value !== 'string' || !value || /[\u0000-\u001f\u007f]/.test(value)) {
+    throw Error('invalid-address');
+  }
   let u;
   try {
     u = new URL(value);
@@ -22,6 +49,7 @@ export function serviceOrigin(value) {
     u.search ||
     u.hash ||
     u.pathname !== '/' ||
+    isBlockedOriginHost(u.hostname) ||
     !(
       u.protocol === 'https:' ||
       (u.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(u.hostname))
@@ -49,14 +77,14 @@ function checkedCard(raw, scope) {
   };
   if (scope === 'board')
     c.layoutVersion = Number.isSafeInteger(raw.layoutVersion) && raw.layoutVersion >= 0 ? raw.layoutVersion : bad();
-  if (
-    scope === 'board' &&
-    raw.position &&
-    [raw.position.x, raw.position.y].every((v) => Number.isSafeInteger(v) && Math.abs(v) <= 20000)
-  )
-    c.position = { x: raw.position.x, y: raw.position.y };
+  if (scope === 'board' && raw.position && typeof raw.position === 'object') {
+    const px = raw.position.x, py = raw.position.y;
+    if ([px, py].every((v) => Number.isSafeInteger(v) && Math.abs(v) <= 20000)) {
+      c.position = { x: px, y: py };
+    }
+  }
   if(scope==='board'&&raw.layoutPhotoGrant)c.layoutPhotoGrant=ident(raw.layoutPhotoGrant);
-  if(raw.app){const a=obj(raw.app);if(!teamAppTypes.includes(a.type)||!isAppState(a.type,a.state)||!isAppRef(a.ref)||!Number.isSafeInteger(a.rev)||a.rev<1)bad();c.app={type:a.type,state:a.state,ref:a.ref,rev:a.rev,available:a.available===true,mayEdit:a.mayEdit===true&&scope==='board',...(a.editStamp&&scope==='board'?{editStamp:ident(a.editStamp)}:{})};}
+  if(raw.app){const a=obj(raw.app);const aType=a.type,aState=a.state,aRef=a.ref,aRev=a.rev,aAvail=a.available===true,aMayEdit=a.mayEdit===true&&scope==='board',aStamp=a.editStamp;if(!teamAppTypes.includes(aType)||!isAppState(aType,aState)||!isAppRef(aRef)||!Number.isSafeInteger(aRev)||aRev<1)bad();c.app={type:aType,state:aState,ref:aRef,rev:aRev,available:aAvail,mayEdit:aMayEdit,...(aStamp&&scope==='board'?{editStamp:ident(aStamp)}:{})};}
   if (c.own) {
     c.grants = list(raw.grants).map((g) => {
       g = obj(g);
@@ -180,9 +208,9 @@ export function scrubJointSession(s, managedIds) {
   }
   if (isJoint(s.desk?.activeAgendaId)) s.desk.activeAgendaId = neutral;
   if (ids.has(s.desk?.activeCardId)) s.desk.activeCardId = null;
-  if (s.agenda) s.agenda.memberCardIds = (s.agenda.memberCardIds || []).filter((k) => !ids.has(k));
-  if (s.desk) s.desk.collapsedViewIds = (s.desk.collapsedViewIds || []).filter((k) => !ids.has(k));
-  s.cards = (s.cards || []).filter((c) => !c || (!ids.has(c.id) && c.type !== 'joint-item'));
+  if (s.agenda) s.agenda.memberCardIds = (Array.isArray(s.agenda.memberCardIds) ? s.agenda.memberCardIds : []).filter((k) => !ids.has(k));
+  if (s.desk) s.desk.collapsedViewIds = (Array.isArray(s.desk.collapsedViewIds) ? s.desk.collapsedViewIds : []).filter((k) => !ids.has(k));
+  s.cards = (Array.isArray(s.cards) ? s.cards : []).filter((c) => !c || (!ids.has(c.id) && c.type !== 'joint-item'));
   return s;
 }
 export function createJointClient({ request, apply, unavailable, uuid: random, timeoutSignal }) {
@@ -198,13 +226,14 @@ export function createJointClient({ request, apply, unavailable, uuid: random, t
     verified = null;
     apply(null);
   };
+  const getSignal = () => (typeof timeoutSignal === 'function' ? timeoutSignal() : AbortSignal.timeout(15000));
   function run(method, body) {
     if (!session) return Promise.reject(Error('disconnected'));
     const g = gen,
       scope = session;
     const work = async () => {
       if (g !== gen) throw Error('disconnected');
-      let res;
+      let res, ok, status;
       try {
         res = await request(scope.origin + '/v1/joint/' + (method === 'GET' ? 'view' : 'action'), {
           method,
@@ -217,8 +246,11 @@ export function createJointClient({ request, apply, unavailable, uuid: random, t
           credentials: 'omit',
           cache: 'no-store',
           referrerPolicy: 'no-referrer',
-          signal: timeoutSignal(),
+          signal: getSignal(),
         });
+        if (!res || typeof res !== 'object') throw Error('unconfirmed');
+        ok = res.ok === true;
+        status = res.status;
       } catch {
         if (g === gen) {
           verified = null;
@@ -229,16 +261,16 @@ export function createJointClient({ request, apply, unavailable, uuid: random, t
         throw Error('unconfirmed');
       }
       if (g !== gen) throw Error('disconnected');
-      if (!res.ok) {
-        const code = await res
-          .json()
-          .then((r) => String(r.error))
+      if (!ok) {
+        const code = await Promise.resolve()
+          .then(() => res.json())
+          .then((r) => safeErrorCode(r?.error))
           .catch(() => 'unconfirmed');
         if (g !== gen) throw Error('disconnected');
-        if (res.status === 401) {
+        if (status === 401) {
           reset();
           unavailable('authentication');
-        } else if (res.status >= 500 || res.status === 404 || res.status === 403 || res.status === 409) {
+        } else if (status >= 500 || status === 404 || status === 403 || status === 409) {
           verified = null;
           known = '';
           apply(null);
@@ -310,20 +342,21 @@ export function createJointClient({ request, apply, unavailable, uuid: random, t
           credentials: 'omit',
           cache: 'no-store',
           referrerPolicy: 'no-referrer',
-          signal: timeoutSignal(),
+          signal: getSignal(),
         });
+        if (!res || typeof res !== 'object' || !res.ok) throw Error('presence-unavailable');
       } catch {
         throw Error('presence-unavailable');
       }
       if (g !== gen) throw Error('disconnected');
-      if (!res.ok) throw Error('presence-unavailable');
-      const value = await res.json().catch(() => null);
+      const value = await Promise.resolve().then(() => res.json()).catch(() => null);
       if (g !== gen) throw Error('disconnected');
       return value;
     },
     act(input) {
       if (!verified) return Promise.reject(Error('disconnected'));
-      return run('POST', { ...input, request: random() });
+      const payload = input && typeof input === 'object' && !Array.isArray(input) ? input : {};
+      return run('POST', { ...payload, request: random() });
     },
     disconnect: reset,
   };

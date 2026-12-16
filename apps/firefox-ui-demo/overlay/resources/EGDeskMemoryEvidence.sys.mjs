@@ -1,22 +1,79 @@
 import { COMMON_STATUS_COPY, canResumeNativeThread, chatSessionKind, clientThreadBinding, nativeBindingHeld } from './EGDeskChatState.sys.mjs';
 
+const FORBIDDEN_ROUTE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const UNSAFE_MEM_CTRL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/;
+const BLOCKED_MEM_STATUSES = new Set(['forbidden', 'tombstone', 'tombstoned', 'revoked', 'deleted']);
+const isSafeRouteId = value => typeof value === 'string' && !!value.trim() && !FORBIDDEN_ROUTE_KEYS.has(value) && !UNSAFE_MEM_CTRL.test(value);
+const isBlockedMemoryItem = item => !item || typeof item !== 'object'
+  || item.forbidden === true || item.doNotRemember === true
+  || item.tombstone === true || item.tombstoned === true
+  || item.revoked === true || item.deleted === true
+  || item.permitted === false
+  || (typeof item.status === 'string' && BLOCKED_MEM_STATUSES.has(item.status.toLowerCase()));
+
+const MEM_KO_SECRET_LABELS = ['비밀번호', '패스워드', '비번', '암호', '인증번호', '토큰', '인증키', '인증 키', 'API키', 'API 키', 'api키', 'api 키'];
+const MEM_KO_COUNT_UNIT = ['만', '천', '백', '억'].flatMap(u => [u, u.normalize('NFD')]).join('|');
+const MEM_KO_SECRET_RE = new RegExp(
+  `(?<![0-9](?:[kKmM]|${MEM_KO_COUNT_UNIT})?)(?:${[...new Set(MEM_KO_SECRET_LABELS.flatMap(w => [w, w.normalize('NFD')]))].join('|')})[ \\t]{0,4}[:=][ \\t]{0,4}(?!\\[(?:token|key|url|redacted|REDACTED)\\])\\S+`,
+  'g',
+);
+const MEM_SECRET_PATTERNS = [
+  ['[key]', /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY[A-Z ]{0,20}-----[\s\S]*?(?:-----END [A-Z0-9 ]{0,40}PRIVATE KEY[A-Z ]{0,20}-----|$)/g],
+  ['[key]', /(?<![A-Za-z0-9])(?:sk|pk|rk)-[A-Za-z0-9_-]{12,}(?![A-Za-z0-9_-])/gi],
+  ['[key]', /\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})(?![A-Za-z0-9_])/g],
+  ['[key]', /\bxox[abprs]-[A-Za-z0-9-]{10,}(?![A-Za-z0-9-])/g],
+  ['[key]', /\b(?:AKIA|ASIA)[0-9A-Z]{16}(?![A-Za-z0-9_])/g],
+  ['[key]', /(?<![A-Za-z0-9])AIza[0-9A-Za-z_-]{20,}(?![0-9A-Za-z_-])/gi],
+  ['[url]', /(?<![A-Za-z0-9+.-])[a-z][a-z0-9+.-]{0,24}:\/\/[^\s/"'<>?#:@]{1,128}:[^\s/"'<>?#@]{0,256}@[^\s)"'`,]*/gi],
+  ['[token]', /(?<![A-Za-z0-9])ya29\.[A-Za-z0-9._-]{16,}(?![A-Za-z0-9._-])/gi],
+  ['[token]', /(?<![A-Za-z0-9_./-])1\/\/0[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])/g],
+  ['[token]', /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,}={0,2}(?![A-Za-z0-9_=-])/g],
+  ['[token]', /\b(?:set-)?cookie[ \t]*:[ \t]*[^\r\n"']+/gi],
+  ['[token]', /\bBearer[ \t]{1,8}[A-Za-z0-9._~+/=-]{8,}/gi],
+  ['[token]', /\b(?:bearer|token|password|passwd|secret|api[_-]?key|cookie)[ \t]{0,4}[:=][ \t]{0,4}\S+/gi],
+  ['[token]', MEM_KO_SECRET_RE],
+];
+function redactMemoryText(raw) {
+  if (typeof raw !== 'string' || !raw) return '';
+  let out = raw
+    .replace(/\b(Bearer|Basic)[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]+/gi, '$1 ')
+    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '')
+    .replace(/[\uD800-\uDFFF]/gu, '');
+  for (const [mark, re] of MEM_SECRET_PATTERNS) out = out.replace(re, mark);
+  return out;
+}
+
 // Routing hints only. The local helper verifies every operation against the signed-in owner.
 export function evidenceRoute(thread, codex) {
-  if (!thread || thread.type !== 'dm' || thread.id !== codex.activeThreadId || codex.hudView !== 'conversation'
-      || !codex.connected || thread.profileEnabled !== true || typeof thread.agentProfileId !== 'string' || !thread.agentProfileId.trim()
-      || !thread.conversationId || !clientThreadBinding(thread) || nativeBindingHeld(thread) || chatSessionKind(thread)
-      || !canResumeNativeThread(thread, codex.authStatus, codex)) return null;
-  return { clientThreadId: clientThreadBinding(thread), conversationId: thread.conversationId, expectedProfileId: thread.agentProfileId };
+  try {
+    if (!thread || !codex || typeof thread !== 'object' || typeof codex !== 'object'
+        || thread.type !== 'dm' || thread.id !== codex.activeThreadId || codex.hudView !== 'conversation'
+        || !codex.connected || thread.profileEnabled !== true || !isSafeRouteId(thread.agentProfileId)
+        || !isSafeRouteId(thread.conversationId) || !clientThreadBinding(thread) || nativeBindingHeld(thread) || chatSessionKind(thread)
+        || !canResumeNativeThread(thread, codex.authStatus, codex)) return null;
+    return { clientThreadId: clientThreadBinding(thread), conversationId: thread.conversationId, expectedProfileId: thread.agentProfileId };
+  } catch { return null; }
 }
 
 const RELATIONS = new Map(Object.entries({ counted: '집계', posted: '전표 반영', coverage: '적용 범위', scheduled: '예정',
   recorded: '기록', copied: '그대로 인용', derived: '계산·도출' }));
 const actions = new Set(['state', 'preview', 'bind', 'read', 'revoke', 'speech-enable', 'speech-disable', 'topic-enable', 'topic-disable']);
 export function scopedEvidenceRequest({ fetchJson, route, signal, current }) {
+  const pinnedRoute = Object.freeze({
+    clientThreadId: route?.clientThreadId,
+    conversationId: route?.conversationId,
+    expectedProfileId: route?.expectedProfileId,
+  });
   return async (action, fields = {}) => {
-    if (!actions.has(action) || signal.aborted || !current()) throw new Error('닫힌 근거 패널');
-    const value = await fetchJson(`/memory-evidence/${action}`, { method: 'POST', signal, body: JSON.stringify({ ...fields, ...route }) });
-    if (signal.aborted || !current()) throw new Error('닫힌 근거 패널');
+    if (!actions.has(action) || signal?.aborted || !current()) throw new Error('닫힌 근거 패널');
+    const cleanFields = {};
+    if (fields && typeof fields === 'object' && !Array.isArray(fields)) {
+      for (const key of Object.keys(fields)) {
+        if (!FORBIDDEN_ROUTE_KEYS.has(key)) cleanFields[key] = fields[key];
+      }
+    }
+    const value = await fetchJson(`/memory-evidence/${action}`, { method: 'POST', signal, body: JSON.stringify({ ...cleanFields, ...pinnedRoute }) });
+    if (signal?.aborted || !current()) throw new Error('닫힌 근거 패널');
     return value;
   };
 }
@@ -24,7 +81,7 @@ export function scopedEvidenceRequest({ fetchJson, route, signal, current }) {
 export const MEMORY_SOURCE_LINK_TEXT = '이 근거를 받은 답으로';
 export const MEMORY_SOURCE_LINK_GLYPH = '\u2197';
 // The one source a row may carry: both ids are plain non-empty strings. Anything else is no source.
-export const rowSource = row => (typeof row?.source?.conversationId === 'string' && row.source.conversationId && typeof row.source.answerId === 'string' && row.source.answerId
+export const rowSource = row => (isSafeRouteId(row?.source?.conversationId) && isSafeRouteId(row?.source?.answerId)
   ? { conversationId: row.source.conversationId, answerId: row.source.answerId } : null);
 const positive = n => Number.isSafeInteger(n) && n > 0;
 const text = value => typeof value === 'string' && !!value.trim();
@@ -50,7 +107,7 @@ export function mountEvidencePanel({ el, host, request, current, close, agentNam
     el('div', { class: 'egd-codex-input-panel-body' }, status, note, speech, topic, rows, trace, form));
   const alive = () => panel.isConnected && current();
   panel.addEventListener('mousedown', ev => ev.stopPropagation());
-  panel.addEventListener('keydown', ev => { if (ev.isComposing || ev.keyCode === 229) return; if (ev.key === 'Escape') { ev.stopPropagation(); close(true); } });
+  panel.addEventListener('keydown', ev => { if (ev?.isComposing || ev?.keyCode === 229 || ev?.which === 229) return; if (ev.key === 'Escape') { ev.stopPropagation(); close(true); } });
   host.appendChild(panel); exit.focus();
   let captures = [], readEpoch = 0, formEpoch = 0;
 
@@ -76,16 +133,16 @@ export function mountEvidencePanel({ el, host, request, current, close, agentNam
       data: { egMemory: 'card-jump', testid: 'memory-evidence-card-jump', cardId: target.cardId, cardKind: target.kind || '' },
     }, MEMORY_SOURCE_LINK_GLYPH);
     link.addEventListener('click', go);
-    link.addEventListener('keydown', ev => { if (ev?.isComposing || ev?.keyCode === 229) return; if (ev.key === 'Enter' || ev.key === ' ') go(ev); });
+    link.addEventListener('keydown', ev => { if (ev?.isComposing || ev?.keyCode === 229 || ev?.which === 229) return; if (ev.key === 'Enter' || ev.key === ' ') go(ev); });
     return link;
   };
   const tracePart = (name, pin) => {
-    if (!pin || typeof pin.text !== 'string' || !text(pin.sourceId) || !text(pin.revision) || !positive(pin.startLine)
+    if (!pin || isBlockedMemoryItem(pin) || typeof pin.text !== 'string' || !text(pin.sourceId) || !text(pin.revision) || !positive(pin.startLine)
         || !positive(pin.endLine) || pin.endLine < pin.startLine) throw new Error('invalid trace');
     const doc = captures.find(cap => cap.sourceId === pin.sourceId && cap.revision === pin.revision);
     const jump = cardJumpLink(pin, doc);
-    return el('div', { class: 'egd-memory-pin' }, el('strong', {}, `${name} · ${doc?.label || '고정 문서'} · ${pin.startLine === pin.endLine ? pin.startLine : `${pin.startLine}~${pin.endLine}`}줄`, ...(jump ? [' ', jump] : [])),
-      el('small', {}, `캡처 ${pin.sourceId} · 리비전 ${pin.revision}`), el('pre', {}, pin.text));
+    return el('div', { class: 'egd-memory-pin' }, el('strong', {}, `${name} · ${redactMemoryText(doc?.label || '') || '고정 문서'} · ${pin.startLine === pin.endLine ? pin.startLine : `${pin.startLine}~${pin.endLine}`}줄`, ...(jump ? [' ', jump] : [])),
+      el('small', {}, `캡처 ${pin.sourceId} · 리비전 ${pin.revision}`), el('pre', {}, redactMemoryText(pin.text)));
   };
   const read = async row => {
     if (!alive()) return;
@@ -93,9 +150,9 @@ export function mountEvidencePanel({ el, host, request, current, close, agentNam
     try {
       const { trace: t } = await request('read', { id: row.id });
       if (!alive() || seq !== readEpoch) return;
-      if (t?.version !== 1 || !Array.isArray(t.sources) || !t.sources.length || t.sources.length > 6) throw new Error('invalid trace');
+      if (!t || isBlockedMemoryItem(t) || t.version !== 1 || !Array.isArray(t.sources) || !t.sources.length || t.sources.length > 6) throw new Error('invalid trace');
       const parts = [tracePart('장부 행', t.ledger), ...t.sources.map(pin => tracePart(`근거 · ${RELATIONS.get(pin.relation) || '기타'}`, pin))];
-      trace.replaceChildren(el('h3', {}, row.label), ...parts, button('revoke', '허용 철회', async ev => {
+      trace.replaceChildren(el('h3', {}, redactMemoryText(row.label)), ...parts, button('revoke', '허용 철회', async ev => {
         if (!alive() || seq !== readEpoch) return;
         ev.currentTarget.disabled = true;
         try {
@@ -168,8 +225,8 @@ export function mountEvidencePanel({ el, host, request, current, close, agentNam
         const ticket = ++version; seen = -1; output.textContent = '줄을 확인하는 중…'; changed();
         try { const result = await request('preview', { pin: pin() });
           if (!alive() || !box.isConnected || ticket !== version) return;
-          if (typeof result?.text !== 'string') throw new Error('invalid preview');
-          output.textContent = result.text; seen = ticket; update();
+          if (isBlockedMemoryItem(result) || typeof result?.text !== 'string') throw new Error('invalid preview');
+          output.textContent = redactMemoryText(result.text); seen = ticket; update();
         } catch { if (alive() && box.isConnected && ticket === version) output.textContent = '이 줄을 확인할 수 없습니다. 범위를 줄이거나 다른 줄을 선택하세요.'; }
       });
       cap.addEventListener('change', () => { const next = captures[Number(cap.value)]; if (!next) return; doc = next; first = last = 1; invalidate(); drawLines(); });
@@ -227,7 +284,7 @@ export function mountEvidencePanel({ el, host, request, current, close, agentNam
       const go = ev => { try { ev.stopPropagation(); ev.preventDefault(); } catch { /* a plain call */ } if (!alive()) return; close(false); try { openSource(source); } catch { /* the answer may be gone; the panel is closed either way */ } };
       const link = el('span', { class: 'egd-codex-receipt-link egd-memory-source-link', role: 'link', tabindex: '0', title: MEMORY_SOURCE_LINK_TEXT, 'aria-label': MEMORY_SOURCE_LINK_TEXT, ...marker('source') }, MEMORY_SOURCE_LINK_GLYPH);
       link.addEventListener('click', go);
-      link.addEventListener('keydown', ev => { if (ev?.isComposing || ev?.keyCode === 229) return; if (ev.key === 'Enter' || ev.key === ' ') go(ev); });
+      link.addEventListener('keydown', ev => { if (ev?.isComposing || ev?.keyCode === 229 || ev?.which === 229) return; if (ev.key === 'Enter' || ev.key === ' ') go(ev); });
       extras.push(link);
     }
     if (cardLink) extras.push(cardLink);
@@ -239,10 +296,10 @@ export function mountEvidencePanel({ el, host, request, current, close, agentNam
     try {
       const state = await request('state'); if (!alive() || stamp !== formEpoch) return;
       if (!Array.isArray(state?.captures) || !Array.isArray(state.rows)) throw new Error('invalid state');
-      captures = state.captures.filter(c => text(c?.sourceId) && text(c.revision) && text(c.label) && positive(c.lineCount));
-      const permitted = state.rows.filter(row => text(row?.id) && text(row.label));
+      captures = state.captures.filter(c => !isBlockedMemoryItem(c) && text(c?.sourceId) && text(c.revision) && text(c.label) && positive(c.lineCount));
+      const permitted = state.rows.filter(row => !isBlockedMemoryItem(row) && text(row?.id) && text(row.label));
       const recent = permitted.find(row => row.id === state.recentId);
-      rows.replaceChildren(...(recent ? [button('read-latest', '직전 답에 전달된 근거', () => read(recent))] : []), el('h3', {}, '현재 허용한 행'), ...(permitted.length ? permitted.map(row => sourceRow(row, button('read', row.label, () => read(row)))) : [el('p', {}, '아직 허용한 행이 없습니다.')]));
+      rows.replaceChildren(...(recent ? [button('read-latest', '직전 답에 전달된 근거', () => read(recent))] : []), el('h3', {}, '현재 허용한 행'), ...(permitted.length ? permitted.map(row => sourceRow(row, button('read', redactMemoryText(row.label), () => read(row)))) : [el('p', {}, '아직 허용한 행이 없습니다.')]));
       if (['off', 'advisory'].includes(state.decisionMode)) note.textContent = '현재 문맥 설정에서는 등록한 근거가 자동 첨부되지 않습니다. 문맥 설정이 켜짐(on)일 때만 첨부됩니다.';
       if (typeof state.speechAllowed === 'boolean' || state.speechAllowed === null) {
         // An unreadable grant must not be presented as a clean opt-out. Offer only a verified removal.

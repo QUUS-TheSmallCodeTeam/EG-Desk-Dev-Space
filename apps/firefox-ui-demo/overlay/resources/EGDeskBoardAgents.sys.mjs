@@ -31,7 +31,13 @@ export const BOARD_AGENT_TEXT = Object.freeze({
   saveFailed: 'Agent를 보드에 두지 못했습니다. 잠시 뒤 다시 시도해 주세요.',
 });
 
-const isProfileId = value => typeof value === 'string' && value.length > 0 && value.length <= 128;
+const FORBIDDEN_AGENT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const UNSAFE_AGENT_CHARS = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/;
+const LONE_SURROGATE = /[\uD800-\uDFFF]/u;
+const isProfileId = value => typeof value === 'string' && value.length > 0 && value.length <= 128 && !!value.trim()
+  && !FORBIDDEN_AGENT_KEYS.has(value) && !UNSAFE_AGENT_CHARS.test(value) && !LONE_SURROGATE.test(value);
+const normKey = value => (typeof value === 'string' ? value.normalize('NFC') : null);
+const sameId = (a, b) => typeof a === 'string' && typeof b === 'string' && a.normalize('NFC') === b.normalize('NFC');
 const isScope = value => BOARD_AGENT_SCOPES.includes(value);
 
 /** A valid, de-duplicated list: first entry of a profileId wins, a missing or unknown scope reads as 'board', junk is dropped. */
@@ -40,43 +46,56 @@ export function normalizeAgents(list) {
   const seen = new Set();
   const out = [];
   for (const item of list) {
-    if (!item || typeof item !== 'object' || !isProfileId(item.profileId) || seen.has(item.profileId)) continue;
-    seen.add(item.profileId);
-    out.push({ profileId: item.profileId, scope: isScope(item.scope) ? item.scope : DEFAULT_SCOPE });
+    let pid, scope;
+    try {
+      if (!item || typeof item !== 'object') continue;
+      pid = item.profileId;
+      scope = item.scope;
+    } catch { continue; }
+    if (!isProfileId(pid)) continue;
+    const key = normKey(pid);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ profileId: pid, scope: isScope(scope) ? scope : DEFAULT_SCOPE });
   }
   return out;
 }
 
-export function agentsOf(body) { return normalizeAgents(body?.agenda?.agents); }
+export function agentsOf(body) {
+  try { return normalizeAgents(body?.agenda?.agents); } catch { return []; }
+}
 
 // Every change returns { changed, body, reason }; the input body is never modified. A body without an agenda object is refused.
 function withAgents(body, agents) {
   return { ...body, agenda: { ...body.agenda, agents } };
 }
 function refuse(body, reason) { return { changed: false, body, reason }; }
-const hasAgenda = body => !!body && typeof body === 'object' && !Array.isArray(body) && !!body.agenda && typeof body.agenda === 'object' && !Array.isArray(body.agenda);
+const hasAgenda = body => {
+  try { return !!body && typeof body === 'object' && !Array.isArray(body) && !!body.agenda && typeof body.agenda === 'object' && !Array.isArray(body.agenda); }
+  catch { return false; }
+};
 
 export function addAgent(body, profileId, scope = DEFAULT_SCOPE) {
   if (!hasAgenda(body) || !isProfileId(profileId) || !isScope(scope)) return refuse(body, 'invalid');
   const agents = agentsOf(body);
-  if (agents.some(item => item.profileId === profileId)) return refuse(body, 'duplicate');
+  if (agents.some(item => sameId(item.profileId, profileId))) return refuse(body, 'duplicate');
   return { changed: true, body: withAgents(body, [...agents, { profileId, scope }]), reason: 'added' };
 }
 
 export function setAgentScope(body, profileId, scope) {
-  if (!hasAgenda(body) || !isScope(scope)) return refuse(body, 'invalid');
+  if (!hasAgenda(body) || !isProfileId(profileId) || !isScope(scope)) return refuse(body, 'invalid');
   const agents = agentsOf(body);
-  const found = agents.find(item => item.profileId === profileId);
+  const found = agents.find(item => sameId(item.profileId, profileId));
   if (!found) return refuse(body, 'missing');
   if (found.scope === scope) return refuse(body, 'same');
-  return { changed: true, body: withAgents(body, agents.map(item => item.profileId === profileId ? { profileId, scope } : item)), reason: 'scope' };
+  return { changed: true, body: withAgents(body, agents.map(item => sameId(item.profileId, profileId) ? { profileId: item.profileId, scope } : item)), reason: 'scope' };
 }
 
 export function removeAgent(body, profileId) {
-  if (!hasAgenda(body)) return refuse(body, 'invalid');
+  if (!hasAgenda(body) || !isProfileId(profileId)) return refuse(body, 'invalid');
   const agents = agentsOf(body);
-  if (!agents.some(item => item.profileId === profileId)) return refuse(body, 'missing');
-  return { changed: true, body: withAgents(body, agents.filter(item => item.profileId !== profileId)), reason: 'removed' };
+  if (!agents.some(item => sameId(item.profileId, profileId))) return refuse(body, 'missing');
+  return { changed: true, body: withAgents(body, agents.filter(item => !sameId(item.profileId, profileId))), reason: 'removed' };
 }
 
 /**
@@ -85,12 +104,22 @@ export function removeAgent(body, profileId) {
  * (drawn on top). Returns the region or null.
  */
 export function regionAtPoint(point, regions) {
-  if (!point || !Number.isFinite(point.x) || !Number.isFinite(point.y) || !Array.isArray(regions)) return null;
+  let px, py;
+  try {
+    if (!point || !Array.isArray(regions)) return null;
+    px = point.x; py = point.y;
+  } catch { return null; }
+  if (!Number.isFinite(px) || !Number.isFinite(py)) return null;
   let best = null, bestArea = Infinity;
   for (const region of regions) {
-    if (!region || ![region.x, region.y, region.width, region.height].every(Number.isFinite) || region.width <= 0 || region.height <= 0) continue;
-    if (point.x < region.x || point.x > region.x + region.width || point.y < region.y || point.y > region.y + region.height) continue;
-    const area = region.width * region.height;
+    let rx, ry, rw, rh;
+    try {
+      if (!region || typeof region !== 'object') continue;
+      rx = region.x; ry = region.y; rw = region.width; rh = region.height;
+    } catch { continue; }
+    if (![rx, ry, rw, rh].every(Number.isFinite) || rw <= 0 || rh <= 0) continue;
+    if (px < rx || px > rx + rw || py < ry || py > ry + rh) continue;
+    const area = rw * rh;
     if (area <= bestArea) { best = region; bestArea = area; }
   }
   return best;
@@ -107,7 +136,11 @@ export function readDragPayload(text) {
 
 /** First-letter circle text for an Agent with no avatar of its own. */
 export function agentInitial(name) {
-  const first = Array.from(String(name || '').trim())[0];
+  const cleaned = String(name || '')
+    .replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '')
+    .replace(/[\uD800-\uDFFF]/gu, '')
+    .trim();
+  const first = Array.from(cleaned)[0];
   return first ? first.toLocaleUpperCase() : '?';
 }
 
@@ -117,17 +150,32 @@ export function agentInitial(name) {
  */
 export function resolveBoardLeadAgent(board) {
   if (!board || typeof board !== 'object') return null;
-  const explicit = typeof board.leadAgentId === 'string' && board.leadAgentId.trim()
-    ? board.leadAgentId.trim()
-    : (typeof board.agenda?.leadAgentId === 'string' && board.agenda.leadAgentId.trim()
-      ? board.agenda.leadAgentId.trim()
-      : null);
-  const list = board.source && typeof board.source === 'object' && board.source.agenda ? agentsOf(board.source) : agentsOf(board);
-  if (explicit) {
-    const matched = list.find(item => item.profileId === explicit);
-    return { profileId: explicit, scope: matched?.scope || DEFAULT_SCOPE };
-  }
-  return list.length > 0 ? { profileId: list[0].profileId, scope: list[0].scope } : null;
+  try {
+    const rawExplicit = typeof board.leadAgentId === 'string' && board.leadAgentId.trim()
+      ? board.leadAgentId.trim()
+      : (typeof board.agenda?.leadAgentId === 'string' && board.agenda.leadAgentId.trim()
+        ? board.agenda.leadAgentId.trim()
+        : null);
+    const explicit = rawExplicit && isProfileId(rawExplicit) ? rawExplicit : null;
+    const list = board.source && typeof board.source === 'object' && board.source.agenda ? agentsOf(board.source) : agentsOf(board);
+    if (explicit) {
+      const matched = list.find(item => sameId(item.profileId, explicit));
+      return { profileId: explicit, scope: matched?.scope || DEFAULT_SCOPE };
+    }
+    return list.length > 0 ? { profileId: list[0].profileId, scope: list[0].scope } : null;
+  } catch { return null; }
+}
+
+function boardIdentity(board) {
+  if (!board || typeof board !== 'object') return null;
+  try {
+    for (const candidate of [board.boardId, board.id, board.agenda?.id]) {
+      if (typeof candidate === 'string' && candidate.trim() && !FORBIDDEN_AGENT_KEYS.has(candidate) && !UNSAFE_AGENT_CHARS.test(candidate)) {
+        return candidate;
+      }
+    }
+  } catch {}
+  return null;
 }
 
 /**
@@ -136,20 +184,23 @@ export function resolveBoardLeadAgent(board) {
  * - Different lead Agent on Board B: retain Board A's thread on A and switch to Board B's Agent POV/ACL without cross-board peeking.
  * - Target Board with no assigned Agent: keep personal DM Agent intact; detach any board-scoped thread belonging to a different board.
  */
-export function resolveBoardSwitchAgentContinuity({
-  fromBoard = null,
-  toBoard = null,
-  currentAgentId = null,
-  currentThreadScope = 'dm',
-} = {}) {
+export function resolveBoardSwitchAgentContinuity(options = {}) {
+  const {
+    fromBoard = null,
+    toBoard = null,
+    currentAgentId = null,
+    currentThreadScope = 'dm',
+  } = options && typeof options === 'object' ? options : {};
   const fromLead = resolveBoardLeadAgent(fromBoard);
   const toLead = resolveBoardLeadAgent(toBoard);
-  const fromId = fromBoard?.boardId || fromBoard?.id || fromBoard?.agenda?.id || null;
-  const toId = toBoard?.boardId || toBoard?.id || toBoard?.agenda?.id || null;
-  const effectiveFromAgent = fromLead?.profileId || (typeof currentAgentId === 'string' && currentAgentId.trim() ? currentAgentId.trim() : null);
+  const fromId = boardIdentity(fromBoard);
+  const toId = boardIdentity(toBoard);
+  const cleanCurrentAgent = typeof currentAgentId === 'string' && isProfileId(currentAgentId.trim()) ? currentAgentId.trim() : null;
+  const effectiveFromAgent = fromLead?.profileId || cleanCurrentAgent;
+  const boardChanged = Boolean(fromId && !sameId(fromId, toId));
 
   if (toLead?.profileId) {
-    if (effectiveFromAgent && effectiveFromAgent === toLead.profileId) {
+    if (effectiveFromAgent && sameId(effectiveFromAgent, toLead.profileId)) {
       return {
         continuity: 'unified-agent',
         activeAgentId: toLead.profileId,
@@ -172,14 +223,14 @@ export function resolveBoardSwitchAgentContinuity({
       toBoardId: toId,
       keepSideSpaceChat: false,
       keepMemoryScope: false,
-      isolatePreviousBoardThread: Boolean(fromId && fromId !== toId),
-      previousBoardThreadRetainedOn: fromId && fromId !== toId ? fromId : null,
+      isolatePreviousBoardThread: boardChanged,
+      previousBoardThreadRetainedOn: boardChanged ? fromId : null,
       crossBoardPeekBlocked: true,
       notice: '이 보드의 담당 에이전트 시점으로 전환했습니다.',
     };
   }
 
-  const detachOldBoardThread = currentThreadScope === 'board' && Boolean(fromId && fromId !== toId);
+  const detachOldBoardThread = currentThreadScope === 'board' && boardChanged;
   return {
     continuity: detachOldBoardThread ? 'detach-board-thread' : 'keep-personal-agent',
     activeAgentId: effectiveFromAgent,
@@ -198,8 +249,10 @@ export function resolveBoardSwitchAgentContinuity({
 // A saved group uses boundBoardId, including an explicit null after unbinding.
 // Only older rooms without that field use the legacy boardId.
 export function threadBoardId(thread) {
-  return thread?.type === 'group' && Object.hasOwn(thread, 'boundBoardId')
-    ? boundBoardId(thread) : thread?.boardId || null;
+  try {
+    return thread?.type === 'group' && Object.hasOwn(thread, 'boundBoardId')
+      ? boundBoardId(thread) : thread?.boardId || null;
+  } catch { return null; }
 }
 
 /**
@@ -209,16 +262,19 @@ export function threadBoardId(thread) {
  *   thread / lead-Agent thread, or isolates back to a personal DM so Board A's thread
  *   never peeks into Board B.
  */
-export function planBoardSwitchThreadTransition({
-  continuity = null,
-  threads = [],
-  activeThreadId = null,
-  toBoardId = null,
-  fromBoardId = null,
-  boardThreadBindUi = false,
-} = {}) {
-  const safeThreads = Array.isArray(threads) ? threads.filter((t) => t && !t.archived) : [];
-  const activeThread = safeThreads.find((t) => t.id === activeThreadId) || null;
+export function planBoardSwitchThreadTransition(options = {}) {
+  const {
+    continuity = null,
+    threads = [],
+    activeThreadId = null,
+    toBoardId = null,
+    fromBoardId = null,
+    boardThreadBindUi = false,
+  } = options && typeof options === 'object' ? options : {};
+  const safeThreads = Array.isArray(threads) ? threads.filter((t) => {
+    try { return !!t && typeof t === 'object' && !t.archived; } catch { return false; }
+  }) : [];
+  const activeThread = safeThreads.find((t) => { try { return t.id === activeThreadId; } catch { return false; } }) || null;
   if (!continuity || continuity.keepSideSpaceChat === true) {
     return {
       action: 'keep-unified',
@@ -235,7 +291,10 @@ export function planBoardSwitchThreadTransition({
   }
   if (boardThreadBindUi === true && toBoardId) {
     const boardBound = boardThreadForBoard(safeThreads, toBoardId)
-      || safeThreads.find((t) => (t.type === 'group' || t.type === 'board') && threadBoardId(t) === toBoardId);
+      || safeThreads.find((t) => {
+        try { return (t.type === 'group' || t.type === 'board') && sameId(threadBoardId(t), toBoardId); }
+        catch { return false; }
+      });
     if (boardBound) {
       return {
         action: 'switched-to-board-thread',
@@ -245,10 +304,12 @@ export function planBoardSwitchThreadTransition({
     }
   }
   if (continuity.activeAgentId && continuity.continuity !== 'detach-board-thread') {
-    const agentMatch = safeThreads.find((t) => (
-      t.agentProfileId === continuity.activeAgentId
-      && t.type === 'dm' && !threadBoardId(t)
-    ));
+    const agentMatch = safeThreads.find((t) => {
+      try {
+        return sameId(t.agentProfileId, continuity.activeAgentId)
+          && t.type === 'dm' && !threadBoardId(t);
+      } catch { return false; }
+    });
     if (agentMatch) {
       return {
         action: 'switched-to-board-agent',
@@ -258,8 +319,8 @@ export function planBoardSwitchThreadTransition({
     }
   }
   const activeBoardId = threadBoardId(activeThread);
-  if (activeBoardId && (activeBoardId === fromBoardId || (toBoardId && activeBoardId !== toBoardId))) {
-    const personalDm = safeThreads.find((t) => t.type === 'dm' && !threadBoardId(t));
+  if (activeBoardId && (sameId(activeBoardId, fromBoardId) || (toBoardId && !sameId(activeBoardId, toBoardId)))) {
+    const personalDm = safeThreads.find((t) => { try { return t.type === 'dm' && !threadBoardId(t); } catch { return false; } });
     if (personalDm) {
       return {
         action: 'isolated-to-dm',

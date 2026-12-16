@@ -27,46 +27,64 @@ function isVerticallyScrollableStyle(overflowY) {
   return overflowY === 'auto' || overflowY === 'scroll' || overflowY === 'overlay';
 }
 
+function finitePx(value) {
+  try {
+    const num = Number(value);
+    return Number.isFinite(num) ? num : 0;
+  } catch { return 0; }
+}
+
+function parseScrollNumber(raw) {
+  if (typeof raw === 'number') return Number.isFinite(raw) ? raw : NaN;
+  if (typeof raw === 'string' && raw.trim() !== '') {
+    const num = Number(raw);
+    return Number.isFinite(num) ? num : NaN;
+  }
+  return NaN;
+}
+
 function findPrimaryScroller(win) {
-  const doc = win?.document;
+  let doc = null;
+  try { doc = win?.document || null; } catch { return null; }
   if (!doc) return null;
-  const root = doc.scrollingElement || doc.documentElement || doc.body;
-  if (root && (root.scrollHeight - root.clientHeight) > SCROLL_EPSILON) {
+  let root = null;
+  try { root = doc.scrollingElement || doc.documentElement || doc.body || null; } catch { root = null; }
+  if (root && (finitePx(root.scrollHeight) - finitePx(root.clientHeight)) > SCROLL_EPSILON) {
     return { kind: 'root', node: root };
   }
   // App-shell pages (e.g., height: 100vh with an inner overflow:auto scroller)
-  const body = doc.body;
+  let body = null;
+  try { body = doc.body || null; } catch { body = null; }
   if (!body) return root ? { kind: 'root', node: root } : null;
   let best = null;
   let bestArea = 0;
   let checked = 0;
-  const walker = doc.createTreeWalker(body, 1 /* NodeFilter.SHOW_ELEMENT */);
-  let node = walker.nextNode();
-  while (node && checked < MAX_CANDIDATE_NODES) {
-    checked += 1;
-    const ch = node.clientHeight || 0;
-    const cw = node.clientWidth || 0;
-    const sh = node.scrollHeight || 0;
-    if (ch >= 80 && cw >= 120 && (sh - ch) > SCROLL_EPSILON) {
-      let ov = '';
-      try { ov = win.getComputedStyle(node)?.overflowY || ''; } catch {}
-      if (isVerticallyScrollableStyle(ov)) {
-        const area = cw * ch;
-        if (area > bestArea) {
-          bestArea = area;
-          best = node;
+  try {
+    if (typeof doc.createTreeWalker === 'function') {
+      const walker = doc.createTreeWalker(body, 1 /* NodeFilter.SHOW_ELEMENT */);
+      let node = walker?.nextNode?.();
+      while (node && checked < MAX_CANDIDATE_NODES) {
+        checked += 1;
+        const ch = finitePx(node.clientHeight);
+        const cw = finitePx(node.clientWidth);
+        const sh = finitePx(node.scrollHeight);
+        if (ch >= 80 && cw >= 120 && (sh - ch) > SCROLL_EPSILON) {
+          let ov = '';
+          try { ov = win.getComputedStyle(node)?.overflowY || ''; } catch {}
+          if (isVerticallyScrollableStyle(ov)) {
+            const area = cw * ch;
+            if (Number.isFinite(area) && area > bestArea) {
+              bestArea = area;
+              best = node;
+            }
+          }
         }
+        node = walker.nextNode();
       }
     }
-    node = walker.nextNode();
-  }
+  } catch {}
   if (best) return { kind: 'element', node: best };
   return root ? { kind: 'root', node: root } : null;
-}
-
-function finitePx(value) {
-  const num = Number(value);
-  return Number.isFinite(num) ? num : 0;
 }
 
 function readMetrics(win) {
@@ -179,15 +197,16 @@ export class EGDeskCardScrollChild extends JSWindowActorChild {
           // 임시 이름 (레인 WHEELDEV): deltaMode 를 이 리스너에서 가장 먼저 읽는다(deltaX/deltaY 보다 앞).
           // 이 액터는 시스템 권한 코드라 dom.event.wheel-deltaMode-lines.disabled 개입을 받지 않는다(실측은 레인 보고).
           let deltaMode = 0;
+          if (!ev) return;
           try { deltaMode = Number(ev.deltaMode) || 0; } catch {}
-          if (ev.ctrlKey || ev.metaKey) return;
+          try { if (ev.ctrlKey || ev.metaKey) return; } catch { return; }
           // 켬(EGDESK_WHEEL_BY_INPUT / egdesk.wheelByInput)일 때만: 줄(LINE)·쪽(PAGE) 휠(일반 마우스)은 막지 않아
           // 페이지가 포인터 아래를 스스로 스크롤한다. 정밀(PIXEL) 휠은 아래처럼 막는다(캔버스 이동). 꺼짐 = 모두 막음(지금 그대로).
           if ((deltaMode === 1 || deltaMode === 2) && this.#linePassOn()) return;
           // Prevent remote APZ from scrolling the page while the Browser Card
           // is in Desk Mode (non-Focus). Chrome's parent listener pans canvas.
           // The same listener in an iframe keeps that iframe from scrolling on its own.
-          ev.preventDefault();
+          try { ev.preventDefault(); } catch {}
         };
       }
       // Adding the same listener again is a no-op, so this also repairs a
@@ -230,8 +249,13 @@ export class EGDeskCardScrollChild extends JSWindowActorChild {
   }
 
   handleEvent(event) {
-    if (event?.type === 'pageshow') {
-      if (event.persisted !== true) return;
+    let type = null, persisted = false;
+    try {
+      type = event?.type ?? null;
+      persisted = event?.persisted === true;
+    } catch { return; }
+    if (type === 'pageshow') {
+      if (!persisted) return;
       // Back from the back/forward cache: lock changes made while the page was
       // stored never reached it, so here the published set decides both ways.
       const published = this.#readPublishedLock();
@@ -249,28 +273,40 @@ export class EGDeskCardScrollChild extends JSWindowActorChild {
   }
 
   receiveMessage(message) {
-    if (message.name === SET_WHEEL_LOCK_MESSAGE) {
+    let name, data;
+    try {
+      if (!message || typeof message !== 'object') return null;
+      name = message.name;
+      data = message.data;
+    } catch { return null; }
+    if (typeof name !== 'string') return null;
+    if (name === SET_WHEEL_LOCK_MESSAGE) {
       // Remembered even when this frame has no window yet; applied when it has.
-      this.#syncWheelLock(message.data?.locked === true);
+      let locked = false;
+      try { locked = data?.locked === true; } catch { locked = false; }
+      this.#syncWheelLock(locked);
       return { ok: true, locked: this.#wheelLocked };
     }
     const win = this.#safeContentWindow();
     if (!win) {
       return { scrollTop: 0, scrollHeight: 0, clientHeight: 0, maxScroll: 0, scrollable: false };
     }
-    if (message.name === 'EGDeskCardScroll:Metrics') {
-      if (typeof message.data?.hideNativeScrollbar === 'boolean') {
-        this.#syncHideNativeScrollbar(message.data.hideNativeScrollbar);
-      }
+    if (name === 'EGDeskCardScroll:Metrics') {
+      let hide = null;
+      try { if (typeof data?.hideNativeScrollbar === 'boolean') hide = data.hideNativeScrollbar; } catch {}
+      if (hide !== null) this.#syncHideNativeScrollbar(hide);
       return readMetrics(win);
     }
-    if (message.name === 'EGDeskCardScroll:Scroll') {
+    if (name === 'EGDeskCardScroll:Scroll') {
       const target = findPrimaryScroller(win);
       if (target?.node) {
         const node = target.node;
         const maxScroll = Math.max(0, finitePx(node.scrollHeight) - finitePx(node.clientHeight));
-        const mode = message.data?.mode === 'by' ? 'by' : 'to';
-        const rawValue = Number(message.data?.value);
+        let mode = 'to', rawValue = NaN;
+        try {
+          mode = data?.mode === 'by' ? 'by' : 'to';
+          rawValue = parseScrollNumber(data?.value);
+        } catch { rawValue = NaN; }
         if (Number.isFinite(rawValue)) {
           const nextTop = mode === 'by'
             ? finitePx(node.scrollTop) + rawValue

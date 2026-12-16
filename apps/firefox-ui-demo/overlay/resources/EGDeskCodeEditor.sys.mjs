@@ -131,13 +131,21 @@ const HIGHLIGHT = [
 // "function(variableName)" → tags.function(tags.variableName); unknown names
 // are skipped so a different @lezer/highlight build cannot break the editor.
 function resolveTag(tags, name) {
+  if (!tags || typeof tags !== 'object') return null
   const call = /^(\w+)\((.+)\)$/.exec(name)
-  if (!call) return tags[name] || null
+  if (!call) {
+    const value = tags[name]
+    if (!value || (name in Object.prototype && value === Object.prototype[name])) return null
+    return value
+  }
   const inner = resolveTag(tags, call[2])
-  return inner && typeof tags[call[1]] === 'function' ? tags[call[1]](inner) : null
+  const fn = tags[call[1]]
+  if (!inner || typeof fn !== 'function' || (call[1] in Object.prototype && fn === Object.prototype[call[1]])) return null
+  return fn(inner)
 }
 
 export function egdeskHighlightSpec(tags) {
+  if (!tags || typeof tags !== 'object') return []
   return HIGHLIGHT.map(([names, style]) => ({ tag: names.map(name => resolveTag(tags, name)).filter(Boolean), ...style }))
     .filter(rule => rule.tag.length)
 }
@@ -145,11 +153,19 @@ export function egdeskHighlightSpec(tags) {
 // textarea: the File view's existing editor element (kept as the text model).
 // host: an element to receive the CodeMirror view (placed next to textarea).
 // loadBundle: () => bundle | Promise<bundle> | null.
-export function createEGDeskCodeEditor({ textarea, host, label = '텍스트 작업사본', loadBundle, timers = globalThis }) {
+export function createEGDeskCodeEditor(options = {}) {
+  const { textarea, host, label = '텍스트 작업사본', loadBundle, timers = globalThis } = options && typeof options === 'object' ? options : {}
   if (!textarea || !host) throw new Error('Code editor requires a textarea and a host element')
   const listeners = new Map()
-  const on = (type, listener) => { listeners.set(type, [...(listeners.get(type) || []), listener]) }
-  const emit = (type, detail) => { for (const listener of listeners.get(type) || []) listener(detail) }
+  const on = (type, listener) => {
+    if (destroyed || typeof listener !== 'function') return
+    listeners.set(type, [...(listeners.get(type) || []), listener])
+  }
+  const emit = (type, detail) => {
+    for (const listener of [...(listeners.get(type) || [])]) {
+      try { listener(detail) } catch {}
+    }
+  }
   let bundle = null
   let view = null
   let language = null
@@ -238,6 +254,7 @@ export function createEGDeskCodeEditor({ textarea, host, label = '텍스트 작�
         })
       }
       try { return adopt(loaded) } catch {
+        try { view?.destroy?.() } catch {}
         view = null; bundle = null; host.hidden = true; textarea.hidden = false
         host.replaceChildren?.()
         return false
@@ -248,7 +265,8 @@ export function createEGDeskCodeEditor({ textarea, host, label = '텍스트 작�
 
   // Replace the whole text from outside (open file, restore). A new file
   // starts with a fresh undo history unless keepHistory is set.
-  function setText(text, { keepHistory = false } = {}) {
+  function setText(text, options = {}) {
+    const keepHistory = options?.keepHistory === true
     const value = String(text ?? '')
     textarea.value = value
     if (!view) return
@@ -281,7 +299,7 @@ export function createEGDeskCodeEditor({ textarea, host, label = '텍스트 작�
   // Select a 1-based line, scroll it into view and focus. Returns the line
   // actually reached (clamped) or 0 when the request is invalid.
   function revealLine(lineNumber) {
-    if (!Number.isInteger(lineNumber) || lineNumber < 1) return 0
+    if (destroyed || !Number.isSafeInteger(lineNumber) || lineNumber < 1) return 0
     if (view) {
       const doc = view.state.doc
       const line = doc.line(Math.min(lineNumber, doc.lines))
@@ -290,15 +308,18 @@ export function createEGDeskCodeEditor({ textarea, host, label = '텍스트 작�
       return line.number
     }
     const range = lineRange(textarea.value, lineNumber)
-    const lineHeight = Number.parseFloat(textarea.ownerDocument?.defaultView?.getComputedStyle?.(textarea)?.lineHeight) || 18
-    textarea.scrollTop = Math.max(0, (range.line - 1) * lineHeight - (textarea.clientHeight || 0) / 3)
+    let rawLineHeight = NaN
+    try { rawLineHeight = Number.parseFloat(textarea.ownerDocument?.defaultView?.getComputedStyle?.(textarea)?.lineHeight) } catch {}
+    const lineHeight = Number.isFinite(rawLineHeight) && rawLineHeight > 0 ? rawLineHeight : 18
+    const clientHeight = Number.isFinite(textarea.clientHeight) && textarea.clientHeight > 0 ? textarea.clientHeight : 0
+    textarea.scrollTop = Math.max(0, (range.line - 1) * lineHeight - clientHeight / 3)
     textarea.focus()
     textarea.setSelectionRange?.(range.start, range.end)
     return range.line
   }
 
   const command = name => () => {
-    if (!view || readOnly && name !== 'openSearchPanel') return false
+    if (destroyed || !view || typeof bundle?.[name] !== 'function' || readOnly && name !== 'openSearchPanel') return false
     return !!bundle[name](view)
   }
 
@@ -312,16 +333,25 @@ export function createEGDeskCodeEditor({ textarea, host, label = '텍스트 작�
     undo: command('undo'),
     redo: command('redo'),
     openSearch: command('openSearchPanel'),
-    focus() { if (view) view.focus(); else textarea.focus() },
+    focus() { if (destroyed) return; if (view) view.focus(); else textarea.focus() },
     get mode() { return view ? 'codemirror' : 'textarea' },
     get language() { return language },
     get readOnly() { return readOnly },
-    get composing() { return view ? !!view.composing : textareaComposing },
-    get scrollTop() { return view ? view.scrollDOM.scrollTop : textarea.scrollTop },
-    set scrollTop(value) { if (view) view.scrollDOM.scrollTop = value; else textarea.scrollTop = value },
+    get composing() { return destroyed ? false : (view ? !!view.composing : textareaComposing) },
+    get scrollTop() {
+      const top = view ? view.scrollDOM?.scrollTop : textarea.scrollTop
+      return Number.isFinite(top) && top >= 0 ? top : 0
+    },
+    set scrollTop(value) {
+      if (!Number.isFinite(value)) return
+      const next = Math.max(0, value)
+      if (view) { if (view.scrollDOM) view.scrollDOM.scrollTop = next }
+      else textarea.scrollTop = next
+    },
     destroy() {
       if (destroyed) return
       destroyed = true
+      textareaComposing = false
       if (imeWaitTimer !== null) {
         try { timers.clearTimeout?.(imeWaitTimer) } catch {}
         imeWaitTimer = null
