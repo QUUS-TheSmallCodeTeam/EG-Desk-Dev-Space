@@ -180,13 +180,28 @@ const TOKEN_COUNTER_QUALIFIERS = new Set([
 ]);
 const SENSITIVE_KEY_COMPOUND_RE = /(?:^|_)(?:api_key|auth_header|access_token|refresh_token|private_key|session_secret|secret_key|x_egdesk_mcp_nonce)s?(?:$|_)/;
 const INLINE_SECRET_SOURCE =
-  String.raw`(?:\bBearer\s+[A-Za-z0-9._~+/=-]{8,}` +
+  String.raw`(?:-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY[A-Z ]{0,20}-----[\s\S]*?(?:-----END [A-Z0-9 ]{0,40}PRIVATE KEY[A-Z ]{0,20}-----|$)` +
+  String.raw`|\bBearer\s+[A-Za-z0-9._~+/=-]{8,}` +
   String.raw`|\bBasic\s+[A-Za-z0-9+/=_-]{6,}` +
   String.raw`|\bDigest\s+(?:[A-Za-z0-9_.-]+\s*=\s*(?:\\"(?:[^"\\]|\\.)*\\"|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s,;"]+)(?:\s*,\s*)?)+` +
   String.raw`|\b(?:sk|pk|rk|whsec|ghp|gho|ghu|ghs|ghr|AIza)[-_A-Za-z0-9]{12,}\b` +
+  String.raw`|\bgithub_pat_[A-Za-z0-9_]{20,}\b` +
+  String.raw`|\bxox[abprs]-[A-Za-z0-9-]{10,}\b` +
+  String.raw`|\b(?:AKIA|ASIA)[0-9A-Z]{16}\b` +
+  String.raw`|(?<![A-Za-z0-9])ya29\.[A-Za-z0-9._-]{12,}(?![A-Za-z0-9._-])` +
+  String.raw`|(?<![A-Za-z0-9_./-])1\/\/0[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])` +
   String.raw`|\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b)`;
 const INLINE_SECRET_RE = new RegExp(INLINE_SECRET_SOURCE, 'gi');
 const INLINE_SECRET_TEST_RE = new RegExp(INLINE_SECRET_SOURCE, 'i');
+const KO_SECRET_LABELS = [
+  '비밀번호', '패스워드', '비번', '암호', '인증번호', '토큰', '인증키', '인증 키', 'API키', 'API 키', 'api키', 'api 키',
+];
+const KO_COUNT_UNIT = ['만', '천', '백', '억'].flatMap(u => [u, u.normalize('NFD')]).join('|');
+const KO_SENSITIVE_KV_RE = new RegExp(
+  `(?<![0-9](?:[kKmM]|${KO_COUNT_UNIT})?)(${[...new Set(KO_SECRET_LABELS.flatMap(w => [w, w.normalize('NFD')]))].join('|')})[ \\t]{0,4}[:=][ \\t]{0,4}(?!비공개\\s)([^\\s,;'"\`{}\\[\\]]+)`,
+  'g',
+);
+const KO_SENSITIVE_KEY_RE = /(?:비밀번호|패스워드|비번|암호|인증번호|인증키|시크릿|비밀키|^토큰$)/;
 const SENSITIVE_PATH_RE = /(?:(?<=")(?:\/(?:Users|home)\/|~\/|[A-Za-z]:\\Users\\)[^"\r\n]+(?=")|(?<=')(?:\/(?:Users|home)\/|~\/|[A-Za-z]:\\Users\\)[^'\r\n]+(?=')|(?<=`)(?:\/(?:Users|home)\/|~\/|[A-Za-z]:\\Users\\)[^`\r\n]+(?=`)|(?:\/(?:Users|home)\/|(?:^|(?<=[\s"'`(=,:]))~\/)(?:[^\s"'`,;:()[\]=/\\]+(?:[ \t]+[^\s"'`,;:()[\]=/\\]+){0,4}\/)*[^\s"'`,;)]+|[A-Za-z]:\\Users\\(?:[^\s"'`,;:()[\]=/\\]+(?:[ \t]+[^\s"'`,;:()[\]=/\\]+){0,4}\\)*[^\s"'`,;)]+|(?:^|(?<=[\s"'`,;)]))[^\s"'`,;)]*(?:cookies\.sqlite|credentials\.json|keychain|\.env(?:\.local)?)\b)/gi;
 const SENSITIVE_PATH_TEST_RE = new RegExp(SENSITIVE_PATH_RE.source, 'i');
 const OPAQUE_HOST_RE = /(?:^|\.)(?:accounts\.google\.com|login\.microsoftonline\.com|login\.live\.com|auth0\.com|okta\.com|appleid\.apple\.com|id\.atlassian\.com|sso\.|signin\.|login\.|auth\.)/i;
@@ -248,7 +263,9 @@ export function unifiedDebugDrawerEnabled(bridgeState) {
 
 export function isSensitiveKey(key) {
   if (typeof key !== 'string' || !key.trim()) return false;
-  const normalized = key.trim()
+  const nfcKey = key.trim().normalize('NFC');
+  if (KO_SENSITIVE_KEY_RE.test(nfcKey)) return true;
+  const normalized = nfcKey
     .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
     .replace(/([A-Z]+)([A-Z][a-z])/g, '$1_$2')
     .replace(/[-.\s]+/g, '_')
@@ -455,10 +472,24 @@ function diagnosticErrorText(value) {
   } catch { return hidden; }
 }
 
+function safeTruncateDebug(text, maxLen) {
+  if (text.length <= maxLen) return text;
+  let cut = Math.max(1, maxLen - 1);
+  if (cut > 0 && cut < text.length) {
+    const hi = text.charCodeAt(cut - 1);
+    const lo = text.charCodeAt(cut);
+    if (hi >= 0xd800 && hi <= 0xdbff && lo >= 0xdc00 && lo <= 0xdfff) cut -= 1;
+  }
+  return `${text.slice(0, cut).trimEnd()}…`;
+}
+
 export function sanitizeDebugText(value, maxLen = 200, depth = 0) {
   if (value == null) return '';
   if (typeof value === 'object' || (typeof value === 'string' && /^\s*[[{"]/.test(value))) return structuredDebugText(value, maxLen, depth);
-  let text = String(value).replace(/[\u0000-\u001f\u007f]+/g, ' ').trim();
+  let text = String(value)
+    .replace(/[\u0080-\u009f\u202a-\u202e\u2066-\u2069]+/g, '')
+    .replace(/[\u0000-\u001f\u007f]+/g, ' ')
+    .trim();
   if (!text) return '';
   if (PRIVATE_MARKER_TEST_RE.test(text)) {
     text = text.replace(PRIVATE_MARKER_RE, UNIFIED_DEBUG_DRAWER_COPY.redactedPrivateItem);
@@ -477,7 +508,8 @@ export function sanitizeDebugText(value, maxLen = 200, depth = 0) {
   text = text.replace(QUOTED_SENSITIVE_KV_RE, (_m, k) => `${k}=${UNIFIED_DEBUG_DRAWER_COPY.redactedSecret}`);
   // Strip plain unquoted key=value / key: value pairs where key looks sensitive.
   text = text.replace(PLAIN_SENSITIVE_KV_RE, (_m, k) => `${k}=${UNIFIED_DEBUG_DRAWER_COPY.redactedSecret}`);
-  if (text.length > maxLen) return `${text.slice(0, Math.max(1, maxLen - 1)).trimEnd()}…`;
+  text = text.replace(KO_SENSITIVE_KV_RE, (_m, k) => `${k}=${UNIFIED_DEBUG_DRAWER_COPY.redactedSecret}`);
+  if (text.length > maxLen) return safeTruncateDebug(text, maxLen);
   return text;
 }
 
@@ -489,12 +521,18 @@ export function sanitizeDebugValue(value, depth = 0) {
   }
   if (typeof value === 'string') return sanitizeDebugText(value, 220, depth);
   if (Array.isArray(value)) {
-    return value.slice(0, 32).map(item => sanitizeDebugValue(item, depth + 1));
+    return value.slice(0, 32).map(item => {
+      try { return sanitizeDebugValue(item, depth + 1); } catch { return UNIFIED_DEBUG_DRAWER_COPY.redactedSecret; }
+    });
   }
   if (typeof value === 'object') {
     const out = {};
-    for (const [k, v] of Object.entries(value)) {
-      if (k === '__proto__' || isSensitiveKey(k)) continue;
+    let keys;
+    try { keys = Object.keys(value).slice(0, 64); } catch { return out; }
+    for (const k of keys) {
+      if (k === '__proto__' || k === 'constructor' || k === 'prototype' || isSensitiveKey(k)) continue;
+      let v;
+      try { v = value[k]; } catch { continue; }
       if (k === 'url' || k === 'uri' || k === 'href') {
         out[k] = sanitizeDebugUrl(v);
       } else {
@@ -514,7 +552,10 @@ export function formatMetricNumber(value, { unit = '', status = 'ok', decimals =
   if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
     return { measured: false, value: null, text: UNIFIED_DEBUG_DRAWER_COPY.unmeasured };
   }
-  const rounded = decimals > 0 ? Number(value.toFixed(decimals)) : Math.round(value);
+  const safeDecimals = typeof decimals === 'number' && Number.isFinite(decimals)
+    ? Math.max(0, Math.min(20, Math.trunc(decimals)))
+    : 0;
+  const rounded = safeDecimals > 0 ? Number(value.toFixed(safeDecimals)) : Math.round(value);
   const text = unit ? `${rounded}${unit}` : String(rounded);
   return { measured: true, value: rounded, text };
 }

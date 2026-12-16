@@ -40,7 +40,8 @@ export function createUI(h) {
     instanceScope = '',
     advance = '',
     proposalTitle = '';
-  const local = h.readLayout() || {},
+  const rawLocal = h.readLayout();
+  const local = rawLocal && typeof rawLocal === 'object' && !Array.isArray(rawLocal) ? rawLocal : {},
     drafts = new Map(),
     panes = new Map();
   let layouts = {};
@@ -56,6 +57,8 @@ export function createUI(h) {
   });
   const kindLabels = Object.freeze({ task: '업무 전표', note: '공용 메모', excerpt: '텍스트 발췌' });
   const kindName = (k) => (typeof k === 'string' && Object.hasOwn(kindLabels, k) ? kindLabels[k] : '자료');
+  const appLabel = (k) => (typeof k === 'string' && Object.hasOwn(appLabels, k) ? appLabels[k] : '');
+  const appState = (k) => (typeof k === 'string' && Object.hasOwn(appStates, k) ? appStates[k] : '');
   const key = (b) => localBoardId(view.instance, b.id),
     boards = () => view?.boards || [],
     getB = (k) => boards().find((b) => key(b) === k || b.id === k);
@@ -92,7 +95,9 @@ export function createUI(h) {
   const lease = (c) => c.access + ':' + c.id;
   const draftKey = (c) => lease(c) + ':' + c.version;
   function boardLayout(b) {
-    return (layouts['b:' + b.epoch] ??= {});
+    const k = 'b:' + b.epoch;
+    const cur = Object.hasOwn(layouts, k) ? layouts[k] : null;
+    return (layouts[k] = cur && typeof cur === 'object' && !Array.isArray(cur) ? cur : {});
   }
   function saveGeometry() {
     if (!instanceScope) return;
@@ -104,9 +109,10 @@ export function createUI(h) {
     if (!c || root.dataset.jointLease !== c.access) return;
     const p = root.dataset.projectionId && h.allProjections().find((z) => z.id === root.dataset.projectionId),
       g = h.geometry(root);
+    if (!g || typeof g !== 'object' || !Number.isFinite(g.x) || !Number.isFinite(g.y)) return;
     if (p) {
       const b = getB(p.boardId);
-      if (!b) return;
+      if (!b || !p.offset || !Number.isFinite(p.offset.x) || !Number.isFinite(p.offset.y)) return;
       g.x -= p.offset.x;
       g.y -= p.offset.y;
       boardLayout(b)[lease(c)] = g;
@@ -179,7 +185,8 @@ export function createUI(h) {
     const ns = v.instance + '/' + v.self.id;
     if (ns !== instanceScope) {
       instanceScope = ns;
-      layouts = local[ns] && typeof local[ns] === 'object' ? local[ns] : {};
+      const saved = Object.hasOwn(local, ns) ? local[ns] : null;
+      layouts = saved && typeof saved === 'object' && !Array.isArray(saved) ? saved : {};
     }
     // The saved choice follows the seats this person holds right now: read after connecting, and read again (dropping what no
     // longer applies) whenever a Board is left or re-joined on a new seat.
@@ -302,8 +309,8 @@ export function createUI(h) {
         ' · ' +
         (c.scope === 'single' ? '카드 단독 공유' : c.own ? '내가 제공한 자료' : '나에게 공개됨'),
     );
-    const work=c.app&&el('section',{class:'egd-joint-app-paper','aria-label':appLabels[c.app.type],data:{testid:'joint-app-paper',state:c.app.state}},el('div',{class:'egd-joint-app-meta'},el('small',{},appLabels[c.app.type]),el('code',{},c.app.ref)),el('strong',{class:'egd-joint-app-state',data:{testid:'joint-app-state'}},appStates[c.app.state]),el('small',{data:{testid:'joint-app-role'}},!c.app.available?'팀 앱 꺼짐 · 저장된 상태':c.app.mayEdit?'변경 허용':'읽기 전용'));
-    if(work&&c.app.mayEdit)for(const to of nextAppStates(c.app.type,c.app.state))work.append(btn(appStates[to]+'로 변경…','app-change',()=>{const live=findCard(c.id,c.scope)?.c;if(live?.app?.editStamp!==c.app.editStamp||live.version!==c.version)throw Error('changed');form('appReview',{card:c.id,operation:{action:'appStep',card:c.id,access:c.access,editStamp:c.app.editStamp,appRev:c.app.rev,version:c.version,to}});},{data:{testid:'joint-app-change',next:to}}));
+    const work=c.app&&el('section',{class:'egd-joint-app-paper','aria-label':appLabel(c.app.type),data:{testid:'joint-app-paper',state:c.app.state}},el('div',{class:'egd-joint-app-meta'},el('small',{},appLabel(c.app.type)),el('code',{},c.app.ref)),el('strong',{class:'egd-joint-app-state',data:{testid:'joint-app-state'}},appState(c.app.state)),el('small',{data:{testid:'joint-app-role'}},!c.app.available?'팀 앱 꺼짐 · 저장된 상태':c.app.mayEdit?'변경 허용':'읽기 전용'));
+    if(work&&c.app.mayEdit)for(const to of nextAppStates(c.app.type,c.app.state))work.append(btn(appState(to)+'로 변경…','app-change',()=>{const live=findCard(c.id,c.scope)?.c;if(live?.app?.editStamp!==c.app.editStamp||live.version!==c.version)throw Error('changed');form('appReview',{card:c.id,operation:{action:'appStep',card:c.id,access:c.access,editStamp:c.app.editStamp,appRev:c.app.rev,version:c.version,to}});},{data:{testid:'joint-app-change',next:to}}));
     sh.slots.content.replaceChildren(
       b ? el('button',{type:'button',class:'egd-joint-membership',data:{testid:'joint-membership'},title:'이 보드의 실제 구성 보기',onclick:on(()=>{const p=h.byId(key(b));if(p){h.select(p);inspect(p);}})},el('strong',{},'공유 보드'),el('span',{},b.title),el('small',{},'자료 '+String(order).padStart(2,'0'))) : el('small',{class:'egd-joint-private-label'},'카드 한 장만 공유됨'),
       work||el('h3', {}, c.title),
@@ -394,9 +401,16 @@ export function createUI(h) {
       }),
     );
     const at = h.geometry(parent);
+    const savedReplyPose = Object.hasOwn(layouts, 'r:' + lease(c)) ? layouts['r:' + lease(c)] : null;
     h.applyGeometry(
       root,
-      layouts['r:' + lease(c)] || { x: at.x + 140, y: at.y + 84, width: 316, height: 230, zIndex: at.zIndex + 1 },
+      savedReplyPose || {
+        x: (Number.isFinite(at?.x) ? at.x : 40) + 140,
+        y: (Number.isFinite(at?.y) ? at.y : 40) + 84,
+        width: 316,
+        height: 230,
+        zIndex: (Number.isFinite(at?.zIndex) ? at.zIndex : 1) + 1,
+      },
     );
     panes.set(id, root);
     sh.registerCleanup(() => {
@@ -567,7 +581,7 @@ export function createUI(h) {
       });
       d.documentElement.append(box);
       box.addEventListener('keydown', (ev) => {
-        if (ev.key === 'Escape' && !ev.isComposing && ev.keyCode !== 229 && !ev.repeat) {
+        if (ev.key === 'Escape' && !ev.isComposing && ev.keyCode !== 229 && ev.which !== 229 && !ev.repeat) {
           ev.preventDefault();
           ev.stopPropagation();
           hidePanel();
@@ -594,8 +608,9 @@ export function createUI(h) {
       if (!board) { hidePanel(); return; }
       const previousFocus = page.focusCard;
       page.signature = materialsSignature(board);
+      const materialActionLabels = Object.freeze({ manage: '공개·회신 관리', claim: '이 일 맡기', reply: '회신 쪽지 열기' });
       add(heading(board.title), board.cards.length ? boardMaterials(el, board, (card, action) => {
-        const label = {manage:'공개·회신 관리',claim:'이 일 맡기',reply:'회신 쪽지 열기'}[action];
+        const label = typeof action === 'string' && Object.hasOwn(materialActionLabels, action) ? materialActionLabels[action] : '';
         return btn(label, 'material-action', () => openMaterialAction(card, action), {
           'aria-label':card.title + ' · ' + label,
           onfocus: () => {page.focusCard = card.id;},
@@ -744,7 +759,7 @@ export function createUI(h) {
               ? '두 사람이 함께 만드는 빈 보드입니다.'
               : '보드에 참여합니다. 자료는 별도로 공개받습니다.',
         ),
-        ptxt('수락 기한: ' + new Date(i.expires).toLocaleString()),
+        ptxt('수락 기한: ' + (Number.isFinite(i.expires) && Math.abs(i.expires) <= 8.64e15 && !Number.isNaN(new Date(i.expires).getTime()) ? new Date(i.expires).toLocaleString() : '-')),
         btn('수락하고 열기', 'accept', async () => {
           const old = new Set(i.kind === 'single' ? view.singles.map((x) => x.id) : boards().map((x) => x.id));
           await act({ action: 'accept', invite: i.id });
@@ -819,8 +834,8 @@ export function createUI(h) {
       );
       return;
     }
-    if(page.type==='addApp'&&b){const ref=fld('업무 항목 번호','app-ref'),kind=el('select',{'aria-label':'승인된 팀 앱',data:{testid:'joint-app-type'}},...view.appCatalog.map(t=>el('option',{value:t},appLabels[t])));add(heading('팀 앱 항목을 책상에 놓기'),ptxt('운영자가 이미 실행한 팀 앱입니다. 새 항목은 이 서버에 저장됩니다. 다른 사람의 읽기·변경은 별도입니다.'),kind,ref.row,btn('업무 항목 놓기','save-app',()=>{if(!isAppRef(ref.input.value.trim()))throw Error('invalid-app');return send({action:'addApp',board:b.id,type:kind.value,ref:ref.input.value.trim()},()=>{hidePanel();openLocal(key(b));});}),btn('취소','back',()=>panel('board',key(b))));return;}
-    if(page.type==='appReview'&&c?.app){const a=page.operation;if(!c.app.mayEdit||c.app.rev!==a.appRev||c.app.editStamp!==a.editStamp||c.access!==a.access||c.version!==a.version){hidePanel();h.notice('권한이나 항목이 바뀌어 변경 요청을 닫았습니다.');return;}add(heading(c.app.ref+' 상태 변경'),ptxt(appStates[c.app.state]+' → '+appStates[a.to]),ptxt('이 한 항목이 팀 서버에 저장되고, 읽을 권한이 있는 사람에게 갱신됩니다.'),btn('이 변경 공유','app-commit',()=>send(a,hidePanel)),btn('취소','back',hidePanel));return;}
+    if(page.type==='addApp'&&b){const ref=fld('업무 항목 번호','app-ref'),kind=el('select',{'aria-label':'승인된 팀 앱',data:{testid:'joint-app-type'}},...view.appCatalog.map(t=>el('option',{value:t},appLabel(t))));add(heading('팀 앱 항목을 책상에 놓기'),ptxt('운영자가 이미 실행한 팀 앱입니다. 새 항목은 이 서버에 저장됩니다. 다른 사람의 읽기·변경은 별도입니다.'),kind,ref.row,btn('업무 항목 놓기','save-app',()=>{if(!isAppRef(ref.input.value.trim()))throw Error('invalid-app');return send({action:'addApp',board:b.id,type:kind.value,ref:ref.input.value.trim()},()=>{hidePanel();openLocal(key(b));});}),btn('취소','back',()=>panel('board',key(b))));return;}
+    if(page.type==='appReview'&&c?.app){const a=page.operation;if(!c.app.mayEdit||c.app.rev!==a.appRev||c.app.editStamp!==a.editStamp||c.access!==a.access||c.version!==a.version){hidePanel();h.notice('권한이나 항목이 바뀌어 변경 요청을 닫았습니다.');return;}add(heading(c.app.ref+' 상태 변경'),ptxt(appState(c.app.state)+' → '+appState(a.to)),ptxt('이 한 항목이 팀 서버에 저장되고, 읽을 권한이 있는 사람에게 갱신됩니다.'),btn('이 변경 공유','app-commit',()=>send(a,hidePanel)),btn('취소','back',hidePanel));return;}
     if ((page.type === 'add' && b) || (page.type === 'edit' && c&&!c.app)) {
       const editing = page.type === 'edit',
         t = fld('카드 제목', 'title', { val: editing ? c.title : '' }),
@@ -885,6 +900,9 @@ export function createUI(h) {
             e = m && d.getElementById(m.viewId);
           if (!e) throw Error('unavailable');
           const g = h.geometry(e);
+          if (!g || !Number.isFinite(g.x) || !Number.isFinite(g.y) || !p.offset || !Number.isFinite(p.offset.x) || !Number.isFinite(p.offset.y)) {
+            throw Error('unavailable');
+          }
           form('confirm', {
             card: c.id,
             copy: '이 카드의 보드 안 위치만 공유합니다. 다른 카드, 참가자의 개인 책상·화면 위치는 움직이지 않습니다.',
@@ -955,7 +973,7 @@ export function createUI(h) {
               '\n' +
               c.title +
               '\n' +
-              (c.app?appLabels[c.app.type]+' · '+c.app.ref+' · '+appStates[c.app.state]+' · 읽기 전용':c.body),
+              (c.app?appLabel(c.app.type)+' · '+c.app.ref+' · '+appState(c.app.state)+' · 읽기 전용':c.body),
             operation: { action: 'share', card: c.id, version: c.version, to: dst, scope: scope.value },
           });
         }),
@@ -986,6 +1004,7 @@ export function createUI(h) {
   }
   function inspect(p){structure.toggle(p);h.refreshRegion(p);}
   const timer = w.setInterval(() => {
+    if (closed) return;
     if (api.connected && typeof h.selfPresence === 'function') void presence.tick().catch(() => {});
     if (api.connected && !refreshing && !busy) {
       refreshing = true;
@@ -1001,7 +1020,12 @@ export function createUI(h) {
     () => {
       closed = true;
       w.clearInterval(timer);
+      d.getElementById('egd-joint-panel')?.remove();
       page = null;
+      materialsContext = null;
+      panelOpener = null;
+      drafts.clear();
+      panes.clear();
       api.disconnect();
     },
     { once: true },

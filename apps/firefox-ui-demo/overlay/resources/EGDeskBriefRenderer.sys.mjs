@@ -225,8 +225,12 @@ function measureFlowEdgePill(label) {
  * Exported for direct unit testing.
  */
 export function computeFlowLayout(block, options = {}) {
-  const nodes = Array.isArray(block?.nodes) ? block.nodes : [];
-  const edges = Array.isArray(block?.edges) ? block.edges : [];
+  const nodes = (Array.isArray(block?.nodes) ? block.nodes : [])
+    .filter(n => n && typeof n === 'object' && typeof n.id === 'string' && n.id)
+    .slice(0, 256);
+  const edges = (Array.isArray(block?.edges) ? block.edges : [])
+    .filter(e => e && typeof e === 'object' && typeof e.from === 'string' && typeof e.to === 'string')
+    .slice(0, 512);
   let maxEdgePillW = 0;
   for (const e of edges) {
     if (typeof e?.label === 'string' && e.label.trim()) {
@@ -257,33 +261,44 @@ export function computeFlowLayout(block, options = {}) {
     inDegree.set(e.to, (inDegree.get(e.to) || 0) + 1);
   }
 
-  // Cycle-safe rank assignment: discover DAG edges first via DFS (ignoring back-edges),
-  // then run longest-path relaxation on the acyclic edge subset so cycles never collapse layers.
+  // Cycle-safe rank assignment: iterative DFS discovers DAG edges (ignoring back-edges),
+  // then longest-path relaxation runs on the acyclic edge subset so deep chains never overflow stack.
   const color = new Map(nodes.map(n => [n.id, 0])); // 0=unvisited, 1=visiting, 2=done
   const dagOut = new Map(nodes.map(n => [n.id, []]));
   const roots = nodes.filter(n => (inDegree.get(n.id) || 0) === 0).map(n => n.id);
-  const dfsOrder = [...roots, ...nodes.map(n => n.id).filter(id => !roots.includes(id))];
-  const dfs = id => {
-    color.set(id, 1);
-    for (const next of outgoing.get(id) || []) {
+  const rootSet = new Set(roots);
+  const dfsOrder = [...roots, ...nodes.map(n => n.id).filter(id => !rootSet.has(id))];
+  for (const startId of dfsOrder) {
+    if (color.get(startId) !== 0) continue;
+    color.set(startId, 1);
+    const stack = [{ id: startId, nextIdx: 0 }];
+    while (stack.length > 0) {
+      const top = stack[stack.length - 1];
+      const neighbors = outgoing.get(top.id) || [];
+      if (top.nextIdx >= neighbors.length) {
+        color.set(top.id, 2);
+        stack.pop();
+        continue;
+      }
+      const next = neighbors[top.nextIdx++];
       const state = color.get(next);
       if (state === 1) continue; // back-edge (cycle): skip for ranking
-      dagOut.get(id).push(next);
-      if (state === 0) dfs(next);
+      dagOut.get(top.id).push(next);
+      if (state === 0) {
+        color.set(next, 1);
+        stack.push({ id: next, nextIdx: 0 });
+      }
     }
-    color.set(id, 2);
-  };
-  for (const id of dfsOrder) {
-    if (color.get(id) === 0) dfs(id);
   }
 
   const rank = new Map(nodes.map(n => [n.id, 0]));
   const queue = roots.length > 0 ? [...roots] : nodes.length > 0 ? [nodes[0].id] : [];
+  let qHead = 0;
   let steps = 0;
-  const maxSteps = nodes.length * nodes.length + 16;
-  while (queue.length > 0 && steps < maxSteps) {
+  const maxSteps = Math.min(4096, nodes.length * nodes.length + 16);
+  while (qHead < queue.length && steps < maxSteps) {
     steps++;
-    const curr = queue.shift();
+    const curr = queue[qHead++];
     const currRank = rank.get(curr) || 0;
     for (const next of dagOut.get(curr) || []) {
       const candidate = Math.min(currRank + 1, nodes.length - 1);
@@ -451,16 +466,20 @@ export function computeFlowLayout(block, options = {}) {
     laidEdges.push({ ...e, pathD, midX, midY });
   }
 
-  const width = Math.max(
-    280,
-    ...positioned.map(n => n.x + n.width + padX),
-    ...lanes.map(l => l.x + l.width + padX)
-  );
-  const height = Math.max(
-    110,
-    ...positioned.map(n => n.y + n.height + padY),
-    ...lanes.map(l => l.y + l.height + padY)
-  );
+  let width = 280;
+  let height = 110;
+  for (const n of positioned) {
+    const right = n.x + n.width + padX;
+    const bottom = n.y + n.height + padY;
+    if (right > width) width = right;
+    if (bottom > height) height = bottom;
+  }
+  for (const l of lanes) {
+    const right = l.x + l.width + padX;
+    const bottom = l.y + l.height + padY;
+    if (right > width) width = right;
+    if (bottom > height) height = bottom;
+  }
 
   return { width, height, direction, lanes, nodes: positioned, edges: laidEdges };
 }
@@ -470,8 +489,12 @@ export function computeFlowLayout(block, options = {}) {
  * Computes actor boxes, vertical lifelines, horizontal message arrows (and self-loops), and pill labels.
  */
 export function computeSequenceLayout(block) {
-  const actors = Array.isArray(block?.actors) ? block.actors : [];
-  const messages = Array.isArray(block?.messages) ? block.messages : [];
+  const actors = (Array.isArray(block?.actors) ? block.actors : [])
+    .filter(a => a && typeof a === 'object' && typeof a.id === 'string' && a.id)
+    .slice(0, 32);
+  const messages = (Array.isArray(block?.messages) ? block.messages : [])
+    .filter(m => m && typeof m === 'object' && typeof m.from === 'string' && typeof m.to === 'string')
+    .slice(0, 128);
 
   const padX = 22;
   const padY = 20;
@@ -563,15 +586,20 @@ export function computeQuadrantLayout(block) {
   const midX = plotX + plotW / 2;
   const midY = plotY + plotH / 2;
 
-  const rawPoints = (Array.isArray(block?.points) ? block.points : []).map(p => {
-    const clampedX = Math.max(0, Math.min(100, p.x));
-    const clampedY = Math.max(0, Math.min(100, p.y));
-    const cx = Math.round(plotX + (clampedX / 100) * plotW);
-    const cy = Math.round(plotY + ((100 - clampedY) / 100) * plotH);
-    const fitted = fitSvgText(p.label, 14);
-    const labelW = Math.max(24, Math.round(measureSvgUnits(fitted) * 6.6));
-    return { ...p, cx, cy, labelW };
-  });
+  const rawPoints = (Array.isArray(block?.points) ? block.points : [])
+    .filter(p => p && typeof p === 'object')
+    .slice(0, 64)
+    .map(p => {
+      const rawX = typeof p.x === 'number' && Number.isFinite(p.x) ? p.x : 50;
+      const rawY = typeof p.y === 'number' && Number.isFinite(p.y) ? p.y : 50;
+      const clampedX = Math.max(0, Math.min(100, rawX));
+      const clampedY = Math.max(0, Math.min(100, rawY));
+      const cx = Math.round(plotX + (clampedX / 100) * plotW);
+      const cy = Math.round(plotY + ((100 - clampedY) / 100) * plotH);
+      const fitted = fitSvgText(p.label, 14);
+      const labelW = Math.max(24, Math.round(measureSvgUnits(fitted) * 6.6));
+      return { ...p, x: clampedX, y: clampedY, cx, cy, labelW };
+    });
 
   const labelH = 14;
   const placedBoxes = [];
@@ -893,7 +921,7 @@ export function resolveBriefTargetCard(target, cards = []) {
     if (exact) return exact;
   }
   const wantType = typeof target.cardType === 'string' ? target.cardType.trim().toLowerCase() : '';
-  const wantTitle = typeof target.titleMatch === 'string' ? target.titleMatch.trim().toLowerCase() : '';
+  const wantTitle = typeof target.titleMatch === 'string' ? target.titleMatch.normalize('NFC').trim().toLowerCase() : '';
   const wantUrl = typeof target.urlMatch === 'string' ? target.urlMatch.trim().toLowerCase() : '';
   const wantLevel = typeof target.level === 'string' ? target.level.trim().toLowerCase() : '';
   const isEntityType = (t) => t === 'entity' || t === 'entity-frame';
@@ -905,7 +933,7 @@ export function resolveBriefTargetCard(target, cards = []) {
     const cType = String(card.type || card.cardType || '').trim().toLowerCase();
     const cKind = String(card.kind || '').trim().toLowerCase();
     const isEntityCard = isEntityType(cType) || cKind === 'entity-frame';
-    const cTitle = String(card.title || '').trim().toLowerCase();
+    const cTitle = String(card.title || '').normalize('NFC').trim().toLowerCase();
     const cUrl = String(card.url || '').trim().toLowerCase();
 
     const exactTypeMatch = Boolean(wantType && cType && cType === wantType);
@@ -1577,12 +1605,11 @@ function renderBlock(doc, block, { onSpotlight, onCopyCode, onChecklistToggle, o
       if (barSub) {
         contentHost.appendChild(createEl(doc, 'p', { className: 'egd-vbrief-barchart-sub', text: barSub }));
       }
-      const items = Array.isArray(block.items) ? block.items : [];
-      const computedMax = Math.max(
-        typeof block.max === 'number' && Number.isFinite(block.max) ? block.max : 0,
-        ...items.map(i => (typeof i.value === 'number' && Number.isFinite(i.value) ? i.value : 0)),
-        1
-      );
+      const items = (Array.isArray(block.items) ? block.items : []).filter(i => i && typeof i === 'object');
+      let computedMax = Math.max(typeof block.max === 'number' && Number.isFinite(block.max) ? block.max : 0, 1);
+      for (const it of items) {
+        if (typeof it.value === 'number' && Number.isFinite(it.value) && it.value > computedMax) computedMax = it.value;
+      }
       const list = createEl(doc, 'div', { className: 'egd-vbrief-barchart-list', attrs: { role: 'list' } });
       for (const item of items) {
         const numericVal = typeof item.value === 'number' && Number.isFinite(item.value) ? item.value : 0;
@@ -1663,9 +1690,10 @@ function renderBlock(doc, block, { onSpotlight, onCopyCode, onChecklistToggle, o
           className: 'egd-vbrief-timeline-item',
           data: { status, timelineId: item.id },
         });
+        const statusLabel = ownLookup(TIMELINE_STATUS_LABELS, status, status);
         li.appendChild(createEl(doc, 'span', {
           className: 'egd-vbrief-timeline-dot',
-          attrs: { 'aria-label': TIMELINE_STATUS_LABELS[status] || status, title: TIMELINE_STATUS_LABELS[status] || status },
+          attrs: { 'aria-label': statusLabel, title: statusLabel },
         }));
         const body = createEl(doc, 'div', { className: 'egd-vbrief-timeline-body' });
         const tlTime = nonEmptyText(item.time);
@@ -2193,11 +2221,11 @@ function renderBlock(doc, block, { onSpotlight, onCopyCode, onChecklistToggle, o
         },
       });
       const head = createEl(doc, 'div', { className: 'egd-vbrief-approval-head' }, [
-        createEl(doc, 'span', { className: 'egd-vbrief-approval-kind', text: actionBadges[block.actionType] || '실행 확인' }),
+        createEl(doc, 'span', { className: 'egd-vbrief-approval-kind', text: ownLookup(actionBadges, block.actionType, '실행 확인') }),
         createEl(doc, 'span', {
           className: 'egd-vbrief-approval-status',
           data: { testid: 'vbrief-approval-status' },
-          text: statusLabels[currentStatus] || '승인 대기',
+          text: ownLookup(statusLabels, currentStatus, '승인 대기'),
         }),
       ]);
       const statusBadge = head.children[1];
@@ -2260,7 +2288,7 @@ function renderBlock(doc, block, { onSpotlight, onCopyCode, onChecklistToggle, o
         if (currentStatus !== 'pending') return;
         currentStatus = decision === 'approve' ? 'approved' : 'cancelled';
         receipt.setAttribute('data-status', currentStatus);
-        if (statusBadge) statusBadge.textContent = statusLabels[currentStatus];
+        if (statusBadge) statusBadge.textContent = ownLookup(statusLabels, currentStatus, '승인 대기');
         consequenceEl.textContent = consequenceTextFor(currentStatus);
         consequenceEl.hidden = false;
         approveBtn.disabled = true;
@@ -2357,6 +2385,26 @@ export function createVisualBriefView({
   let renderSeq = 0;
   let cleanupMoreMenuListeners = null;
   let resizeObserver = null;
+  const pendingTimers = new Set();
+  const scheduleTimer = (fn, ms) => {
+    const setT = win?.setTimeout || setTimeout;
+    let id;
+    let fired = false;
+    id = setT(() => {
+      fired = true;
+      if (id !== undefined) pendingTimers.delete(id);
+      fn();
+    }, ms);
+    if (!fired && id !== undefined) pendingTimers.add(id);
+    return id;
+  };
+  const clearPendingTimers = () => {
+    const clearT = win?.clearTimeout || clearTimeout;
+    for (const id of pendingTimers) {
+      try { clearT(id); } catch {}
+    }
+    pendingTimers.clear();
+  };
   let canvasTourStops = [];
   let canvasTourActive = false;
   let canvasTourIndex = 0;
@@ -2398,7 +2446,7 @@ export function createVisualBriefView({
     if (progressEl) {
       const label = useSteps
         ? (steps[idx]?.title || '')
-        : (blocks[idx]?.title || blocks[idx]?.headline || TOC_BLOCK_LABELS[blocks[idx]?.type] || '');
+        : (blocks[idx]?.title || blocks[idx]?.headline || ownLookup(TOC_BLOCK_LABELS, blocks[idx]?.type, ''));
       progressEl.textContent = total > 0 ? `${idx + 1} / ${total}${label ? ` · ${label}` : ''}` : '0 / 0';
     }
     if (prevBtn) prevBtn.disabled = idx <= 0;
@@ -2581,9 +2629,9 @@ export function createVisualBriefView({
   root.addEventListener?.('scroll', onRootScroll, { passive: true });
 
   // Presenter keyboard tour navigation on root (IME-safe, never hijacks editable controls or tablist).
-  root.addEventListener('keydown', ev => {
+  const onRootKeyDown = ev => {
     if (!currentBrief) return;
-    if (ev.isComposing === true || ev.keyCode === 229 || ev.ctrlKey || ev.metaKey || ev.altKey) return;
+    if (ev.isComposing === true || ev.keyCode === 229 || ev.which === 229 || ev.ctrlKey || ev.metaKey || ev.altKey) return;
     const tag = String(ev.target?.tagName || '').toUpperCase();
     const targetRole = typeof ev.target?.getAttribute === 'function' ? ev.target.getAttribute('role') : ev.target?.role;
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || ev.target?.isContentEditable || targetRole === 'tab') return;
@@ -2606,7 +2654,8 @@ export function createVisualBriefView({
       ev.preventDefault?.();
       stepPresenter(ev.shiftKey ? -1 : 1);
     }
-  });
+  };
+  root.addEventListener('keydown', onRootKeyDown);
 
   let srLiveEl = null;
 
@@ -2644,8 +2693,7 @@ export function createVisualBriefView({
       if (!btn) return;
       btn.textContent = '복사됨 ✓';
       btn.dataset.copied = 'true';
-      const setT = win?.setTimeout || setTimeout;
-      setT(() => {
+      scheduleTimer(() => {
         btn.textContent = '복사';
         delete btn.dataset.copied;
       }, 1400);
@@ -2787,6 +2835,7 @@ export function createVisualBriefView({
 
   function render() {
     renderSeq++;
+    clearPendingTimers();
     cleanupMoreMenuListeners?.();
     cleanupMoreMenuListeners = null;
     disconnectResizeObserver();
@@ -3037,8 +3086,7 @@ export function createVisualBriefView({
         if (saved === false) return;
         saveMemoBtn.textContent = '저장됨';
         saveMemoBtn.dataset.saved = 'true';
-        const setT = win?.setTimeout || setTimeout;
-        setT(() => {
+        scheduleTimer(() => {
           saveMemoBtn.textContent = '메모로 저장';
           delete saveMemoBtn.dataset.saved;
         }, 1400);
@@ -3059,8 +3107,7 @@ export function createVisualBriefView({
         announceStatus('마크다운을 복사했습니다.');
         copyMdBtn.textContent = '복사했습니다';
         copyMdBtn.dataset.copied = 'true';
-        const setT = win?.setTimeout || setTimeout;
-        setT(() => {
+        scheduleTimer(() => {
           copyMdBtn.textContent = '마크다운 복사';
           delete copyMdBtn.dataset.copied;
         }, 1400);
@@ -3096,16 +3143,14 @@ export function createVisualBriefView({
             } else {
               a.click?.();
             }
-            const setT = win?.setTimeout || setTimeout;
-            setT(() => { try { UrlApi.revokeObjectURL?.(href); } catch {} }, 1000);
+            scheduleTimer(() => { try { UrlApi.revokeObjectURL?.(href); } catch {} }, 1000);
           }
         } catch {}
       }
       announceStatus('HTML 파일로 내보냈습니다.');
       exportHtmlBtn.textContent = '내보냄 ✓';
       exportHtmlBtn.dataset.exported = 'true';
-      const setT = win?.setTimeout || setTimeout;
-      setT(() => {
+      scheduleTimer(() => {
         exportHtmlBtn.textContent = 'HTML로 내보내기';
         delete exportHtmlBtn.dataset.exported;
       }, 1400);
@@ -3117,14 +3162,14 @@ export function createVisualBriefView({
       className: 'egd-vbrief-more-item',
       attrs: { type: 'button', role: 'menuitem', title: '브리프 레이아웃 전환 (스토리 / 비교 / 흐름)' },
       data: { testid: 'vbrief-layout-toggle' },
-      text: `레이아웃 · ${LAYOUT_LABELS[currentBrief.layout] || LAYOUT_LABELS.story}`,
+      text: `레이아웃 · ${ownLookup(LAYOUT_LABELS, currentBrief.layout, LAYOUT_LABELS.story)}`,
     });
     layoutBtn.addEventListener('click', () => {
       const idx = LAYOUT_CYCLE.indexOf(currentBrief.layout);
       const nextLayout = LAYOUT_CYCLE[(idx + 1) % LAYOUT_CYCLE.length];
       currentBrief = { ...currentBrief, layout: nextLayout };
       root.dataset.egdBriefLayout = nextLayout;
-      layoutBtn.textContent = `레이아웃 · ${LAYOUT_LABELS[nextLayout]}`;
+      layoutBtn.textContent = `레이아웃 · ${ownLookup(LAYOUT_LABELS, nextLayout, LAYOUT_LABELS.story)}`;
     });
     moreMenu.appendChild(layoutBtn);
 
@@ -3463,13 +3508,13 @@ export function createVisualBriefView({
 
       const tocChipEntries = [];
       const applyTocFilter = rawQuery => {
-        const q = String(rawQuery || '').trim().toLowerCase();
+        const q = String(rawQuery || '').normalize('NFC').trim().toLowerCase();
         filterClearBtn.hidden = !q;
         const blockNodes = Array.from(root.querySelectorAll?.('.egd-vbrief-block') || []);
         const matchedIds = new Set();
         for (const entry of tocChipEntries) {
           const bNode = blockNodes.find(n => n.dataset?.briefBlockId === entry.blockId);
-          const haystack = `${entry.searchText} ${bNode?.textContent || ''}`.toLowerCase();
+          const haystack = `${entry.searchText} ${bNode?.textContent || ''}`.normalize('NFC').toLowerCase();
           const match = !q || haystack.includes(q);
           entry.chip.hidden = !match;
           if (match) matchedIds.add(entry.blockId);
@@ -3509,7 +3554,8 @@ export function createVisualBriefView({
       );
 
       for (const blk of currentBrief.blocks) {
-        const chipLabel = blk.title || blk.headline || TOC_BLOCK_LABELS[blk.type] || blk.type;
+        const tocTypeLabel = ownLookup(TOC_BLOCK_LABELS, blk.type, '');
+        const chipLabel = blk.title || blk.headline || tocTypeLabel || String(blk.type || '');
         const chip = createEl(doc, 'button', {
           className: 'egd-vbrief-toc-chip',
           attrs: { type: 'button', title: chipLabel },
@@ -3519,7 +3565,7 @@ export function createVisualBriefView({
         tocChipEntries.push({
           blockId: blk.id,
           chip,
-          searchText: `${chipLabel} ${blk.type} ${TOC_BLOCK_LABELS[blk.type] || ''}`,
+          searchText: `${chipLabel} ${blk.type} ${tocTypeLabel}`,
         });
         chip.addEventListener('click', () => {
           for (const c of Array.from(chipsWrap.querySelectorAll?.('.egd-vbrief-toc-chip') || [])) {
@@ -3700,10 +3746,12 @@ export function createVisualBriefView({
     destroy: () => {
       endCanvasTour({ silent: false });
       setPresenterMode(false, { silent: true });
+      clearPendingTimers();
       cleanupMoreMenuListeners?.();
       cleanupMoreMenuListeners = null;
       disconnectResizeObserver();
       root.removeEventListener?.('scroll', onRootScroll);
+      root.removeEventListener?.('keydown', onRootKeyDown);
       root.replaceChildren();
     },
   };
@@ -3820,10 +3868,12 @@ function safeExportHref(raw) {
 
 export function buildBriefExportFilename(brief) {
   const raw = String(brief?.id || brief?.title || 'egdesk-brief')
-    .replace(/[/\\:*?"<>|\u0000-\u001f]+/g, '-')
+    .replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]+/g, '')
+    .replace(/[/\\:*?"<>|]+/g, '-')
+    .replace(/\.{2,}/g, '-')
     .replace(/\s+/g, '-')
     .replace(/-+/g, '-')
-    .replace(/^-|-$/g, '')
+    .replace(/^[.-]+|-$/g, '')
     .slice(0, 64);
   const slug = raw || 'egdesk-brief';
   return slug.endsWith('.html') ? slug : `${slug}.html`;
@@ -4057,8 +4107,11 @@ export function briefToStandaloneHtml(brief, { lang = 'ko' } = {}) {
         break;
       }
       case 'bar-chart': {
-        const items = Array.isArray(block.items) ? block.items : [];
-        const maxVal = Math.max(typeof block.max === 'number' && Number.isFinite(block.max) ? block.max : 0, ...items.map(it => (typeof it.value === 'number' && Number.isFinite(it.value) ? it.value : 0)), 1);
+        const items = (Array.isArray(block.items) ? block.items : []).filter(it => it && typeof it === 'object');
+        let maxVal = Math.max(typeof block.max === 'number' && Number.isFinite(block.max) ? block.max : 0, 1);
+        for (const it of items) {
+          if (typeof it.value === 'number' && Number.isFinite(it.value) && it.value > maxVal) maxVal = it.value;
+        }
         const rows = items.map(it => {
           const numericVal = typeof it.value === 'number' && Number.isFinite(it.value) ? it.value : 0;
           const pct = Math.max(0, Math.min(100, Math.round((numericVal / maxVal) * 1000) / 10));
