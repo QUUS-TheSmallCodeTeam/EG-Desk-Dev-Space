@@ -235,6 +235,7 @@ let recordingTimeline = null // Lane P6c (임시 이름: EGDESK_RECORDING_TIMELI
 const SAFE_AUTH_MODE_RE = /^[A-Za-z0-9._-]{1,64}$/
 const SAFE_LOGIN_ID_RE = /^[^\u0000-\u001f\u007f]{1,256}$/
 const MAX_WS_RPC_BYTES = 32 * 1024 * 1024
+const MAX_SSE_CLIENTS = 32
 const BUILTIN_ROUTE_METHODS = Object.freeze({
   '/events': 'GET',
   '/health': 'GET',
@@ -1926,6 +1927,10 @@ async function dispatchBridgeRoute(req, res, url) {
       sendJson(res, 503, { code: 'BRIDGE_SHUTTING_DOWN', error: 'Bridge is shutting down' })
       return
     }
+    if (clients.size >= MAX_SSE_CLIENTS) {
+      sendJson(res, 429, { code: 'SSE_CLIENT_LIMIT', error: 'Too many active event stream clients' })
+      return
+    }
     res.writeHead(200, {
       'Content-Type': 'text/event-stream',
       'Cache-Control': 'no-cache',
@@ -2467,6 +2472,14 @@ async function dispatchBridgeRoute(req, res, url) {
   }
   sendJson(res, 404, { error: 'Not found' })
 }
+
+bridgeServer.headersTimeout = 10_000
+bridgeServer.requestTimeout = 30_000
+bridgeServer.keepAliveTimeout = 5_000
+bridgeServer.maxHeadersCount = 64
+bridgeServer.on('upgrade', (_req, socket) => {
+  try { socket.destroy() } catch {}
+})
 
 bridgeServer.on('error', (error) => {
   if (error?.code === 'EADDRINUSE') {

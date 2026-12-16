@@ -3401,7 +3401,11 @@ export function createResourceUtilizationHttpHandler({
       try {
         const result = quotaStore.remove(decodedId)
         if (!result.deleted) {
-          const safeId = publicText(String(result.id ?? ''), 120)
+          const rawTrimmed = decodedId.trim()
+          const redactedRaw = publicText(rawTrimmed, 120)
+          const safeId = redactedRaw !== rawTrimmed.slice(0, 120)
+            ? redactedRaw
+            : publicText(String(result.id ?? ''), 120)
           send(res, 404, {
             ok: false,
             code: 'QUOTA_WINDOW_NOT_FOUND',

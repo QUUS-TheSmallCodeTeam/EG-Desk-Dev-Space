@@ -16,6 +16,7 @@
  */
 
 import crypto from 'node:crypto'
+import { publicText } from './codex-chat-values.mjs'
 import { extractErrorText } from './egdesk-error-text.mjs'
 import { redactLocalPathsInSnippet, redactSensitiveText } from '../overlay/resources/EGDeskTextSanitizer.sys.mjs'
 
@@ -148,7 +149,7 @@ function normalizeEndpoint(raw) {
 
 function redactLocalPathsAndSecrets(raw) {
   if (typeof raw !== 'string' || !raw) return ''
-  let s = raw
+  let s = publicText(raw, Infinity)
   try {
     s = redactLocalPathsInSnippet(s)
     const r = redactSensitiveText(s)
@@ -271,7 +272,7 @@ export function validateDeskArrangePayload(body) {
     for (const raw of body.frames.slice(0, 16)) {
       if (!isPlainObject(raw)) continue
       if (raw.action !== undefined && !ALLOWED_FRAME_ACTIONS.has(raw.action)) {
-        return { ok: false, error: `허용되지 않은 frame action입니다: "${String(raw.action).slice(0, 40)}"` }
+        return { ok: false, error: `허용되지 않은 frame action입니다: "${publicText(String(raw.action), 40)}"` }
       }
       const action = raw.action === undefined ? 'create' : raw.action
       const item = { action }
@@ -419,11 +420,14 @@ export function validateDeskAnnotatePayload(body) {
   if (!isPlainObject(body)) {
     return { ok: false, error: 'annotate 요청 본문 객체가 필요합니다.' }
   }
-  const kind = typeof body.kind === 'string' ? body.kind.trim().toLowerCase() : ''
+  const rawKind = typeof body.kind === 'string' ? body.kind.trim() : ''
+  const kind = rawKind.toLowerCase()
   if (!ALLOWED_ANNOTATE_KINDS.has(kind)) {
+    const redactedKind = publicText(rawKind, 40)
+    const safeKind = redactedKind === rawKind.slice(0, 40) ? kind.slice(0, 40) : redactedKind
     return {
       ok: false,
-      error: `허용되지 않은 kind입니다: "${kind}". widget, memo, highlight, arrow만 허용됩니다.`,
+      error: `허용되지 않은 kind입니다: "${safeKind}". widget, memo, highlight, arrow만 허용됩니다.`,
     }
   }
 
@@ -443,13 +447,15 @@ export function validateDeskAnnotatePayload(body) {
   if (kind === 'widget') {
     const rawSpec = isPlainObject(body.spec) ? body.spec : body
     const spec = stripDangerousKeysDeep(rawSpec) || {}
-    const rawWidgetType = typeof spec.widgetType === 'string' ? spec.widgetType : (typeof spec.type === 'string' ? spec.type : '')
-    const widgetType = rawWidgetType.trim().toLowerCase()
+    const rawWidgetType = (typeof spec.widgetType === 'string' ? spec.widgetType : (typeof spec.type === 'string' ? spec.type : '')).trim()
+    const widgetType = rawWidgetType.toLowerCase()
     if (!ALLOWED_WIDGET_TYPES.has(widgetType)) {
+      const redactedType = publicText(rawWidgetType, 40)
+      const safeType = redactedType === rawWidgetType.slice(0, 40) ? widgetType.slice(0, 40) : redactedType
       return {
         ok: false,
         reason: 'invalid-widget-type',
-        error: `공용 시각 위젯 4종(compare, chart, diagram, approval)만 생성할 수 있습니다 (요청: "${widgetType}").`,
+        error: `공용 시각 위젯 4종(compare, chart, diagram, approval)만 생성할 수 있습니다 (요청: "${safeType}").`,
       }
     }
     const geometry = normalizeGeometry(body.geometry)
@@ -686,7 +692,7 @@ export function createDeskToolsHttpHandler({
         }, transportId)
         send(res, 200, { ok: true, accepted })
       } catch (err) {
-        send(res, err?.httpStatus || 400, { ok: false, error: extractErrorText(err) || 'Invalid JSON body' })
+        send(res, clampErrorStatus(err?.httpStatus), { ok: false, error: publicText(extractErrorText(err), 2000) || 'Invalid JSON body' })
       }
       return true
     }
@@ -722,7 +728,7 @@ export function createDeskToolsHttpHandler({
     try {
       body = await readBody(req, { maxBytes: MAX_BODY_BYTES })
     } catch (err) {
-      send(res, err?.httpStatus || 400, { ok: false, error: extractErrorText(err) || 'Invalid JSON body' })
+      send(res, clampErrorStatus(err?.httpStatus), { ok: false, error: publicText(extractErrorText(err), 2000) || 'Invalid JSON body' })
       return true
     }
 

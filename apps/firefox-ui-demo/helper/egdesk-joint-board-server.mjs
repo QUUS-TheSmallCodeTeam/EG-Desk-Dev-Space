@@ -66,7 +66,7 @@ export function jointHttp(store, options = {}) {
       }
       let data;
       try {
-        data = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        data = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks, n)));
       } catch {
         throw new JointError(400, 'invalid-json');
       }

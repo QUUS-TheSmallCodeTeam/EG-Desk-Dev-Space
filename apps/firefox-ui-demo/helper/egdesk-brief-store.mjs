@@ -5,6 +5,7 @@
 import { randomBytes } from 'node:crypto'
 import { closeSync, constants, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, unlinkSync, writeSync } from 'node:fs'
 import path from 'node:path'
+import { publicText } from './codex-chat-values.mjs'
 import { hasSymlinkAncestorSync, withPrivateFileLockSync } from './egdesk-private-files.mjs'
 import {
   VISUAL_BRIEF_CHECK_STATUSES,
@@ -291,11 +292,11 @@ export function createVisualBriefStore({
         }
         const brief = items.find(item => item.id === id)
         if (!brief) {
-          return { ok: false, code: 'BRIEF_NOT_FOUND', error: `Brief '${id}' not found` }
+          return { ok: false, code: 'BRIEF_NOT_FOUND', error: `Brief '${publicText(id, 120)}' not found` }
         }
         const block = (brief.blocks || []).find(b => b.id === blockId && b.type === 'checklist' && b.variant !== 'matrix')
         if (!block || !Array.isArray(block.items) || itemIndex >= block.items.length) {
-          return { ok: false, code: 'CHECKLIST_ITEM_NOT_FOUND', error: `Checklist item ${blockId}[${itemIndex}] not found` }
+          return { ok: false, code: 'CHECKLIST_ITEM_NOT_FOUND', error: `Checklist item ${publicText(blockId, 120)}[${itemIndex}] not found` }
         }
         block.items[itemIndex] = { ...block.items[itemIndex], status }
         brief.updatedAt = now()
@@ -331,7 +332,7 @@ export function createVisualBriefStore({
         }
         const brief = items.find(item => item.id === id)
         if (!brief) {
-          return { ok: false, code: 'BRIEF_NOT_FOUND', error: `Brief '${id}' not found` }
+          return { ok: false, code: 'BRIEF_NOT_FOUND', error: `Brief '${publicText(id, 120)}' not found` }
         }
         const block = (brief.blocks || []).find(b => b && b.type === 'approval-receipt' && (
           (cleanBlockId && b.id === cleanBlockId)
@@ -341,7 +342,7 @@ export function createVisualBriefStore({
           return {
             ok: false,
             code: 'APPROVAL_BLOCK_NOT_FOUND',
-            error: `Approval receipt '${cleanBlockId || cleanRequestId}' not found`,
+            error: `Approval receipt '${publicText(cleanBlockId || cleanRequestId, 120)}' not found`,
           }
         }
         if (block.status && block.status !== 'pending') {
@@ -408,7 +409,7 @@ export function createVisualBriefStore({
       }
       const brief = items.find(item => item.id === id)
       if (!brief) {
-        return { ok: false, code: 'BRIEF_NOT_FOUND', error: `Brief '${id}' not found` }
+        return { ok: false, code: 'BRIEF_NOT_FOUND', error: `Brief '${publicText(id, 120)}' not found` }
       }
 
       const ts = nextMonotonicTs(brief)
@@ -502,7 +503,7 @@ export function createVisualBriefStore({
       }
       const existingIdx = items.findIndex(item => item.id === id)
       if (existingIdx < 0) {
-        return { ok: false, code: 'BRIEF_NOT_FOUND', error: `Brief '${id}' not found` }
+        return { ok: false, code: 'BRIEF_NOT_FOUND', error: `Brief '${publicText(id, 120)}' not found` }
       }
       const existing = items[existingIdx]
       const currentBlocks = Array.isArray(existing.blocks) ? existing.blocks : []
@@ -587,13 +588,13 @@ export function createVisualBriefStore({
       }
       const existingIdx = items.findIndex(item => item.id === id)
       if (existingIdx < 0) {
-        return { ok: false, code: 'BRIEF_NOT_FOUND', error: `Brief '${id}' not found` }
+        return { ok: false, code: 'BRIEF_NOT_FOUND', error: `Brief '${publicText(id, 120)}' not found` }
       }
       const existing = items[existingIdx]
       const currentBlocks = Array.isArray(existing.blocks) ? existing.blocks : []
       const targetIdx = currentBlocks.findIndex(b => b?.id === cleanBlockId)
       if (targetIdx < 0) {
-        return { ok: false, code: 'BLOCK_NOT_FOUND', error: `User note card '${cleanBlockId}' not found` }
+        return { ok: false, code: 'BLOCK_NOT_FOUND', error: `User note card '${publicText(cleanBlockId, 120)}' not found` }
       }
       const remainingBlocks = currentBlocks
         .filter((_, idx) => idx !== targetIdx)
@@ -666,7 +667,7 @@ export function createVisualBriefStore({
       patch = sanitizeWellFormed(patch)
       const existingIdx = items.findIndex(item => item.id === id)
       if (existingIdx < 0) {
-        return { ok: false, code: 'BRIEF_NOT_FOUND', error: `Brief '${id}' not found` }
+        return { ok: false, code: 'BRIEF_NOT_FOUND', error: `Brief '${publicText(id, 120)}' not found` }
       }
       const existing = items[existingIdx]
       const ts = nextMonotonicTs(existing)
