@@ -189,13 +189,22 @@ const focusedDescription = (graph, nodes, item, { stateChange = false } = {}) =>
 export const FACT_RECENT_MAX = 2
 export const FACT_RECENT_CHARS = 300
 export const FACT_RECENT_HEADING = 'Earlier messages of the person in this conversation (use them only to know what a pointing word in the Message such as "this", "this company" or "these" refers to; do not record a fact stated in them as the fact of this Message; oldest first):'
+const sliceSurrogateSafe = (text, max) => {
+  if (text.length <= max) return text
+  let end = max
+  if (end > 0 && end < text.length) {
+    const prev = text.charCodeAt(end - 1), next = text.charCodeAt(end)
+    if (prev >= 0xd800 && prev <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) end--
+  }
+  return text.slice(0, end)
+}
 export function cleanFactRecent(recent) {
   if (!Array.isArray(recent)) return []
-  return recent.filter(item => typeof item === 'string' && item.trim()).map(item => maskSecrets(item).replace(/\0/g, '').trim().slice(0, FACT_RECENT_CHARS)).filter(Boolean).slice(-FACT_RECENT_MAX)
+  return recent.filter(item => typeof item === 'string' && item.trim()).map(item => sliceSurrogateSafe(maskSecrets(item).replace(/\0/g, '').trim(), FACT_RECENT_CHARS)).filter(Boolean).slice(-FACT_RECENT_MAX)
 }
 // Round m (L216, only with the split and FACT_RECENT flags): a sentence piece is judged with its whole message (context only) before the earlier messages. Model-facing instruction text (not shown to people).
 export const FACT_WHOLE_HEADING = 'The whole message of the person that the Message above is one sentence of (use it only to know what the Message is about; the Message alone is what to judge):'
-export const cleanFactWhole = whole => typeof whole === 'string' ? maskSecrets(whole).replace(/\0/g, '').trim().slice(0, 500) : ''
+export const cleanFactWhole = whole => typeof whole === 'string' ? sliceSurrogateSafe(maskSecrets(whole).replace(/\0/g, '').trim(), 500) : ''
 export const factRecentInput = (message, earlier, whole = '') => `Message:\n${String(message || '').trim()}` + (whole ? `\n\n${FACT_WHOLE_HEADING}\n${whole}` : '') + (earlier.length ? `\n\n${FACT_RECENT_HEADING}\n${earlier.map(item => `- ${item}`).join('\n')}` : '')
 function resolveFactKind(answers, { changeFact = false, stateChange = false, broadFact = false, thresholds }) {
   const kind = readChoice(answers, 'membrain_fact_kind', { minConfidence: thresholds.choice, minMargin: thresholds.margin })
@@ -342,7 +351,7 @@ export const REMEMBER_PREV_HEADING = 'The assistant\'s previous answer, which th
 /** The text the fact / statement judgments read when the Message points at the answer before: the person's words first, then the answer (already masked and clipped by cleanPrev). */
 export const withPreviousAnswer = (message, previous) => (previous ? `${String(message ?? '').trim()}\n\n${REMEMBER_PREV_HEADING}\n${previous}` : String(message ?? ''))
 /** The assistant's previous answer as the content source: masked, one string, at most PREV_MAX_CHARS; '' when there is none. */
-export const cleanPrev = text => (typeof text === 'string' ? maskSecrets(text).replace(/\0/g, '').trim().slice(0, PREV_MAX_CHARS) : '')
+export const cleanPrev = text => (typeof text === 'string' ? sliceSurrogateSafe(maskSecrets(text).replace(/\0/g, '').trim(), PREV_MAX_CHARS) : '')
 /**
  * askRememberPrev({ message, prev, client, thresholds?, timeoutMs?, signal? }) → { status: 'prev'|'other'|'uncertain'|'fallback'|'skipped', receipt? }
  * The question is whether the Message points at the previous answer (shown in full, up to PREV_MAX_CHARS).

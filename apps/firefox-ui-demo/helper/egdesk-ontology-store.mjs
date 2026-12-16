@@ -3,7 +3,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { constants, closeSync, lstatSync, mkdirSync, openSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { isOwnedAndPrivate, isPrivateSqliteFile } from './egdesk-private-files.mjs';
+import { hasSymlinkAncestorSync, isOwnedAndPrivate, isPrivateSqliteFile } from './egdesk-private-files.mjs';
 import { assertPatchedSqliteRuntime, enableSqliteWalMode } from './egdesk-sqlite-runtime.mjs';
 import { planSeedImport } from './egdesk-ontology-seed-plan.mjs';
 import { findNearDuplicateSubjects, normalizeSubjectKey } from './egdesk-ontology-lint.mjs';
@@ -276,6 +276,7 @@ function safePath(dbPath) {
   const baseName = path.basename(cleanDbPath);
   const parent = path.dirname(cleanDbPath);
   if (!baseName || baseName === '.' || baseName === '..') fail('INVALID_STORE_SCOPE', 'An absolute dbPath is required');
+  if (hasSymlinkAncestorSync(parent)) fail('INVALID_STORE_SCOPE', 'Ontology directory must be private and not a symlink');
   let existingParent = null;
   try { existingParent = lstatSync(parent); } catch (error) { if (error?.code !== 'ENOENT') fail('INVALID_STORE_SCOPE', 'Ontology directory must be private and not a symlink'); }
   if (existingParent && (!existingParent.isDirectory() || existingParent.isSymbolicLink())) fail('INVALID_STORE_SCOPE', 'Ontology directory must be private and not a symlink');
@@ -2458,6 +2459,7 @@ export class OntologyStore {
       const nodes = new Map(graph.nodes.map(node => [node.id, node]));
       const place = nodes.get(placeId);
       if (place && place.type !== 'place') fail('ONTOLOGY_CHANGE_REFUSED', 'That id is not a place', 409);
+      const blocked = collectStoreBlockedIds(graph);
       const edgeNew = [];
       const seen = new Set();
       const revertedByEdge = fromDesk ? revertedPlaceEdgeHistory(graph.membrainLog) : null;
@@ -2466,7 +2468,7 @@ export class OntologyStore {
         let nodeId = typeof topic.conceptId === 'string' ? topic.conceptId : null;
         if (!nodeId && typeof topic.snapshotId === 'string') nodeId = graph.snapshots.find(item => item.snapshotId === topic.snapshotId)?.id ?? null;
         const target = nodeId ? nodes.get(nodeId) : null;
-        if (!target || target.type === 'place' || seen.has(nodeId)) continue; // a topic the ontology does not hold (or a place) is not linked
+        if (!target || target.type === 'place' || seen.has(nodeId) || isProhibitedStoreNode(target) || blocked.has(nodeId)) continue; // a topic the ontology does not hold (or a place or prohibited node) is not linked
         seen.add(nodeId);
         const edgeId = `${nodeId}:discussed_at:${placeId}`;
         const existing = graph.edges.find(edge => edge.id === edgeId);
@@ -2565,6 +2567,7 @@ export class OntologyStore {
       const snapshotsById = new Map(graph.snapshots.map(item => [item.snapshotId, item.id]));
       const edgesById = new Map(graph.edges.map(edge => [edge.id, edge]));
       const revertedByEdge = revertedPlaceEdgeHistory(graph.membrainLog);
+      const blocked = collectStoreBlockedIds(graph);
       const pending = [];
       for (const item of items) {
         if (!plain(item) || typeof item.boardId !== 'string' || !item.boardId.trim() || typeof item.boardTitle !== 'string' || !item.boardTitle.trim() || !Array.isArray(item.topics)) continue;
@@ -2579,7 +2582,7 @@ export class OntologyStore {
           let nodeId = typeof topic.conceptId === 'string' ? topic.conceptId : null;
           if (!nodeId && typeof topic.snapshotId === 'string') nodeId = snapshotsById.get(topic.snapshotId) ?? null;
           const target = nodeId ? nodes.get(nodeId) : null;
-          if (!target || target.type === 'place' || seen.has(nodeId)) continue;
+          if (!target || target.type === 'place' || seen.has(nodeId) || isProhibitedStoreNode(target) || blocked.has(nodeId)) continue;
           seen.add(nodeId);
           const edgeId = `${nodeId}:discussed_at:${placeId}`;
           if (planFromDeskEdge(topic, edgesById.get(edgeId), revertedByEdge.get(edgeId), when)) {
@@ -2723,6 +2726,7 @@ export class OntologyStore {
       const updatedNodes = new Map(), updatedEdges = new Map();
       const log = Array.isArray(graph.membrainLog) ? graph.membrainLog : [];
       const revertedByEdge = revertedPlaceEdgeHistory(log);
+      const blocked = collectStoreBlockedIds(graph);
       let totalChanged = 0;
       for (const item of items) {
         const { boardId, boardTitle, topics, turnId, at, fromDesk = false } = item || {};
@@ -2742,7 +2746,7 @@ export class OntologyStore {
           let nodeId = typeof topic.conceptId === 'string' ? topic.conceptId : null;
           if (!nodeId && typeof topic.snapshotId === 'string') nodeId = snapshotsById.get(topic.snapshotId) ?? null;
           const target = nodeId ? nodes.get(nodeId) : null;
-          if (!target || target.type === 'place' || seen.has(nodeId)) continue;
+          if (!target || target.type === 'place' || seen.has(nodeId) || isProhibitedStoreNode(target) || blocked.has(nodeId)) continue;
           seen.add(nodeId);
           const edgeId = `${nodeId}:discussed_at:${placeId}`;
           const existing = edgesById.get(edgeId);

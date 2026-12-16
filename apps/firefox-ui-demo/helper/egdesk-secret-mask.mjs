@@ -5,7 +5,7 @@ const KO_SECRET_LABELS = ['비밀번호', '패스워드', '비번', '암호', '�
 const KO_COUNT_UNIT = ['만', '천', '백', '억'].flatMap(u => [u, u.normalize('NFD')]).join('|')
 const KO_SECRET_RE = new RegExp(
   `(?<![0-9](?:[kKmM]|${KO_COUNT_UNIT})?)(?:${[...new Set(KO_SECRET_LABELS.flatMap(w => [w, w.normalize('NFD')]))].join('|')})[ \\t]{0,4}[:=][ \\t]{0,4}(?!\\[(?:token|key|url|email|phone|account)\\])\\S+`,
-  'g',
+  'gi',
 )
 const BASIC_AUTH_RE = /\bBasic[ \t]{1,8}([A-Za-z0-9+/=_-]{8,512})(?![A-Za-z0-9+/=_-])/gi
 const isPlausibleBasicToken = tok =>
@@ -13,15 +13,15 @@ const isPlausibleBasicToken = tok =>
   (tok.length >= 12 && /[a-z]/.test(tok) && (/[A-Z]/.test(tok.slice(1)) || /[0-9+/=]/.test(tok)))
 
 const SECRET_PATTERNS = [
-  ['[key]', /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY[A-Z ]{0,20}-----[\s\S]*?(?:-----END [A-Z0-9 ]{0,40}PRIVATE KEY[A-Z ]{0,20}-----|$)/g],
-  ['[key]', /\b(?:sk|pk|rk)-[A-Za-z0-9_-]{16,}(?![A-Za-z0-9_-])/g],
-  ['[key]', /\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})(?![A-Za-z0-9_])/g],
-  ['[key]', /\bxox[abprs]-[A-Za-z0-9-]{10,}(?![A-Za-z0-9-])/g],
-  ['[key]', /\b(?:AKIA|ASIA)[0-9A-Z]{16}(?![A-Za-z0-9_])/g],
-  ['[key]', /\bAIza[0-9A-Za-z_-]{20,}(?![0-9A-Za-z_-])/g],
+  ['[key]', /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY[A-Z ]{0,20}-----[\s\S]*?(?:-----END [A-Z0-9 ]{0,40}PRIVATE KEY[A-Z ]{0,20}-----|$)/gi],
+  ['[key]', /\b(?:sk|pk|rk)-[A-Za-z0-9_-]{16,}(?![A-Za-z0-9_-])/gi],
+  ['[key]', /\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})(?![A-Za-z0-9_])/gi],
+  ['[key]', /\bxox[abprs]-[A-Za-z0-9-]{10,}(?![A-Za-z0-9-])/gi],
+  ['[key]', /\b(?:AKIA|ASIA)[0-9A-Z]{16}(?![A-Za-z0-9_])/gi],
+  ['[key]', /\bAIza[0-9A-Za-z_-]{20,}(?![0-9A-Za-z_-])/gi],
   ['[url]', /(?<![A-Za-z0-9+.-])[a-z][a-z0-9+.-]{0,24}:\/\/[^\s/"'<>?#:@]{1,128}:[^\s/"'<>?#@]{0,256}@[^\s)"'`,]*/gi],
-  ['[url]', /\bhttps?:\/\/[^\s)"'`,]*\?[^\s)"'`,]*/g],
-  ['[token]', /\bya29\.[A-Za-z0-9._-]{16,}(?![A-Za-z0-9._-])/g],
+  ['[url]', /\bhttps?:\/\/[^\s)"'`,]*\?[^\s)"'`,]*/gi],
+  ['[token]', /\bya29\.[A-Za-z0-9._-]{16,}(?![A-Za-z0-9._-])/gi],
   ['[token]', /(?<![A-Za-z0-9_./-])1\/\/0[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])/g],
   ['[token]', /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,}={0,2}(?![A-Za-z0-9_=-])/g],
   ['[token]', /\b(?:set-)?cookie[ \t]*:[ \t]*[^\r\n"']+/gi],

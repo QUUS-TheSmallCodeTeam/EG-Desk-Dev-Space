@@ -1,6 +1,8 @@
 // Ontology window: MemBrain log, revert and provenance for the screen (round l, L109; flag EGDESK_ONTOLOGY_WINDOW_LOG, default off).
 // No person-facing words live here (they are ONTOLOGY_WINDOW_LOG_TEXT in the window's module); only closed reason codes.
 
+import { maskSecrets } from './egdesk-secret-mask.mjs'
+
 export const ontologyWindowLogEnabled = value => value === 'on'
 export const SNIPPET_MAX = 40
 export const ROOM_MAX = 40
@@ -21,7 +23,9 @@ const oneLine = (value, max) => {
 /** What the confirmation path adds to the change record's provenance for the screen: the room's name and a short piece of the message (each at most 40 characters). */
 export function windowLogProvenance(options) {
   const { roomName, message } = options && typeof options === 'object' ? options : {}
-  const room = oneLine(roomName, ROOM_MAX), snippet = oneLine(message, SNIPPET_MAX)
+  const safeRoom = typeof roomName === 'string' ? maskSecrets(roomName) : roomName
+  const safeMessage = typeof message === 'string' ? maskSecrets(message) : message
+  const room = oneLine(safeRoom, ROOM_MAX), snippet = oneLine(safeMessage, SNIPPET_MAX)
   return { ...(room ? { roomName: room } : {}), ...(snippet ? { messageSnippet: snippet } : {}) }
 }
 

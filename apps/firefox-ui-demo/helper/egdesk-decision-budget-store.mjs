@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readSync, realpathSync, renameSync, unlinkSync, writeSync } from 'node:fs'
 import path from 'node:path'
-import { isOwnedAndPrivate } from './egdesk-private-files.mjs'
+import { hasSymlinkAncestorSync, isOwnedAndPrivate } from './egdesk-private-files.mjs'
 
 // The local decision-model usage tally (and the owner's monthly input-token
 // cap, once one is chosen) kept across bridge restarts. It is a local guard,
@@ -85,6 +85,7 @@ export function openDecisionBudgetStore(options = {}) {
   try {
     if (typeof dataDir !== 'string' || !dataDir || dataDir.includes('\0') || !path.isAbsolute(dataDir)) throw Object.assign(new Error('dataDir must be absolute'), { code: 'INVALID_DATA_DIR' })
     const targetDir = path.resolve(dataDir)
+    if (hasSymlinkAncestorSync(targetDir)) throw Object.assign(new Error('not private'), { code: 'NOT_PRIVATE' })
     let existing = null
     try { existing = lstatSync(targetDir) } catch (error) { if (error?.code !== 'ENOENT') throw error }
     if (existing && (!existing.isDirectory() || existing.isSymbolicLink())) throw Object.assign(new Error('not private'), { code: 'NOT_PRIVATE' })
@@ -121,6 +122,7 @@ export function openDecisionBudgetStore(options = {}) {
   }
 
   function write(next) {
+    if (hasSymlinkAncestorSync(dir)) throw Object.assign(new Error('not private'), { code: 'NOT_PRIVATE' })
     const dirStat = lstatSync(dir)
     if (!dirStat.isDirectory() || dirStat.isSymbolicLink() || !isOwnedAndPrivate(dir, dirStat, 0o077)) throw Object.assign(new Error('not private'), { code: 'NOT_PRIVATE' })
     const body = `${JSON.stringify({ version: DECISION_BUDGET_VERSION, ...next }, null, 2)}\n`

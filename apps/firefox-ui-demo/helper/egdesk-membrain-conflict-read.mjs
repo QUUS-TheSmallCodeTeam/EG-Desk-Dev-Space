@@ -43,7 +43,19 @@ export function conflictReadView(graph) {
       if (typeof id === 'string' && id.trim()) blockedIds.add(id.trim())
     }
   }
-  const nodes = (Array.isArray(graph.nodes) ? graph.nodes : []).filter(node => record(node) && node.type === 'fact' && typeof node.id === 'string' && node.id.length > 0 && !isProhibitedRecord(node) && !blockedIds.has(node.id) && !blockedIds.has(node.about))
+  const rawNodes = Array.isArray(graph.nodes) ? graph.nodes : []
+  for (const node of rawNodes) {
+    if (record(node) && isProhibitedRecord(node) && typeof node.id === 'string' && node.id.trim()) blockedIds.add(node.id.trim())
+  }
+  const nodes = []
+  for (const node of rawNodes) {
+    if (!record(node) || node.type !== 'fact' || typeof node.id !== 'string' || node.id.length === 0) continue
+    if (isProhibitedRecord(node) || blockedIds.has(node.id) || blockedIds.has(node.about) || blockedIds.has(node.subjectId)) {
+      hidden.add(node.id)
+      continue
+    }
+    nodes.push(node)
+  }
   const byId = new Map(nodes.map(node => [node.id, node]))
   const log = Array.isArray(graph.membrainLog) ? graph.membrainLog : []
   const rowByNodeId = new Map()
@@ -208,6 +220,9 @@ export function findRecallCandidatesForQuery(candidates, query, options = {}) {
   const { limit = 12, includeLinked = true, recentQueries = [] } = record(options) ? options : {}
   const maxResults = typeof limit === 'number' && Number.isFinite(limit) ? Math.max(0, Math.floor(limit)) : 12
   if (!Array.isArray(candidates) || !candidates.length || maxResults === 0) return []
+  const allowedCandidates = candidates.filter(c => record(c) && typeof c.id === 'string' && !isProhibitedRecord(c))
+  if (!allowedCandidates.length) return []
+  candidates = allowedCandidates
   const qStr = safeStr(query).normalize('NFKC').trim()
   if (!qStr) return []
 

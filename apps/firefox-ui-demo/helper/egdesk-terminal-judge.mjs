@@ -26,17 +26,17 @@ export const TERMINAL_JUDGE_TIMEOUT_MS = 1500
 export const TERMINAL_JUDGE_LIMITS = Object.freeze({ tailLines: 30, tailChars: 2400, lineChars: 200, blocks: 12, blockChars: 700, picked: 4, pickedChars: 4000, quietMs: 1500, maxQuietMs: 30_000 })
 
 const PASSWORD_PROMPT = /(?:password|passphrase|passcode|pin|token|secret|비밀번호|패스워드|암호|인증번호|보안코드)[^\n]{0,160}[:?]$/i
-const PEM_FULL = /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY[A-Z ]{0,20}-----[\s\S]*?(?:-----END [A-Z0-9 ]{0,40}PRIVATE KEY[A-Z ]{0,20}-----|$)/g
-const PEM_TAIL = /(?:^|\n)(?:[A-Za-z0-9+/=]{16,80}\n){1,80}-----END [A-Z0-9 ]{0,40}PRIVATE KEY[A-Z ]{0,20}-----/g
+const PEM_FULL = /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY[A-Z ]{0,20}-----[\s\S]*?(?:-----END [A-Z0-9 ]{0,40}PRIVATE KEY[A-Z ]{0,20}-----|$)/gi
+const PEM_TAIL = /(?:^|\n)(?:[A-Za-z0-9+/=]{16,80}\n){1,80}-----END [A-Z0-9 ]{0,40}PRIVATE KEY[A-Z ]{0,20}-----/gi
 const BASIC_AUTH_RE = /\bBasic[ \t]{1,8}([A-Za-z0-9+/=_-]{8,512})(?![A-Za-z0-9+/=_-])/gi
 const isPlausibleBasicToken = tok =>
   /^[A-Za-z0-9+/]{7,}={1,2}$/.test(tok) ||
   (tok.length >= 12 && /[a-z]/.test(tok) && (/[A-Z]/.test(tok.slice(1)) || /[0-9+/=]/.test(tok)))
 const STRUCTURED_SECRETS = [
   /(?<![A-Za-z0-9+.-])[a-z][a-z0-9+.-]{1,24}:\/\/[^\s/@:]{1,128}:[^\s/@]{1,256}@/gi,
-  /\b(?:sk|pk|rk)-[A-Za-z0-9_\-]{10,}/g,
-  /\b(?:gh[pousr]_|github_pat_|xox[abprs]-|AKIA|ASIA|AIza)[A-Za-z0-9_\-]{10,}/g,
-  /\bya29\.[A-Za-z0-9._-]{16,}(?![A-Za-z0-9._-])/g,
+  /\b(?:sk|pk|rk)-[A-Za-z0-9_\-]{10,}/gi,
+  /\b(?:gh[pousr]_|github_pat_|xox[abprs]-|AKIA|ASIA|AIza)[A-Za-z0-9_\-]{10,}/gi,
+  /\bya29\.[A-Za-z0-9._-]{16,}(?![A-Za-z0-9._-])/gi,
   /(?<![A-Za-z0-9_./-])1\/\/0[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])/g,
   /\beyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{5,}={0,2}/g,
   /\bBearer[ \t]{1,8}[A-Za-z0-9._\-~+/=]{8,}/gi,

@@ -13,7 +13,8 @@ import { windowLogRevert } from './egdesk-ontology-window-log.mjs'
 import { lintOntologyGraph, lintOntologyStore } from './egdesk-ontology-lint.mjs' // round o (ONTOLINT, flag EGDESK_ONTOLOGY_LINT)
 import { projectResourceNodesIntoOntologyGraph } from './resource-utilization.mjs'
 import { appDataDirectory } from './egdesk-context-store.mjs'
-import { isOwnedAndPrivate } from './egdesk-private-files.mjs'
+import { hasSymlinkAncestorSync, isOwnedAndPrivate } from './egdesk-private-files.mjs'
+import { stripProhibitedFromGraph } from './egdesk-ontology-agent-scope.mjs'
 import { computeBridgeBuildHash } from './egdesk-bridge-build.mjs'
 import { isPatchedSqliteVersion } from './egdesk-sqlite-runtime.mjs'
 import { validateFirefoxProfile } from '../scripts/validate-firefox-profile.mjs' // EGDESK_PERF_FAST_BRIDGE_BOOT (default off)
@@ -128,6 +129,7 @@ export async function checkExistingOntologyBridge({ profilePath, port = configur
 function privateDirectory(directory) {
   if (typeof directory !== 'string' || !directory || directory.includes('\0') || !path.isAbsolute(directory)) throw new Error('Ontology directory is not private')
   const cleanDir = path.resolve(directory)
+  if (hasSymlinkAncestorSync(cleanDir)) throw new Error('Ontology directory is not private')
   let existing = null
   try { existing = fs.lstatSync(cleanDir) } catch (error) { if (error?.code !== 'ENOENT') throw error }
   if (existing && (!existing.isDirectory() || existing.isSymbolicLink())) throw new Error('Ontology directory is not private')
@@ -599,8 +601,9 @@ export async function handleOntologyHttp(req, url, { binding, store, runtime, se
       if (url.pathname === '/ontology/health') send(200, await ontologyHealth({ binding: activeBinding, store: activeStore, runtime }))
       else if (!activeStore) send(503, { code: 'ONTOLOGY_STORE_UNAVAILABLE', error: 'Ontology storage is unavailable' })
       else {
-        const graph = await activeStore.readGraph()
-        if (!graph) throw new Error('Ontology is not initialized')
+        const rawGraph = await activeStore.readGraph()
+        if (!rawGraph) throw new Error('Ontology is not initialized')
+        const graph = stripProhibitedFromGraph(rawGraph)
         // Lane ONTOLINK (flag EGDESK_MEMBRAIN_AUTO): recordLinks marks the graph only while AUTO is on; off, the body is what it was
         let recordLinks = false
         try { recordLinks = membrain?.recordLinks?.() === true } catch { recordLinks = false }

@@ -15,7 +15,7 @@
 // a short label, e.g. "c1", "#0", "b3", that the input carries).
 export const ITEM_MIN_CHARS = 12
 export const questionFamily = name => String(name).replace(/\d+/g, '#')
-const tokens = text => new Set(String(text ?? '').match(/[\p{L}\p{N}_#]+/gu) ?? [])
+const tokens = text => new Set(String(text ?? '').normalize('NFC').match(/[\p{L}\p{N}_#]+/gu) ?? [])
 function inputText(input) {
   const out = [], seen = new WeakSet()
   const visit = v => {

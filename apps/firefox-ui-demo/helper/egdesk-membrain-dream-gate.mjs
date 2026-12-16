@@ -1,4 +1,5 @@
 import { maskSecrets } from './egdesk-secret-mask.mjs'
+import { isProhibitedRecord } from './egdesk-ontology-agent-scope.mjs'
 
 // These are predicates, not choices of subjects, parts, operations or values. Only the writer proposes changes.
 const questions = Object.freeze({
@@ -205,7 +206,7 @@ export function createDreamCandidateSelector({
       return { status: 'empty', reason: 'no_input', selectedIds: [], steps: [], sourceHash }
     }
     const items = (Array.isArray(candidates) ? candidates : [])
-      .filter((c) => c && typeof c.id === 'string' && c.id && typeof c.title === 'string' && c.title.trim())
+      .filter((c) => c && typeof c.id === 'string' && c.id && typeof c.title === 'string' && c.title.trim() && !isProhibitedRecord(c))
       .slice(0, cap)
     if (!items.length) {
       return { status: 'empty', reason: 'no_candidates', selectedIds: [], steps: [], sourceHash }

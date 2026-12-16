@@ -103,6 +103,15 @@ const collectProhibitedIds = graph => {
       if (typeof id === 'string' && id.trim()) blocked.add(id.trim())
     }
   }
+  for (const node of Array.isArray(graph?.nodes) ? graph.nodes : []) {
+    if (!node || typeof node !== 'object' || !isProhibitedRecord(node)) continue
+    if (typeof node.id === 'string' && node.id.trim()) blocked.add(node.id.trim())
+    if (typeof node.snapshotId === 'string' && node.snapshotId.trim()) blocked.add(node.snapshotId.trim())
+  }
+  for (const snap of Array.isArray(graph?.snapshots) ? graph.snapshots : []) {
+    if (!snap || typeof snap !== 'object' || !isProhibitedRecord(snap)) continue
+    for (const k of [snap.snapshotId, snap.id, snap.rootRef]) if (typeof k === 'string' && k.trim()) blocked.add(k.trim())
+  }
   return blocked
 }
 

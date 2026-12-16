@@ -138,7 +138,7 @@ export function resolveEvidence(turn, e) {
       end <= start ||
       end > turn.text.length ||
       end - start > 2000 ||
-      splitsSurrogate(turn.text, start, end)
+      splitsCluster(turn.text, start, end)
     )
       throw Error('bad_span')
     const quote = turn.text.slice(start, end)
