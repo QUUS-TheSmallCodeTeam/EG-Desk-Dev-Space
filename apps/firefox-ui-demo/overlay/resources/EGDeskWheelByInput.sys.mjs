@@ -51,8 +51,15 @@ export function wheelInputKind(deltaMode) {
 }
 
 function finiteOrZero(value) {
-  const n = Number(value);
-  return Number.isFinite(n) ? n : 0;
+  if (value === null || value === undefined || typeof value === 'boolean' || typeof value === 'symbol') return 0;
+  try {
+    const n = Number(value);
+    return Number.isFinite(n) ? n : 0;
+  } catch { return 0; }
+}
+
+function safeReadProp(obj, key) {
+  try { return obj?.[key]; } catch { return undefined; }
 }
 
 /**
@@ -60,9 +67,9 @@ function finiteOrZero(value) {
  * deltaX 가 0 이면 deltaY 를 가로 양으로 쓴다. Shift 가 없으면 큰 쪽 축(같으면 세로).
  */
 export function wheelScrollAxis(ev) {
-  const dx = finiteOrZero(ev?.deltaX);
-  const dy = finiteOrZero(ev?.deltaY);
-  if (ev?.shiftKey) return { axis: 'x', raw: dx || dy };
+  const dx = finiteOrZero(safeReadProp(ev, 'deltaX'));
+  const dy = finiteOrZero(safeReadProp(ev, 'deltaY'));
+  if (safeReadProp(ev, 'shiftKey')) return { axis: 'x', raw: dx || dy };
   if (Math.abs(dx) > Math.abs(dy)) return { axis: 'x', raw: dx };
   return { axis: 'y', raw: dy };
 }
@@ -70,12 +77,13 @@ export function wheelScrollAxis(ev) {
 /** 원래 양(raw) → 픽셀. 줄 = 20px, 쪽 = max(120, 보이는 크기 × 0.72), 픽셀 = 그대로. */
 export function wheelDeltaPixels(raw, deltaMode, pageSize = 0) {
   const value = finiteOrZero(raw);
-  if (deltaMode === DOM_DELTA_LINE) return value * LINE_SCROLL_PX;
-  if (deltaMode === DOM_DELTA_PAGE) {
+  let out = value;
+  if (deltaMode === DOM_DELTA_LINE) out = value * LINE_SCROLL_PX;
+  else if (deltaMode === DOM_DELTA_PAGE) {
     const page = finiteOrZero(pageSize);
-    return value * Math.max(120, (page > 0 ? page : 360) * PAGE_SCROLL_RATIO);
+    out = value * Math.max(120, (page > 0 ? page : 360) * PAGE_SCROLL_RATIO);
   }
-  return value;
+  return Number.isFinite(out) ? out : 0;
 }
 
 function axisKeys(axis) {
@@ -88,15 +96,16 @@ function axisKeys(axis) {
 export function isScrollableOnAxis(node, axis = 'y', getComputedStyleFn = null) {
   if (!node || typeof node !== 'object') return false;
   const keys = axisKeys(axis);
-  const client = finiteOrZero(node[keys.client]);
-  const size = finiteOrZero(node[keys.size]);
-  if (client <= 0 || (size - client) <= SCROLL_OVERFLOW_EPSILON) return false;
+  const client = finiteOrZero(safeReadProp(node, keys.client));
+  const size = finiteOrZero(safeReadProp(node, keys.size));
+  const diff = size - client;
+  if (client <= 0 || !Number.isFinite(diff) || diff <= SCROLL_OVERFLOW_EPSILON) return false;
   if (typeof getComputedStyleFn === 'function') {
     try {
       const st = getComputedStyleFn(node);
       if (st?.display === 'none' || st?.visibility === 'hidden') return false;
       const ov = st?.[keys.overflow] || '';
-      if (ov && ov !== 'auto' && ov !== 'scroll' && ov !== 'overlay' && node.localName !== 'textarea') return false;
+      if (ov && ov !== 'auto' && ov !== 'scroll' && ov !== 'overlay' && safeReadProp(node, 'localName') !== 'textarea') return false;
     } catch {}
   }
   return true;
@@ -106,8 +115,11 @@ export function isScrollableOnAxis(node, axis = 'y', getComputedStyleFn = null) 
 export function canScrollToward(node, axis = 'y', sign = 0) {
   if (!node || typeof node !== 'object') return false;
   const keys = axisKeys(axis);
-  const max = Math.max(0, finiteOrZero(node[keys.size]) - finiteOrZero(node[keys.client]));
-  const pos = finiteOrZero(node[keys.pos]);
+  const client = Math.max(0, finiteOrZero(safeReadProp(node, keys.client)));
+  const size = Math.max(0, finiteOrZero(safeReadProp(node, keys.size)));
+  const max = Math.max(0, size - client);
+  if (!Number.isFinite(max)) return false;
+  const pos = finiteOrZero(safeReadProp(node, keys.pos));
   if (sign > 0) return pos < max - 0.5;
   if (sign < 0) return pos > 0.5;
   return max > SCROLL_OVERFLOW_EPSILON;
@@ -122,9 +134,15 @@ function safeContains(parent, child) {
 export function nearestScrollableAncestor(target, card, axis = 'y', sign = 0, getComputedStyleFn = null) {
   if (!target || !card) return null;
   if (typeof card.contains === 'function' && !safeContains(card, target)) return null; // 카드 밖 요소(화면 고정 크롬 바 등)에서는 조상을 찾지 않는다
-  for (let node = target, guard = 0; node && guard < 256; node = node.parentNode || node.parent || null, guard += 1) {
+  const visited = new Set();
+  for (let node = target, guard = 0; node && guard < 256; guard += 1) {
+    if (visited.has(node)) break;
+    visited.add(node);
     if (isScrollableOnAxis(node, axis, getComputedStyleFn) && canScrollToward(node, axis, sign)) return node;
     if (node === card) break;
+    let next = null;
+    try { next = node.parentNode || node.parent || null; } catch { break; }
+    node = next;
   }
   return null;
 }
@@ -145,33 +163,35 @@ export function nearestScrollableAncestor(target, card, axis = 'y', sign = 0, ge
  * 돌려주는 값: { kind: 'element', node, card, hovered } | { kind: 'browser-native' | 'browser-actor' | 'terminal-native', card, hovered }
  *            | { kind: 'none', card, hovered, reason }
  */
-export function pickWheelScrollTarget({ target = null, axis = 'y', sign = 0, activeCard = null } = {}, deps = {}) {
-  const {
-    cardOf = (node) => node?.closest?.('.egd-canvas-card') || null,
-    isBrowserCard = (card) => !!card?.classList?.contains?.('egd-browser-card'),
-    isTerminalCard = (card) => !!card?.classList?.contains?.('egd-terminal-card'),
-    isBrowserPage = (node, card) => !!node && node.localName === 'browser' && safeContains(card, node),
-    isTerminalFrame = (node, card) => !!node && node.localName === 'iframe' && safeContains(card, node),
-    isAgentLeased = (card) => card?.dataset?.egdCardLease === 'agent',
-    getComputedStyle: getComputedStyleFn = null,
-    findPrimaryScrollableElement = null,
-    terminalScroller = null,
-  } = (deps && typeof deps === 'object' ? deps : {});
+export function pickWheelScrollTarget(input = {}, deps = {}) {
+  const { target = null, axis = 'y', sign = 0, activeCard = null } = input && typeof input === 'object' ? input : {};
+  const d = deps && typeof deps === 'object' ? deps : {};
+  const cardOf = typeof d.cardOf === 'function' ? d.cardOf : (node) => node?.closest?.('.egd-canvas-card') || null;
+  const isBrowserCard = typeof d.isBrowserCard === 'function' ? d.isBrowserCard : (card) => !!card?.classList?.contains?.('egd-browser-card');
+  const isTerminalCard = typeof d.isTerminalCard === 'function' ? d.isTerminalCard : (card) => !!card?.classList?.contains?.('egd-terminal-card');
+  const isBrowserPage = typeof d.isBrowserPage === 'function' ? d.isBrowserPage : (node, card) => !!node && node.localName === 'browser' && safeContains(card, node);
+  const isTerminalFrame = typeof d.isTerminalFrame === 'function' ? d.isTerminalFrame : (node, card) => !!node && node.localName === 'iframe' && safeContains(card, node);
+  const isAgentLeased = typeof d.isAgentLeased === 'function' ? d.isAgentLeased : (card) => card?.dataset?.egdCardLease === 'agent';
+  const getComputedStyleFn = typeof d.getComputedStyle === 'function' ? d.getComputedStyle : null;
+  const findPrimaryScrollableElement = typeof d.findPrimaryScrollableElement === 'function' ? d.findPrimaryScrollableElement : null;
+  const terminalScroller = typeof d.terminalScroller === 'function' ? d.terminalScroller : null;
+  const safeCall = (fn, ...args) => { try { return Boolean(fn(...args)); } catch { return false; } };
+
   let hoveredCard = null;
   try { hoveredCard = target ? cardOf(target) : null; } catch { hoveredCard = null; }
   const card = hoveredCard || activeCard || null;
   const hovered = !!hoveredCard;
   if (!card) return { kind: 'none', card: null, hovered: false, reason: 'no-active-card' };
-  if (isAgentLeased(card)) return { kind: 'none', card, hovered, reason: 'agent-lease' };
-  if (isBrowserCard(card)) {
-    if (hovered && isBrowserPage(target, card)) return { kind: 'browser-native', card, hovered };
+  if (safeCall(isAgentLeased, card)) return { kind: 'none', card, hovered, reason: 'agent-lease' };
+  if (safeCall(isBrowserCard, card)) {
+    if (hovered && safeCall(isBrowserPage, target, card)) return { kind: 'browser-native', card, hovered };
     if (axis !== 'y') return { kind: 'none', card, hovered, reason: 'browser-actor-vertical-only' };
     return { kind: 'browser-actor', card, hovered };
   }
-  if (isTerminalCard(card)) {
-    if (hovered && isTerminalFrame(target, card)) return { kind: 'terminal-native', card, hovered };
+  if (safeCall(isTerminalCard, card)) {
+    if (hovered && safeCall(isTerminalFrame, target, card)) return { kind: 'terminal-native', card, hovered };
     let node = null;
-    try { node = typeof terminalScroller === 'function' ? terminalScroller(card) : null; } catch { node = null; }
+    try { node = terminalScroller ? terminalScroller(card) : null; } catch { node = null; }
     if (node && isScrollableOnAxis(node, axis, null)) return { kind: 'element', node, card, hovered };
     return { kind: 'none', card, hovered, reason: 'terminal-no-scroller' };
   }
@@ -180,7 +200,7 @@ export function pickWheelScrollTarget({ target = null, axis = 'y', sign = 0, act
     if (near) return { kind: 'element', node: near, card, hovered, nearest: true };
   }
   let primary = null;
-  try { primary = typeof findPrimaryScrollableElement === 'function' ? findPrimaryScrollableElement(card, getComputedStyleFn) : null; } catch { primary = null; }
+  try { primary = findPrimaryScrollableElement ? findPrimaryScrollableElement(card, getComputedStyleFn) : null; } catch { primary = null; }
   if (primary && (axis === 'y' || isScrollableOnAxis(primary, axis, getComputedStyleFn))) {
     return { kind: 'element', node: primary, card, hovered, nearest: false };
   }
@@ -191,17 +211,25 @@ export function pickWheelScrollTarget({ target = null, axis = 'y', sign = 0, act
 export function applyElementScroll(node, axis, deltaPx) {
   if (!node || typeof node !== 'object') return { moved: false, before: 0, after: 0, max: 0 };
   const keys = axisKeys(axis);
-  const max = Math.max(0, finiteOrZero(node[keys.size]) - finiteOrZero(node[keys.client]));
-  const before = finiteOrZero(node[keys.pos]);
+  const client = Math.max(0, finiteOrZero(safeReadProp(node, keys.client)));
+  const size = Math.max(0, finiteOrZero(safeReadProp(node, keys.size)));
+  const rawMax = Math.max(0, size - client);
+  if (!Number.isFinite(rawMax)) return { moved: false, before: 0, after: 0, max: 0 };
+  const max = rawMax;
+  const before = finiteOrZero(safeReadProp(node, keys.pos));
   const delta = finiteOrZero(deltaPx);
-  const after = Math.max(0, Math.min(max, Math.round(before + delta)));
-  if (after !== before) node[keys.pos] = after;
+  const rawNext = before + delta;
+  const clamped = Number.isFinite(rawNext) ? Math.round(rawNext) : (delta > 0 ? max : 0);
+  const after = Math.max(0, Math.min(max, Number.isFinite(clamped) ? clamped : before));
+  if (after !== before) {
+    try { node[keys.pos] = after; } catch { return { moved: false, before, after: before, max }; }
+  }
   return { moved: after !== before, before, after, max };
 }
 
 /** 보이는 크기(쪽 휠 한 칸 계산용). */
 export function visibleSize(node, axis) {
-  return finiteOrZero(node?.[axisKeys(axis).client]);
+  return Math.max(0, finiteOrZero(safeReadProp(node, axisKeys(axis).client)));
 }
 
 /**
@@ -212,7 +240,7 @@ export function createBrowserScrollQueue(drive) {
   const pending = new WeakMap();
   const flush = (card) => {
     const slot = pending.get(card);
-    if (!slot || slot.inFlight || !slot.delta) return;
+    if (!slot || slot.inFlight || !slot.delta || !Number.isFinite(slot.delta)) return;
     const value = slot.delta;
     slot.delta = 0;
     slot.inFlight = true;
@@ -220,20 +248,23 @@ export function createBrowserScrollQueue(drive) {
     try { sent = typeof drive === 'function' ? drive(card, { mode: 'by', value }) : null; } catch { sent = null; }
     Promise.resolve(sent).catch(() => null).then(() => {
       slot.inFlight = false;
-      if (card?.isConnected === false) { slot.delta = 0; return; }
-      if (slot.delta) flush(card);
+      let connected = true;
+      try { connected = card?.isConnected !== false; } catch { connected = false; }
+      if (!connected) { slot.delta = 0; return; }
+      if (slot.delta && Number.isFinite(slot.delta)) flush(card);
+      else slot.delta = 0;
     });
   };
   return {
     add(card, delta) {
       if (!card || typeof card !== 'object') return false;
-      const rawDelta = Number(delta);
-      if (!Number.isFinite(rawDelta)) return false;
+      const rawDelta = finiteOrZero(delta);
       const value = Math.round(rawDelta);
-      if (!value) return false;
+      if (!value || !Number.isFinite(value)) return false;
       const slot = pending.get(card) || { delta: 0, inFlight: false };
       pending.set(card, slot);
-      slot.delta += value;
+      const sum = slot.delta + value;
+      slot.delta = Number.isFinite(sum) ? sum : (sum > 0 ? Number.MAX_SAFE_INTEGER : -Number.MAX_SAFE_INTEGER);
       flush(card);
       return true;
     },

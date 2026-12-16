@@ -112,7 +112,8 @@ function isOnlySemanticClusterNodes(addedNodes, removedNodes) {
  * card resize, content/DOM insertion, class/visibility toggle, non-camera canvas style change, or empty call.
  */
 export function evaluateDeskWideTableCanvasMutations(records, canvasLayer, prevCanvasStyleSig = '') {
-  const prevSig = String(prevCanvasStyleSig || '');
+  let prevSig = '';
+  try { prevSig = typeof prevCanvasStyleSig === 'string' ? prevCanvasStyleSig : (prevCanvasStyleSig && typeof prevCanvasStyleSig !== 'symbol' ? String(prevCanvasStyleSig) : ''); } catch { prevSig = ''; }
   try {
     const nextSig = canvasLayer ? canvasLayerNonCameraStyleSignature(canvasLayer) : prevSig;
     if (!Array.isArray(records) || records.length === 0) {
@@ -170,9 +171,13 @@ export function isDeskModeWideTableCard(rootEl, cardEl) {
 /** True when an element overflows horizontally past tolerancePx. */
 export function hasHorizontalOverflow(el, tolerancePx = DESK_WIDE_TABLE_OVERFLOW_TOLERANCE_PX) {
   try {
-    const clientWidth = Number(el?.clientWidth) || 0;
-    const scrollWidth = Number(el?.scrollWidth) || 0;
-    const tol = Number.isFinite(Number(tolerancePx)) ? Number(tolerancePx) : DESK_WIDE_TABLE_OVERFLOW_TOLERANCE_PX;
+    const clientWidth = Number(el?.clientWidth);
+    const scrollWidth = Number(el?.scrollWidth);
+    if (!Number.isFinite(clientWidth) || !Number.isFinite(scrollWidth)) return false;
+    const validTol = tolerancePx !== null && tolerancePx !== undefined && typeof tolerancePx !== 'boolean' && typeof tolerancePx !== 'symbol'
+      && !(typeof tolerancePx === 'string' && tolerancePx.trim() === '');
+    const parsedTol = validTol ? Number(tolerancePx) : NaN;
+    const tol = Number.isFinite(parsedTol) && parsedTol >= 0 ? parsedTol : DESK_WIDE_TABLE_OVERFLOW_TOLERANCE_PX;
     return clientWidth > 0 && (scrollWidth - clientWidth) > tol;
   } catch {
     return false;
@@ -194,11 +199,15 @@ export function isWideTableOverflowCandidate(el) {
 
 function setAttrIfChanged(el, name, active) {
   if (!el) return false;
-  const has = el.getAttribute?.(name) === '1';
-  if (active === has) return false;
-  if (active) el.setAttribute?.(name, '1');
-  else el.removeAttribute?.(name);
-  return true;
+  try {
+    const has = el.getAttribute?.(name) === '1';
+    if (active === has) return false;
+    if (active) el.setAttribute?.(name, '1');
+    else el.removeAttribute?.(name);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -207,8 +216,11 @@ function setAttrIfChanged(el, name, active) {
  * existing Focus-view entry button without creating any new button or UI copy.
  * While the flag is off or Focus view is active, clears any existing markers and writes nothing if already clean.
  */
-export function syncDeskWideTableOverflow(doc, { tolerancePx = DESK_WIDE_TABLE_OVERFLOW_TOLERANCE_PX } = {}) {
+export function syncDeskWideTableOverflow(doc, opts = {}) {
   try {
+    const tolerancePx = opts && typeof opts === 'object' && opts.tolerancePx !== undefined
+      ? opts.tolerancePx
+      : DESK_WIDE_TABLE_OVERFLOW_TOLERANCE_PX;
     const rootEl = doc?.documentElement;
     const active = rootEl?.classList?.contains(DESK_WIDE_TABLE_CLIP_CLASS) === true
       && rootEl?.classList?.contains(DESK_WIDE_TABLE_FULLSCREEN_CLASS) !== true;
@@ -222,8 +234,10 @@ export function syncDeskWideTableOverflow(doc, { tolerancePx = DESK_WIDE_TABLE_O
     const chromeItems = doc?.querySelectorAll?.('#egd-card-chrome-layer .egd-card-chrome-item[data-card-id]') || [];
     const chromeByCardId = new Map();
     for (const item of chromeItems) {
-      const cid = item?.getAttribute?.('data-card-id');
-      if (cid) chromeByCardId.set(cid, item);
+      try {
+        const cid = item?.getAttribute?.('data-card-id');
+        if (cid) chromeByCardId.set(cid, item);
+      } catch {}
     }
 
     const activeOverflowCardIds = new Set();
@@ -231,22 +245,24 @@ export function syncDeskWideTableOverflow(doc, { tolerancePx = DESK_WIDE_TABLE_O
     let overflowCards = 0;
 
     for (const card of cards) {
-      const deskCard = isDeskModeWideTableCard(rootEl, card);
-      const blocks = card?.querySelectorAll?.(DESK_WIDE_TABLE_BLOCK_SELECTOR) || [];
-      let cardOverflow = false;
-      for (const block of blocks) {
-        const overflow = deskCard && isWideTableOverflowCandidate(block) && hasHorizontalOverflow(block, tolerancePx);
-        setAttrIfChanged(block, DESK_WIDE_TABLE_OVERFLOW_ATTR, overflow);
-        if (overflow) {
-          cardOverflow = true;
-          overflowBlocks += 1;
+      try {
+        const deskCard = isDeskModeWideTableCard(rootEl, card);
+        const blocks = card?.querySelectorAll?.(DESK_WIDE_TABLE_BLOCK_SELECTOR) || [];
+        let cardOverflow = false;
+        for (const block of blocks) {
+          const overflow = deskCard && isWideTableOverflowCandidate(block) && hasHorizontalOverflow(block, tolerancePx);
+          setAttrIfChanged(block, DESK_WIDE_TABLE_OVERFLOW_ATTR, overflow);
+          if (overflow) {
+            cardOverflow = true;
+            overflowBlocks += 1;
+          }
         }
-      }
-      setAttrIfChanged(card, DESK_WIDE_TABLE_OVERFLOW_ATTR, cardOverflow);
-      if (cardOverflow) {
-        overflowCards += 1;
-        if (card.id) activeOverflowCardIds.add(card.id);
-      }
+        setAttrIfChanged(card, DESK_WIDE_TABLE_OVERFLOW_ATTR, cardOverflow);
+        if (cardOverflow) {
+          overflowCards += 1;
+          if (card.id) activeOverflowCardIds.add(card.id);
+        }
+      } catch {}
     }
 
     for (const [cid, item] of chromeByCardId.entries()) {

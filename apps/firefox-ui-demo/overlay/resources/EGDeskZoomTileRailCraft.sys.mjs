@@ -43,12 +43,48 @@ export const MEMO_RUN_ENDED_STATUSES = Object.freeze([
   'unavailable',
 ]);
 
-const SECRET_KEY_NAME_RE = /(?:PASS(?:WORD|WD)?|SECRET|TOKEN|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY|AUTH)/i;
-const SECRET_KEY_ASSIGN_RE = /\b([A-Za-z0-9_]+)([ \t]*[=:][ \t]*)/g;
+const SECRET_KEY_NAME_RE = /(?:PASS(?:WORD|WD)?|SECRET|TOKEN|API[-_]?KEY|ACCESS[-_]?KEY|PRIVATE[-_]?KEY|AUTH)/i;
+const SECRET_KEY_ASSIGN_RE = /\b([A-Za-z0-9_-]+)(["']?[ \t]*[=:][ \t]*)/g;
 const SECRET_VALUE_STICKY_RE = /"[^"\r\n]*"|'[^'\r\n]*'|[^\r\n]+/y;
-const BEARER_TOKEN_RE = /\b(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi;
-const PEM_PRIVATE_KEY_RE = /-----BEGIN[ \t]+(?:[A-Z0-9]+[ \t]+)*PRIVATE KEY-----/i;
-const HIGH_ENTROPY_PREFIX_RE = /\b(?:sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{20,})\b/g;
+const BEARER_TOKEN_RE = /\b((?:Bearer|Basic)\s+)[A-Za-z0-9._~+/=-]{8,}/gi;
+const PEM_PRIVATE_KEY_RE = /-----BEGIN[ \t]+(?:[A-Z0-9]+[ \t]+)*PRIVATE KEY(?:[ \t]+BLOCK)?-----/i;
+const HIGH_ENTROPY_PREFIX_RE = /\b(?:sk-[A-Za-z0-9_-]{16,}|sk_(?:live|test)_[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AIza[0-9A-Za-z_-]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|glpat-[A-Za-z0-9_-]{16,})\b/g;
+const BIDI_AND_CONTROL_RE = /[\u0000-\u001f\u007f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]+/g;
+const MAX_TEXT_EXTRACT_DEPTH = 64;
+
+function stripLoneSurrogates(str) {
+  let out = '';
+  for (let i = 0; i < str.length; i += 1) {
+    const code = str.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = str.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        out += str[i] + str[i + 1];
+        i += 1;
+      }
+      continue;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) continue;
+    out += str[i];
+  }
+  return out;
+}
+
+function safeString(value) {
+  if (value === null || value === undefined) return '';
+  if (typeof value === 'string') return value;
+  if (typeof value === 'symbol') return '';
+  try { return String(value); } catch { return ''; }
+}
+
+function safeFiniteNumber(value) {
+  if (value === null || value === undefined || typeof value === 'boolean' || typeof value === 'symbol') return NaN;
+  if (typeof value === 'string' && value.trim() === '') return NaN;
+  try {
+    const n = Number(value);
+    return Number.isFinite(n) ? n : NaN;
+  } catch { return NaN; }
+}
 
 function redactSecretAssignments(raw) {
   if (!/[=:]/.test(raw)) return raw;
@@ -74,24 +110,31 @@ export function zoomTileAndRailCraftEnabled(bridgeState) {
 }
 
 export function applyZoomTileAndRailCraftClass(rootEl, enabled) {
-  if (!rootEl?.classList) return false;
-  const on = enabled === true;
-  const hasClass = rootEl.classList.contains?.(ZOOM_TILE_AND_RAIL_CRAFT_ROOT_CLASS) === true;
-  const hasAttr = rootEl.getAttribute?.(ZOOM_TILE_AND_RAIL_CRAFT_ROOT_ATTR) === '1';
-  if (on) {
-    if (!hasClass) rootEl.classList.add?.(ZOOM_TILE_AND_RAIL_CRAFT_ROOT_CLASS);
-    if (!hasAttr) rootEl.setAttribute?.(ZOOM_TILE_AND_RAIL_CRAFT_ROOT_ATTR, '1');
-    return true;
+  try {
+    if (!rootEl?.classList) return false;
+    const on = enabled === true;
+    const hasClass = rootEl.classList.contains?.(ZOOM_TILE_AND_RAIL_CRAFT_ROOT_CLASS) === true;
+    const hasAttr = rootEl.getAttribute?.(ZOOM_TILE_AND_RAIL_CRAFT_ROOT_ATTR) === '1';
+    if (on) {
+      if (!hasClass) rootEl.classList.add?.(ZOOM_TILE_AND_RAIL_CRAFT_ROOT_CLASS);
+      if (!hasAttr) rootEl.setAttribute?.(ZOOM_TILE_AND_RAIL_CRAFT_ROOT_ATTR, '1');
+      return true;
+    }
+    if (hasClass) rootEl.classList.remove?.(ZOOM_TILE_AND_RAIL_CRAFT_ROOT_CLASS);
+    if (hasAttr) rootEl.removeAttribute?.(ZOOM_TILE_AND_RAIL_CRAFT_ROOT_ATTR);
+    return false;
+  } catch {
+    return false;
   }
-  if (hasClass) rootEl.classList.remove?.(ZOOM_TILE_AND_RAIL_CRAFT_ROOT_CLASS);
-  if (hasAttr) rootEl.removeAttribute?.(ZOOM_TILE_AND_RAIL_CRAFT_ROOT_ATTR);
-  return false;
 }
 
 export function craftTrimLine(value, maxChars = 76) {
   const limit = Number.isFinite(maxChars) ? Math.floor(maxChars) : 76;
   if (limit <= 0) return '';
-  const clean = String(value ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const clean = stripLoneSurrogates(safeString(value))
+    .replace(BIDI_AND_CONTROL_RE, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
   if (!clean) return '';
   const chars = Array.from(clean);
   if (chars.length <= limit) return clean;
@@ -100,7 +143,7 @@ export function craftTrimLine(value, maxChars = 76) {
 }
 
 export function redactSensitiveInlineText(value) {
-  const raw = String(value ?? '');
+  const raw = safeString(value);
   if (!raw) return '';
   if (PEM_PRIVATE_KEY_RE.test(raw)) return ZOOM_TILE_AND_RAIL_CRAFT_COPY.memoProtected;
   return redactSecretAssignments(raw)
@@ -110,55 +153,66 @@ export function redactSensitiveInlineText(value) {
 
 function hasTruthySensitivityAttr(node, datasetKey, attrName) {
   if (!node || typeof node !== 'object') return false;
-  if (node.dataset && Object.prototype.hasOwnProperty.call(node.dataset, datasetKey)) {
-    if (String(node.dataset[datasetKey]).toLowerCase() !== 'false') return true;
-  }
-  const getAttr = typeof node.getAttribute === 'function' ? name => node.getAttribute(name) : null;
-  if (getAttr) {
-    const val = getAttr(attrName);
-    if (val !== null && String(val).toLowerCase() !== 'false') return true;
-  } else if (typeof node.hasAttribute === 'function' && node.hasAttribute(attrName) === true) {
-    return true;
-  }
+  try {
+    if (node.dataset && Object.prototype.hasOwnProperty.call(node.dataset, datasetKey)) {
+      if (String(node.dataset[datasetKey]).toLowerCase() !== 'false') return true;
+    }
+  } catch { return true; }
+  try {
+    const getAttr = typeof node.getAttribute === 'function' ? name => node.getAttribute(name) : null;
+    if (getAttr) {
+      const val = getAttr(attrName);
+      if (val !== null && val !== undefined && String(val).toLowerCase() !== 'false') return true;
+    } else if (typeof node.hasAttribute === 'function' && node.hasAttribute(attrName) === true) {
+      return true;
+    }
+  } catch { return true; }
   return false;
 }
 
 function isHiddenOrPrivateNode(node, { ignoreAriaHidden = false } = {}) {
   if (!node || typeof node !== 'object') return false;
-  if (node.hidden === true) return true;
-  if (hasTruthySensitivityAttr(node, 'private', 'data-private')) return true;
-  if (hasTruthySensitivityAttr(node, 'sensitive', 'data-sensitive')) return true;
-  if (node.dataset) {
-    if (node.dataset.egdExcluded === 'true' || node.dataset.egdLandmarkSensitive === 'true') return true;
-    if (node.dataset.codexRole === 'auth') return true;
+  try {
+    if (node.hidden === true) return true;
+    if (hasTruthySensitivityAttr(node, 'private', 'data-private')) return true;
+    if (hasTruthySensitivityAttr(node, 'sensitive', 'data-sensitive')) return true;
+    if (node.dataset) {
+      if (node.dataset.egdExcluded === 'true' || node.dataset.egdLandmarkSensitive === 'true') return true;
+      if (node.dataset.codexRole === 'auth') return true;
+    }
+    const getAttr = typeof node.getAttribute === 'function' ? name => node.getAttribute(name) : null;
+    if (getAttr) {
+      const hiddenAttr = getAttr('hidden');
+      if (hiddenAttr !== null && hiddenAttr !== undefined) return true;
+      if (!ignoreAriaHidden && getAttr('aria-hidden') === 'true') return true;
+      if (getAttr('data-egd-excluded') === 'true' || getAttr('data-egd-landmark-sensitive') === 'true') return true;
+      if (getAttr('data-codex-role') === 'auth') return true;
+      if (String(getAttr('type') || '').toLowerCase() === 'password') return true;
+    }
+    if (String(node.type || '').toLowerCase() === 'password') return true;
+    const style = node.style;
+    if (style) {
+      const display = String(style.display || '').trim().toLowerCase();
+      const visibility = String(style.visibility || '').trim().toLowerCase();
+      if (display === 'none' || visibility === 'hidden') return true;
+    }
+    const tag = String(node.tagName || node.nodeName || node.tag || '').toLowerCase();
+    if (tag === 'script' || tag === 'style' || tag === 'noscript' || tag === 'template') return true;
+    return false;
+  } catch {
+    return true;
   }
-  const getAttr = typeof node.getAttribute === 'function' ? name => node.getAttribute(name) : null;
-  if (getAttr) {
-    if (getAttr('hidden') !== null) return true;
-    if (!ignoreAriaHidden && getAttr('aria-hidden') === 'true') return true;
-    if (getAttr('data-egd-excluded') === 'true' || getAttr('data-egd-landmark-sensitive') === 'true') return true;
-    if (getAttr('data-codex-role') === 'auth') return true;
-    if (String(getAttr('type') || '').toLowerCase() === 'password') return true;
-  }
-  if (String(node.type || '').toLowerCase() === 'password') return true;
-  const style = node.style;
-  if (style) {
-    const display = String(style.display || '').trim().toLowerCase();
-    const visibility = String(style.visibility || '').trim().toLowerCase();
-    if (display === 'none' || visibility === 'hidden') return true;
-  }
-  const tag = String(node.tagName || node.nodeName || node.tag || '').toLowerCase();
-  if (tag === 'script' || tag === 'style' || tag === 'noscript' || tag === 'template') return true;
-  return false;
 }
 
 function childListOf(node) {
-  if (node?.childNodes && typeof node.childNodes.length === 'number' && node.childNodes.length > 0) {
-    return Array.from(node.childNodes);
-  }
-  if (Array.isArray(node?.children) && node.children.length > 0) {
-    return node.children;
-  }
+  try {
+    if (node?.childNodes && typeof node.childNodes.length === 'number' && node.childNodes.length > 0) {
+      return Array.from(node.childNodes);
+    }
+    if (Array.isArray(node?.children) && node.children.length > 0) {
+      return node.children;
+    }
+  } catch {}
   return [];
 }
 
@@ -168,8 +222,10 @@ function childListOf(node) {
  * become "상세 설정 계정 Agent" instead of "상세 설정계정Agent".
  * Skips hidden, aria-hidden, script/style, password, and [data-private] subtrees.
  */
-export function extractNormalizedElementText(rootNode, { maxLength = 320 } = {}) {
+export function extractNormalizedElementText(rootNode, opts = {}) {
   if (!rootNode) return '';
+  const safeOpts = opts && typeof opts === 'object' ? opts : {};
+  const maxLength = Number.isFinite(safeOpts.maxLength) ? Math.floor(safeOpts.maxLength) : 320;
   if (typeof rootNode === 'string') {
     return craftTrimLine(redactSensitiveInlineText(rootNode), maxLength);
   }
@@ -177,8 +233,8 @@ export function extractNormalizedElementText(rootNode, { maxLength = 320 } = {})
   const visited = new Set();
   let charBudget = Math.max(64, maxLength * 2);
 
-  const visit = (node, isRoot = false) => {
-    if (!node || charBudget <= 0) return;
+  const visit = (node, isRoot = false, depth = 0) => {
+    if (!node || charBudget <= 0 || depth > MAX_TEXT_EXTRACT_DEPTH) return;
     if (typeof node === 'string') {
       const piece = node.replace(/\s+/g, ' ').trim();
       if (piece) {
@@ -191,8 +247,12 @@ export function extractNormalizedElementText(rootNode, { maxLength = 320 } = {})
       if (visited.has(node)) return;
       visited.add(node);
     }
-    if (node.nodeType === 3) {
-      const piece = String(node.nodeValue ?? node.data ?? node.textContent ?? '').replace(/\s+/g, ' ').trim();
+    let nodeType;
+    try { nodeType = node.nodeType; } catch { return; }
+    if (nodeType === 3) {
+      let rawText = '';
+      try { rawText = safeString(node.nodeValue ?? node.data ?? node.textContent ?? ''); } catch { return; }
+      const piece = rawText.replace(/\s+/g, ' ').trim();
       if (piece) {
         tokens.push(piece);
         charBudget -= piece.length + 1;
@@ -203,16 +263,19 @@ export function extractNormalizedElementText(rootNode, { maxLength = 320 } = {})
     const kids = childListOf(node);
     if (kids.length > 0) {
       for (const child of kids) {
-        visit(child, false);
+        visit(child, false, depth + 1);
         if (charBudget <= 0) break;
       }
       return;
     }
-    const leaf = typeof node.text === 'string'
-      ? node.text
-      : typeof node.textContent === 'string'
-        ? node.textContent
-        : '';
+    let leaf = '';
+    try {
+      leaf = typeof node.text === 'string'
+        ? node.text
+        : typeof node.textContent === 'string'
+          ? node.textContent
+          : '';
+    } catch { return; }
     const piece = leaf.replace(/\s+/g, ' ').trim();
     if (piece) {
       tokens.push(piece);
@@ -220,7 +283,7 @@ export function extractNormalizedElementText(rootNode, { maxLength = 320 } = {})
     }
   };
 
-  visit(rootNode, true);
+  visit(rootNode, true, 0);
   if (!tokens.length) return '';
   const joined = tokens.join(' ').replace(/\s+([,.;:!?])/g, '$1');
   return craftTrimLine(redactSensitiveInlineText(joined), maxLength);
@@ -230,30 +293,34 @@ export function extractNormalizedElementText(rootNode, { maxLength = 320 } = {})
  * 20% zoom narrow chat tile: keep the latest conversation summary line even when
  * width < 96px drops W6 into layoutMode === 'compact' (never on 'marker').
  */
-export function shouldRenderCompactChatSummary({ model, layoutMode, height } = {}) {
+export function shouldRenderCompactChatSummary(opts = {}) {
+  const { model, layoutMode, height } = opts && typeof opts === 'object' ? opts : {};
   if (model?.kind !== 'chat') return false;
   if (layoutMode !== 'compact') return false;
   if (Number.isFinite(height) && height < 44) return false;
   return true;
 }
 
-export function shouldRenderCompactChatBubbles({ model, layoutMode, height } = {}) {
-  if (!shouldRenderCompactChatSummary({ model, layoutMode, height })) return false;
-  return Number.isFinite(height) && height >= 96;
+export function shouldRenderCompactChatBubbles(opts = {}) {
+  const safeOpts = opts && typeof opts === 'object' ? opts : {};
+  if (!shouldRenderCompactChatSummary(safeOpts)) return false;
+  return Number.isFinite(safeOpts.height) && safeOpts.height >= 96;
 }
 
 /**
  * 35% zoom memo tile: compute how many body preview lines fit cleanly in compact mode.
  * Returns 0 if the tile is too small to show any preview line cleanly.
  */
-export function compactMemoPreviewLineLimit({ height } = {}) {
+export function compactMemoPreviewLineLimit(opts = {}) {
+  const { height } = opts && typeof opts === 'object' ? opts : {};
   if (!Number.isFinite(height)) return 1;
   if (height >= 54) return 2;
   if (height >= 36) return 1;
   return 0;
 }
 
-export function sanitizeMemoPreviewLines(text = '', { sensitive = false, maxLines = 2, maxChars = 72 } = {}) {
+export function sanitizeMemoPreviewLines(text = '', opts = {}) {
+  const { sensitive = false, maxLines = 2, maxChars = 72 } = opts && typeof opts === 'object' ? opts : {};
   if (sensitive === true) {
     return {
       sensitive: true,
@@ -261,7 +328,7 @@ export function sanitizeMemoPreviewLines(text = '', { sensitive = false, maxLine
       lines: [ZOOM_TILE_AND_RAIL_CRAFT_COPY.memoProtected],
     };
   }
-  const raw = String(text ?? '').replace(/\r\n?/g, '\n');
+  const raw = safeString(text).replace(/\r\n?/g, '\n');
   if (!raw.trim()) {
     return { sensitive: false, empty: true, lines: [] };
   }
@@ -338,56 +405,67 @@ function findMatchingMemoRun(ask, runList) {
  * Prevents multi-day aged pending memo asks (e.g. "3일째") with no live run from showing
  * real-time "메모 답 정리 중" / live progress indicators.
  */
-export function classifyPendingMemoAsk(ask, {
-  runs = null,
-  sending = false,
-  reserved = false,
-  connected = true,
-  now = Date.now(),
-  staleAfterMs = STALE_MEMO_ASK_MS,
-} = {}) {
+export function classifyPendingMemoAsk(ask, opts = {}) {
+  const {
+    runs = null,
+    sending = false,
+    reserved = false,
+    connected = true,
+    now = Date.now(),
+    staleAfterMs = STALE_MEMO_ASK_MS,
+  } = opts && typeof opts === 'object' ? opts : {};
   if (!ask || typeof ask !== 'object') return { state: 'stale', reason: 'invalid' };
   if (sending === true || reserved === true) return { state: 'active', reason: 'sending' };
 
-  const runList = collectRunList(runs);
-  const matching = findMatchingMemoRun(ask, runList);
-  if (matching) {
-    if (isEndedRunRecord(matching)) return { state: 'stale', reason: 'run-ended' };
-    if (isLiveRunRecord(matching)) {
-      if (connected === false || matching.stopUnconfirmed === true) {
-        return { state: 'stale', reason: 'disconnected' };
+  try {
+    const runList = collectRunList(runs);
+    const matching = findMatchingMemoRun(ask, runList);
+    if (matching) {
+      if (isEndedRunRecord(matching)) return { state: 'stale', reason: 'run-ended' };
+      if (isLiveRunRecord(matching)) {
+        if (connected === false || matching.stopUnconfirmed === true) {
+          return { state: 'stale', reason: 'disconnected' };
+        }
+        return { state: 'active', reason: 'live-run' };
       }
-      return { state: 'active', reason: 'live-run' };
     }
-  }
 
-  if (connected === false) return { state: 'stale', reason: 'disconnected' };
+    if (connected === false) return { state: 'stale', reason: 'disconnected' };
 
-  const askedAt = Number(ask.askedAt);
-  const threshold = Number.isFinite(staleAfterMs) && staleAfterMs >= 0 ? staleAfterMs : STALE_MEMO_ASK_MS;
-  if (Number.isFinite(askedAt) && askedAt > 0 && Number.isFinite(now)) {
-    const elapsed = Math.max(0, now - askedAt);
-    if (elapsed >= threshold) return { state: 'stale', reason: 'aged-out' };
-    return { state: 'active', reason: 'recent-pending' };
+    const askedAt = safeFiniteNumber(ask.askedAt);
+    const threshold = Number.isFinite(staleAfterMs) && staleAfterMs >= 0 ? staleAfterMs : STALE_MEMO_ASK_MS;
+    if (Number.isFinite(askedAt) && askedAt > 0 && Number.isFinite(now)) {
+      const elapsed = Math.max(0, now - askedAt);
+      if (elapsed >= threshold) return { state: 'stale', reason: 'aged-out' };
+      return { state: 'active', reason: 'recent-pending' };
+    }
+  } catch {
+    return { state: 'stale', reason: 'invalid' };
   }
 
   return { state: 'stale', reason: 'no-active-run' };
 }
 
 export function partitionPendingMemoAsks(pending = [], ctx = {}) {
+  const safeCtx = ctx && typeof ctx === 'object' ? ctx : {};
   const list = Array.isArray(pending) ? pending : [];
   const active = [];
   const stale = [];
   const byAskId = Object.create(null);
-  const reservedThreads = ctx.reservedThreads || null;
+  const reservedThreads = safeCtx.reservedThreads || null;
   for (const ask of list) {
-    const reserved = Boolean(
-      ctx.reserved === true
-      || (ask?.threadId && reservedThreads && typeof reservedThreads.has === 'function' && reservedThreads.has(ask.threadId))
-      || (ask?.threadId && Array.isArray(reservedThreads) && reservedThreads.includes(ask.threadId)),
-    );
-    const info = classifyPendingMemoAsk(ask, { ...ctx, reserved });
-    if (ask?.askId) byAskId[ask.askId] = info;
+    let reserved = false;
+    try {
+      reserved = Boolean(
+        safeCtx.reserved === true
+        || (ask?.threadId && reservedThreads && typeof reservedThreads.has === 'function' && reservedThreads.has(ask.threadId))
+        || (ask?.threadId && Array.isArray(reservedThreads) && reservedThreads.includes(ask.threadId)),
+      );
+    } catch { reserved = false; }
+    const info = classifyPendingMemoAsk(ask, { ...safeCtx, reserved });
+    let askId = null;
+    try { askId = ask?.askId; } catch {}
+    if (typeof askId === 'string' && askId) byAskId[askId] = info;
     if (info.state === 'active') active.push(ask);
     else stale.push(ask);
   }
@@ -440,15 +518,19 @@ export const ZOOM_OUT_CONTROL_ACTIONS = Object.freeze([
  * - zoom >= threshold (default 0.65) or invalid/non-positive zoom: returns minScale (1).
  * - zoom < threshold: returns 1 / zoom clamped to [minScale, maxScale] ([1, 2.2]).
  */
-export function computeZoomOutControlScale(zoom, {
-  threshold = ZOOM_OUT_CONTROL_THRESHOLD,
-  minScale = ZOOM_OUT_CONTROL_MIN_SCALE,
-  maxScale = ZOOM_OUT_CONTROL_MAX_SCALE,
-} = {}) {
-  const z = Number(zoom);
-  const lo = Number.isFinite(Number(minScale)) && Number(minScale) > 0 ? Number(minScale) : ZOOM_OUT_CONTROL_MIN_SCALE;
-  const hi = Number.isFinite(Number(maxScale)) && Number(maxScale) >= lo ? Number(maxScale) : Math.max(lo, ZOOM_OUT_CONTROL_MAX_SCALE);
-  const cutoff = Number.isFinite(Number(threshold)) && Number(threshold) > 0 ? Number(threshold) : ZOOM_OUT_CONTROL_THRESHOLD;
+export function computeZoomOutControlScale(zoom, opts = {}) {
+  const {
+    threshold = ZOOM_OUT_CONTROL_THRESHOLD,
+    minScale = ZOOM_OUT_CONTROL_MIN_SCALE,
+    maxScale = ZOOM_OUT_CONTROL_MAX_SCALE,
+  } = opts && typeof opts === 'object' ? opts : {};
+  const z = safeFiniteNumber(zoom);
+  const parsedMin = safeFiniteNumber(minScale);
+  const parsedMax = safeFiniteNumber(maxScale);
+  const parsedThreshold = safeFiniteNumber(threshold);
+  const lo = Number.isFinite(parsedMin) && parsedMin > 0 ? parsedMin : ZOOM_OUT_CONTROL_MIN_SCALE;
+  const hi = Number.isFinite(parsedMax) && parsedMax >= lo ? parsedMax : Math.max(lo, ZOOM_OUT_CONTROL_MAX_SCALE);
+  const cutoff = Number.isFinite(parsedThreshold) && parsedThreshold > 0 ? parsedThreshold : ZOOM_OUT_CONTROL_THRESHOLD;
   if (!Number.isFinite(z) || z <= 0 || z >= cutoff) {
     return lo;
   }
@@ -461,17 +543,19 @@ export function computeZoomOutControlScale(zoom, {
  * Resolves visibility, inverse scale, and eligible action descriptors
  * ('집중 보기', '사이드 고정', '닫기') for a card's zoomed-out quick-control bar.
  */
-export function resolveZoomOutCardControls({
-  zoom,
-  canFocus = true,
-  canSideDock = true,
-  canClose = true,
-  threshold = ZOOM_OUT_CONTROL_THRESHOLD,
-  minScale = ZOOM_OUT_CONTROL_MIN_SCALE,
-  maxScale = ZOOM_OUT_CONTROL_MAX_SCALE,
-} = {}) {
-  const z = Number(zoom);
-  const cutoff = Number.isFinite(Number(threshold)) && Number(threshold) > 0 ? Number(threshold) : ZOOM_OUT_CONTROL_THRESHOLD;
+export function resolveZoomOutCardControls(opts = {}) {
+  const {
+    zoom,
+    canFocus = true,
+    canSideDock = true,
+    canClose = true,
+    threshold = ZOOM_OUT_CONTROL_THRESHOLD,
+    minScale = ZOOM_OUT_CONTROL_MIN_SCALE,
+    maxScale = ZOOM_OUT_CONTROL_MAX_SCALE,
+  } = opts && typeof opts === 'object' ? opts : {};
+  const z = safeFiniteNumber(zoom);
+  const parsedThreshold = safeFiniteNumber(threshold);
+  const cutoff = Number.isFinite(parsedThreshold) && parsedThreshold > 0 ? parsedThreshold : ZOOM_OUT_CONTROL_THRESHOLD;
   const active = Number.isFinite(z) && z > 0 && z < cutoff;
   const scale = computeZoomOutControlScale(z, { threshold: cutoff, minScale, maxScale });
   const actions = ZOOM_OUT_CONTROL_ACTIONS.filter(action => {

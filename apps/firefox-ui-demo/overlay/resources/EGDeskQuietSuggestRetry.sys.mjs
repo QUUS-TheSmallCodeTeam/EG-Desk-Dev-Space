@@ -43,7 +43,11 @@ export function quietSuggestRetryEnabled(bridgeState) {
  */
 export function isAbortSuggestError(error) {
   if (!error || typeof error !== 'object') return false;
-  return error.name === 'AbortError' || error.code === 'ABORT_ERR' || error.aborted === true;
+  try {
+    return error.name === 'AbortError' || error.code === 'ABORT_ERR' || error.aborted === true;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -53,28 +57,30 @@ export function isAbortSuggestError(error) {
  */
 export function isRetryableSuggestError(error) {
   if (!error || typeof error !== 'object') return false;
-  if (isAbortSuggestError(error)) return false;
-  if (error.retryable === false) return false;
-  if (typeof error.code === 'string' && NON_RETRYABLE_CODES.has(error.code)) return false;
-  const status = typeof error.status === 'number' && Number.isFinite(error.status) ? error.status : null;
-  if (status === 404 || status === 401 || status === 403) return false;
-  if (error.retryable === true) return true;
-  if (error.name === 'TimeoutError' || (typeof error.code === 'string' && RETRYABLE_CODES.has(error.code))) return true;
-  if (status !== null) {
-    return status === 408 || status === 429 || (status >= 500 && status < 600);
+  try {
+    if (isAbortSuggestError(error)) return false;
+    if (error.retryable === false) return false;
+    if (typeof error.code === 'string' && NON_RETRYABLE_CODES.has(error.code)) return false;
+    const status = typeof error.status === 'number' && Number.isFinite(error.status) ? error.status : null;
+    if (status === 404 || status === 401 || status === 403) return false;
+    if (error.retryable === true) return true;
+    if (error.name === 'TimeoutError' || (typeof error.code === 'string' && RETRYABLE_CODES.has(error.code))) return true;
+    if (status !== null) {
+      return status === 408 || status === 429 || (status >= 500 && status < 600);
+    }
+    // Network/transport failure with no HTTP status (e.g., TypeError: Failed to fetch).
+    return true;
+  } catch {
+    return false;
   }
-  // Network/transport failure with no HTTP status (e.g., TypeError: Failed to fetch).
-  return true;
 }
 
 /**
  * Bounded retry gate: enforces AbortError exclusion, maxRetries bound, and
  * transient-error classification.
  */
-export function shouldRetrySuggestError(
-  error,
-  { attempt = 0, maxRetries = DEFAULT_QUIET_SUGGEST_MAX_RETRIES, aborted = false } = {},
-) {
+export function shouldRetrySuggestError(error, opts = {}) {
+  const { attempt = 0, maxRetries = DEFAULT_QUIET_SUGGEST_MAX_RETRIES, aborted = false } = opts && typeof opts === 'object' ? opts : {};
   if (aborted === true) return false;
   if (isAbortSuggestError(error)) return false;
   const limit = Number.isInteger(maxRetries) && maxRetries >= 0 ? maxRetries : DEFAULT_QUIET_SUGGEST_MAX_RETRIES;
@@ -89,7 +95,13 @@ export function shouldRetrySuggestError(
 export function quietSuggestRetryDelayMs(attempt = 0, delays = DEFAULT_QUIET_SUGGEST_RETRY_DELAYS_MS) {
   const list = Array.isArray(delays) && delays.length > 0 ? delays : DEFAULT_QUIET_SUGGEST_RETRY_DELAYS_MS;
   const idx = Number.isInteger(attempt) && attempt >= 0 ? Math.min(attempt, list.length - 1) : 0;
-  const value = Number(list[idx]);
+  const raw = list[idx];
+  if (raw === null || raw === undefined || typeof raw === 'boolean' || typeof raw === 'symbol') {
+    return DEFAULT_QUIET_SUGGEST_RETRY_DELAYS_MS[0];
+  }
+  if (typeof raw === 'string' && raw.trim() === '') return DEFAULT_QUIET_SUGGEST_RETRY_DELAYS_MS[0];
+  let value;
+  try { value = Number(raw); } catch { value = NaN; }
   return Number.isFinite(value) && value >= 0 ? Math.trunc(value) : DEFAULT_QUIET_SUGGEST_RETRY_DELAYS_MS[0];
 }
 
@@ -97,7 +109,8 @@ export function quietSuggestRetryDelayMs(attempt = 0, delays = DEFAULT_QUIET_SUG
  * Whether buildContextSuggestions should render the legacy error banner.
  * Under quiet mode, this is unconditionally false.
  */
-export function shouldShowSuggestErrorBanner(entry, { quietEnabled = false } = {}) {
+export function shouldShowSuggestErrorBanner(entry, opts = {}) {
+  const { quietEnabled = false } = opts && typeof opts === 'object' ? opts : {};
   if (quietEnabled === true) return false;
   if (!entry || typeof entry !== 'object' || entry.dismissed === true || entry.resolution) return false;
   return entry.status === 'error' && typeof entry.error === 'string' && entry.error.length > 0;
@@ -109,7 +122,8 @@ export function shouldShowSuggestErrorBanner(entry, { quietEnabled = false } = {
  * - phase='retrying': keeps any prior valid resolution undisturbed while retrying silently.
  * - phase='final': hides recommendations quietly (unless preserveResolution is explicitly true).
  */
-export function quietSuggestFailureEntry(previous, { phase = 'final', preserveResolution = false } = {}) {
+export function quietSuggestFailureEntry(previous, opts = {}) {
+  const { phase = 'final', preserveResolution = false } = opts && typeof opts === 'object' ? opts : {};
   if (phase === 'retrying') {
     return {
       status: 'retrying',
@@ -128,13 +142,14 @@ export function quietSuggestFailureEntry(previous, { phase = 'final', preserveRe
  * Deterministic per-thread controller that coordinates bounded background retries,
  * AbortController cancellation, sequence staleness guards, and leak-free cleanup.
  */
-export function createQuietSuggestRetryController({
-  maxRetries = DEFAULT_QUIET_SUGGEST_MAX_RETRIES,
-  retryDelaysMs = DEFAULT_QUIET_SUGGEST_RETRY_DELAYS_MS,
-  setTimeout: scheduleTimeout = (...args) => globalThis.setTimeout(...args),
-  clearTimeout: cancelTimeout = (id) => globalThis.clearTimeout(id),
-  AbortController: AbortControllerCtor = globalThis.AbortController,
-} = {}) {
+export function createQuietSuggestRetryController(opts = {}) {
+  const {
+    maxRetries = DEFAULT_QUIET_SUGGEST_MAX_RETRIES,
+    retryDelaysMs = DEFAULT_QUIET_SUGGEST_RETRY_DELAYS_MS,
+    setTimeout: scheduleTimeout = (...args) => globalThis.setTimeout(...args),
+    clearTimeout: cancelTimeout = (id) => globalThis.clearTimeout(id),
+    AbortController: AbortControllerCtor = globalThis.AbortController,
+  } = opts && typeof opts === 'object' ? opts : {};
   const effectiveMaxRetries = Number.isInteger(maxRetries) && maxRetries >= 0
     ? maxRetries
     : DEFAULT_QUIET_SUGGEST_MAX_RETRIES;
@@ -238,7 +253,10 @@ export function createQuietSuggestRetryController({
         return { status: 'cancelled', seq, attempt };
       }
       slot.attempt = attempt;
-      const ac = typeof AbortControllerCtor === 'function' ? new AbortControllerCtor() : null;
+      let ac = null;
+      if (typeof AbortControllerCtor === 'function') {
+        try { ac = new AbortControllerCtor(); } catch { ac = null; }
+      }
       slot.abortController = ac;
       let value;
       let failed = false;
@@ -273,7 +291,7 @@ export function createQuietSuggestRetryController({
       if (shouldRetrySuggestError(error, { attempt, maxRetries: effectiveMaxRetries, aborted: false })) {
         const delayMs = quietSuggestRetryDelayMs(attempt, effectiveDelays);
         if (typeof cb.onRetryScheduled === 'function') {
-          cb.onRetryScheduled(error, { seq, attempt, nextAttempt: attempt + 1, delayMs });
+          try { cb.onRetryScheduled(error, { seq, attempt, nextAttempt: attempt + 1, delayMs }); } catch {}
         }
         if (!isCurrent()) {
           clearSlotIfOwner();
@@ -283,18 +301,27 @@ export function createQuietSuggestRetryController({
           let timerId = null;
           let fired = false;
           slot.cancelResolver = () => resolve({ status: 'cancelled', seq, attempt: attempt + 1 });
-          timerId = scheduleTimeout(() => {
-            fired = true;
-            if (slot.timerId === timerId) slot.timerId = null;
+          try {
+            timerId = scheduleTimeout(() => {
+              fired = true;
+              if (slot.timerId === timerId) slot.timerId = null;
+              slot.cancelResolver = null;
+              if (!isCurrent()) {
+                clearSlotIfOwner();
+                resolve({ status: 'cancelled', seq, attempt: attempt + 1 });
+                return;
+              }
+              void executeAttempt(attempt + 1).then(resolve, reject);
+            }, delayMs);
+          } catch {
             slot.cancelResolver = null;
-            if (!isCurrent()) {
-              clearSlotIfOwner();
-              resolve({ status: 'cancelled', seq, attempt: attempt + 1 });
-              return;
-            }
-            void executeAttempt(attempt + 1).then(resolve, reject);
-          }, delayMs);
-          if (!fired && !slot.cancelled) slot.timerId = timerId;
+            slot.timerId = null;
+            clearSlotIfOwner();
+            try { if (typeof cb.onQuietFailure === 'function') cb.onQuietFailure(error, { seq, attempt }); } catch {}
+            resolve({ status: 'quiet-failed', error, seq, attempt });
+            return;
+          }
+          if (!fired && !slot.cancelled && timerId !== undefined && timerId !== null) slot.timerId = timerId;
         });
       }
       clearSlotIfOwner();

@@ -49,9 +49,11 @@ const publishedLinePass = new WeakMap();
  */
 export function publishWheelLinePass(on, sharedData = globalThis.Services?.ppmm?.sharedData) {
   const next = on === true;
-  if (!sharedData || typeof sharedData.set !== 'function') return { ok: false, on: next, changed: false };
-  if (publishedLinePass.get(sharedData) === next) return { ok: true, on: next, changed: false };
   try {
+    if (!sharedData || typeof sharedData !== 'object' || typeof sharedData.set !== 'function') {
+      return { ok: false, on: next, changed: false };
+    }
+    if (publishedLinePass.get(sharedData) === next) return { ok: true, on: next, changed: false };
     sharedData.set(WHEEL_LINE_PASS_SHARED_KEY, next);
     sharedData.flush?.();
     publishedLinePass.set(sharedData, next);
@@ -72,9 +74,13 @@ function usableBrowserId(value) {
 export function lockedBrowserIdsFromShared(raw) {
   if (!Array.isArray(raw)) return [];
   const ids = [];
+  const seen = new Set();
   for (const value of raw) {
     const id = usableBrowserId(value);
-    if (id !== null && !ids.includes(id)) ids.push(id);
+    if (id !== null && !seen.has(id)) {
+      seen.add(id);
+      ids.push(id);
+    }
   }
   return ids;
 }
@@ -83,6 +89,8 @@ export function isBrowserWheelLocked(raw, browserId) {
   const id = usableBrowserId(browserId);
   return id !== null && lockedBrowserIdsFromShared(raw).includes(id);
 }
+
+const MAX_BROWSING_CONTEXTS = 2048;
 
 /**
  * Every BrowsingContext of a `<browser>`: the top one first, then all nested
@@ -95,19 +103,30 @@ export function browserBrowsingContexts(browser) {
   if (!top) return [];
   try {
     if (typeof top.getAllBrowsingContextsInSubtree === 'function') {
-      const all = Array.from(top.getAllBrowsingContextsInSubtree() || []);
-      if (all.length) return all;
+      const raw = Array.from(top.getAllBrowsingContextsInSubtree() || []);
+      const out = [];
+      const seen = new Set();
+      for (const ctx of raw) {
+        if (!ctx || seen.has(ctx)) continue;
+        seen.add(ctx);
+        out.push(ctx);
+        if (out.length >= MAX_BROWSING_CONTEXTS) break;
+      }
+      if (out.length) return out;
     }
   } catch {}
   const out = [];
   const seen = new Set();
   const walk = (context, depth) => {
-    if (!context || seen.has(context) || depth > 64) return;
+    if (!context || seen.has(context) || depth > 64 || out.length >= MAX_BROWSING_CONTEXTS) return;
     seen.add(context);
     out.push(context);
     let children = [];
     try { children = Array.from(context.children || []); } catch {}
-    for (const child of children) walk(child, depth + 1);
+    for (const child of children) {
+      if (out.length >= MAX_BROWSING_CONTEXTS) break;
+      walk(child, depth + 1);
+    }
   };
   walk(top, 0);
   return out;
@@ -118,10 +137,10 @@ export function browserBrowsingContexts(browser) {
  * a factory so a test can hand in a fake `sharedData`; production uses the
  * module-level instance behind `setBrowserWheelLock`.
  */
-export function createCardWheelLockRegistry({
-  sharedData = globalThis.Services?.ppmm?.sharedData,
-  actorName = CARD_SCROLL_ACTOR_NAME,
-} = {}) {
+export function createCardWheelLockRegistry(opts = {}) {
+  const safeOpts = opts && typeof opts === 'object' ? opts : {};
+  const sharedData = safeOpts.sharedData !== undefined ? safeOpts.sharedData : globalThis.Services?.ppmm?.sharedData;
+  const actorName = typeof safeOpts.actorName === 'string' && safeOpts.actorName ? safeOpts.actorName : CARD_SCROLL_ACTOR_NAME;
   // browserId -> { ref: WeakRef<browser>, locked }
   const entries = new Map();
   let published = null;
@@ -145,8 +164,8 @@ export function createCardWheelLockRegistry({
     ids.sort((a, b) => a - b);
     const next = JSON.stringify(ids);
     if (next === published) return;
-    if (!sharedData || typeof sharedData.set !== 'function') return;
     try {
+      if (!sharedData || typeof sharedData.set !== 'function') return;
       sharedData.set(WHEEL_LOCK_SHARED_KEY, ids);
       // Content processes read this when a frame is created, so do not let it
       // wait for the next idle flush.
@@ -160,8 +179,15 @@ export function createCardWheelLockRegistry({
     for (const context of browserBrowsingContexts(browser)) {
       result.frames += 1;
       let windowGlobal = null;
-      try { windowGlobal = context?.currentWindowGlobal || null; } catch {}
-      if (!windowGlobal || windowGlobal.isClosed === true) { result.skipped += 1; continue; }
+      let isClosed = false;
+      try {
+        windowGlobal = context?.currentWindowGlobal || null;
+        isClosed = Boolean(windowGlobal && windowGlobal.isClosed === true);
+      } catch {
+        result.skipped += 1;
+        continue;
+      }
+      if (!windowGlobal || isClosed) { result.skipped += 1; continue; }
       try {
         // Throws for frames in processes the actor is not allowed in
         // (extension / privileged pages) or destroyed mid-navigation: leave alone.
@@ -181,6 +207,9 @@ export function createCardWheelLockRegistry({
      * a `<browser>` it owns.
      */
     setLock(browser, locked) {
+      if (!browser || (typeof browser !== 'object' && typeof browser !== 'function')) {
+        return { ok: false, reason: 'no-browser-id', locked: false, frames: 0, sent: 0, skipped: 0 };
+      }
       let browserId = null;
       try { browserId = usableBrowserId(browser?.browsingContext?.browserId); } catch {}
       if (browserId === null) return { ok: false, reason: 'no-browser-id', locked: false, frames: 0, sent: 0, skipped: 0 };
