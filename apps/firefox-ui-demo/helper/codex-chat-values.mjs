@@ -15,8 +15,9 @@ const secretKeyName = /(?:password|passwd|secret|api[_-]?key|token|cookie|author
 const secretFieldPrefix = /(?<![\w-])(["']?[\w-]+["']?\s*[:=]\s*)/g
 const secretFieldValue = /(?:"[^"\n]*"|'[^'\n]*'|[^\s,;}]+)/y
 const koSecretLabels = ['비밀번호', '패스워드', '비번', '암호', '인증번호', '토큰', '인증키', '인증 키', 'API키', 'API 키', 'api키', 'api 키']
+const koCountUnit = ['만', '천', '백', '억'].flatMap(u => [u, u.normalize('NFD')]).join('|')
 const koSecretField = new RegExp(
-  `((?:${[...new Set(koSecretLabels.flatMap(w => [w, w.normalize('NFD')]))].join('|')})[ \\t]{0,4}[:=][ \\t]{0,4})(?!\\[REDACTED\\])(?:"[^"\\n]{1,512}"|'[^'\\n]{1,512}'|[^\\s,;})\\]]{1,512})`,
+  `(?<![0-9](?:[kKmM]|${koCountUnit})?)((?:${[...new Set(koSecretLabels.flatMap(w => [w, w.normalize('NFD')]))].join('|')})[ \\t]{0,4}[:=][ \\t]{0,4})(?!\\[REDACTED\\])(?:"[^"\\n]{1,512}"|'[^'\\n]{1,512}'|[^\\s,;})\\]]{1,512})`,
   'g',
 )
 const basicAuthToken = /\b(Basic[ \t]{1,4})([A-Za-z0-9+/=_-]{8,512})(?![A-Za-z0-9+/=_-])/gi

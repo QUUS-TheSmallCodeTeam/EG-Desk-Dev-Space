@@ -63,7 +63,7 @@ export function looksSecret(text) {
     /\bya29\.[A-Za-z0-9._-]{16,}/.test(normalized) ||
     /(?<![A-Za-z0-9_./-])1\/\/0[A-Za-z0-9_-]{20,}/.test(normalized) ||
     /\bsk-ant-[A-Za-z0-9_-]+/.test(normalized) ||
-    /(?:비밀번호|패스워드|비번|암호|인증번호|토큰|인증[ \t]?키|api[ \t]?키|(?<![A-Za-z])(?:password|passwd|passcode|pwd|pw|pin|otp))[ \t]{0,4}[:=][ \t]{0,4}\S+/i.test(normalized) ||
+    /(?<![0-9](?:[kKmM]|만|천|백|억)?)(?:비밀번호|패스워드|비번|암호|인증번호|토큰|인증[ \t]?키|api[ \t]?키|(?<![A-Za-z])(?:password|passwd|passcode|pwd|pw|pin|otp))[ \t]{0,4}[:=][ \t]{0,4}\S+/i.test(normalized) ||
     /(?<![0-9])\d{6}-?[1-4]\d{6}(?![0-9])/.test(normalized) ||
     (normalized.match(/[A-Za-z0-9_+=-]{32,}/g) ?? []).some(run => /\d/.test(run) && /[A-Za-z]/.test(run)) ||
     looksLikeCardNumber(normalized)

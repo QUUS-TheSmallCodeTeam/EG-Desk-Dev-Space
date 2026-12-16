@@ -3156,6 +3156,7 @@ export function createOntologyZone(deps) {
             v2.graphCardOpen === true ? 1 : 0,
             v2._graphCardOpposite === true ? 1 : 0,
             v2._graphPendingClick ? `${v2._graphPendingClick.hub || ''}:${v2._graphPendingClick.nodeId || ''}` : '',
+            v2._lastGraphClickAt || 0,
             v2.graphCamera ? `${v2.graphCamera.x},${v2.graphCamera.y},${v2.graphCamera.zoom}` : '',
             v2.humanMoreOpen === true ? 1 : 0,
             v2.quickAddOpen === true ? 1 : 0,
