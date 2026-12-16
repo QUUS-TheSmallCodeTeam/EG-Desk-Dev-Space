@@ -42595,6 +42595,22 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   scrollbar-width: thin;
 }
 /* -- Perf Wave 2 Regressions & Unified Debug Drawer Sidebar Fixes END -- */
+/* -- Wave 12 4-Process Live E2E Fixes BEGIN -- */
+/* 임시 이름(승인 대기): W12-P1-3 anchor #egd-storyline-hud above bottom dock so top-row card Layer-2 chrome bars & window controls stay 100% unobstructed. */
+:root.egd-design-virtual #egd-storyline-hud {
+  top: auto;
+  bottom: 84px;
+}
+:root.egd-design-virtual:has(.egd-brief-spatial-tour-hud:not([hidden])) #egd-storyline-hud {
+  bottom: 132px;
+}
+:root.egd-design-virtual:has(#egd-storyline-hud:not([hidden])):not(:has(#egd-first-entry-notice:not([hidden]))) #egd-board-notice {
+  top: 64px;
+}
+:root.egd-design-virtual:has(#egd-storyline-hud:not([hidden])) #egd-desk-minimap {
+  top: 70px;
+}
+/* -- Wave 12 4-Process Live E2E Fixes END -- */
 /* EGD-DESIGN-V9-VISQAFIX-END */
 
 /* ==== EGD-DESIGN-VIRTUAL-END ==== */
