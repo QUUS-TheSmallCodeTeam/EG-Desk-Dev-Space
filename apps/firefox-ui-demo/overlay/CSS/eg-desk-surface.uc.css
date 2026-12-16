@@ -42617,6 +42617,101 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   max-height: max(320px, calc(100vh - 156px));
 }
 /* -- Wave 13 Live Gecko Settings Viewport Fit END -- */
+/* -- Wave 14 Overlay Fixes BEGIN -- */
+/* 임시 이름(승인 대기): W14-02 keep highlight regions in backdrop z-band below cards with optional inline caption pill. */
+:root.egd-design-virtual .egd-canvas-shape.egd-canvas-shape-highlight {
+  z-index: 39980;
+  border: 1.5px solid color-mix(in srgb, var(--egd-primary) 34%, transparent);
+  border-radius: 10px;
+}
+:root.egd-design-virtual .egd-canvas-shape-highlight > .egd-canvas-shape-label-text {
+  position: absolute;
+  top: 6px;
+  left: 8px;
+  max-width: calc(100% - 16px);
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--egd-outline);
+  background: var(--egd-surface-elevated);
+  color: var(--egd-on-surface);
+  font: 500 12px/1.4 var(--egd-font);
+  cursor: text;
+}
+:root.egd-design-virtual .egd-canvas-shape-highlight:not([data-editing="true"]) > .egd-canvas-shape-label-text:empty {
+  display: none;
+}
+:root.egd-design-virtual .egd-canvas-shape-highlight[data-editing="true"] > .egd-canvas-shape-label-text {
+  border-color: var(--egd-focus-border);
+  box-shadow: 0 0 0 3px var(--egd-card-focus-ring);
+  user-select: text;
+  -moz-user-select: text;
+}
+/* 임시 이름(승인 대기): W14-05 keep #egd-board-notice clear of #egd-canvas-design-bar in top-row and top-right avoidance modes. */
+:root.egd-design-virtual:has(#egd-canvas-design-bar[data-egd-avoid="top-row"]:not([hidden])) #egd-board-notice#egd-board-notice {
+  top: 112px;
+}
+:root.egd-design-virtual:has(#egd-canvas-design-bar[data-egd-avoid="top-right"]:not([hidden])) #egd-board-notice#egd-board-notice {
+  right: 84px;
+}
+/* 임시 이름(승인 대기): W14-09 structured nested Markdown lists in Chat and promoted Result Card with zero horizontal overflow. */
+:root.egd-design-virtual .egd-codex-richtext :is(ul, ol) {
+  margin: 4px 0;
+  padding-left: 18px;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+:root.egd-design-virtual .egd-codex-richtext :is(ul, ol) :is(ul, ol) {
+  margin: 2px 0;
+  padding-left: 16px;
+}
+:root.egd-design-virtual .egd-codex-richtext li {
+  margin: 2px 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+:root.egd-design-virtual .egd-result-card-text:has(:is(p, ul, ol, pre, blockquote, .egd-codex-code-wrap, .egd-codex-table-wrap)) {
+  white-space: normal;
+}
+:root.egd-design-virtual .egd-result-card-text p {
+  margin: 0 0 8px;
+  white-space: pre-wrap;
+}
+:root.egd-design-virtual .egd-result-card-text p:last-child {
+  margin-bottom: 0;
+}
+/* 임시 이름(승인 대기): W14-10 Ontology V2 List View zero inner horizontal overflow and bounded drawer height preserving >=180px fact list visibility. */
+:root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) .egd-ontology-human {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  overflow-x: hidden;
+}
+:root.egd-design-virtual #egd-canvas-layer:not([data-desk-connecting="true"], [data-desk-connect-mode="true"]) .egd-ontology-card > .egd-desk-port-right {
+  right: 0;
+}
+:root.egd-design-virtual #egd-canvas-layer:not([data-desk-connecting="true"], [data-desk-connect-mode="true"]) .egd-ontology-card > .egd-desk-port-left {
+  left: 0;
+}
+:root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) .egd-ontology-human-log-drawer {
+  max-height: min(32%, 180px);
+  max-width: 100%;
+  box-sizing: border-box;
+  overflow-x: hidden;
+}
+:root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) .egd-ontology-human-log-row {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+:root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) .egd-ontology-human-provenance {
+  max-height: min(46%, 290px);
+  overflow-y: auto;
+  overflow-x: hidden;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+/* -- Wave 14 Overlay Fixes END -- */
 /* EGD-DESIGN-V9-VISQAFIX-END */
 
 /* ==== EGD-DESIGN-VIRTUAL-END ==== */

@@ -5574,11 +5574,14 @@
       const source = ChatState.resultCardSourceView(shown, { formatTime: formatMessageTime });
       const text = el('div', { class: 'egd-result-card-text egd-codex-richtext', data: { testid: 'result-card-text' } });
       if (shown.text) {
-        Markdown.appendMarkdown(text, shown.text, {
+        const mdContext = {
           answerId: shown.source.answerId, runId: shown.source.runId, conversationId: shown.source.conversationId,
           artifacts: shown.artifacts, openArtifact: artifact => openCodexResultLink(artifact, { opener: shell.root }),
           openWeb: url => openUrlInBrowserCard(url),
-        });
+          ...(typeof copyTextToClipboard === 'function' ? { copyCode: code => copyTextToClipboard(code) } : {}),
+        };
+        if (typeof appendChatAnswerBlocks === 'function') appendChatAnswerBlocks(text, shown.text, mdContext);
+        else Markdown.appendMarkdown(text, shown.text, mdContext);
       }
       const files = shown.artifacts.length ? el('section', { class: 'egd-result-card-files', 'aria-label': '이 답변이 가리킨 파일', data: { testid: 'result-card-files' } },
         el('div', { class: 'egd-result-card-files-title' }, '이 답변이 가리킨 파일'),
@@ -12544,6 +12547,14 @@
     if (restored.type === 'path') {
       shape._pathPoints = restored.points;
       renderCanvasPath(shape);
+    }
+    if (restored.type === 'highlight') {
+      shape.style.zIndex = '39980';
+      if (restored.text) {
+        shape._labelText = restored.text;
+        const lbl = shape.querySelector?.('.egd-canvas-shape-label-text');
+        if (lbl) lbl.textContent = restored.text;
+      }
     }
     if (restored.type === 'label') {
       shape._labelText = restored.text;
@@ -19698,6 +19709,8 @@
           return;
         }
         const frameCount = (state.entityFrames?.listFrames?.() || []).length + 1;
+        const beforeFrames = state.entityFrames?.serialize?.() || null;
+        const beforeConnectors = state.canvasConnectors?.serialize?.() || null;
         const created = state.entityFrames?.promoteSubject?.({
           subjectId: `desk-group-${Date.now().toString(36)}`,
           label: `작업 묶음 ${frameCount}`,
@@ -19707,6 +19720,13 @@
         if (frameObj?.frameId || frameObj?.id) {
           state.canvasConnectors?.attachPortsToAll?.();
           state.canvasConnectors?.syncAll?.();
+          const afterFrames = state.entityFrames?.serialize?.() || null;
+          const afterConnectors = state.canvasConnectors?.serialize?.() || null;
+          state.recordAtomicUndoGroup?.(`design-frame-${frameObj.frameId || frameObj.id}-${Date.now().toString(36)}`, {
+            before: { frames: beforeFrames, connectors: beforeConnectors },
+            after: { frames: afterFrames, connectors: afterConnectors, createdCards: [], createdShapes: [] },
+            movedItems: [],
+          });
           (typeof boardDoneNotice === 'function' ? boardDoneNotice : boardNotice)(`개념 프레임 "${frameObj.label || '작업 묶음'}"을 만들었습니다.`);
         }
       },
@@ -19763,7 +19783,27 @@
             onclick: (e) => {
               e.stopPropagation();
               closeWidgetMenu();
-              spawnVisualWidgetCard({ widgetType: item.type });
+              const spawnedCard = spawnVisualWidgetCard({ widgetType: item.type });
+              if (spawnedCard?.id && spawnedCard._widgetRecord) {
+                const clonedWidget = typeof cloneJson === 'function'
+                  ? cloneJson(spawnedCard._widgetRecord)
+                  : JSON.parse(JSON.stringify(spawnedCard._widgetRecord));
+                state.recordAtomicUndoGroup?.(`design-widget-${spawnedCard.id}-${Date.now().toString(36)}`, {
+                  before: { frames: null, connectors: null },
+                  after: {
+                    frames: null,
+                    connectors: null,
+                    createdCards: [{
+                      id: spawnedCard.id,
+                      kind: 'widget',
+                      widget: clonedWidget,
+                      geometry: persistentEntityGeometry(spawnedCard),
+                    }],
+                    createdShapes: [],
+                  },
+                  movedItems: [],
+                });
+              }
             },
           },
           el('span', { class: 'egd-canvas-widget-menu-title' }, item.label),
@@ -19887,7 +19927,8 @@
       const bagRect = isBoxVis(document.getElementById('egd-preset-bag'));
       const zoomRect = isBoxVis(document.getElementById('egd-zoom-indicator'));
       const railRect = isBoxVis(document.getElementById('egd-desk-rail'));
-      const hudObstacles = [dockRect, minimapRect, bagRect, zoomRect, railRect].filter(Boolean);
+      const noticeRect = isBoxVis(document.getElementById('egd-board-notice'));
+      const hudObstacles = [dockRect, minimapRect, bagRect, zoomRect, railRect, noticeRect].filter(Boolean);
       const bottomRowOffset = minimapRect ? 86 : 14;
       const vertW = 60;
       const vertH = 196;
@@ -20678,6 +20719,12 @@
       container.appendChild(node);
     };
     const item = line => /^ {0,3}(?:([0-9]{1,9})[.)]|[-+*])[ \t]+(\S.*)$/.exec(line);
+    const nestedItem = line => /^([ \t]*)(?:([0-9]{1,9})[.)]|[-+*])[ \t]+(\S.*)$/.exec(line);
+    const indentWidth = ws => {
+      let width = 0;
+      for (let k = 0; k < ws.length; k++) width += ws[k] === '\t' ? 4 : 1;
+      return width;
+    };
     const heading = line => /^ {0,3}(#{1,6})[ \t]+(\S.*)$/.exec(line);
     const fence = line => /^ {0,3}(`{3,}(?![`~])|~{3,}(?![`~]))(.*)$/.exec(line);
     const hrule = line => /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/.test(line);
@@ -20796,14 +20843,40 @@
       }
       const first = item(line);
       if (first) {
-        const ordered = !!first[1];
-        const list = el(ordered ? 'ol' : 'ul', ordered ? { start: first[1] } : {});
-        for (let row; i < lines.length && (row = item(lines[i])) && !!row[1] === ordered; i++) {
-          const child = el('li', ordered ? { value: row[1] } : {});
-          Markdown.appendMarkdown(child, row[2], context);
-          list.appendChild(child);
+        const firstNested = nestedItem(line);
+        const rootOrdered = !!first[1];
+        const rootList = el(rootOrdered ? 'ol' : 'ul', rootOrdered ? { start: first[1] } : {});
+        const stack = [{ list: rootList, indent: indentWidth(firstNested ? firstNested[1] : ''), ordered: rootOrdered, lastLi: null }];
+        for (let row; i < lines.length && (row = nestedItem(lines[i]));) {
+          const ind = indentWidth(row[1]);
+          const ord = !!row[2];
+          let top = stack[stack.length - 1];
+          if (ind > top.indent && top.lastLi && stack.length < 6) {
+            const subList = el(ord ? 'ol' : 'ul', ord ? { start: row[2] } : {});
+            top.lastLi.appendChild(subList);
+            top = { list: subList, indent: ind, ordered: ord, lastLi: null };
+            stack.push(top);
+          } else {
+            while (stack.length > 1 && ind < stack[stack.length - 1].indent) stack.pop();
+            top = stack[stack.length - 1];
+            if (ord !== top.ordered) {
+              if (stack.length === 1) break;
+              stack.pop();
+              const parent = stack[stack.length - 1];
+              if (!parent?.lastLi) break;
+              const subList = el(ord ? 'ol' : 'ul', ord ? { start: row[2] } : {});
+              parent.lastLi.appendChild(subList);
+              top = { list: subList, indent: ind, ordered: ord, lastLi: null };
+              stack.push(top);
+            }
+          }
+          const child = el('li', ord ? { value: row[2] } : {});
+          Markdown.appendMarkdown(child, row[3], context);
+          top.list.appendChild(child);
+          top.lastLi = child;
+          i++;
         }
-        container.appendChild(list);
+        container.appendChild(rootList);
         continue;
       }
       const start = i++;
@@ -35577,7 +35650,9 @@
         : null,
       el('button', { class: 'egd-codex-thread-menu-item', onclick: () => codexBridge.closeMessageMenu() }, '닫기'));
       const messageMenuAvailable = (thread, message) => ChatState.chatMessageForkPoint(thread, message)
-        || (thread.type === 'dm' && ThreadRouting.shareableMessage(message));
+        || (thread.type === 'dm' && ThreadRouting.shareableMessage(message))
+        || (typeof message?.content === 'string' && message.content.trim() !== ''
+          && !['streaming', 'submitting', 'unconfirmed', 'error', 'failed'].includes(message?.status));
       const renderMessageMenuTrigger = (thread, message) => {
         if (!messageMenuAvailable(thread, message)) return null;
         const open = codex.messageMenu?.threadId === thread.id && codex.messageMenu.messageId === message.id;
@@ -49384,7 +49459,7 @@
       class: `egd-canvas-shape egd-canvas-shape-${shapeType}`,
       data: { shapeType },
       title: CANVAS_SHAPE_TITLES[shapeType],
-      style: { zIndex: String(++cardZ) },
+      style: { zIndex: shapeType === 'highlight' ? '39980' : String(++cardZ) },
     });
     if (shapeType === 'line' || shapeType === 'arrow') {
       shape.appendChild(el('span', { class: 'egd-canvas-shape-line-stroke' }));
@@ -49399,7 +49474,7 @@
         svgEl('polyline', { ...stroke, class: 'egd-canvas-shape-path-hit', stroke: 'transparent', 'stroke-width': '14', 'pointer-events': 'stroke', cursor: 'move' })));
       shape._pathPoints = [];
     }
-    if (shapeType === 'label') {
+    if (shapeType === 'label' || shapeType === 'highlight') {
       shape.appendChild(el('span', { class: 'egd-canvas-shape-label-text', spellcheck: 'false' }));
       shape._labelText = '';
     }
@@ -49505,6 +49580,12 @@
       if (!shape.isConnected) return;
       const value = commit ? SurfaceState.normalizeCanvasLabelText(text.innerText ?? text.textContent) : before;
       if (!value) {
+        if (shape.dataset?.shapeType === 'highlight') {
+          text.textContent = '';
+          shape._labelText = '';
+          if (value !== before) markAgendaDirty(created ? 'create-shape' : 'edit-shape', shape);
+          return;
+        }
         if (state.activeEntityId === shape.id) setActiveEntity(null);
         shape._cleanup?.();
         shape.remove();
@@ -49538,6 +49619,7 @@
 
   function finishCanvasLabelEdits() {
     const open = Array.from(document.querySelectorAll('.egd-canvas-shape-label[data-editing="true"]'));
+    for (const shape of document.querySelectorAll('.egd-canvas-shape-highlight[data-editing="true"]')) open.push(shape);
     for (const shape of open) shape._finishLabelEdit?.(true);
     return open.length > 0;
   }
@@ -49556,7 +49638,7 @@
         return;
       }
       setActiveEntity(shape);
-      shape.style.zIndex = String(++cardZ);
+      if (shape.dataset.shapeType !== 'highlight') shape.style.zIndex = String(++cardZ);
       drag = {
         x: ev.clientX,
         y: ev.clientY,
@@ -49566,7 +49648,7 @@
       ev.preventDefault();
       ev.stopPropagation();
     });
-    if (shape.dataset.shapeType === 'label') {
+    if (shape.dataset.shapeType === 'label' || shape.dataset.shapeType === 'highlight') {
       shape.addEventListener('dblclick', (ev) => {
         if (shape.dataset.editing === 'true') return;   // word selection while typing
         ev.preventDefault();
@@ -61483,6 +61565,14 @@
         draw.shape.classList.remove('egd-canvas-shape-drawing');
         setActiveEntity(draw.shape);
         markAgendaDirty('create-shape', draw.shape);
+        const serializedShape = typeof serializeShapeState === 'function' ? serializeShapeState(draw.shape) : null;
+        if (serializedShape) {
+          state.recordAtomicUndoGroup?.(`design-shape-${draw.shape.id}-${Date.now().toString(36)}`, {
+            before: { frames: null, connectors: null },
+            after: { frames: null, connectors: null, createdCards: [], createdShapes: [serializedShape] },
+            movedItems: [],
+          });
+        }
         return;
       }
       if (!marqueeSel) return;
@@ -61944,7 +62034,17 @@
     };
     const liveCards = () => Array.from(layer.querySelectorAll(':scope > .egd-canvas-card')).filter(card => card.isConnected && card.id);
     const liveRegions = () => Array.from(layer.querySelectorAll(':scope > .egd-board-region')).filter(region => region.isConnected && region.id);
-    const rectOf = node => (node?.isConnected ? CanvasLayout.toWorldRect(persistentEntityGeometry(node)) : null);
+    const rectOf = node => {
+      if (!node?.isConnected) return null;
+      const geom = persistentEntityGeometry(node);
+      if (geom && node.classList?.contains?.('egd-canvas-card') && !isCardFullscreen(node) && !node._sideDockSnapshot) {
+        const ow = Number(node.offsetWidth) || 0;
+        const oh = Number(node.offsetHeight) || 0;
+        if (ow > geom.width) geom.width = Math.round(ow);
+        if (oh > geom.height) geom.height = Math.round(oh);
+      }
+      return CanvasLayout.toWorldRect(geom);
+    };
     // W10-07: run anchored memo repinMemoCard (_egdOnChromeDragEnd) before committing move history
     // (kept outside applyGestureSnap..// --- undo / redo for v9-glide off-identity).
     let gestureCancelPending = false;
@@ -61992,17 +62092,22 @@
     const visibleWorldBox = () => worldBox({ left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight });
     const safeWorldBox = () => {
       const safe = safeViewportRect();
-      return worldBox({ left: safe.left, top: safe.top, right: safe.left + safe.width, bottom: safe.top + safe.height });
+      const box = worldBox({ left: safe.left, top: safe.top, right: safe.left + safe.width, bottom: safe.top + safe.height });
+      if (typeof cardChromeLayerOn === 'function' && cardChromeLayerOn()) {
+        const zoom = Math.max(0.25, typeof canvasZoom === 'function' ? canvasZoom() : (Number(state?.zoom) || 1));
+        const barH = Number((typeof cardChromeLayerModule !== 'undefined' ? cardChromeLayerModule : null)?.CHROME_BAR_HEIGHT) || 32;
+        box.chromeTopInset = Math.ceil(barH / zoom);
+      }
+      return box;
     };
     const minCardSize = card => {
       const style = window.getComputedStyle(card);
       const width = parsePxNumber(style.minWidth, 320) || 320;
       const height = parsePxNumber(style.minHeight, 250) || 250;
       const shellMin = card?._deskWindowShell?.minSize;
-      return {
-        width: Number.isFinite(shellMin?.width) ? Math.max(width, shellMin.width) : width,
-        height: Number.isFinite(shellMin?.height) ? Math.max(height, shellMin.height) : height,
-      };
+      const minWidth = Number.isFinite(shellMin?.width) ? Math.max(width, shellMin.width) : width;
+      const minHeight = Number.isFinite(shellMin?.height) ? Math.max(height, shellMin.height) : height;
+      return { width: minWidth, height: minHeight, minWidth, minHeight };
     };
     // 임시 이름 (Lane KBRESIZE, EGDESK_CARD_CHROME_KB_RESIZE / egdesk.cardChromeKbResize, default off):
     // When ON, Alt+Shift+Arrow on .egd-card-chrome-grip resizes by 24 world px using the same minCardSize and layout history.
@@ -62064,10 +62169,27 @@
     // The View bar (a card's title row) takes focus after a placement change so
     // ⌘/Ctrl+Z reaches the layout history and not the page or terminal inside.
     const focusViewBar = card => {
-      const header = card?.isConnected ? card.querySelector(HEADER_SELECTOR) : null;
-      if (!header || header.contains(document.activeElement)) return;
-      if (!header.hasAttribute('tabindex')) header.setAttribute('tabindex', '-1');
-      try { header.focus({ preventScroll: true }); } catch {}
+      if (!card?.isConnected) return;
+      const isVisibleFocusable = node => {
+        if (!node || !node.isConnected || node.hidden || node.disabled || node.closest?.('[hidden], [inert]')) return false;
+        try {
+          const cs = typeof getComputedStyle === 'function' ? getComputedStyle(node) : null;
+          if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) return false;
+          const r = node.getBoundingClientRect?.();
+          if (r && r.width === 0 && r.height === 0) return false;
+        } catch {}
+        return true;
+      };
+      const chromeGrip = card.id
+        ? document.querySelector?.(`#egd-card-chrome-layer .egd-card-chrome-item[data-card-id="${card.id}"] .egd-card-chrome-bar > .egd-card-chrome-grip`)
+        : null;
+      const header = card.querySelector?.(HEADER_SELECTOR) || null;
+      const target = isVisibleFocusable(chromeGrip)
+        ? chromeGrip
+        : (isVisibleFocusable(header) ? header : (chromeGrip || header));
+      if (!target || target.contains?.(document.activeElement)) return;
+      if (!target.hasAttribute?.('tabindex')) target.setAttribute?.('tabindex', '-1');
+      try { target.focus?.({ preventScroll: true }); } catch { try { target.focus?.(); } catch {} }
     };
 
     // --- guide lines (screen px, fade out shortly after the gesture) ---
@@ -62429,7 +62551,8 @@
       const active = document.activeElement;
       if (!active || active === document.body || active === document.documentElement || active === viewport) return true;
       if (active.closest?.('input, textarea, select, [contenteditable], browser, iframe, .egd-card-body, .egd-chat-card-body, '
-        + '.egd-desk-window-body, #egd-hud, #egd-codex-input-panel, #egd-dock, #egd-preset-bag, #egd-desk-rail, #egd-canvas-design-bar, #egd-canvas-widget-menu, #egd-storyline-hud')) return false;
+        + '.egd-desk-window-body, #egd-hud, #egd-codex-input-panel, #egd-dock, #egd-preset-bag, #egd-desk-rail, #egd-canvas-widget-menu, #egd-storyline-hud')) return false;
+      if (active.closest?.('#egd-canvas-design-bar')) return true;
       if (active.closest?.('.egd-entity-frame')) return true;
       return !!active.closest?.(VIEW_BAR_FOCUS_SELECTOR) || !!active.classList?.contains('egd-canvas-card');
     };
@@ -62594,6 +62717,7 @@
       }
       state.canvasConnectors?.syncAll?.();
       refreshDeskMinimap?.();
+      state.canvasDesignBar?.scheduleClearance?.({ force: true });
       scheduleDeskSessionSave();
       return true;
     };
