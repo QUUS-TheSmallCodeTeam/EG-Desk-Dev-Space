@@ -969,7 +969,7 @@ export function createVisualBriefHost({
     }
   }
 
-  function mountInHost(targetMode, brief, { spatialAutoExpand = false } = {}) {
+  function mountInHost(targetMode, brief, { spatialAutoExpand = false, passive = false } = {}) {
     if (!view?.element) return false;
     hostMode = targetMode;
 
@@ -1016,7 +1016,9 @@ export function createVisualBriefHost({
         content.replaceChildren?.(view.element);
       }
       try { canvasCard._deskWindowShell?.setTitle?.(brief?.title || VISUAL_BRIEF_HOST_TEXT.cardTitle); } catch {}
-      try { focusCard?.(canvasCard); } catch {}
+      if (!passive) {
+        try { focusCard?.(canvasCard); } catch {}
+      }
       scheduleScrollCueSync();
       return true;
     }
@@ -1024,6 +1026,9 @@ export function createVisualBriefHost({
     if (typeof spawnCanvasBriefCard === 'function') {
       canvasCard = spawnCanvasBriefCard(brief, view.element, {
         cardId: VISUAL_BRIEF_CARD_ID,
+        passive,
+        activate: !passive,
+        reveal: !passive,
         onClose: () => {
           if (switchingHost) return;
           canvasCard = null;
@@ -1083,16 +1088,18 @@ export function createVisualBriefHost({
     clearRing();
     clearCallout();
 
+    const isPassive = Boolean(fromBridge || options?.passive || options?.fromBridge);
     const isSpatialAutoExpand = normalized.displayMode === 'spatial-canvas';
     const isSameExpandedBrief = Boolean(spatialExpandedBriefId && spatialExpandedBriefId === normalized.id);
-    const mounted = mountInHost(desiredMode, normalized, { spatialAutoExpand: isSpatialAutoExpand });
+    const mounted = mountInHost(desiredMode, normalized, { spatialAutoExpand: isSpatialAutoExpand, passive: isPassive });
     if (spatialExpandedBriefId && !isSameExpandedBrief) {
       collapseFromSpatialCanvas(spatialExpandedBriefId, { restoreSideDock: false });
     }
     if (mounted && isSpatialAutoExpand) {
       const expandExtra = {
         ...(isSameExpandedBrief ? { isUpdate: true } : {}),
-        ...(options?.skipCamera ? { skipCamera: true } : {}),
+        ...(options?.skipCamera || isPassive ? { skipCamera: true } : {}),
+        ...(isPassive ? { passive: true, fromBridge: true } : {}),
         ...(options?.isHydrate ? { isHydrate: true } : {}),
       };
       expandToSpatialCanvas(normalized, Object.keys(expandExtra).length ? expandExtra : null);
@@ -1601,7 +1608,7 @@ export function createVisualBriefHost({
     return true;
   }
 
-  function applyInPlaceBriefUpdate(nextBrief, { seq = null, autoEditNodeId = null, approvalOnly = false } = {}) {
+  function applyInPlaceBriefUpdate(nextBrief, { seq = null, autoEditNodeId = null, approvalOnly = false, passive = false } = {}) {
     if (!nextBrief || typeof nextBrief !== 'object') return false;
     const previous = approvalVersions.get(briefCache.get(nextBrief.id));
     if (Number.isSafeInteger(seq) && (previous || hasReceipt(nextBrief))) {
@@ -1634,6 +1641,7 @@ export function createVisualBriefHost({
     }
     const spatialExtra = {
       isUpdate: true,
+      ...(passive ? { skipCamera: true, passive: true, fromBridge: true } : {}),
       ...(typeof autoEditNodeId === 'string' && autoEditNodeId ? { autoEditNodeId } : {}),
     };
     if (activeBrief && nextBrief.id === activeBrief.id) {
@@ -2325,7 +2333,7 @@ export function createVisualBriefHost({
       // confirmed reissue has already restored its cache above.
       if (!briefCache.has(event.id) && event.seq <= dismissedApprovals.get(event.id)?.seq &&
           (event.type === 'brief.note.updated' || hasReceipt(event.brief))) return false;
-      applyInPlaceBriefUpdate(event.brief, { seq: event.seq });
+      applyInPlaceBriefUpdate(event.brief, { seq: event.seq, passive: true });
       return true;
     }
     if (event.type === 'brief.dismissed' && typeof event.id === 'string' && event.id) {
@@ -2416,7 +2424,7 @@ export function createVisualBriefHost({
         const priorSeq = hasReceipt(prior) || previous?.keys?.size ? previous?.seq : null;
         if (refresh) {
           // Keep the presentation's cursor, pending requests and newer per-receipt decisions.
-          applyInPlaceBriefUpdate(res.brief, { seq, approvalOnly: true });
+          applyInPlaceBriefUpdate(res.brief, { seq, approvalOnly: true, passive: true });
         } else {
           lastSyncedSeq = Math.max(lastSyncedSeq, seq);
           const shown = renderBrief(res.brief, {

@@ -15792,7 +15792,13 @@
       const storylineHud = document.getElementById('egd-storyline-hud');
       if (options.avoidStorylineHud !== false && storylineHud && !storylineHud.hidden) {
         const stRect = storylineHud.getBoundingClientRect?.();
-        if (stRect?.height > 0) top = Math.max(top, stRect.bottom + margin);
+        if (stRect?.height > 0) {
+          if (stRect.top > (window.innerHeight || 0) * 0.5) {
+            bottom = Math.min(bottom, stRect.top - margin);
+          } else {
+            top = Math.max(top, stRect.bottom + margin);
+          }
+        }
       }
       const designBar = document.getElementById('egd-canvas-design-bar');
       if (options.avoidDesignBar !== false && designBar && !designBar.hidden) {
@@ -46237,6 +46243,8 @@
     if (typeof syncEmptyCanvasHint === 'function') syncEmptyCanvasHint();
     const suppressCamera = Boolean(
       ctx?.skipCamera
+      || ctx?.passive
+      || ctx?.fromBridge
       || ctx?.isHydrate
       || state?.agenda?.restoreInProgress
       || state?.surface?.restoring,
@@ -46417,7 +46425,8 @@
     }
   }
 
-  function spawnVisualBriefCanvasCard(brief, viewEl, { cardId, onClose } = {}) {
+  function spawnVisualBriefCanvasCard(brief, viewEl, { cardId, onClose, passive = false, activate, reveal } = {}) {
+    const isPassive = Boolean(passive || activate === false || reveal === false);
     const placement = resolveCanvasCardPlacement('result', {});
     const width = Math.max(640, Math.min(840, placement.width || 720));
     const height = Math.max(480, Math.min(680, placement.height || 580));
@@ -46429,6 +46438,7 @@
       minWidth: 420,
       minHeight: 320,
       pinnable: false,
+      ...(isPassive ? { activate: false } : {}),
       style: { left: `${placement.x}px`, top: `${placement.y}px`, width: `${width}px`, height: `${height}px` },
     });
     const titleSpan = el('strong', { class: 'egd-desk-window-title' }, brief?.title || 'Visual Brief');
@@ -46442,8 +46452,10 @@
     shell.setTitle(brief?.title || 'Visual Brief');
     shell.slots.content.replaceChildren(viewEl);
     shell.root._cleanup = () => { try { onClose?.(); } catch {} };
-    revealPlacedCanvasCard(shell.root, { ...placement, width, height }, { kind: 'brief' });
-    focusCanvasCard(shell.root);
+    if (!isPassive) {
+      revealPlacedCanvasCard(shell.root, { ...placement, width, height }, { kind: 'brief' });
+      focusCanvasCard(shell.root);
+    }
     return shell.root;
   }
 

@@ -213,19 +213,36 @@ function createSvgEl(doc, tag, attrs = {}, text = null) {
   return node;
 }
 
+function measureFlowEdgePill(label) {
+  const text = fitSvgText(label, 12);
+  const width = Math.max(28, Math.round(measureSvgUnits(text) * 6.2 + 12));
+  return { text, width, height: 16 };
+}
+
 /**
  * Pure deterministic layered layout engine for `flow` blocks.
  * Assigns topological/BFS ranks to nodes and computes crisp SVG coordinates + Bezier edges.
  * Exported for direct unit testing.
  */
-export function computeFlowLayout(block) {
+export function computeFlowLayout(block, options = {}) {
   const nodes = Array.isArray(block?.nodes) ? block.nodes : [];
   const edges = Array.isArray(block?.edges) ? block.edges : [];
-  const direction = block?.direction === 'vertical' ? 'vertical' : 'horizontal';
+  let maxEdgePillW = 0;
+  for (const e of edges) {
+    if (typeof e?.label === 'string' && e.label.trim()) {
+      const m = measureFlowEdgePill(e.label);
+      if (m.width > maxEdgePillW) maxEdgePillW = m.width;
+    }
+  }
+  const hasSwimlaneGroup = nodes.some(n => Boolean(n?.group));
+  let direction = block?.direction === 'vertical' ? 'vertical' : 'horizontal';
+  if (options?.compact === true && direction === 'horizontal' && !hasSwimlaneGroup && nodes.length >= 4 && maxEdgePillW > 0) {
+    direction = 'vertical';
+  }
 
   const nodeW = direction === 'vertical' ? 220 : 164;
   const nodeH = 64;
-  const gapPrimary = direction === 'vertical' ? 54 : 64;
+  const gapPrimary = direction === 'vertical' ? 54 : Math.max(64, maxEdgePillW + 24);
   const gapSecondary = direction === 'vertical' ? 32 : 28;
   const padX = 24;
   const padY = 24;
@@ -1117,7 +1134,7 @@ function renderBlock(doc, block, { onSpotlight, onCopyCode, onChecklistToggle, o
     }
 
     case 'flow': {
-      const layout = computeFlowLayout(block);
+      const layout = computeFlowLayout(block, { compact: isInspector });
       const wrap = createEl(doc, 'div', {
         className: 'egd-vbrief-flow-wrap',
         data: { direction: layout.direction },
@@ -1173,6 +1190,7 @@ function renderBlock(doc, block, { onSpotlight, onCopyCode, onChecklistToggle, o
       }
 
       const edgesGroup = createSvgEl(doc, 'g', { class: 'egd-vbrief-flow-edges' });
+      const edgeLabelsGroup = createSvgEl(doc, 'g', { class: 'egd-vbrief-flow-edge-labels' });
       for (const edge of layout.edges) {
         const edgeG = createSvgEl(doc, 'g', {
           class: 'egd-vbrief-flow-edge',
@@ -1185,12 +1203,17 @@ function renderBlock(doc, block, { onSpotlight, onCopyCode, onChecklistToggle, o
           'marker-end': `url(#${markerId})`,
         }));
         if (edge.label) {
-          const fittedEdge = fitSvgText(edge.label, 12);
-          const pillW = Math.max(28, Math.round(measureSvgUnits(fittedEdge) * 6.2 + 12));
-          const pillH = 16;
-          const pillX = Math.max(6, Math.min(layout.width - pillW - 6, Math.round(edge.midX - pillW / 2)));
           edgeG.appendChild(createSvgEl(doc, 'title', {}, edge.label));
-          edgeG.appendChild(createSvgEl(doc, 'rect', {
+          const pill = measureFlowEdgePill(edge.label);
+          const pillW = pill.width;
+          const pillH = pill.height;
+          const pillX = Math.max(6, Math.min(layout.width - pillW - 6, Math.round(edge.midX - pillW / 2)));
+          const labelG = createSvgEl(doc, 'g', {
+            class: 'egd-vbrief-flow-edge-label-group',
+            'data-tone': edge.tone || 'neutral',
+          });
+          labelG.appendChild(createSvgEl(doc, 'title', {}, edge.label));
+          labelG.appendChild(createSvgEl(doc, 'rect', {
             x: pillX,
             y: Math.round(edge.midY - pillH / 2),
             width: pillW,
@@ -1199,12 +1222,13 @@ function renderBlock(doc, block, { onSpotlight, onCopyCode, onChecklistToggle, o
             ry: 8,
             class: 'egd-vbrief-flow-edge-bg',
           }));
-          edgeG.appendChild(createSvgEl(doc, 'text', {
+          labelG.appendChild(createSvgEl(doc, 'text', {
             x: Math.round(pillX + pillW / 2),
             y: edge.midY + 3.5,
             'text-anchor': 'middle',
             class: 'egd-vbrief-flow-edge-label',
-          }, fittedEdge));
+          }, pill.text));
+          edgeLabelsGroup.appendChild(labelG);
         }
         edgesGroup.appendChild(edgeG);
       }
@@ -1295,6 +1319,7 @@ function renderBlock(doc, block, { onSpotlight, onCopyCode, onChecklistToggle, o
         nodesGroup.appendChild(g);
       }
       svg.appendChild(nodesGroup);
+      svg.appendChild(edgeLabelsGroup);
       wrap.appendChild(svg);
       contentHost.appendChild(wrap);
       break;

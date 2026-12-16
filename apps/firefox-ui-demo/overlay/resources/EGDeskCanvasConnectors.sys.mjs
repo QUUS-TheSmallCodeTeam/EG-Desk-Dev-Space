@@ -623,6 +623,7 @@ export function resolveConnectorPillClearOfObstacles(pillPlacement, geom, {
   screenBelow = false,
   tightLiftPx = 24,
   allowOuterEscape = true,
+  safeTopWorldY = null,
 } = {}) {
   if (!pillPlacement || !geom?.d) return pillPlacement;
   const safeZoom = Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
@@ -678,8 +679,12 @@ export function resolveConnectorPillClearOfObstacles(pillPlacement, geom, {
     && (portSpan < 64 || (pillTooWideForCorridor && (hasCompactEndpoint || safeZoom >= 0.75)));
   const endpointOverlapArea = (box) => endpoints.reduce((sum, r) => sum + measurePillRectOverlap(box, r, 0).area, 0);
   const narrowEndpointHit = isNarrowGap && endpointOverlapArea(initialBox) > 0;
+  const enforceSafeTop = Number.isFinite(safeTopWorldY);
+  const corridorHasVisibleFloor = !enforceSafeTop
+    || Math.max(...endpoints.map(r => r.y + r.height), initialBox.y) >= safeTopWorldY;
+  const clipsTopHud = (box) => enforceSafeTop && corridorHasVisibleFloor && (box.y - box.halfHeight) < safeTopWorldY;
 
-  if (!invadesEndpoints(initialBox) && !hitsObstacles(initialBox) && !narrowEndpointHit) {
+  if (!invadesEndpoints(initialBox) && !hitsObstacles(initialBox) && !narrowEndpointHit && !clipsTopHud(initialBox)) {
     return pillPlacement;
   }
 
@@ -713,7 +718,7 @@ export function resolveConnectorPillClearOfObstacles(pillPlacement, geom, {
       return m.centerInside || m.pillRatio >= 0.10;
     });
     if (hitsAnyCard) continue;
-    if (invadesEndpoints(box) || hitsObstacles(box)) continue;
+    if (invadesEndpoints(box) || hitsObstacles(box) || clipsTopHud(box)) continue;
     const paddedClean = endpoints.every(r => measurePillRectOverlap(box, r, endPad).area === 0)
       && obstacles.every(r => measurePillRectOverlap(box, r, obsPad).area === 0)
       && otherCards.every(r => measurePillRectOverlap(box, r, 0).area === 0);
@@ -785,7 +790,8 @@ export function resolveConnectorPillClearOfObstacles(pillPlacement, geom, {
         outerSide: pt.side,
       };
       const box = boxOf(cand);
-      const clean = endpoints.every(r => measurePillRectOverlap(box, r, endPad).area === 0)
+      const clean = !clipsTopHud(box)
+        && endpoints.every(r => measurePillRectOverlap(box, r, endPad).area === 0)
         && obstacles.every(r => measurePillRectOverlap(box, r, obsPad).area === 0)
         && otherCards.every(r => measurePillRectOverlap(box, r, 0).area === 0);
       if (!clean) continue;
@@ -1210,6 +1216,7 @@ export function createCanvasConnectorController({
   getTargetRect = () => null,
   listTargets = () => [],
   getZoom = null,
+  getSafeTopWorldY = null,
   clientToWorld = (x, y) => ({ x, y }),
   onChange = null,
   onLabelEdit = null,
@@ -1573,6 +1580,44 @@ export function createCanvasConnectorController({
     return true;
   }
 
+  function readSafeTopWorldY() {
+    if (typeof getSafeTopWorldY === 'function') {
+      try {
+        const injected = Number(getSafeTopWorldY());
+        if (Number.isFinite(injected)) return injected;
+      } catch {}
+    }
+    if (!doc || typeof doc.getElementById !== 'function') return null;
+    let topHudBottom = 0;
+    const railEl = doc.getElementById('egd-desk-rail');
+    if (railEl && !railEl.hidden && !railEl.classList?.contains?.('egd-hud-hidden') && typeof railEl.getBoundingClientRect === 'function') {
+      try {
+        const rr = railEl.getBoundingClientRect();
+        if (rr && rr.width > 0 && rr.height > 0 && rr.bottom > 0) {
+          topHudBottom = Math.max(topHudBottom, Math.ceil(rr.bottom));
+        }
+      } catch {}
+    }
+    if (topHudBottom <= 0) {
+      const hudEl = doc.getElementById('egd-hud');
+      if (hudEl && !hudEl.hidden && !hudEl.classList?.contains?.('egd-hud-hidden') && typeof hudEl.getBoundingClientRect === 'function') {
+        try {
+          const hr = hudEl.getBoundingClientRect();
+          if (hr && hr.width > 200 && hr.height > 0 && hr.height <= 96 && hr.top <= 16 && hr.bottom > 0) {
+            topHudBottom = Math.max(topHudBottom, Math.ceil(hr.bottom));
+          }
+        } catch {}
+      }
+    }
+    if (topHudBottom <= 0) return null;
+    const safeTopScreenY = Math.max(58, topHudBottom + 6);
+    try {
+      const worldPt = clientToWorld(0, safeTopScreenY);
+      if (worldPt && Number.isFinite(worldPt.y)) return worldPt.y;
+    } catch {}
+    return safeTopScreenY;
+  }
+
   // 임시 이름 (Lane P7CHROME-E) HELPERS BEGIN: the pill host inside Layer 2 (see the module head), mounted, kept and removed only by syncPillLayer.
   let pillHostEl = null;
   let pillLayer2El = null;
@@ -1806,6 +1851,7 @@ export function createCanvasConnectorController({
     const pillObstacleRects = minimizedTileObstacles.length > 0
       ? [...layer2Obstacles, ...minimizedTileObstacles]
       : layer2Obstacles;
+    const safeTopWorldY = readSafeTopWorldY();
 
     // =========================================================================
     // PHASE 2: COMPUTE PHASE — pure math (ZERO DOM reads or writes)
@@ -1896,6 +1942,7 @@ export function createCanvasConnectorController({
         screenLabels: screenLabelsOn,
         screenBelow: screenBelowOn,
         allowOuterEscape: !occludedAtInitial,
+        safeTopWorldY,
       });
       const pillBox = computeConnectorPillWorldBox(resolvedPlacement, {
         label: item.label,
