@@ -36,41 +36,90 @@ export async function requestTag(review, sha256Hex) {
 const bad = () => {
   throw Error('invalid-presence');
 };
-const rect = (v) =>
-  v && ['x', 'y', 'width', 'height'].every((k) => Number.isFinite(v[k])) && v.width > 0 && v.height > 0
-    ? { x: v.x, y: v.y, width: v.width, height: v.height }
-    : null;
+const PRESENCE_UNSAFE_CTRL_RE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069\u200e\u200f\u061c]+/g;
+const PRESENCE_LONE_SURROGATE_RE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
+const PRESENCE_SECRET_RE = /\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}|\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\b|\b(?:sk-[A-Za-z0-9_-]{12,}|(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9_-]{10,}|AIza[0-9A-Za-z_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|(?:AKIA|ASIA)[0-9A-Z]{16}|ya29\.[A-Za-z0-9._-]{16,})\b|(?<![A-Za-z0-9_./-])1\/\/0[A-Za-z0-9._-]{20,}(?![A-Za-z0-9._-])|\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|secret[_-]?key|client[_-]?secret|password|passwd|pwd|secret)\s*[:=]\s*(?:"[^"\n]+"|'[^'\n]+'|[^\s,;]+)/gi;
+const PRESENCE_KO_SECRET_RE = /(?<![0-9.,kKmM만천백억\p{L}])(비밀\s*번호|패스워드|비번|암호(?!화)|시크릿(?:\s*키)?|인증\s*토큰|액세스\s*토큰|리프레시\s*토큰|API\s*키|비밀\s*키|보안\s*키)\s*([:=])\s*(?:"[^"\n]+"|'[^'\n]+'|[^\s,;]+)/giu;
+
+function sanitizeLocalMember(raw) {
+  if (typeof raw !== 'string') return '';
+  let out = raw
+    .replace(PRESENCE_UNSAFE_CTRL_RE, ' ')
+    .replace(PRESENCE_LONE_SURROGATE_RE, '')
+    .replace(PRESENCE_SECRET_RE, '[REDACTED]');
+  if (/[\u1100-\u11ff]/.test(out)) {
+    const nfc = out.normalize('NFC');
+    const replaced = nfc.replace(PRESENCE_KO_SECRET_RE, '$1$2 [REDACTED]');
+    if (replaced !== nfc) out = replaced;
+  } else {
+    out = out.replace(PRESENCE_KO_SECRET_RE, '$1$2 [REDACTED]');
+  }
+  return out.replace(/\s+/g, ' ').trim();
+}
+
+const rect = (v) => {
+  if (!v || typeof v !== 'object') return null;
+  try {
+    const x = v.x, y = v.y, width = v.width, height = v.height;
+    return Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(width) && Number.isFinite(height) && width > 0 && height > 0
+      ? { x, y, width, height }
+      : null;
+  } catch {
+    return null;
+  }
+};
 const count = (v) => (Number.isSafeInteger(v) && v >= 0 ? v : bad());
 const only = (v, keys) =>
   v !== null && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).every((k) => keys.includes(k)) ? v : bad();
 
 /** Whitelist rebuild of a presence answer. Anything else (a name, text, a URL, a pointer) makes the whole answer invalid. */
 export function checkedPresence(raw, board) {
-  only(raw, ['version', 'board', 'self', 'share', 'staleMs', 'expireMs', 'members', 'resolved']);
-  const resolved = [];
-  if (raw.resolved !== undefined) {
-    if (!Array.isArray(raw.resolved) || raw.resolved.length > REQUESTER.maxTags) bad();
-    for (const row of raw.resolved) {
-      only(row, ['tag', 'member']);
-      if (typeof row.tag !== 'string' || !tagShape.test(row.tag) || typeof row.member !== 'string' || !alias.test(row.member) || row.member === raw.self) bad();
-      resolved.push({ tag: row.tag, member: row.member });
+  try {
+    only(raw, ['version', 'board', 'self', 'share', 'staleMs', 'expireMs', 'members', 'resolved']);
+    const version = raw.version;
+    const rawBoard = raw.board;
+    const self = raw.self;
+    const rawResolved = raw.resolved;
+    const rawMembers = raw.members;
+    if (version !== 1 || rawBoard !== board || typeof self !== 'string' || !alias.test(self) || !Array.isArray(rawMembers) || rawMembers.length > PRESENCE.maxMembers) bad();
+    const resolved = [];
+    if (rawResolved !== undefined) {
+      if (!Array.isArray(rawResolved) || rawResolved.length > REQUESTER.maxTags) bad();
+      for (let i = 0; i < rawResolved.length; i++) {
+        const row = rawResolved[i];
+        only(row, ['tag', 'member']);
+        const tag = row.tag;
+        const member = row.member;
+        if (typeof tag !== 'string' || !tagShape.test(tag) || typeof member !== 'string' || !alias.test(member) || member === self) bad();
+        resolved.push({ tag, member });
+      }
     }
-  }
-  if (raw.version !== 1 || raw.board !== board || typeof raw.self !== 'string' || !alias.test(raw.self) || !Array.isArray(raw.members) || raw.members.length > PRESENCE.maxMembers) bad();
-  const seen = new Set([raw.self]);
-  return {
-    self: raw.self,
-    resolved,
-    members: raw.members.map((m) => {
+    const seen = new Set([self]);
+    const members = [];
+    for (let i = 0; i < rawMembers.length; i++) {
+      const m = rawMembers[i];
       only(m, ['member', 'active', 'inputAgeMs', 'ageMs', 'viewport', 'focusCard']);
-      if (typeof m.member !== 'string' || !alias.test(m.member) || seen.has(m.member) || typeof m.active !== 'boolean') bad();
-      seen.add(m.member);
-      if (m.viewport !== null) only(m.viewport, ['x', 'y', 'width', 'height']);
-      if (m.viewport !== null && !rect(m.viewport)) bad();
-      if (m.focusCard !== null && !(typeof m.focusCard === 'string' && uuid.test(m.focusCard))) bad();
-      return { member: m.member, active: m.active, inputAgeMs: count(m.inputAgeMs), ageMs: count(m.ageMs), viewport: rect(m.viewport), focusCard: m.focusCard };
-    }),
-  };
+      const member = m.member;
+      const active = m.active;
+      const inputAgeMs = count(m.inputAgeMs);
+      const ageMs = count(m.ageMs);
+      const rawViewport = m.viewport;
+      const focusCard = m.focusCard;
+      if (typeof member !== 'string' || !alias.test(member) || seen.has(member) || typeof active !== 'boolean') bad();
+      seen.add(member);
+      let viewport = null;
+      if (rawViewport !== null) {
+        only(rawViewport, ['x', 'y', 'width', 'height']);
+        viewport = rect(rawViewport);
+        if (!viewport) bad();
+      }
+      if (focusCard !== null && !(typeof focusCard === 'string' && uuid.test(focusCard))) bad();
+      members.push({ member, active, inputAgeMs, ageMs, viewport, focusCard });
+    }
+    return { self, resolved, members };
+  } catch {
+    bad();
+  }
 }
 /**
  * The joint Board projections of this Desk as presence inputs. Read-only: it looks at where this person put each Board
@@ -78,26 +127,45 @@ export function checkedPresence(raw, board) {
  *   projections() -> [{ boardId, jointAccess, offset, members: [{ sourceId, viewId }], idMap }]
  *   boardOf(projection) -> { id, epoch } | null     node(viewId) -> element | null     geometry(element) -> rect
  */
-export function projectionPresence({ projections, boardOf, node, geometry }) {
-  const live = () =>
-    (projections() || [])
-      .map((p) => ({ p, b: boardOf(p) }))
-      .filter(({ p, b }) => b && typeof b.id === 'string' && uuid.test(b.id) && b.epoch === p.jointAccess && Number.isFinite(p.offset?.x) && Number.isFinite(p.offset?.y));
+export function projectionPresence(opts) {
+  const { projections, boardOf, node, geometry } = opts && typeof opts === 'object' ? opts : {};
+  const live = () => {
+    let list = [];
+    try { list = (typeof projections === 'function' ? projections() : []) || []; } catch { return []; }
+    if (!Array.isArray(list)) return [];
+    const out = [];
+    for (const p of list) {
+      if (!p || typeof p !== 'object') continue;
+      let b = null;
+      try { b = typeof boardOf === 'function' ? boardOf(p) : null; } catch { continue; }
+      if (b && typeof b.id === 'string' && uuid.test(b.id) && b.epoch === p.jointAccess && Number.isFinite(p.offset?.x) && Number.isFinite(p.offset?.y)) {
+        out.push({ p, b });
+      }
+    }
+    return out;
+  };
   return {
     boards: () =>
       live().map(({ p, b }) => {
         let region = null;
         for (const m of p.members || []) {
-          const el = node(m.viewId);
-          const g = el && el.isConnected !== false ? rect(geometry(el)) : null;
+          let g = null;
+          try {
+            const el = typeof node === 'function' ? node(m.viewId) : null;
+            g = el && el.isConnected !== false && typeof geometry === 'function' ? rect(geometry(el)) : null;
+          } catch {
+            g = null;
+          }
           if (!g) continue;
           if (!region) region = g;
           else {
             const right = Math.max(region.x + region.width, g.x + g.width),
               bottom = Math.max(region.y + region.height, g.y + g.height);
-            region = { x: Math.min(region.x, g.x), y: Math.min(region.y, g.y), width: 0, height: 0 };
-            region.width = right - region.x;
-            region.height = bottom - region.y;
+            const nextX = Math.min(region.x, g.x), nextY = Math.min(region.y, g.y);
+            const nextW = right - nextX, nextH = bottom - nextY;
+            if (Number.isFinite(nextX) && Number.isFinite(nextY) && Number.isFinite(nextW) && Number.isFinite(nextH) && nextW > 0 && nextH > 0) {
+              region = { x: nextX, y: nextY, width: nextW, height: nextH };
+            }
           }
         }
         return { id: b.id, offset: { x: p.offset.x, y: p.offset.y }, region };
@@ -127,10 +195,19 @@ const overlaps = (a, b) => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b
  * Sharing is per Board and starts 'off' (nothing leaves). 'active' sends only "here + input age"; 'region' adds the view
  * rectangle (only while it overlaps that Board's region on this Desk) and the focused card of that Board.
  */
-export function createJointPresence({ send, self, boards, cardAlias = () => null, cardId = () => null, now = Date.now, initialShare = null, onShareChange = null }) {
-  const share = new Map(
-    Object.entries(initialShare && typeof initialShare === 'object' ? initialShare : {}).filter(([k, v]) => uuid.test(k) && SHARE_LEVELS.includes(v)),
-  );
+export function createJointPresence(opts) {
+  const { send, self, boards, cardAlias = () => null, cardId = () => null, now = Date.now, initialShare = null, onShareChange = null } = opts && typeof opts === 'object' ? opts : {};
+  const share = new Map();
+  if (initialShare && typeof initialShare === 'object') {
+    let keys = [];
+    try { keys = Object.keys(initialShare); } catch {}
+    for (const k of keys) {
+      try {
+        const v = initialShare[k];
+        if (uuid.test(k) && SHARE_LEVELS.includes(v)) share.set(k, v);
+      } catch {}
+    }
+  }
   const feeds = new Map(); // board id -> { at, members, self }
   const claimed = new Map(); // tag -> until (requests this person made and announces on the Boards they share presence on)
   const watched = new Map(); // tag -> until (requests this person received and asks the service about)
@@ -170,7 +247,7 @@ export function createJointPresence({ send, self, boards, cardAlias = () => null
     const view = rect(me.viewport),
       region = rect(board.region);
     // Only while this person is looking at this Board: the rest of the Desk is not this Board's business.
-    body.viewport = region && overlaps(view, region) ? { x: view.x - board.offset.x, y: view.y - board.offset.y, width: view.width, height: view.height } : null;
+    body.viewport = region && overlaps(view, region) ? rect({ x: view.x - board.offset.x, y: view.y - board.offset.y, width: view.width, height: view.height }) : null;
     let focus = null;
     try {
       focus = me.focusCard == null ? null : cardId(me.focusCard);
@@ -230,19 +307,23 @@ export function createJointPresence({ send, self, boards, cardAlias = () => null
   function snapshot() {
     const me = mine();
     if (!me) return [];
-    const time = now();
+    let time;
+    try { time = now(); } catch { time = Number.NaN; }
+    const cleanMember = typeof me.member === 'string' && !alias.test(me.member) ? sanitizeLocalMember(me.member) : '';
     const rows = [
       // the own alias is whatever the single-user provider calls this person; remote aliases are always 'm-…'
-      { member: typeof me.member === 'string' && me.member && !alias.test(me.member) ? me.member : 'self', self: true, active: me.active === true, viewport: rect(me.viewport), focusCard: me.focusCard ?? null, lastInputAgeMs: Math.max(0, me.lastInputAgeMs) },
+      { member: cleanMember && !alias.test(cleanMember) ? cleanMember : 'self', self: true, active: me.active === true, viewport: rect(me.viewport), focusCard: me.focusCard ?? null, lastInputAgeMs: Math.max(0, me.lastInputAgeMs) },
     ];
+    if (!Number.isFinite(time)) return rows;
     for (const board of open()) {
       const feed = feeds.get(board.id);
-      if (!feed) continue;
+      if (!feed || !Number.isFinite(feed.at)) continue;
       const waited = Math.max(0, time - feed.at);
+      if (!Number.isFinite(waited)) continue;
       for (const m of feed.members) {
         const age = m.ageMs + waited,
           inputAge = m.inputAgeMs + waited;
-        if (age > PRESENCE.expireMs) continue;
+        if (!Number.isFinite(age) || age > PRESENCE.expireMs) continue;
         let card = null;
         try {
           card = m.focusCard ? (cardAlias(board.id, m.focusCard) ?? null) : null;
@@ -253,7 +334,7 @@ export function createJointPresence({ send, self, boards, cardAlias = () => null
           member: m.member,
           self: false,
           active: m.active && age <= PRESENCE.staleMs && inputAge <= PRESENCE.activeInputMs,
-          viewport: m.viewport ? { x: m.viewport.x + board.offset.x, y: m.viewport.y + board.offset.y, width: m.viewport.width, height: m.viewport.height } : null,
+          viewport: m.viewport ? rect({ x: m.viewport.x + board.offset.x, y: m.viewport.y + board.offset.y, width: m.viewport.width, height: m.viewport.height }) : null,
           focusCard: card,
           lastInputAgeMs: inputAge,
         });
@@ -291,20 +372,28 @@ export function createJointPresence({ send, self, boards, cardAlias = () => null
     /** Is this alias a member the service currently lists on that Board (a fresh answer names it)? The seat check is the service's. */
     seated(board, member) {
       const feed = feeds.get(board);
-      return !!feed && now() - feed.at <= PRESENCE.staleMs && feed.members.some((m) => m.member === member);
+      let t;
+      try { t = now(); } catch { return false; }
+      return !!feed && Number.isFinite(t) && Number.isFinite(feed.at) && t - feed.at <= PRESENCE.staleMs && feed.members.some((m) => m.member === member);
     },
     /** Announce a request this person made (its opaque tag) on every Board they share presence on, for announceMs. Nothing is sent where sharing is off. */
     claimRequest(tag) {
       if (typeof tag !== 'string' || !tagShape.test(tag)) return false;
+      let t;
+      try { t = now(); } catch { return false; }
+      if (!Number.isFinite(t)) return false;
       if (claimed.size >= REQUESTER.maxTags && !claimed.has(tag)) claimed.delete(claimed.keys().next().value);
-      claimed.set(tag, now() + REQUESTER.announceMs);
+      claimed.set(tag, t + REQUESTER.announceMs);
       return true;
     },
     /** Ask the service, at every exchange for watchMs, who claimed a request this person received. */
     watchRequest(tag) {
       if (typeof tag !== 'string' || !tagShape.test(tag)) return false;
+      let t;
+      try { t = now(); } catch { return false; }
+      if (!Number.isFinite(t)) return false;
       if (watched.size >= REQUESTER.maxTags && !watched.has(tag)) { const oldest = watched.keys().next().value; watched.delete(oldest); answered.delete(oldest); }
-      watched.set(tag, now() + REQUESTER.watchMs);
+      watched.set(tag, t + REQUESTER.watchMs);
       return true;
     },
     /** { board, alias } the service vouched for, while that member is still listed on that Board; else null. */
@@ -312,13 +401,24 @@ export function createJointPresence({ send, self, boards, cardAlias = () => null
       const hit = answered.get(tag);
       if (!hit || !watched.has(tag)) return null;
       const feed = feeds.get(hit.board);
-      if (!feed || now() - feed.at > PRESENCE.staleMs || !feed.members.some((m) => m.member === hit.alias)) return null;
+      let t;
+      try { t = now(); } catch { return null; }
+      if (!feed || !Number.isFinite(t) || !Number.isFinite(feed.at) || t - feed.at > PRESENCE.staleMs || !feed.members.some((m) => m.member === hit.alias)) return null;
       return { board: hit.board, alias: hit.alias };
     },
     /** Replace every Board's sharing level at once (a saved choice read after connecting). Does not report back to the host. */
     loadShare(map) {
       share.clear();
-      for (const [k, v] of Object.entries(map && typeof map === 'object' ? map : {})) if (uuid.test(k) && SHARE_LEVELS.includes(v) && v !== 'off') share.set(k, v);
+      if (map && typeof map === 'object') {
+        let keys = [];
+        try { keys = Object.keys(map); } catch {}
+        for (const k of keys) {
+          try {
+            const v = map[k];
+            if (uuid.test(k) && SHARE_LEVELS.includes(v) && v !== 'off') share.set(k, v);
+          } catch {}
+        }
+      }
       sentAt.clear();
     },
     reset() {
@@ -340,7 +440,8 @@ export function createJointPresence({ send, self, boards, cardAlias = () => null
  * epoch = the seat the choice was made on. Default is off: only a deliberate non-off choice is ever stored. A choice made on an
  * earlier seat (the person left and joined again) or on a Board they are no longer on is dropped, not carried over.
  */
-export function createShareStore({ read = null, write = null } = {}) {
+export function createShareStore(opts) {
+  let { read = null, write = null } = opts && typeof opts === 'object' ? opts : {};
   // Without a host store the choices live in this object only (and so reset to off with the window).
   let memory = {};
   if (typeof read !== 'function' || typeof write !== 'function') {
@@ -350,13 +451,12 @@ export function createShareStore({ read = null, write = null } = {}) {
     };
   }
   const all = () => {
-    let raw = null;
     try {
-      raw = read();
+      const raw = read();
+      return raw && typeof raw === 'object' && !Array.isArray(raw) && raw.unreadable !== true ? raw : {};
     } catch {
-      raw = null;
+      return {};
     }
-    return raw && typeof raw === 'object' && !Array.isArray(raw) && raw.unreadable !== true ? raw : {};
   };
   const put = (value) => {
     try {
@@ -375,8 +475,11 @@ export function createShareStore({ read = null, write = null } = {}) {
       const out = {};
       if (!mine || typeof mine !== 'object' || Array.isArray(mine)) return out;
       for (const seat of Array.isArray(seats) ? seats : []) {
-        const row = Object.hasOwn(mine, seat?.id) ? mine[seat.id] : null;
-        if (row && typeof row === 'object' && row.epoch === seat.epoch && SHARE_LEVELS.includes(row.level) && row.level !== 'off' && uuid.test(seat.id)) out[seat.id] = row.level;
+        try {
+          const seatId = seat?.id;
+          const row = typeof seatId === 'string' && Object.hasOwn(mine, seatId) ? mine[seatId] : null;
+          if (row && typeof row === 'object' && row.epoch === seat.epoch && SHARE_LEVELS.includes(row.level) && row.level !== 'off' && uuid.test(seatId)) out[seatId] = row.level;
+        } catch {}
       }
       return out;
     },
@@ -396,8 +499,11 @@ export function createShareStore({ read = null, write = null } = {}) {
       const next = { ...all() };
       const mine = {};
       for (const seat of Array.isArray(seats) ? seats : []) {
-        const level = levels && Object.hasOwn(levels, seat?.id) ? levels[seat.id] : 'off';
-        if (uuid.test(seat?.id) && typeof seat.epoch === 'string' && SHARE_LEVELS.includes(level) && level !== 'off') mine[seat.id] = { level, epoch: seat.epoch };
+        try {
+          const seatId = seat?.id;
+          const level = levels && typeof seatId === 'string' && Object.hasOwn(levels, seatId) ? levels[seatId] : 'off';
+          if (uuid.test(seatId) && typeof seat.epoch === 'string' && SHARE_LEVELS.includes(level) && level !== 'off') mine[seatId] = { level, epoch: seat.epoch };
+        } catch {}
       }
       if (Object.keys(mine).length) next[scope] = mine;
       else delete next[scope];
@@ -420,7 +526,8 @@ export function createShareStore({ read = null, write = null } = {}) {
  * single-user provider's rows. The own row is always the single-user provider's.
  *   single: { snapshot() }            joint: () => ({ snapshot() } | null)
  */
-export function createDeskPresence({ single, joint = () => null }) {
+export function createDeskPresence(opts) {
+  const { single, joint = () => null } = opts && typeof opts === 'object' ? opts : {};
   return Object.freeze({
     snapshot() {
       let rows = null;
@@ -446,7 +553,8 @@ export function createDeskPresence({ single, joint = () => null }) {
  * A requester is taken only when the service vouches for the alias on that Board (seated); it is dropped after runMs, when cleared,
  * and it is handed to the placement runtime only while the alias is in the live snapshot.
  */
-export function createRunRequesters({ snapshot, seated, post = async () => null, now = Date.now }) {
+export function createRunRequesters(opts) {
+  const { snapshot, seated, post = async () => null, now = Date.now } = opts && typeof opts === 'object' ? opts : {};
   const runs = new Map(); // conversation key -> { board, alias, until }
   const keysOf = (ref) => [ref?.conversationId, ref?.clientThreadId].filter((k) => typeof k === 'string' && k && k.length <= 256);
   const find = (ref) => {
@@ -545,7 +653,8 @@ export function createRunRequesters({ snapshot, seated, post = async () => null,
  *   of(review)         -> { board, alias } the service vouched for (still listed on that Board), else null
  * Only the tag (a hash) ever reaches the service; the request's text never does.
  */
-export function createRequestRequesters({ joint, sha256Hex }) {
+export function createRequestRequesters(opts) {
+  const { joint, sha256Hex } = opts && typeof opts === 'object' ? opts : {};
   const tags = new Map(); // requestId/requestDigest -> tag
   const keyOf = (review) => (review && typeof review.requestId === 'string' && typeof review.requestDigest === 'string' ? review.requestId + '/' + review.requestDigest : null);
   const withTag = async (review, act) => {

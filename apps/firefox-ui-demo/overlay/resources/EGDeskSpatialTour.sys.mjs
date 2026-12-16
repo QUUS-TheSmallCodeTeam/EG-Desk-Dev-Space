@@ -47,39 +47,85 @@ const ZOOM_TO_HIERARCHY_LEVEL = Object.freeze({
   micro: 'card',
 });
 
+const ST_UNSAFE_CTRL_RE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069\u200e\u200f\u061c]+/g;
+const ST_LONE_SURROGATE_RE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
+const ST_SECRET_RE = /\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}|\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\b|\b(?:sk-[A-Za-z0-9_-]{12,}|(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9_-]{10,}|AIza[0-9A-Za-z_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|(?:AKIA|ASIA)[0-9A-Z]{16}|ya29\.[A-Za-z0-9._-]{16,})\b|(?<![A-Za-z0-9_./-])1\/\/0[A-Za-z0-9._-]{20,}(?![A-Za-z0-9._-])|\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|secret[_-]?key|client[_-]?secret|password|passwd|pwd|secret)\s*[:=]\s*(?:"[^"\n]+"|'[^'\n]+'|[^\s,;]+)/gi;
+const ST_KO_SECRET_RE = /(?<![0-9.,kKmM만천백억\p{L}])(비밀\s*번호|패스워드|비번|암호(?!화)|시크릿(?:\s*키)?|인증\s*토큰|액세스\s*토큰|리프레시\s*토큰|API\s*키|비밀\s*키|보안\s*키)\s*([:=])\s*(?:"[^"\n]+"|'[^'\n]+'|[^\s,;]+)/giu;
+
+function sliceStUtf16Safe(str, max) {
+  if (!str || !(max > 0)) return '';
+  if (str.length <= max) return str;
+  let cut = max;
+  const last = str.charCodeAt(cut - 1);
+  if (last >= 0xd800 && last <= 0xdbff) cut -= 1;
+  return str.slice(0, cut);
+}
+
 function cleanText(raw, maxLen = 120) {
   if (typeof raw !== 'string') return '';
-  const collapsed = raw.replace(/[\r\n\t]+/g, ' ').replace(/\s{2,}/g, ' ').trim();
+  let out = raw
+    .replace(ST_UNSAFE_CTRL_RE, ' ')
+    .replace(ST_LONE_SURROGATE_RE, '')
+    .replace(ST_SECRET_RE, '[REDACTED]');
+  if (/[\u1100-\u11ff]/.test(out)) {
+    const nfc = out.normalize('NFC');
+    const replaced = nfc.replace(ST_KO_SECRET_RE, '$1$2 [REDACTED]');
+    if (replaced !== nfc) out = replaced;
+  } else {
+    out = out.replace(ST_KO_SECRET_RE, '$1$2 [REDACTED]');
+  }
+  const collapsed = out.replace(/\s{2,}/g, ' ').trim();
   if (!collapsed) return '';
-  return collapsed.length <= maxLen ? collapsed : `${collapsed.slice(0, maxLen - 1).trimEnd()}…`;
+  return collapsed.length <= maxLen ? collapsed : `${sliceStUtf16Safe(collapsed, Math.max(1, maxLen - 1)).trimEnd()}…`;
 }
 
 /**
  * Validate and normalize a Storyline choreography payload (`desk_choreograph`).
  */
-export function normalizeStoryline(raw, { now = Date.now() } = {}) {
+export function normalizeStoryline(raw, opts) {
+  const { now = Date.now() } = opts && typeof opts === 'object' ? opts : {};
   if (!raw || typeof raw !== 'object') {
     return { ok: false, error: '스토리라인 객체가 필요합니다.' };
   }
-  const rawSteps = Array.isArray(raw.steps) ? raw.steps : [];
+  let rawSteps;
+  let rawId;
+  let rawTitle;
+  let rawCreatedAt;
+  try {
+    rawSteps = Array.isArray(raw.steps) ? raw.steps : [];
+    rawId = raw.id;
+    rawTitle = raw.title;
+    rawCreatedAt = raw.createdAt;
+  } catch {
+    return { ok: false, error: '스토리라인 객체가 필요합니다.' };
+  }
   if (rawSteps.length === 0) {
     return { ok: false, error: '스토리라인에는 최소 1개 이상의 단계(steps)가 필요합니다.' };
   }
   const steps = [];
   for (let i = 0; i < Math.min(rawSteps.length, STORYLINE_MAX_STEPS); i += 1) {
-    const step = rawSteps[i];
+    let step;
+    try { step = rawSteps[i]; } catch { continue; }
     if (!step || typeof step !== 'object') continue;
-    const targetId = cleanText(step.targetId || step.id || '', 96);
+    let targetId = '';
+    let zoom = 'micro';
+    let targetKind = 'auto';
+    let caption = '';
+    try {
+      targetId = cleanText(step.targetId || step.id || '', 96);
+      zoom = STORYLINE_ZOOM_MODES.includes(step.zoom) ? step.zoom : 'micro';
+      targetKind = step.targetKind === 'frame' || step.targetKind === 'card' ? step.targetKind : 'auto';
+      caption = cleanText(step.caption || step.label || '', 120);
+    } catch {
+      continue;
+    }
     if (!targetId) continue;
-    const zoom = STORYLINE_ZOOM_MODES.includes(step.zoom) ? step.zoom : 'micro';
-    const targetKind = step.targetKind === 'frame' || step.targetKind === 'card' ? step.targetKind : 'auto';
-    const caption = cleanText(step.caption || step.label || '', 120);
     steps.push({
       index: steps.length,
       targetId,
       targetKind,
       zoom,
-      level: ZOOM_TO_HIERARCHY_LEVEL[zoom] || 'card',
+      level: Object.hasOwn(ZOOM_TO_HIERARCHY_LEVEL, zoom) ? ZOOM_TO_HIERARCHY_LEVEL[zoom] : 'card',
       caption,
     });
   }
@@ -90,10 +136,10 @@ export function normalizeStoryline(raw, { now = Date.now() } = {}) {
   return {
     ok: true,
     storyline: {
-      id: cleanText(raw.id || '', 64) || `story-${ts.toString(36)}`,
-      title: cleanText(raw.title || '', 72) || '책상 흐름 보기',
+      id: cleanText(rawId || '', 64) || `story-${ts.toString(36)}`,
+      title: cleanText(rawTitle || '', 72) || '책상 흐름 보기',
       steps,
-      createdAt: Number.isFinite(raw.createdAt) ? raw.createdAt : ts,
+      createdAt: Number.isFinite(rawCreatedAt) ? rawCreatedAt : ts,
     },
   };
 }
@@ -102,20 +148,21 @@ export function normalizeStoryline(raw, { now = Date.now() } = {}) {
  * Opt-in Storyline playback controller + quiet top-center HUD.
  * Registering a Storyline NEVER moves the camera; only explicit play/step glides.
  */
-export function createStorylineController({
-  document: doc,
-  window: win,
-  mountHost = null,
-  getCamera = () => ({ pan: { x: 0, y: 0 }, zoom: 1 }),
-  applyCamera = () => {},
-  getViewport = () => ({ left: 0, top: 0, width: 1280, height: 810 }),
-  resolveTarget = () => null,
-  getEntityFrames = () => null,
-  onStepChange = null,
-  onStateChange = null,
-  hasHigherOverlay = null,
-  reducedMotion = false,
-} = {}) {
+export function createStorylineController(opts) {
+  const {
+    document: doc,
+    window: win,
+    mountHost = null,
+    getCamera = () => ({ pan: { x: 0, y: 0 }, zoom: 1 }),
+    applyCamera = () => {},
+    getViewport = () => ({ left: 0, top: 0, width: 1280, height: 810 }),
+    resolveTarget = () => null,
+    getEntityFrames = () => null,
+    onStepChange = null,
+    onStateChange = null,
+    hasHigherOverlay = null,
+    reducedMotion = false,
+  } = opts && typeof opts === 'object' ? opts : {};
   let activeStoryline = null;
   let playing = false;
   let stepIndex = -1;
@@ -207,22 +254,26 @@ export function createStorylineController({
 
   function isProtectedEscapeNode(node) {
     if (!node) return false;
-    const tag = String(node.localName || node.tagName || '').toLowerCase();
-    if (tag === 'input' || tag === 'textarea' || tag === 'select') return true;
-    if (tag === 'browser' || tag === 'iframe' || tag === 'webview') {
-      if (typeof node.closest === 'function' && node.closest('#tabbrowser-tabbox, #tabbrowser-tabpanels')) {
-        return false;
-      }
-      return true;
-    }
-    if (node.isContentEditable) return true;
-    if (typeof node.closest === 'function') {
-      if (node.closest('#tabbrowser-tabbox, #tabbrowser-tabpanels')) return false;
-      if (node.closest('input, textarea, select, [contenteditable], browser, iframe, webview, .xterm')) {
+    try {
+      const tag = String(node.localName || node.tagName || '').toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select') return true;
+      if (tag === 'browser' || tag === 'iframe' || tag === 'webview') {
+        if (typeof node.closest === 'function' && node.closest('#tabbrowser-tabbox, #tabbrowser-tabpanels')) {
+          return false;
+        }
         return true;
       }
+      if (node.isContentEditable) return true;
+      if (typeof node.closest === 'function') {
+        if (node.closest('#tabbrowser-tabbox, #tabbrowser-tabpanels')) return false;
+        if (node.closest('input, textarea, select, [contenteditable], browser, iframe, webview, .xterm')) {
+          return true;
+        }
+      }
+      return false;
+    } catch {
+      return true; // Fail safe: do not hijack Escape from an unreadable node.
     }
-    return false;
   }
 
   function isHudVisiblyShown() {
@@ -280,10 +331,14 @@ export function createStorylineController({
     return false;
   }
 
+  const safeActiveElement = () => {
+    try { return doc?.activeElement || null; } catch { return { isContentEditable: true }; }
+  };
+
   const onHumanKeyDownCapture = (ev) => {
-    if (!playing || !ev || ev.repeat || ev.defaultPrevented || ev.isComposing || ev.keyCode === 229 || ev.which === 229 || ev.key === 'Process') return;
+    if (disposed || !playing || !ev || ev.repeat || ev.defaultPrevented || ev.isComposing || ev.keyCode === 229 || ev.which === 229 || ev.key === 'Process') return;
     if (ev.key !== 'Escape') return;
-    if (isProtectedEscapeNode(ev.target) || isProtectedEscapeNode(doc?.activeElement)) return;
+    if (isProtectedEscapeNode(ev.target) || isProtectedEscapeNode(safeActiveElement())) return;
     if (hasBlockingOverlay()) return;
     lastHandledEscapeEv = ev;
     ev.preventDefault?.();
@@ -292,7 +347,7 @@ export function createStorylineController({
   };
 
   const onPausedEscapeBubble = (ev) => {
-    if (playing || !ev || ev === lastHandledEscapeEv) return;
+    if (disposed || playing || !ev || ev === lastHandledEscapeEv) return;
     if (!activeStoryline || hudEl?.isConnected === false) {
       unbindEscapeListener();
       return;
@@ -300,7 +355,7 @@ export function createStorylineController({
     if (ev.repeat || ev.defaultPrevented || ev.isComposing || ev.keyCode === 229 || ev.which === 229 || ev.key === 'Process') return;
     if (ev.key !== 'Escape') return;
     if (!isHudVisiblyShown()) return;
-    if (isProtectedEscapeNode(ev.target) || isProtectedEscapeNode(doc?.activeElement)) return;
+    if (isProtectedEscapeNode(ev.target) || isProtectedEscapeNode(safeActiveElement())) return;
     if (hasBlockingOverlay()) return;
     lastHandledEscapeEv = ev;
     ev.preventDefault?.();
@@ -309,32 +364,34 @@ export function createStorylineController({
   };
 
   function bindEscapeListener() {
-    if (escapeListenerBound || !win?.addEventListener) return;
+    if (disposed || escapeListenerBound || !win?.addEventListener) return;
     escapeListenerBound = true;
-    win.addEventListener('keydown', onPausedEscapeBubble, false);
+    try { win.addEventListener('keydown', onPausedEscapeBubble, false); } catch { escapeListenerBound = false; }
   }
 
   function unbindEscapeListener() {
-    if (!escapeListenerBound || !win?.removeEventListener) return;
+    if (!escapeListenerBound) return;
     escapeListenerBound = false;
-    win.removeEventListener('keydown', onPausedEscapeBubble, false);
+    try { win?.removeEventListener?.('keydown', onPausedEscapeBubble, false); } catch {}
   }
 
   function bindHumanInterrupts() {
     bindEscapeListener();
-    if (humanListenersBound || !win?.addEventListener) return;
+    if (disposed || humanListenersBound || !win?.addEventListener) return;
     humanListenersBound = true;
-    win.addEventListener('wheel', onHumanWheel, { capture: true, passive: true });
-    win.addEventListener('pointerdown', onHumanPointerDown, true);
-    win.addEventListener('keydown', onHumanKeyDownCapture, true);
+    try {
+      win.addEventListener('wheel', onHumanWheel, { capture: true, passive: true });
+      win.addEventListener('pointerdown', onHumanPointerDown, true);
+      win.addEventListener('keydown', onHumanKeyDownCapture, true);
+    } catch {}
   }
 
   function unbindHumanInterrupts() {
-    if (!humanListenersBound || !win?.removeEventListener) return;
+    if (!humanListenersBound) return;
     humanListenersBound = false;
-    win.removeEventListener('wheel', onHumanWheel, true);
-    win.removeEventListener('pointerdown', onHumanPointerDown, true);
-    win.removeEventListener('keydown', onHumanKeyDownCapture, true);
+    try { win?.removeEventListener?.('wheel', onHumanWheel, true); } catch {}
+    try { win?.removeEventListener?.('pointerdown', onHumanPointerDown, true); } catch {}
+    try { win?.removeEventListener?.('keydown', onHumanKeyDownCapture, true); } catch {}
   }
 
   function ensureHud() {
@@ -353,12 +410,13 @@ export function createStorylineController({
   }
 
   function renderHud() {
-    const node = ensureHud();
-    if (!node) return;
     if (!activeStoryline) {
-      node.hidden = true;
+      if (hudEl) hudEl.hidden = true;
       return;
     }
+    if (disposed) return;
+    const node = ensureHud();
+    if (!node) return;
     node.hidden = false;
     node.setAttribute('data-playing', String(playing));
     if (typeof node.replaceChildren === 'function') node.replaceChildren();
@@ -462,10 +520,7 @@ export function createStorylineController({
       }
     }
 
-    const resolved = resolveTarget(step.targetId, step.targetKind);
-    const rect = resolved?.rect;
-    const validRect = !!rect && [rect.x, rect.y, rect.width, rect.height].every(Number.isFinite) && rect.width > 0 && rect.height > 0;
-    if (!validRect) {
+    const rollbackNewlyOpened = () => {
       if (newlyUnfoldedId) {
         try { frames?.toggleCollapse?.(newlyUnfoldedId, true); } catch {}
         autoUnfoldedFrameIds.delete(newlyUnfoldedId);
@@ -474,19 +529,30 @@ export function createStorylineController({
         try { frames?.togglePinOpen?.(newlyPinnedOpenId, false); } catch {}
         autoPinnedOpenFrameIds.delete(newlyPinnedOpenId);
       }
+    };
+
+    let resolved = null;
+    try { resolved = resolveTarget(step.targetId, step.targetKind); } catch { resolved = null; }
+    const rect = resolved?.rect;
+    const validRect = !!rect && [rect.x, rect.y, rect.width, rect.height, rect.x + rect.width, rect.y + rect.height].every(Number.isFinite) && rect.width > 0 && rect.height > 0;
+    if (!validRect) {
+      rollbackNewlyOpened();
       return false;
     }
-    restoreAutoUnfoldedFrames(enclosingFrameId);
 
-    const fromCamera = getCamera();
-    const rawViewport = getViewport();
+    let fromCamera = null;
+    let rawViewport = null;
+    try { fromCamera = getCamera(); } catch { fromCamera = null; }
+    try { rawViewport = getViewport(); } catch { rawViewport = null; }
     const viewport = {
       left: Number.isFinite(rawViewport?.left) ? rawViewport.left : 0,
       top: Number.isFinite(rawViewport?.top) ? rawViewport.top : 0,
       width: Number.isFinite(rawViewport?.width) && rawViewport.width > 0 ? rawViewport.width : 1280,
       height: Number.isFinite(rawViewport?.height) && rawViewport.height > 0 ? rawViewport.height : 810,
     };
-    const targetBand = SPATIAL_LEVEL_ZOOM_BANDS[step.level] || SPATIAL_LEVEL_ZOOM_BANDS.card;
+    const targetBand = Object.hasOwn(SPATIAL_LEVEL_ZOOM_BANDS, step.level)
+      ? SPATIAL_LEVEL_ZOOM_BANDS[step.level]
+      : SPATIAL_LEVEL_ZOOM_BANDS.card;
     const toCamera = computeRectFramingCamera(rect, viewport, {
       minZoom: Math.min(0.22, targetBand.min),
       maxZoom: Math.max(1.35, targetBand.max),
@@ -497,12 +563,20 @@ export function createStorylineController({
     const clampedZoom = Math.max(targetBand.min, Math.min(targetBand.max, Math.min(rawZoom, targetBand.ideal)));
     const centerWorldX = rect.x + rect.width / 2;
     const centerWorldY = rect.y + rect.height / 2;
+    const goalPanX = Math.round(viewport.left + viewport.width / 2 - centerWorldX * clampedZoom);
+    const goalPanY = Math.round(viewport.top + viewport.height / 2 - centerWorldY * clampedZoom);
+    const goalZoom = Math.round(clampedZoom * 1000) / 1000;
+    if (![centerWorldX, centerWorldY, goalPanX, goalPanY, goalZoom].every(Number.isFinite) || goalZoom <= 0) {
+      rollbackNewlyOpened();
+      return false;
+    }
+    restoreAutoUnfoldedFrames(enclosingFrameId);
     const goalCamera = {
       pan: {
-        x: Math.round(viewport.left + viewport.width / 2 - centerWorldX * clampedZoom),
-        y: Math.round(viewport.top + viewport.height / 2 - centerWorldY * clampedZoom),
+        x: goalPanX,
+        y: goalPanY,
       },
-      zoom: Math.round(clampedZoom * 1000) / 1000,
+      zoom: goalZoom,
     };
 
     playing = true;
@@ -533,7 +607,7 @@ export function createStorylineController({
   }
 
   function start(index = 0) {
-    if (!activeStoryline) return false;
+    if (disposed || !activeStoryline) return false;
     const total = activeStoryline.steps.length;
     const from = Number.isInteger(index) ? Math.max(0, index) : 0;
     for (let i = from; i < total; i += 1) {
@@ -543,7 +617,7 @@ export function createStorylineController({
   }
 
   function next() {
-    if (!activeStoryline) return false;
+    if (disposed || !activeStoryline) return false;
     if (!playing) return start(0);
     const total = activeStoryline.steps.length;
     for (let i = stepIndex + 1; i < total; i += 1) {
@@ -554,14 +628,15 @@ export function createStorylineController({
   }
 
   function prev() {
-    if (!activeStoryline || !playing) return false;
+    if (disposed || !activeStoryline || !playing) return false;
     for (let i = stepIndex - 1; i >= 0; i -= 1) {
       if (goToStep(i)) return true;
     }
     return false;
   }
 
-  function stop({ reason = 'stop', keepHud = true } = {}) {
+  function stop(stopOpts) {
+    const { reason = 'stop', keepHud = true } = stopOpts && typeof stopOpts === 'object' ? stopOpts : {};
     const wasPlaying = playing;
     arcPlayer.cancel();
     setHighlightedTarget(null);
@@ -580,6 +655,7 @@ export function createStorylineController({
   }
 
   function dismiss() {
+    if (disposed) return false;
     stop({ reason: 'dismiss', keepHud: false });
     return true;
   }

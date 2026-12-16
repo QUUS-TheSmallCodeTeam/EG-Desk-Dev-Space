@@ -49,11 +49,24 @@ const GENERIC_TITLES = new Set([
 
 const SAFE_FAVICON_PROTOCOL_RE = /^(?:https?:|data:image\/(?:png|jpeg|jpg|gif|webp|svg\+xml|x-icon|vnd\.microsoft\.icon);|chrome:|moz-icon:|page-icon:)/i;
 const PEM_PRIVATE_KEY_RE = /-----BEGIN[ \t]+(?:[A-Z0-9]+[ \t]+)*PRIVATE KEY-----/i;
+const PEM_BLOCK_RE = /-----BEGIN[ \t]+(?:[A-Z0-9]+[ \t]+)*PRIVATE KEY-----[\s\S]*?(?:-----END[ \t]+(?:[A-Z0-9]+[ \t]+)*PRIVATE KEY-----|$)/gi;
 const SECRET_KEY_NAME_RE = /(?:PASS(?:WORD|WD)?|SECRET|TOKEN|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY|AUTH)/i;
 const SECRET_KEY_ASSIGN_RE = /\b([A-Za-z0-9_]+)([ \t]*[=:][ \t]*)/g;
 const SECRET_VALUE_STICKY_RE = /"[^"\r\n]*"|'[^'\r\n]*'|[^\r\n]+/y;
-const BEARER_TOKEN_RE = /\b(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi;
-const HIGH_ENTROPY_PREFIX_RE = /\b(?:sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{20,})\b/g;
+const BEARER_TOKEN_RE = /\b(Bearer|Basic)(\s+)[A-Za-z0-9._~+/=-]{8,}/gi;
+const URL_CREDS_RE = /\b([a-z][a-z0-9+.-]{1,20}:\/\/)[^\s/"'<>?#]+:[^\s/"'<>?#]*@/gi;
+const JWT_TOKEN_RE = /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\b/g;
+const HIGH_ENTROPY_PREFIX_RE = /\b(?:sk-[A-Za-z0-9_-]{12,}|(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9_-]{10,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AIza[0-9A-Za-z_-]{20,}|ya29\.[A-Za-z0-9._-]{16,}|(?:AKIA|ASIA)[0-9A-Z]{16}|xox[abprs]-[A-Za-z0-9-]{10,})\b|(?<![A-Za-z0-9_./-])1\/\/0[A-Za-z0-9._-]{20,}(?![A-Za-z0-9._-])/gi;
+const KO_SECRET_KV_RE = /(?<![0-9.,kKmM만천백억\p{L}])(비밀\s*번호|패스워드|비번|암호(?!화)|시크릿(?:\s*키)?|인증\s*토큰|액세스\s*토큰|리프레시\s*토큰|API\s*키|비밀\s*키|보안\s*키)([ \t]*[:=][ \t]*)(?:"[^"\r\n]+"|'[^'\r\n]+'|[^\s,;]+)/giu;
+const MIN_UNSAFE_CTRL_RE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069\u200e\u200f\u061c]+/g;
+const MIN_LONE_SURROGATE_RE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
+const NON_FINITE_CSS_NUM_RE = /^(?:[+-]?(?:NaN|Infinity))(?:px|em|rem|%|vh|vw)?$/i;
+
+function safeMinStr(value) {
+  if (typeof value === 'string') return value;
+  if (value === null || value === undefined || typeof value === 'symbol') return '';
+  try { return String(value); } catch { return ''; }
+}
 
 function redactSecretAssignments(raw) {
   if (!/[=:]/.test(raw)) return raw;
@@ -75,8 +88,9 @@ function redactSecretAssignments(raw) {
 }
 
 function cleanLine(value, maxChars = MINIMIZED_TILE_MAX_TITLE_CHARS) {
-  const clean = String(value ?? '')
-    .replace(/[\u0000-\u001f\u007f]+/g, ' ')
+  const clean = safeMinStr(value)
+    .replace(MIN_UNSAFE_CTRL_RE, ' ')
+    .replace(MIN_LONE_SURROGATE_RE, '')
     .replace(/\s+/g, ' ')
     .trim();
   if (!clean) return '';
@@ -86,33 +100,49 @@ function cleanLine(value, maxChars = MINIMIZED_TILE_MAX_TITLE_CHARS) {
 }
 
 function isGenericTitle(value) {
-  const normalized = String(value ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
+  const normalized = safeMinStr(value).replace(/\s+/g, ' ').trim().toLowerCase();
   return !normalized || GENERIC_TITLES.has(normalized);
 }
 
-function sanitizeInlineSnippet(value) {
-  const raw = String(value ?? '');
+function sanitizeInlineSnippet(value, { isMemo = true } = {}) {
+  const raw = safeMinStr(value).replace(MIN_UNSAFE_CTRL_RE, ' ').replace(MIN_LONE_SURROGATE_RE, '');
   if (!raw) return '';
-  if (PEM_PRIVATE_KEY_RE.test(raw)) return MINIMIZED_TILE_COPY.protectedMemo;
-  return redactSecretAssignments(raw)
-    .replace(BEARER_TOKEN_RE, '$1***')
+  if (PEM_PRIVATE_KEY_RE.test(raw)) {
+    return isMemo ? MINIMIZED_TILE_COPY.protectedMemo : raw.replace(PEM_BLOCK_RE, '***');
+  }
+  let out = redactSecretAssignments(raw)
+    .replace(URL_CREDS_RE, '$1***@')
+    .replace(BEARER_TOKEN_RE, '$1$2***')
+    .replace(JWT_TOKEN_RE, '***')
     .replace(HIGH_ENTROPY_PREFIX_RE, '***');
+  if (/[\u1100-\u11ff]/.test(out)) {
+    const nfc = out.normalize('NFC');
+    const replaced = nfc.replace(KO_SECRET_KV_RE, '$1$2***');
+    if (replaced !== nfc) out = replaced;
+  } else {
+    out = out.replace(KO_SECRET_KV_RE, '$1$2***');
+  }
+  return out;
 }
 
 function isSensitiveCard(card) {
   if (!card || typeof card !== 'object') return false;
-  if (card.sensitive === true) return true;
-  if (card.dataset?.sensitive === 'true' || card.dataset?.private === 'true') return true;
-  if (card.dataset?.egdExcluded === 'true' || card.dataset?.egdLandmarkSensitive === 'true') return true;
-  if (card.dataset?.codexRole === 'auth') return true;
-  if (card._browserState?.privateBrowsing === true || card._browserState?.sensitive === true) return true;
-  if (card._memoRecord?.sensitive === true || card._memoRecord?.protected === true) return true;
-  return false;
+  try {
+    if (card.sensitive === true) return true;
+    if (card.dataset?.sensitive === 'true' || card.dataset?.private === 'true') return true;
+    if (card.dataset?.egdExcluded === 'true' || card.dataset?.egdLandmarkSensitive === 'true') return true;
+    if (card.dataset?.codexRole === 'auth') return true;
+    if (card._browserState?.privateBrowsing === true || card._browserState?.sensitive === true) return true;
+    if (card._memoRecord?.sensitive === true || card._memoRecord?.protected === true) return true;
+    return false;
+  } catch {
+    return true; // Fail closed when inspecting sensitivity flags throws.
+  }
 }
 
 function sanitizeFaviconUrl(rawUrl, sensitive) {
   if (sensitive) return '';
-  const url = String(rawUrl ?? '').trim();
+  const url = safeMinStr(rawUrl).replace(MIN_UNSAFE_CTRL_RE, '').trim();
   if (!url || url.length > 4096) return '';
   if (!SAFE_FAVICON_PROTOCOL_RE.test(url)) return '';
   return url;
@@ -188,8 +218,13 @@ export function detectMinimizedCardKind(card) {
 }
 
 function readStyleValue(card, prop, numericFallback) {
-  const inline = card?.style?.[prop];
-  if (typeof inline === 'string' && inline.trim()) return inline.trim();
+  try {
+    const inline = card?.style?.[prop];
+    if (typeof inline === 'string') {
+      const trimmed = inline.trim();
+      if (trimmed && !NON_FINITE_CSS_NUM_RE.test(trimmed)) return trimmed;
+    }
+  } catch {}
   if (Number.isFinite(numericFallback) && numericFallback > 0) {
     return `${Math.round(numericFallback)}px`;
   }
@@ -198,28 +233,32 @@ function readStyleValue(card, prop, numericFallback) {
 
 function parseSavedGeometryAttr(card) {
   if (!card || typeof card !== 'object') return null;
-  if (card._egdMinimizedRestoreGeometry && typeof card._egdMinimizedRestoreGeometry === 'object') {
-    return { ...card._egdMinimizedRestoreGeometry };
-  }
-  const raw = card.dataset?.egdRestoreGeometry || card.getAttribute?.(MINIMIZED_RESTORE_DATA_ATTR);
-  if (typeof raw === 'string' && raw.trim().startsWith('{')) {
-    try {
+  try {
+    if (card._egdMinimizedRestoreGeometry && typeof card._egdMinimizedRestoreGeometry === 'object') {
+      return { ...card._egdMinimizedRestoreGeometry };
+    }
+    const raw = card.dataset?.egdRestoreGeometry || card.getAttribute?.(MINIMIZED_RESTORE_DATA_ATTR);
+    if (typeof raw === 'string' && raw.trim().startsWith('{')) {
       const parsed = JSON.parse(raw);
-      if (parsed && typeof parsed === 'object') {
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const cleanStyle = v => {
+          const s = safeMinStr(v).trim();
+          return s && !NON_FINITE_CSS_NUM_RE.test(s) ? s : '';
+        };
         return {
-          left: String(parsed.left || ''),
-          top: String(parsed.top || ''),
-          width: String(parsed.width || ''),
-          height: String(parsed.height || ''),
-          minWidth: String(parsed.minWidth || ''),
-          minHeight: String(parsed.minHeight || ''),
-          maxWidth: String(parsed.maxWidth || ''),
-          maxHeight: String(parsed.maxHeight || ''),
+          left: cleanStyle(parsed.left),
+          top: cleanStyle(parsed.top),
+          width: cleanStyle(parsed.width),
+          height: cleanStyle(parsed.height),
+          minWidth: cleanStyle(parsed.minWidth),
+          minHeight: cleanStyle(parsed.minHeight),
+          maxWidth: cleanStyle(parsed.maxWidth),
+          maxHeight: cleanStyle(parsed.maxHeight),
         };
       }
-    } catch {
-      return null;
     }
+  } catch {
+    return null;
   }
   return null;
 }
@@ -238,15 +277,22 @@ export function captureCardRestoreGeometry(card) {
   if (existing && (existing.width || existing.height)) {
     return existing;
   }
+  const safeNum = key => { try { return card[key]; } catch { return undefined; } };
+  const safeStyle = key => {
+    try {
+      const s = safeMinStr(card.style?.[key]).trim();
+      return s && !NON_FINITE_CSS_NUM_RE.test(s) ? s : '';
+    } catch { return ''; }
+  };
   return {
-    left: readStyleValue(card, 'left', card.offsetLeft),
-    top: readStyleValue(card, 'top', card.offsetTop),
-    width: readStyleValue(card, 'width', card.offsetWidth),
-    height: readStyleValue(card, 'height', card.offsetHeight),
-    minWidth: String(card.style?.minWidth || ''),
-    minHeight: String(card.style?.minHeight || ''),
-    maxWidth: String(card.style?.maxWidth || ''),
-    maxHeight: String(card.style?.maxHeight || ''),
+    left: readStyleValue(card, 'left', safeNum('offsetLeft')),
+    top: readStyleValue(card, 'top', safeNum('offsetTop')),
+    width: readStyleValue(card, 'width', safeNum('offsetWidth')),
+    height: readStyleValue(card, 'height', safeNum('offsetHeight')),
+    minWidth: safeStyle('minWidth'),
+    minHeight: safeStyle('minHeight'),
+    maxWidth: safeStyle('maxWidth'),
+    maxHeight: safeStyle('maxHeight'),
   };
 }
 
@@ -255,20 +301,22 @@ export function captureCardRestoreGeometry(card) {
  * By default keeps the card's current (left, top) so dragging a minimized icon
  * tile to a new spot on the canvas expands in place at the new spot.
  */
-export function restoreCardGeometry(card, snapshot, { restorePosition = false } = {}) {
+export function restoreCardGeometry(card, snapshot, opts) {
+  const { restorePosition = false } = opts && typeof opts === 'object' ? opts : {};
   if (!card || !card.style) return false;
   const target = snapshot && typeof snapshot === 'object' ? snapshot : parseSavedGeometryAttr(card);
   if (!target) return false;
+  const validStyle = val => typeof val === 'string' && !NON_FINITE_CSS_NUM_RE.test(val.trim());
   if (restorePosition) {
-    if (target.left) card.style.left = target.left;
-    if (target.top) card.style.top = target.top;
+    if (Object.hasOwn(target, 'left') && validStyle(target.left) && target.left) card.style.left = target.left;
+    if (Object.hasOwn(target, 'top') && validStyle(target.top) && target.top) card.style.top = target.top;
   }
-  if (target.width) card.style.width = target.width;
-  if (target.height) card.style.height = target.height;
-  if ('minWidth' in target) card.style.minWidth = target.minWidth;
-  if ('minHeight' in target) card.style.minHeight = target.minHeight;
-  if ('maxWidth' in target) card.style.maxWidth = target.maxWidth;
-  if ('maxHeight' in target) card.style.maxHeight = target.maxHeight;
+  if (Object.hasOwn(target, 'width') && validStyle(target.width) && target.width) card.style.width = target.width;
+  if (Object.hasOwn(target, 'height') && validStyle(target.height) && target.height) card.style.height = target.height;
+  if (Object.hasOwn(target, 'minWidth') && validStyle(target.minWidth)) card.style.minWidth = target.minWidth;
+  if (Object.hasOwn(target, 'minHeight') && validStyle(target.minHeight)) card.style.minHeight = target.minHeight;
+  if (Object.hasOwn(target, 'maxWidth') && validStyle(target.maxWidth)) card.style.maxWidth = target.maxWidth;
+  if (Object.hasOwn(target, 'maxHeight') && validStyle(target.maxHeight)) card.style.maxHeight = target.maxHeight;
   return true;
 }
 
@@ -295,7 +343,7 @@ function resolveCardTitleAndSubtitle(card, kind, sensitive) {
       hostLabel,
     ];
     for (const candidate of candidates) {
-      const cleaned = cleanLine(candidate);
+      const cleaned = cleanLine(sanitizeInlineSnippet(candidate, { isMemo: false }));
       if (cleaned && !isGenericTitle(cleaned)) {
         return { title: cleaned, subtitle: hostLabel && hostLabel !== cleaned ? cleanLine(hostLabel, 36) : '' };
       }
@@ -367,7 +415,7 @@ function resolveCardTitleAndSubtitle(card, kind, sensitive) {
       queryText(card, '.egd-chat-card-title, .egd-card-title'),
     ];
     for (const candidate of candidates) {
-      const cleaned = cleanLine(candidate);
+      const cleaned = cleanLine(sanitizeInlineSnippet(candidate, { isMemo: false }));
       if (cleaned && !isGenericTitle(cleaned)) {
         return { title: cleaned, subtitle: meta.kindLabel };
       }
@@ -379,7 +427,7 @@ function resolveCardTitleAndSubtitle(card, kind, sensitive) {
     const sessionEl = card?.querySelector?.('.egd-terminal-session') || null;
     const isEmptySession = sessionEl?.dataset?.egdEmpty === 'true'
       || sessionEl?.getAttribute?.('data-egd-empty') === 'true';
-    const rawSession = isEmptySession ? '' : cleanLine(sessionEl?.textContent || '');
+    const rawSession = isEmptySession ? '' : cleanLine(sanitizeInlineSnippet(sessionEl?.textContent || '', { isMemo: false }));
     const sessionName = rawSession && rawSession !== '세션 없음' ? rawSession : '';
     const candidates = [
       card?._terminalTitle,
@@ -389,7 +437,7 @@ function resolveCardTitleAndSubtitle(card, kind, sensitive) {
       card?.dataset?.title,
     ];
     for (const candidate of candidates) {
-      const cleaned = cleanLine(candidate);
+      const cleaned = cleanLine(sanitizeInlineSnippet(candidate, { isMemo: false }));
       if (cleaned && !isGenericTitle(cleaned)) {
         return { title: cleaned, subtitle: meta.kindLabel };
       }
@@ -405,7 +453,7 @@ function resolveCardTitleAndSubtitle(card, kind, sensitive) {
       card?.dataset?.title,
     ];
     for (const candidate of candidates) {
-      const cleaned = cleanLine(candidate);
+      const cleaned = cleanLine(sanitizeInlineSnippet(candidate, { isMemo: false }));
       if (cleaned && !isGenericTitle(cleaned)) {
         return { title: cleaned, subtitle: meta.kindLabel };
       }
@@ -429,7 +477,7 @@ function resolveCardTitleAndSubtitle(card, kind, sensitive) {
       card?.dataset?.title,
     ];
     for (const candidate of candidates) {
-      const cleaned = cleanLine(candidate);
+      const cleaned = cleanLine(sanitizeInlineSnippet(candidate, { isMemo: false }));
       if (cleaned && !isGenericTitle(cleaned)) {
         return { title: cleaned, subtitle };
       }
@@ -443,7 +491,7 @@ function resolveCardTitleAndSubtitle(card, kind, sensitive) {
     queryText(card, '.egd-card-title, .egd-window-title, .egd-desk-window-title, strong'),
   ];
   for (const candidate of fallbackCandidates) {
-    const cleaned = cleanLine(candidate);
+    const cleaned = cleanLine(sanitizeInlineSnippet(candidate, { isMemo: false }));
     if (cleaned && !isGenericTitle(cleaned)) {
       return { title: cleaned, subtitle: meta.kindLabel };
     }
@@ -485,12 +533,13 @@ export function resolveMinimizedCardTile(card) {
  * Synchronizes the `.egd-minimized-tile` square desktop icon DOM element inside
  * a card when toggled between collapsed and expanded states.
  */
-export function syncMinimizedCardTileDom(card, doc, {
-  collapsed = false,
-  onExpand = null,
-  onClose = null,
-  createKindGlyph = null,
-} = {}) {
+export function syncMinimizedCardTileDom(card, doc, opts) {
+  const {
+    collapsed = false,
+    onExpand = null,
+    onClose = null,
+    createKindGlyph = null,
+  } = opts && typeof opts === 'object' ? opts : {};
   if (!card || typeof card !== 'object') return null;
 
   const existing = card.querySelector?.(`.${MINIMIZED_TILE_CLASS}`)
@@ -578,7 +627,7 @@ export function syncMinimizedCardTileDom(card, doc, {
       if (typeof container._onExpand === 'function') container._onExpand(card);
     });
     container.addEventListener?.('keydown', ev => {
-      if (!ev) return;
+      if (!ev || ev.isComposing || ev.keyCode === 229 || ev.which === 229 || ev.key === 'Process') return;
       if (ev.key !== 'Enter' && ev.key !== ' ' && ev.key !== 'Spacebar') return;
       const target = ev.target;
       if (target && target !== container) {

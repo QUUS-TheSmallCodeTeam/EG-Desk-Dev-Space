@@ -50,13 +50,35 @@ export const MEMO_ASK_STATUSES = Object.freeze(['pending', 'answered', 'cancelle
 // How far (world px) a memo may sit outside the window it is pinned to.
 export const MEMO_ANCHOR_REACH = 4000;
 
+const MEMO_BODY_CTRL_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069\u200e\u200f\u061c]+/g;
+const MEMO_LINE_CTRL_RE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069\u200e\u200f\u061c]+/g;
+const MEMO_LONE_SURROGATE_RE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
+
+function sliceUtf16Safe(str, max) {
+  if (typeof str !== 'string' || !str || !(max > 0)) return '';
+  if (str.length <= max) return str;
+  let cut = max;
+  const last = str.charCodeAt(cut - 1);
+  if (last >= 0xd800 && last <= 0xdbff) cut -= 1;
+  return str.slice(0, cut);
+}
+
 function body(value) {
-  return typeof value === 'string' ? value.replace(/\r\n?/g, '\n').replace(/\n{3,}/g, '\n\n').trim() : '';
+  if (typeof value !== 'string') return '';
+  let out = value.replace(/\r\n?/g, '\n').replace(MEMO_BODY_CTRL_RE, '').replace(MEMO_LONE_SURROGATE_RE, '');
+  if (/[\u1100-\u11ff]/.test(out)) {
+    try { out = out.normalize('NFC'); } catch {}
+  }
+  return out.replace(/\n{3,}/g, '\n\n').trim();
 }
 function oneLine(value, max) {
   if (typeof value !== 'string') return null;
-  const clean = value.replace(/\s+/g, ' ').trim();
-  return clean ? clean.slice(0, max) : null;
+  let out = value.replace(MEMO_LINE_CTRL_RE, ' ').replace(MEMO_LONE_SURROGATE_RE, '');
+  if (/[\u1100-\u11ff]/.test(out)) {
+    try { out = out.normalize('NFC'); } catch {}
+  }
+  const clean = out.replace(/\s+/g, ' ').trim();
+  return clean ? sliceUtf16Safe(clean, max) : null;
 }
 const worldPoint = raw => raw && finite(raw.x) && finite(raw.y) && Math.abs(raw.x) <= MEMO_LIMITS.coordinate && Math.abs(raw.y) <= MEMO_LIMITS.coordinate
   ? { x: round1(raw.x), y: round1(raw.y) } : null;
@@ -106,7 +128,7 @@ function normReply(raw) {
   const author = normAuthor(raw.author);
   const text = body(raw.text);
   if (!id || !author || !text) return null;
-  const reply = { id, author, text: text.slice(0, MEMO_LIMITS.reply) };
+  const reply = { id, author, text: sliceUtf16Safe(text, MEMO_LIMITS.reply) };
   if (author.kind === 'agent') {
     const answerId = answerIdentifier(raw.answerId);
     if (!answerId) return null;
@@ -162,7 +184,8 @@ function normLinks(raw, ownId) {
 // A memo from the screen or a saved Board. Lenient on restore (bad replies,
 // asks and links are dropped, an over-long body is cut) but a memo without an
 // id or a place is refused. The input is not mutated.
-export function normalizeMemoRecord(raw, { now = Date.now() } = {}) {
+export function normalizeMemoRecord(raw, opts) {
+  const { now = Date.now() } = opts && typeof opts === 'object' ? opts : {};
   if (!raw || typeof raw !== 'object') throw new TypeError('메모가 없습니다.');
   const id = token(raw.id);
   if (!id) throw new Error('메모 id가 없습니다.');
@@ -173,7 +196,7 @@ export function normalizeMemoRecord(raw, { now = Date.now() } = {}) {
   memo.anchor = anchor;
   memo.expanded = raw.expanded === true;
   memo.author = normAuthor(raw.author) || { kind: 'user' };
-  memo.text = body(raw.text).slice(0, MEMO_LIMITS.text);
+  memo.text = sliceUtf16Safe(body(raw.text), MEMO_LIMITS.text);
   const revision = memoRevision(raw.revision);
   if (revision !== null) memo.revision = revision; // Legacy records stay unknown, not versioned retroactively.
   memo.resolved = raw.resolved === true;
@@ -238,14 +261,21 @@ export function memoAnchorBeside(point, card) {
   const cardId = token(card?.id);
   const rect = card?.rect;
   if (!at || !cardId || !validRect(rect)) return null;
-  const near = { x: clamp(at.x, rect.x, rect.x + rect.width), y: clamp(at.y, rect.y, rect.y + rect.height) };
-  return normAnchor({ kind: 'card', cardId, x: (near.x - rect.x) / rect.width, y: (near.y - rect.y) / rect.height, at,
+  const maxX = rect.x + rect.width;
+  const maxY = rect.y + rect.height;
+  if (!finite(maxX) || !finite(maxY)) return null;
+  const near = { x: clamp(at.x, rect.x, maxX), y: clamp(at.y, rect.y, maxY) };
+  const rx = (near.x - rect.x) / rect.width;
+  const ry = (near.y - rect.y) / rect.height;
+  if (!finite(rx) || !finite(ry)) return null;
+  return normAnchor({ kind: 'card', cardId, x: rx, y: ry, at,
     offset: { x: at.x - near.x, y: at.y - near.y }, label: card.label });
 }
 
 // target: the window the memo is about when it opens beside it (Dock [메모]
 // with a window selected). Without one the point decides, as on a drop.
-export function createMemoRecord({ id, seq, point, cards = [], target = null, text = '', now = Date.now() } = {}) {
+export function createMemoRecord(opts) {
+  const { id, seq, point, cards = [], target = null, text = '', now = Date.now() } = opts && typeof opts === 'object' ? opts : {};
   const anchor = target ? memoAnchorBeside(point, target) : memoAnchorAt(point, cards);
   if (!anchor) throw new Error('메모를 둘 자리가 없습니다.');
   if (body(text).length > MEMO_LIMITS.text) throw new Error(`메모는 ${MEMO_LIMITS.text}자까지 쓸 수 있습니다.`);
@@ -255,7 +285,8 @@ export function createMemoRecord({ id, seq, point, cards = [], target = null, te
 // The user dropped the memo somewhere else: re-pin to whatever is under it.
 // A memo that sat beside its window (offset) and lands on empty Canvas stays
 // linked to that window; a memo lifted off the window it lay on comes free.
-export function moveMemo(memo, point, cards = [], { now = Date.now() } = {}) {
+export function moveMemo(memo, point, cards = [], opts) {
+  const { now = Date.now() } = opts && typeof opts === 'object' ? opts : {};
   const list = Array.isArray(cards) ? cards : [];
   let anchor = memoAnchorAt(point, list);
   if (!anchor) throw new Error('메모를 둘 자리가 없습니다.');
@@ -267,7 +298,8 @@ export function moveMemo(memo, point, cards = [], { now = Date.now() } = {}) {
 }
 
 // [다시 연결]: pin the memo, where it is now, to the window the user chose.
-export function attachMemoToCard(memo, card, point, { now = Date.now() } = {}) {
+export function attachMemoToCard(memo, card, point, opts) {
+  const { now = Date.now() } = opts && typeof opts === 'object' ? opts : {};
   const anchor = token(card?.id) !== memo.id ? memoAnchorBeside(point, card) : null;
   if (!anchor) throw new Error('메모를 이을 대상을 찾을 수 없습니다.');
   return { ...memo, anchor, updatedAt: Math.max(memo.updatedAt, safeNow(now)) };
@@ -277,18 +309,28 @@ export function attachMemoToCard(memo, card, point, { now = Date.now() } = {}) {
 // coordinates: along the line between the two centres, from the memo's edge
 // to the window's edge. null when the memo lies on or touches the window (the
 // badge already names it). angle: degrees, for a rotated 1px box.
-export function memoTetherSegment(memoRect, targetRect, { minLength = 8 } = {}) {
+export function memoTetherSegment(memoRect, targetRect, opts) {
+  const rawMin = opts && typeof opts === 'object' ? opts.minLength : 8;
+  const minLength = finite(rawMin) && rawMin >= 0 ? rawMin : 8;
   if (!validRect(memoRect) || !validRect(targetRect)) return null;
   const from = { x: memoRect.x + memoRect.width / 2, y: memoRect.y + memoRect.height / 2 };
-  const dx = targetRect.x + targetRect.width / 2 - from.x, dy = targetRect.y + targetRect.height / 2 - from.y;
-  if (!dx && !dy) return null;
+  const to = { x: targetRect.x + targetRect.width / 2, y: targetRect.y + targetRect.height / 2 };
+  if (!finite(from.x) || !finite(from.y) || !finite(to.x) || !finite(to.y)) return null;
+  const dx = to.x - from.x, dy = to.y - from.y;
+  if (!finite(dx) || !finite(dy) || (!dx && !dy)) return null;
   const reach = rect => Math.min(dx ? rect.width / 2 / Math.abs(dx) : Infinity, dy ? rect.height / 2 / Math.abs(dy) : Infinity);
   const exit = reach(memoRect), enter = 1 - reach(targetRect);
-  if (!(enter > exit)) return null;
+  if (!finite(exit) || !finite(enter) || !(enter > exit)) return null;
   const length = (enter - exit) * Math.hypot(dx, dy);
-  if (length < minLength) return null;
-  return { x1: round1(from.x + dx * exit), y1: round1(from.y + dy * exit), x2: round1(from.x + dx * enter), y2: round1(from.y + dy * enter),
-    length: round1(length), angle: Math.round(Math.atan2(dy, dx) * 18000 / Math.PI) / 100 };
+  if (!finite(length) || length < minLength) return null;
+  const x1 = round1(from.x + dx * exit);
+  const y1 = round1(from.y + dy * exit);
+  const x2 = round1(from.x + dx * enter);
+  const y2 = round1(from.y + dy * enter);
+  const roundedLen = round1(length);
+  const angle = Math.round(Math.atan2(dy, dx) * 18000 / Math.PI) / 100;
+  if (![x1, y1, x2, y2, roundedLen, angle].every(finite)) return null;
+  return { x1, y1, x2, y2, length: roundedLen, angle };
 }
 
 // '답 기다리는 중' elapsed text for a pending ask. '' when the ask has no time.
@@ -306,15 +348,25 @@ export function memoWaitLabel(askedAt, now = Date.now()) {
 // that is on the Canvas now. missing: its card is gone, last point shown.
 export function memoPosition(memo, cards = []) {
   const anchor = memo?.anchor;
-  if (anchor?.kind === 'canvas') return { x: anchor.x, y: anchor.y, attached: false, missing: false };
-  if (anchor?.kind !== 'card') return null;
-  const list = Array.isArray(cards) ? cards : [];
-  const card = list.find(item => item?.id === anchor.cardId && validRect(item.rect));
-  if (card) {
-    return { x: round1(card.rect.x + anchor.x * card.rect.width + (anchor.offset?.x || 0)),
-      y: round1(card.rect.y + anchor.y * card.rect.height + (anchor.offset?.y || 0)), attached: true, missing: false };
+  if (anchor?.kind === 'canvas') {
+    return finite(anchor.x) && finite(anchor.y) ? { x: anchor.x, y: anchor.y, attached: false, missing: false } : null;
   }
-  return anchor.at ? { x: anchor.at.x, y: anchor.at.y, attached: false, missing: true } : null;
+  if (anchor?.kind !== 'card') return null;
+  if (!finite(anchor.x) || !finite(anchor.y)) return null;
+  const list = Array.isArray(cards) ? cards : [];
+  const card = list.find(item => {
+    try { return item?.id === anchor.cardId && validRect(item.rect); } catch { return false; }
+  });
+  if (card) {
+    const offX = finite(anchor.offset?.x) ? anchor.offset.x : 0;
+    const offY = finite(anchor.offset?.y) ? anchor.offset.y : 0;
+    const px = round1(card.rect.x + anchor.x * card.rect.width + offX);
+    const py = round1(card.rect.y + anchor.y * card.rect.height + offY);
+    return finite(px) && finite(py) ? { x: px, y: py, attached: true, missing: false } : null;
+  }
+  return anchor.at && finite(anchor.at.x) && finite(anchor.at.y)
+    ? { x: anchor.at.x, y: anchor.at.y, attached: false, missing: true }
+    : null;
 }
 
 // The frame the memo is drawn in. Folding is a view choice and leaves
@@ -329,7 +381,8 @@ export function setMemoExpanded(memo, expanded) {
   return { ...memo, expanded: next };
 }
 
-export function editMemoText(memo, text, { now = Date.now() } = {}) {
+export function editMemoText(memo, text, opts) {
+  const { now = Date.now() } = opts && typeof opts === 'object' ? opts : {};
   const next = body(text);
   if (next.length > MEMO_LIMITS.text) throw new Error(`메모는 ${MEMO_LIMITS.text}자까지 쓸 수 있습니다.`);
   if (next === memo.text) return memo;
@@ -340,7 +393,8 @@ export function editMemoText(memo, text, { now = Date.now() } = {}) {
   return { ...memo, text: next, revision: Number.isSafeInteger(revision) ? revision : undefined, updatedAt: Math.max(memo.updatedAt, safeNow(now)) };
 }
 
-export function setMemoResolved(memo, resolved, { now = Date.now() } = {}) {
+export function setMemoResolved(memo, resolved, opts) {
+  const { now = Date.now() } = opts && typeof opts === 'object' ? opts : {};
   const next = resolved === true;
   if (next === memo.resolved) return memo;
   return { ...memo, resolved: next, updatedAt: Math.max(memo.updatedAt, safeNow(now)) };
@@ -352,7 +406,8 @@ export function nextMemoSeq(memos = []) {
   return (Array.isArray(memos) ? memos : []).reduce((max, memo) => Number.isSafeInteger(memo?.seq) && memo.seq > max ? memo.seq : max, 0) + 1;
 }
 
-export function linkMemo(memo, targetViewId, label, { now = Date.now() } = {}) {
+export function linkMemo(memo, targetViewId, label, opts) {
+  const { now = Date.now() } = opts && typeof opts === 'object' ? opts : {};
   const id = token(targetViewId);
   if (!id || id === memo.id) throw new Error('메모를 이을 대상을 찾을 수 없습니다.');
   const others = memo.links.filter(link => link.targetViewId !== id);
@@ -361,14 +416,15 @@ export function linkMemo(memo, targetViewId, label, { now = Date.now() } = {}) {
   return { ...memo, links, updatedAt: Math.max(memo.updatedAt, safeNow(now)) };
 }
 
-export function unlinkMemo(memo, targetViewId, { now = Date.now() } = {}) {
+export function unlinkMemo(memo, targetViewId, opts) {
+  const { now = Date.now() } = opts && typeof opts === 'object' ? opts : {};
   if (!memo.links.some(link => link.targetViewId === targetViewId)) return memo;
   return { ...memo, links: memo.links.filter(link => link.targetViewId !== targetViewId), updatedAt: Math.max(memo.updatedAt, safeNow(now)) };
 }
 
 // JSON Canvas 1.0 edges for export or drawing: memo node -> card node.
 export function memoLinksForCanvas(memo) {
-  return (memo?.links || []).map(link => ({ id: `${memo.id}->${link.targetViewId}`, fromNode: memo.id, toNode: link.targetViewId, toEnd: 'arrow',
+  return (Array.isArray(memo?.links) ? memo.links : []).map(link => ({ id: `${memo.id}->${link.targetViewId}`, fromNode: memo.id, toNode: link.targetViewId, toEnd: 'arrow',
     ...(link.label ? { label: link.label } : {}) }));
 }
 
@@ -378,7 +434,8 @@ export const memoAuthorName = author => author?.kind === 'agent' ? author.name |
 // card it sits on (target), its latest replies and the question, plus ids for
 // routing the answer back. It does not change the memo; call recordMemoAsk
 // after the message was sent.
-export function memoAskDraft(memo, { agentId, agentName, question = '', target = '' } = {}) {
+export function memoAskDraft(memo, opts) {
+  const { agentId, agentName, question = '', target = '' } = opts && typeof opts === 'object' ? opts : {};
   const agent = token(agentId);
   if (!agent) throw new Error('물어볼 Agent를 골라 주세요.');
   const ask = oneLine(question, MEMO_LIMITS.question + 1) || '';
@@ -388,13 +445,13 @@ export function memoAskDraft(memo, { agentId, agentName, question = '', target =
   let n = memo.asks.length + 1;
   while (used.has(`ask-${n}`)) n += 1;
   const recent = memo.replies.slice(-MEMO_LIMITS.askContextReplies)
-    .map(reply => `${memoAuthorName(reply.author)}: ${reply.text.replace(/\s+/g, ' ').slice(0, MEMO_LIMITS.askContextReply)}`);
+    .map(reply => `${memoAuthorName(reply.author)}: ${sliceUtf16Safe(reply.text.replace(/\s+/g, ' '), MEMO_LIMITS.askContextReply)}`);
   const parts = [`[메모${memo.seq ? ` #${memo.seq}` : ''} · ${memo.id}]`, memo.text || '(내용 없음)'];
   const targetLabel = oneLine(target, MEMO_LIMITS.target);
   if (targetLabel) parts.push(`대상: ${targetLabel}`);
   if (recent.length) parts.push(`최근 답글:\n${recent.join('\n')}`);
   if (ask) parts.push(`질문: ${ask}`);
-  const draft = { memoId: memo.id, askId: `ask-${n}`, agentId: agent, text: parts.join('\n\n').slice(0, MEMO_LIMITS.askText),
+  const draft = { memoId: memo.id, askId: `ask-${n}`, agentId: agent, text: sliceUtf16Safe(parts.join('\n\n'), MEMO_LIMITS.askText),
     contextCardIds: [...new Set([...(memo.anchor?.kind === 'card' ? [memo.anchor.cardId] : []), ...memo.links.map(link => link.targetViewId)])] };
   const name = oneLine(agentName, MEMO_LIMITS.name);
   if (name) draft.agentName = name;
@@ -519,7 +576,9 @@ export const pendingMemoAsks = memo => (memo?.asks || []).filter(item => item.st
 // truncated; the full answer stays in Chat under answerId.
 // Returns { memo, appended, reason } with reason null | 'duplicate' |
 // 'ask-closed' | 'ask-mismatch'; memo is the same object when nothing changed.
-export function appendMemoReply(memo, reply = {}, { now = Date.now() } = {}) {
+export function appendMemoReply(memo, rawReply, opts) {
+  const reply = rawReply && typeof rawReply === 'object' ? rawReply : {};
+  const { now = Date.now() } = opts && typeof opts === 'object' ? opts : {};
   const author = normAuthor(reply.author);
   if (!author) throw new Error('답글 작성자가 올바르지 않습니다.');
   const text = body(reply.text);
@@ -550,7 +609,7 @@ export function appendMemoReply(memo, reply = {}, { now = Date.now() } = {}) {
     const runId = token(reply.runId);
     if (runId) next.runId = runId;
     if (text.length > MEMO_LIMITS.reply) {
-      next.text = text.slice(0, MEMO_LIMITS.reply);
+      next.text = sliceUtf16Safe(text, MEMO_LIMITS.reply);
       next.truncated = true;
     }
   } else if (text.length > MEMO_LIMITS.reply) {

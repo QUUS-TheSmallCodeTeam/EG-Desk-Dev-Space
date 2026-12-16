@@ -28,6 +28,14 @@ const INPUT_EVENTS = ['pointerdown', 'click', 'keydown', 'submit', 'change'];
 const POINTER_CLICK_COALESCE_MS = 650;
 const ALT_STACK_TTL_MS = 10_000;
 const MAX_ALT_STACKS = 200;
+const MAX_SYNC_STEP_STACK = 64;
+const MAX_ANCESTOR_WALK = 64;
+
+function safeStr(val) {
+  if (typeof val === 'string') return val;
+  if (val === null || val === undefined || typeof val === 'symbol') return '';
+  try { return String(val); } catch { return ''; }
+}
 
 function contentPolicyName(type) {
   try {
@@ -94,62 +102,185 @@ function safeElementInfo(target, event) {
   if (!target || typeof target !== 'object') {
     return { tag: 'document' };
   }
-  const el = target.nodeType === 1 ? target : target.parentElement;
-  if (!el) return { tag: 'document' };
-  const attr = name => {
-    try { return el.getAttribute?.(name) || ''; } catch { return ''; }
-  };
-  let textLabel = '';
+  let readError = false;
+  let el = null;
   try {
-    const aria = attr('aria-label');
-    if (aria) textLabel = aria;
-    else if (el.localName === 'button' || el.localName === 'a' || attr('role') === 'button') {
-      textLabel = String(el.textContent || '').trim().slice(0, 120);
-    } else if (attr('title')) {
-      textLabel = attr('title');
+    el = target.nodeType === 1 ? target : target.parentElement;
+  } catch {
+    return { tag: 'element', sensitiveAttr: true };
+  }
+  if (!el || typeof el !== 'object') return { tag: 'document' };
+  const attr = (node, name) => {
+    try {
+      const v = node.getAttribute?.(name);
+      return v == null ? '' : safeStr(v);
+    } catch {
+      readError = true;
+      return '';
     }
-  } catch {}
+  };
+  const hasAttr = (node, name) => {
+    try {
+      return node.hasAttribute?.(name) === true;
+    } catch {
+      readError = true;
+      return false;
+    }
+  };
+  let localName = '';
+  let tag = 'element';
+  try {
+    localName = safeStr(el.localName).toLowerCase();
+    const rawTag = localName || safeStr(el.tagName).toLowerCase();
+    const colon = rawTag.lastIndexOf(':');
+    tag = (colon >= 0 ? rawTag.slice(colon + 1) : rawTag) || 'element';
+  } catch {
+    readError = true;
+  }
+  let propType = '';
+  try {
+    if (typeof el.type === 'string') propType = el.type.toLowerCase();
+  } catch {
+    readError = true;
+  }
+  const attrType = tag === 'input' ? attr(el, 'type').toLowerCase() : '';
+  const inputType = tag === 'input' ? (propType === 'password' || attrType === 'password' ? 'password' : (attrType || propType || 'text')) : '';
+
+  let sensitiveAttr = hasAttr(el, 'data-sensitive')
+    || attr(el, 'data-egd-sensitive-input') === 'true'
+    || attr(el, 'data-codex-role') === 'auth';
+  let privateAttr = hasAttr(el, 'data-private');
+  try {
+    if (el.dataset?.egdSensitiveInput === 'true' || el.dataset?.codexRole === 'auth') sensitiveAttr = true;
+  } catch {
+    readError = true;
+  }
+
+  // Walk ancestors (bounded, cycle-safe) for sensitive/auth containers; fail closed on throwing parent.
+  if (!sensitiveAttr && !privateAttr && !readError) {
+    const seen = new Set([el]);
+    let cur = el;
+    for (let depth = 0; depth < MAX_ANCESTOR_WALK; depth++) {
+      let parent = null;
+      try {
+        parent = cur.parentElement || cur.parentNode || cur.host || null;
+      } catch {
+        readError = true;
+        break;
+      }
+      if (!parent || typeof parent !== 'object') break;
+      if (seen.has(parent)) {
+        readError = true;
+        break;
+      }
+      seen.add(parent);
+      if (
+        hasAttr(parent, 'data-sensitive')
+        || attr(parent, 'data-egd-sensitive-input') === 'true'
+        || attr(parent, 'data-codex-role') === 'auth'
+      ) {
+        sensitiveAttr = true;
+        break;
+      }
+      if (hasAttr(parent, 'data-private')) {
+        privateAttr = true;
+        break;
+      }
+      try {
+        if (parent.dataset?.egdSensitiveInput === 'true' || parent.dataset?.codexRole === 'auth') {
+          sensitiveAttr = true;
+          break;
+        }
+      } catch {
+        readError = true;
+        break;
+      }
+      cur = parent;
+    }
+  }
+
+  const id = attr(el, 'id');
+  const name = attr(el, 'name');
+  const role = attr(el, 'role');
+  const autocomplete = attr(el, 'autocomplete');
+  const placeholder = attr(el, 'placeholder');
+  const ariaLabel = attr(el, 'aria-label');
+  const failClosedSensitive = sensitiveAttr || readError;
+
+  let textLabel = '';
+  if (!failClosedSensitive && !privateAttr && inputType !== 'password') {
+    try {
+      if (ariaLabel) textLabel = ariaLabel;
+      else if (tag === 'button' || tag === 'a' || role === 'button') {
+        textLabel = safeStr(el.textContent).trim().slice(0, 120);
+      } else {
+        const title = attr(el, 'title');
+        if (title) textLabel = title;
+      }
+    } catch {
+      readError = true;
+    }
+  }
+
+  let key = '';
+  try {
+    if (event?.type === 'keydown' && !failClosedSensitive && !readError) {
+      key = safeStr(event.key);
+    }
+  } catch {
+    readError = true;
+  }
+
   return {
-    tag: String(el.localName || el.tagName || 'element').toLowerCase(),
-    id: attr('id'),
-    name: attr('name'),
-    role: attr('role'),
-    inputType: el.localName === 'input' ? attr('type') || 'text' : '',
-    autocomplete: attr('autocomplete'),
-    placeholder: attr('placeholder'),
-    ariaLabel: attr('aria-label'),
-    label: textLabel,
-    sensitiveAttr: el.hasAttribute?.('data-sensitive') === true,
-    privateAttr: el.hasAttribute?.('data-private') === true,
-    key: event?.type === 'keydown' ? String(event.key || '') : '',
+    tag,
+    id,
+    name,
+    role,
+    inputType,
+    autocomplete,
+    placeholder,
+    ariaLabel,
+    label: (failClosedSensitive || readError) ? '' : textLabel,
+    sensitiveAttr: failClosedSensitive || readError,
+    privateAttr,
+    key: (failClosedSensitive || readError) ? '' : key,
   };
 }
 
 function safeConsoleArgSummary(args) {
   if (!Array.isArray(args)) return [];
-  return args.slice(0, 12).map(arg => {
-    if (arg === null || arg === undefined) return arg;
+  const out = [];
+  let len = 0;
+  try { len = Math.min(args.length, 12); } catch { return []; }
+  for (let i = 0; i < len; i++) {
+    let arg;
+    try { arg = args[i]; } catch { out.push('[Object]'); continue; }
+    if (arg === null || arg === undefined) { out.push(arg); continue; }
     const t = typeof arg;
-    if (t === 'string' || t === 'number' || t === 'boolean' || t === 'bigint') return arg;
+    if (t === 'string' || t === 'number' || t === 'boolean' || t === 'bigint') { out.push(arg); continue; }
     if (t === 'object') {
       try {
         const cls = ChromeUtils.getClassName(arg);
         if (cls === 'Error' || cls === 'DOMException') {
-          return { name: String(arg.name || cls), message: String(arg.message || '') };
+          out.push({ name: safeStr(arg.name || cls), message: safeStr(arg.message) });
+        } else {
+          out.push(`[${cls || 'Object'}]`);
         }
-        return `[${cls || 'Object'}]`;
       } catch {
-        return '[Object]';
+        out.push('[Object]');
       }
+      continue;
     }
-    return `[${t}]`;
-  });
+    out.push(`[${t}]`);
+  }
+  return out;
 }
 
 const BaseJSWindowActorChild = globalThis.JSWindowActorChild || class {};
 
 export class EGDeskRecordingTimelineChild extends BaseJSWindowActorChild {
   #active = false;
+  #destroyed = false;
   #sessionId = null;
   #cardId = null;
   #stepPrefix = 'step-b';
@@ -188,8 +319,9 @@ export class EGDeskRecordingTimelineChild extends BaseJSWindowActorChild {
 
   receiveMessage(message) {
     if (!message || typeof message !== 'object') return null;
+    const data = message.data && typeof message.data === 'object' ? message.data : {};
     if (message.name === 'EGDeskRecordingTimeline:Start') {
-      this.#start(message.data || {});
+      this.#start(data);
       return { ok: true, active: this.#active };
     }
     if (message.name === 'EGDeskRecordingTimeline:Stop') {
@@ -197,13 +329,14 @@ export class EGDeskRecordingTimelineChild extends BaseJSWindowActorChild {
       return { ok: true, active: false };
     }
     if (message.name === 'EGDeskRecordingTimeline:BeginExternalStep') {
-      this.#beginExternalStep(message.data || {});
+      this.#beginExternalStep(data);
       return { ok: true };
     }
     return null;
   }
 
   didDestroy() {
+    this.#destroyed = true;
     this.#stop();
   }
 
@@ -212,6 +345,8 @@ export class EGDeskRecordingTimelineChild extends BaseJSWindowActorChild {
   }
 
   #start(config) {
+    if (this.#destroyed) return;
+    if (!config || typeof config !== 'object') return;
     if (this.#active && this.#sessionId === config.id) return;
     this.#stop();
     const win = this.#safeContentWindow();
@@ -286,29 +421,56 @@ export class EGDeskRecordingTimelineChild extends BaseJSWindowActorChild {
     this.#inputListenerWin = win;
     this.#captureHandler = event => {
       if (!this.#active || !event) return;
+      let isTrusted = false;
+      let evType = '';
+      let target = null;
+      let evKey = '';
+      let ctrlKey = false;
+      let metaKey = false;
+      let altKey = false;
+      let isComposing = false;
+      let keyCode = 0;
+      let which = 0;
+      try {
+        isTrusted = event.isTrusted === true;
+        evType = safeStr(event.type);
+        target = event.target;
+        if (evType === 'keydown') {
+          evKey = safeStr(event.key);
+          ctrlKey = event.ctrlKey === true;
+          metaKey = event.metaKey === true;
+          altKey = event.altKey === true;
+          isComposing = event.isComposing === true;
+          keyCode = event.keyCode;
+          which = event.which;
+        }
+      } catch {
+        return;
+      }
       // Only trusted user/WebDriver inputs open human steps; page scripts calling el.click() do not.
-      if (event.isTrusted !== true) return;
+      if (!isTrusted) return;
+      // Ignore Korean/CJK IME composition keydowns so preedit events never emit spurious steps.
+      if (evType === 'keydown' && (isComposing || keyCode === 229 || which === 229 || evKey === 'Process')) return;
 
       const nowMs = Date.now();
-      const target = event.target;
       const targetInfo = safeElementInfo(target, event);
-      const touched = describeTouchedElement(targetInfo, event.type);
+      const touched = describeTouchedElement(targetInfo, evType);
       let step = null;
       let reusedStep = false;
       let shouldEmitStep = true;
       let shouldEmitInput = true;
-      let stepTrigger = event.type;
+      let stepTrigger = evType;
       let emittedTouched = touched;
 
-      if (event.type === 'keydown') {
+      if (evType === 'keydown') {
         const decision = this.#keyCoalescer.handleKeydown({
           targetRef: target,
           targetKey: touched.selectorHint,
           sensitiveField: touched.sensitiveField,
-          key: String(event.key || ''),
-          ctrlKey: event.ctrlKey === true,
-          metaKey: event.metaKey === true,
-          altKey: event.altKey === true,
+          key: evKey,
+          ctrlKey,
+          metaKey,
+          altKey,
           nowMs,
           allocStepId: () => `${this.#stepPrefix}-${++this.#stepSeq}`,
         });
@@ -333,7 +495,7 @@ export class EGDeskRecordingTimelineChild extends BaseJSWindowActorChild {
         }
       } else {
         if (
-          event.type === 'click' &&
+          evType === 'click' &&
           this.#lastPointerStep &&
           (nowMs - this.#lastPointerStep.startedAtMs) <= POINTER_CLICK_COALESCE_MS &&
           this.#lastStep?.stepId === this.#lastPointerStep.stepId
@@ -360,13 +522,13 @@ export class EGDeskRecordingTimelineChild extends BaseJSWindowActorChild {
           const stepId = `${this.#stepPrefix}-${++this.#stepSeq}`;
           step = {
             stepId,
-            trigger: event.type,
+            trigger: evType,
             startedAtMs: nowMs,
           };
         }
 
         this.#keyCoalescer.notePointerOrFormEvent({
-          eventType: event.type,
+          eventType: evType,
           targetRef: target,
           targetKey: touched.selectorHint,
           sensitiveField: touched.sensitiveField,
@@ -384,13 +546,16 @@ export class EGDeskRecordingTimelineChild extends BaseJSWindowActorChild {
         const token = {
           stepId: step.stepId,
           trigger: step.trigger,
-          eventType: event.type,
+          eventType: evType,
           startedAtMs: nowMs,
           popped: false,
         };
         this.#syncStepStack.push(token);
+        if (this.#syncStepStack.length > MAX_SYNC_STEP_STACK) {
+          this.#syncStepStack.splice(0, this.#syncStepStack.length - MAX_SYNC_STEP_STACK);
+        }
         this.#lastStep = { stepId: step.stepId, trigger: step.trigger, startedAtMs: nowMs };
-        if (event.type === 'pointerdown') {
+        if (evType === 'pointerdown') {
           let targetWeak = null;
           try {
             if (target && typeof Cu?.getWeakReference === 'function') {
@@ -402,7 +567,7 @@ export class EGDeskRecordingTimelineChild extends BaseJSWindowActorChild {
             startedAtMs: nowMs,
             targetWeak,
           };
-        } else if (event.type === 'click') {
+        } else if (evType === 'click') {
           this.#lastPointerStep = null;
         }
 
@@ -493,8 +658,9 @@ export class EGDeskRecordingTimelineChild extends BaseJSWindowActorChild {
     let apiListener = null;
     try {
       apiListener = new lazy.ConsoleAPIListener(innerWindowId);
-      apiListener.on('message', (_eventName, data = {}) => {
-        if (!this.#active) return;
+      apiListener.on('message', (_eventName, rawData) => {
+        if (!this.#active || !rawData || typeof rawData !== 'object') return;
+        const data = rawData;
         const wallMs = resolveConsoleMessageWallMs({
           timeStamp: data.timeStamp,
           startedAtMs: this.#startedAtMs,
@@ -517,7 +683,7 @@ export class EGDeskRecordingTimelineChild extends BaseJSWindowActorChild {
         const consoleData = buildConsoleEventData({
           level: data.level,
           args: safeConsoleArgSummary(data.arguments),
-          filename: data.filename ? String(data.filename) : '',
+          filename: safeStr(data.filename),
           lineNumber: data.lineNumber,
           columnNumber: data.columnNumber,
           attribution,
@@ -541,8 +707,9 @@ export class EGDeskRecordingTimelineChild extends BaseJSWindowActorChild {
     let errListener = null;
     try {
       errListener = new lazy.ConsoleListener(innerWindowId);
-      const onError = (level, data = {}) => {
-        if (!this.#active) return;
+      const onError = (level, rawData) => {
+        if (!this.#active || !rawData || typeof rawData !== 'object') return;
+        const data = rawData;
         if (level !== 'error' && level !== 'warn') return;
         const wallMs = resolveConsoleMessageWallMs({
           timeStamp: data.timeStamp,
@@ -568,7 +735,7 @@ export class EGDeskRecordingTimelineChild extends BaseJSWindowActorChild {
             : '';
         const errData = buildJsErrorEventData({
           level,
-          message: String(data.message || ''),
+          message: safeStr(data.message),
           filename: rawFile,
           lineNumber: data.lineNumber,
           columnNumber: data.columnNumber,
@@ -691,15 +858,29 @@ export class EGDeskRecordingTimelineChild extends BaseJSWindowActorChild {
     }
     if (!this.#channelMatchesWindow(channel)) return;
 
-    const channelId = String(channel.channelId ?? '');
+    let channelId = '';
+    let rawSpec = '';
+    let reqMethod = 'GET';
+    let loadInfo = null;
+    let channelStatus = null;
+    try {
+      channelId = safeStr(channel.channelId ?? '');
+      rawSpec = safeStr(channel.URI?.spec || '');
+      reqMethod = (safeStr(channel.requestMethod) || 'GET').slice(0, 16);
+      loadInfo = channel.loadInfo || null;
+      channelStatus = channel.status;
+    } catch {
+      return;
+    }
     if (!channelId) return;
 
     if (topic === 'http-on-failed-opening-request') {
-      const urlInfo = sanitizeUrl(channel.URI?.spec || '');
+      const urlInfo = sanitizeUrl(rawSpec);
       const nowMs = Date.now();
       const alt = this.#altStacks.get(channelId);
       const frames = alt?.frames?.length ? alt.frames : captureCurrentStackFrames();
-      const hasGesture = Boolean(channel.loadInfo?.hasValidUserGestureActivation);
+      let hasGesture = false;
+      try { hasGesture = Boolean(loadInfo?.hasValidUserGestureActivation); } catch {}
       const { stepId, attribution } = attributeBrowserEvent({
         activeSyncStep: this.#currentSyncStep(),
         lastStep: this.#lastStep,
@@ -713,14 +894,14 @@ export class EGDeskRecordingTimelineChild extends BaseJSWindowActorChild {
         kind: 'network.response',
         data: {
           channelId,
-          method: String(channel.requestMethod || 'GET').slice(0, 16),
+          method: reqMethod,
           url: urlInfo.url,
           origin: urlInfo.origin,
           path: urlInfo.path,
           queryRedacted: urlInfo.queryRedacted,
           failed: true,
           status: 0,
-          errorCode: Number.isFinite(channel.status) ? channel.status : null,
+          errorCode: Number.isFinite(channelStatus) ? channelStatus : null,
           attribution,
         },
       });
@@ -738,8 +919,14 @@ export class EGDeskRecordingTimelineChild extends BaseJSWindowActorChild {
     const alt = this.#altStacks.get(channelId);
     const liveFrames = captureCurrentStackFrames();
     const stackFrames = liveFrames.length ? liveFrames : (alt?.frames || []);
-    const loadInfo = channel.loadInfo;
-    const hasGesture = Boolean(loadInfo?.hasValidUserGestureActivation);
+    let hasGesture = false;
+    let extPolicyType;
+    let isTopDoc = false;
+    try {
+      hasGesture = Boolean(loadInfo?.hasValidUserGestureActivation);
+      extPolicyType = loadInfo?.externalContentPolicyType;
+      isTopDoc = loadInfo?.isTopLevelLoad === true;
+    } catch {}
     const { stepId, attribution } = attributeBrowserEvent({
       activeSyncStep: this.#currentSyncStep(),
       lastStep: this.#lastStep,
@@ -748,8 +935,8 @@ export class EGDeskRecordingTimelineChild extends BaseJSWindowActorChild {
       stackFrames,
     });
 
-    const urlInfo = sanitizeUrl(channel.URI?.spec || '');
-    const resourceType = contentPolicyName(loadInfo?.externalContentPolicyType);
+    const urlInfo = sanitizeUrl(rawSpec);
+    const resourceType = contentPolicyName(extPolicyType);
     const fromMemoryCache = topic === 'http-on-resource-cache-response';
 
     this.#emit({
@@ -758,13 +945,13 @@ export class EGDeskRecordingTimelineChild extends BaseJSWindowActorChild {
       kind: 'network.request',
       data: {
         channelId,
-        method: String(channel.requestMethod || 'GET').slice(0, 16),
+        method: reqMethod,
         url: urlInfo.url,
         origin: urlInfo.origin,
         path: urlInfo.path,
         queryRedacted: urlInfo.queryRedacted,
         resourceType,
-        isTopDocument: loadInfo?.isTopLevelLoad === true,
+        isTopDocument: isTopDoc,
         ...(fromMemoryCache ? { fromCache: true } : {}),
         attribution,
       },

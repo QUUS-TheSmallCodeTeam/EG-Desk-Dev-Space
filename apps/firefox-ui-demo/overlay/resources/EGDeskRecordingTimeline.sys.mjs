@@ -45,7 +45,9 @@ import { setSystemTimeout, clearSystemTimeout } from './EGDeskSystemTimer.sys.mj
 const FLUSH_INTERVAL_MS = 250;
 const FLUSH_BATCH_SIZE = 40;
 const FLUSH_MAX_POST_BATCH = 200; // Matches bridge INGEST_MAX_EVENTS
+const QUEUE_MAX_ENTRIES = 2000;
 const CHANNEL_ATTR_LIMIT = 1500;
+const MAX_CHROME_ANCESTOR_WALK = 64;
 // 임시 이름 (Lane P6S-b): in-memory wait while the bridge session is not open yet (409 / unreachable).
 export const PENDING_MAX_ENTRIES = 400;
 export const PENDING_MAX_AGE_MS = 10_000;
@@ -136,23 +138,112 @@ function cardKindOf(card) {
 }
 
 function safeChromeTargetInfo(target, event) {
-  const el = target?.nodeType === 1 ? target : target?.parentElement;
-  if (!el) return { tag: 'chrome' };
-  const attr = name => {
-    try { return el.getAttribute?.(name) || ''; } catch { return ''; }
+  if (!target || typeof target !== 'object') return { tag: 'chrome' };
+  let readError = false;
+  let el = null;
+  try {
+    el = target.nodeType === 1 ? target : target.parentElement;
+  } catch {
+    return { tag: 'chrome', sensitiveAttr: true };
+  }
+  if (!el || typeof el !== 'object') return { tag: 'chrome' };
+  const safeStr = v => {
+    if (typeof v === 'string') return v;
+    if (v === null || v === undefined || typeof v === 'symbol') return '';
+    try { return String(v); } catch { return ''; }
   };
+  const attr = (node, name) => {
+    try {
+      const v = node.getAttribute?.(name);
+      return v == null ? '' : safeStr(v);
+    } catch {
+      readError = true;
+      return '';
+    }
+  };
+  const hasAttr = (node, name) => {
+    try {
+      return node.hasAttribute?.(name) === true;
+    } catch {
+      readError = true;
+      return false;
+    }
+  };
+  let tag = 'element';
+  try {
+    const raw = safeStr(el.localName || el.tagName || 'element').toLowerCase();
+    const colon = raw.lastIndexOf(':');
+    tag = (colon >= 0 ? raw.slice(colon + 1) : raw) || 'element';
+  } catch {
+    readError = true;
+  }
+  let propType = '';
+  try {
+    if (typeof el.type === 'string') propType = el.type.toLowerCase();
+  } catch {
+    readError = true;
+  }
+  const attrType = tag === 'input' ? attr(el, 'type').toLowerCase() : '';
+  const inputType = tag === 'input' ? (propType === 'password' || attrType === 'password' ? 'password' : (attrType || propType || 'text')) : '';
+
+  let sensitiveAttr = hasAttr(el, 'data-sensitive')
+    || attr(el, 'data-egd-sensitive-input') === 'true'
+    || attr(el, 'data-codex-role') === 'auth';
+  let privateAttr = hasAttr(el, 'data-private');
+  try {
+    if (el.dataset?.egdSensitiveInput === 'true' || el.dataset?.codexRole === 'auth') sensitiveAttr = true;
+  } catch {
+    readError = true;
+  }
+
+  if (!sensitiveAttr && !privateAttr && !readError) {
+    const seen = new Set([el]);
+    let cur = el;
+    for (let depth = 0; depth < MAX_CHROME_ANCESTOR_WALK; depth++) {
+      let parent = null;
+      try { parent = cur.parentElement || cur.parentNode || cur.host || null; } catch { readError = true; break; }
+      if (!parent || typeof parent !== 'object') break;
+      if (seen.has(parent)) { readError = true; break; }
+      seen.add(parent);
+      if (hasAttr(parent, 'data-sensitive') || attr(parent, 'data-egd-sensitive-input') === 'true' || attr(parent, 'data-codex-role') === 'auth') {
+        sensitiveAttr = true;
+        break;
+      }
+      if (hasAttr(parent, 'data-private')) {
+        privateAttr = true;
+        break;
+      }
+      try {
+        if (parent.dataset?.egdSensitiveInput === 'true' || parent.dataset?.codexRole === 'auth') {
+          sensitiveAttr = true;
+          break;
+        }
+      } catch {
+        readError = true;
+        break;
+      }
+      cur = parent;
+    }
+  }
+
+  let key = '';
+  try {
+    if (event?.type === 'keydown' && !sensitiveAttr && !readError) key = safeStr(event.key);
+  } catch {
+    readError = true;
+  }
   return {
-    tag: String(el.localName || el.tagName || 'element').toLowerCase(),
-    id: attr('id'),
-    name: attr('name'),
-    role: attr('role'),
-    inputType: el.localName === 'input' ? attr('type') || 'text' : '',
-    autocomplete: attr('autocomplete'),
-    placeholder: attr('placeholder'),
-    ariaLabel: attr('aria-label'),
-    sensitiveAttr: el.hasAttribute?.('data-sensitive') === true,
-    privateAttr: el.hasAttribute?.('data-private') === true,
-    key: event?.type === 'keydown' ? String(event.key || '') : '',
+    tag,
+    id: attr(el, 'id'),
+    name: attr(el, 'name'),
+    role: attr(el, 'role'),
+    inputType,
+    autocomplete: attr(el, 'autocomplete'),
+    placeholder: attr(el, 'placeholder'),
+    ariaLabel: attr(el, 'aria-label'),
+    sensitiveAttr: sensitiveAttr || readError,
+    privateAttr,
+    key: (sensitiveAttr || readError) ? '' : key,
   };
 }
 
@@ -172,11 +263,12 @@ function readEnvValue(env, name) {
  *   2) Temporary timeline flag (EGDESK_RECORDING_TIMELINE env, egdesk.recordingTimeline pref,
  *      or bridge capability recordingTimeline === true).
  */
-export function isChromeRecordingTimelineEnabled({
-  prefs = globalThis.Services?.prefs,
-  env = globalThis.Services?.env,
-  bridgeCapabilities = null,
-} = {}) {
+export function isChromeRecordingTimelineEnabled(opts) {
+  const {
+    prefs = globalThis.Services?.prefs,
+    env = globalThis.Services?.env,
+    bridgeCapabilities = null,
+  } = opts && typeof opts === 'object' ? opts : {};
   const masterOn = readEnvValue(env, SCREEN_RECORDING_FLAG) === 'on'
     || bridgeCapabilities?.screenRecording === true;
   if (!masterOn) return false;
@@ -189,11 +281,12 @@ export function isChromeRecordingTimelineEnabled({
  * 임시 이름 (Lane TLREDACT2): opt-in debug gate for redacted console/js.error body text (default off).
  * Inactive unless chrome recording timeline itself is enabled.
  */
-export function isChromeRecordingTimelineConsoleTextEnabled({
-  prefs = globalThis.Services?.prefs,
-  env = globalThis.Services?.env,
-  bridgeCapabilities = null,
-} = {}) {
+export function isChromeRecordingTimelineConsoleTextEnabled(opts) {
+  const {
+    prefs = globalThis.Services?.prefs,
+    env = globalThis.Services?.env,
+    bridgeCapabilities = null,
+  } = opts && typeof opts === 'object' ? opts : {};
   if (!isChromeRecordingTimelineEnabled({ prefs, env, bridgeCapabilities })) return false;
   return isPrefFlagOn(readPrefValue(prefs, RECORDING_TIMELINE_CONSOLE_TEXT_PREF))
     || readEnvValue(env, RECORDING_TIMELINE_CONSOLE_TEXT_FLAG) === 'on';
@@ -211,16 +304,28 @@ export function isChromeRecordingTimelineConsoleTextEnabled({
  *   createNetworkObserver?(opts) -> { setSaveRequestAndResponseBodies?, destroy() }
  * (deps.IOUtils is ignored: the chrome side never writes the timeline file itself.)
  */
-export function createRecordingTimelineController(deps = {}) {
+export function createRecordingTimelineController(rawDeps) {
+  const deps = rawDeps && typeof rawDeps === 'object' ? rawDeps : {};
   const win = deps.window;
   const doc = deps.document;
   const fetchFn = Object.hasOwn(deps, 'fetch')
     ? deps.fetch
     : (typeof win?.fetch === 'function' ? win.fetch.bind(win) : globalThis.fetch);
   const resolveBridgeUrl = deps.bridgeUrl || (u => u);
-  const now = deps.now || (() => Date.now());
+  const rawNow = typeof deps.now === 'function' ? deps.now : (() => Date.now());
+  const now = () => {
+    try {
+      const n = rawNow();
+      if (typeof n === 'number' && Number.isFinite(n)) return n;
+    } catch {}
+    return Date.now();
+  };
   const setTimer = deps.setTimeout || (typeof win?.setTimeout === 'function' ? win.setTimeout.bind(win) : setSystemTimeout);
   const clearTimer = deps.clearTimeout || (typeof win?.clearTimeout === 'function' ? win.clearTimeout.bind(win) : clearSystemTimeout);
+  const safeClearTimer = t => {
+    if (t == null) return;
+    try { clearTimer(t); } catch {}
+  };
   const checkEnabled = deps.isEnabled || (() => isChromeRecordingTimelineEnabled({
     prefs: deps.prefs,
     env: deps.env,
@@ -340,6 +445,11 @@ export function createRecordingTimelineController(deps = {}) {
     } catch {
       return;
     }
+    if (s.queue.length >= QUEUE_MAX_ENTRIES) {
+      const overflow = (s.queue.length - QUEUE_MAX_ENTRIES) + 1;
+      s.queue.splice(0, overflow);
+      s.droppedCount += overflow;
+    }
     s.queue.push(entry);
     if (s.queue.length >= FLUSH_BATCH_SIZE) {
       void flushSession(s);
@@ -387,7 +497,7 @@ export function createRecordingTimelineController(deps = {}) {
     if (!s) return Promise.resolve();
     if (s.closed && !allowWhenClosing) return s.writeChain;
     if (s.flushTimer) {
-      clearTimer(s.flushTimer);
+      safeClearTimer(s.flushTimer);
       s.flushTimer = null;
     }
     if (!s.queue.length && !s.pending.length) return s.writeChain;
@@ -596,23 +706,35 @@ export function createRecordingTimelineController(deps = {}) {
     } catch {}
 
     deskPointerListener = event => {
-      if (!isActive() || session !== s || event.isTrusted !== true) return;
-      const card = cardElementFromNode(event.target);
+      let isTrusted = false;
+      let target = null;
+      let evType = 'pointerdown';
+      try {
+        isTrusted = event?.isTrusted === true;
+        target = event?.target;
+        evType = typeof event?.type === 'string' && event.type ? event.type : 'pointerdown';
+      } catch {
+        return;
+      }
+      if (!isActive() || session !== s || !isTrusted) return;
+      let card = null;
+      try { card = cardElementFromNode(target); } catch { return; }
       if (!card?.id) return;
       const kind = cardKindOf(card);
       // Clicking inside a browser card's XUL <browser> is handled synchronously in the content process actor.
-      const isBrowserContentTarget = event.target?.localName === 'browser' && kind === 'browser';
+      let isBrowserContentTarget = false;
+      try { isBrowserContentTarget = target?.localName === 'browser' && kind === 'browser'; } catch {}
       const selectedChanged = lastActiveCardId !== card.id;
       lastActiveCardId = card.id;
 
-      const targetInfo = safeChromeTargetInfo(event.target, event);
-      const touched = describeTouchedElement(targetInfo, event.type);
+      const targetInfo = safeChromeTargetInfo(target, event);
+      const touched = describeTouchedElement(targetInfo, evType);
 
       if (selectedChanged || !isBrowserContentTarget) {
         const stepId = nextDeskStepId(s);
         s.keyCoalescer?.notePointerOrFormEvent({
-          eventType: event.type,
-          targetRef: event.target,
+          eventType: evType,
+          targetRef: target,
           targetKey: `${card.id}:${touched.selectorHint}`,
           sensitiveField: touched.sensitiveField,
           stepId,
@@ -634,8 +756,8 @@ export function createRecordingTimelineController(deps = {}) {
         }
       } else {
         s.keyCoalescer?.notePointerOrFormEvent({
-          eventType: event.type,
-          targetRef: event.target,
+          eventType: evType,
+          targetRef: target,
           targetKey: `${card.id}:${touched.selectorHint}`,
           sensitiveField: false,
           stepId: null,
@@ -644,21 +766,45 @@ export function createRecordingTimelineController(deps = {}) {
     };
 
     deskKeyListener = event => {
-      if (!isActive() || session !== s || event.isTrusted !== true) return;
-      const card = cardElementFromNode(event.target);
+      let isTrusted = false;
+      let target = null;
+      let evKey = '';
+      let ctrlKey = false;
+      let metaKey = false;
+      let altKey = false;
+      let isComposing = false;
+      let keyCode = 0;
+      let which = 0;
+      try {
+        isTrusted = event?.isTrusted === true;
+        target = event?.target;
+        evKey = typeof event?.key === 'string' ? event.key : '';
+        ctrlKey = event?.ctrlKey === true;
+        metaKey = event?.metaKey === true;
+        altKey = event?.altKey === true;
+        isComposing = event?.isComposing === true;
+        keyCode = event?.keyCode;
+        which = event?.which;
+      } catch {
+        return;
+      }
+      if (!isActive() || session !== s || !isTrusted) return;
+      if (isComposing || keyCode === 229 || which === 229 || evKey === 'Process') return;
+      let card = null;
+      try { card = cardElementFromNode(target); } catch { return; }
       if (!card?.id) return;
       const kind = cardKindOf(card);
-      if (event.target?.localName === 'browser' && kind === 'browser') return;
-      const targetInfo = safeChromeTargetInfo(event.target, event);
+      try { if (target?.localName === 'browser' && kind === 'browser') return; } catch {}
+      const targetInfo = safeChromeTargetInfo(target, event);
       const touched = describeTouchedElement(targetInfo, 'keydown');
       const decision = s.keyCoalescer.handleKeydown({
-        targetRef: event.target,
+        targetRef: target,
         targetKey: `${card.id}:${touched.selectorHint}`,
         sensitiveField: touched.sensitiveField,
-        key: String(event.key || ''),
-        ctrlKey: event.ctrlKey === true,
-        metaKey: event.metaKey === true,
-        altKey: event.altKey === true,
+        key: evKey,
+        ctrlKey,
+        metaKey,
+        altKey,
         nowMs: now(),
         allocStepId: () => nextDeskStepId(s),
       });
@@ -750,12 +896,30 @@ export function createRecordingTimelineController(deps = {}) {
       } catch {}
     },
     onBrowserActorEvent(info, payload) {
-      if (!isActive() || !session) return;
-      if (payload.sessionId && payload.sessionId !== session.id) return;
-      if (payload.kind === 'network.request' && payload.data?.channelId) {
-        session.channelAttribution.set(String(payload.data.channelId), {
-          stepId: payload.stepId,
-          attribution: payload.data.attribution,
+      if (!isActive() || !session || !payload || typeof payload !== 'object' || !info || typeof info !== 'object') return;
+      let sessionId;
+      let kind;
+      let data;
+      let stepId;
+      let wallMs;
+      let source;
+      let cardId;
+      try {
+        sessionId = payload.sessionId;
+        kind = payload.kind;
+        data = payload.data;
+        stepId = payload.stepId;
+        wallMs = payload.wallMs;
+        source = payload.source;
+        cardId = info.cardId;
+      } catch {
+        return;
+      }
+      if (sessionId && sessionId !== session.id) return;
+      if (kind === 'network.request' && data?.channelId) {
+        session.channelAttribution.set(String(data.channelId), {
+          stepId,
+          attribution: data.attribution,
         });
         if (session.channelAttribution.size > CHANNEL_ATTR_LIMIT) {
           const oldest = session.channelAttribution.keys().next().value;
@@ -763,12 +927,12 @@ export function createRecordingTimelineController(deps = {}) {
         }
       }
       queueEntry(session, {
-        wallMs: payload.wallMs ?? now(),
-        source: payload.source === 'desk' ? 'desk' : 'browser',
-        cardId: info.cardId,
-        stepId: payload.stepId,
-        kind: payload.kind,
-        data: payload.data,
+        wallMs: wallMs ?? now(),
+        source: source === 'desk' ? 'desk' : 'browser',
+        cardId,
+        stepId,
+        kind,
+        data,
       });
     },
   };
@@ -804,8 +968,9 @@ export function createRecordingTimelineController(deps = {}) {
     stopParentNetworkObserver();
     detachSessionUnload();
     if (unregisterParent) {
-      unregisterParent();
+      const fn = unregisterParent;
       unregisterParent = null;
+      try { fn(); } catch {}
     }
 
     const actorHeld = acquireActor() === true;
@@ -886,8 +1051,9 @@ export function createRecordingTimelineController(deps = {}) {
     deactivateBrowserCards();
     detachSessionUnload();
     if (unregisterParent) {
-      unregisterParent();
+      const fn = unregisterParent;
       unregisterParent = null;
+      try { fn(); } catch {}
     }
     if (s.actorHeld) {
       s.actorHeld = false;
@@ -905,7 +1071,7 @@ export function createRecordingTimelineController(deps = {}) {
     s.closed = true;
     await flushSession(s, { allowWhenClosing: true });
     if (s.flushTimer) {
-      clearTimer(s.flushTimer);
+      safeClearTimer(s.flushTimer);
       s.flushTimer = null;
     }
     dropPending(s);

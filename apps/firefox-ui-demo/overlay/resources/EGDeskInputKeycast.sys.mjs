@@ -26,7 +26,8 @@ const MODIFIER_ORDER = Object.freeze(['⌃', '⌥', '⇧', '⌘']);
 const MODIFIER_FLAGS = Object.freeze({ '⌃': 'ctrlKey', '⌥': 'altKey', '⇧': 'shiftKey', '⌘': 'metaKey' });
 const CONTROL_KEYS = Object.freeze(new Set(['Esc', 'Tab', 'Enter', '←', '→', '↑', '↓']));
 const EDITABLE_ALLOWED_CONTROLS = Object.freeze(new Set(['Esc', 'Enter']));
-const SENSITIVE_ATTR_RE = /(password|passcode|secret|api[\s_-]*(?:key|키)|token|토큰|one-time-code|otp|credential|비밀번호|패스워드|암호|인증서|공동인증서|금융인증서|보안키)/i;
+const SENSITIVE_ATTR_RE = /(password|passcode|secret|api[\s_-]*(?:key|키)|token|토큰|one-time-code|otp|credential|비밀번호|패스워드|암호|시크릿|인증서|공동인증서|금융인증서|보안키|보안\s*(?:코드|번호)|카드\s*번호|주민\s*(?:등록\s*)?번호|계좌\s*번호|핀\s*(?:번호|코드))|(?<![a-z])(?:cc-[a-z0-9-]+|cvv|cvc|csc|pin(?:[_-]?(?:code|num|number|no))?)(?![a-z])/i;
+const ACCESS_ERROR = Symbol('egd-keycast-access-error');
 
 export function normalizeKeycastMode(raw) {
   if (raw === true || raw === 'shortcuts' || raw === 'on' || raw === '1') {
@@ -35,14 +36,17 @@ export function normalizeKeycastMode(raw) {
   return KEYCAST_MODES.OFF;
 }
 
-function getAttr(el, name) {
+function getAttr(el, name, { failClosed = false } = {}) {
   if (!el) return '';
+  let sawError = false;
   try {
     if (typeof el.getAttribute === 'function') {
       const v = el.getAttribute(name);
       if (v != null) return String(v);
     }
-  } catch {}
+  } catch {
+    sawError = true;
+  }
   try {
     if (name === 'type' && typeof el.type === 'string') return el.type;
     if (name === 'name' && typeof el.name === 'string') return el.name;
@@ -50,7 +54,10 @@ function getAttr(el, name) {
     if (name === 'placeholder' && typeof el.placeholder === 'string') return el.placeholder;
     if (name === 'autocomplete' && typeof el.autocomplete === 'string') return el.autocomplete;
     if (name === 'aria-label' && typeof el.ariaLabel === 'string') return el.ariaLabel;
-  } catch {}
+  } catch {
+    sawError = true;
+  }
+  if (sawError && failClosed) throw ACCESS_ERROR;
   return '';
 }
 
@@ -70,7 +77,8 @@ const RESOLVED_KEY_CLASS = Symbol();
 
 function blocksKeycastPath(start, predicate, visited) {
   let checkpoint = start, depth = 0, nextCheckpoint = 1;
-  for (let cur = start; cur; cur = nextParentNode(cur)) {
+  let cur = start;
+  while (cur) {
     if (visited) {
       const origin = visited.get(cur);
       // A different walk already checked this suffix; our own origin is a cycle.
@@ -89,19 +97,26 @@ function blocksKeycastPath(start, predicate, visited) {
     }
     try {
       if (predicate(cur)) return true;
-    } catch {}
+    } catch (err) {
+      if (err === ACCESS_ERROR) return true;
+    }
+    cur = nextParentNode(cur);
   }
   return false;
 }
 
 function getTagLower(node) {
   try {
-    const t = node?.tagName;
-    if (t) return String(t).toLowerCase();
-  } catch {}
-  try {
     const l = node?.localName;
     if (l) return String(l).toLowerCase();
+  } catch {}
+  try {
+    const t = node?.tagName;
+    if (t) {
+      const lower = String(t).toLowerCase();
+      const colon = lower.lastIndexOf(':');
+      return colon >= 0 ? lower.slice(colon + 1) : lower;
+    }
   } catch {}
   return '';
 }
@@ -122,13 +137,13 @@ function isEditableElementNode(node, tag) {
   return role === 'textbox' || role === 'searchbox' || role === 'combobox';
 }
 
-function classifyKeycastPath(target, visited) {
+function classifyKeycastPath(target, visited, { followShadow = false } = {}) {
   // Record editing evidence in the existing walk. Only a sensitive match
   // can stop it: a later ancestor may still veto the entire display.
   let editable = false;
-  const sensitive = blocksKeycastPath(target, (node) => {
+  const checkNode = (node) => {
     const tag = getTagLower(node);
-    if (tag === 'input' && getAttr(node, 'type').toLowerCase() === 'password') return true;
+    if (tag === 'input' && getAttr(node, 'type', { failClosed: true }).toLowerCase() === 'password') return true;
     if (getAttr(node, 'data-egd-sensitive-input') === 'true') return true;
     try {
       if (node.dataset?.egdSensitiveInput === 'true') return true;
@@ -141,18 +156,41 @@ function classifyKeycastPath(target, visited) {
     if (isEditableElementNode(node, tag)) {
       editable = true;
       const hint = [
-        getAttr(node, 'name'),
-        getAttr(node, 'id'),
-        getAttr(node, 'autocomplete'),
+        getAttr(node, 'name', { failClosed: true }),
+        getAttr(node, 'id', { failClosed: true }),
+        getAttr(node, 'autocomplete', { failClosed: true }),
         // Only the exact usage-search prompt is non-secret. Keep every other
         // marker (including a token name/id or an auth ancestor) authoritative.
-        ...['aria-label', 'placeholder'].map(attr => getAttr(node, attr)).filter(text => text.normalize('NFC').trim() !== '토큰 사용량 검색'),
+        ...['aria-label', 'placeholder'].map(attr => getAttr(node, attr, { failClosed: true })).filter(text => text.normalize('NFC').trim() !== '토큰 사용량 검색'),
       ].join(' ').normalize('NFC');
       if (SENSITIVE_ATTR_RE.test(hint)) return true;
     }
     return false;
-  }, visited);
-  return sensitive ? 'sensitive' : editable ? 'editable' : 'none';
+  };
+  if (blocksKeycastPath(target, checkNode, visited)) return 'sensitive';
+  if (followShadow && target && typeof target === 'object') {
+    let shadowSeen = null;
+    let cur = target;
+    let steps = 0;
+    while (cur) {
+      let next;
+      try {
+        next = cur.shadowRoot?.activeElement;
+      } catch {
+        return 'sensitive'; // Fail closed on opaque/throwing shadowRoot.
+      }
+      if (!next) break;
+      if (++steps >= MAX_CONTEXT_NODES) return 'sensitive';
+      if (!shadowSeen) shadowSeen = new Set([cur]);
+      if (shadowSeen.has(next)) return 'sensitive';
+      shadowSeen.add(next);
+      const inner = classifyKeycastPath(next, visited, { followShadow: false });
+      if (inner === 'sensitive') return 'sensitive';
+      if (inner === 'editable') editable = true;
+      cur = next;
+    }
+  }
+  return editable ? 'editable' : 'none';
 }
 
 /**
@@ -164,7 +202,7 @@ function classifyKeycastPath(target, visited) {
  * - 'none': non-editable surface (canvas, desk chrome, cards).
  */
 export function classifyKeycastTarget(target) {
-  return classifyKeycastPath(target);
+  return classifyKeycastPath(target, undefined, { followShadow: true });
 }
 
 // Share parent checks only for these branches in this synchronous call.
@@ -177,7 +215,7 @@ export function hasSensitiveKeycastTarget(targets) {
     const visited = new Map();
     for (let i = 0; i < count; i++) {
       const target = targets[i];
-      if (!visited.has(target) && classifyKeycastPath(target, visited) === 'sensitive') return true;
+      if (!visited.has(target) && classifyKeycastPath(target, visited, { followShadow: true }) === 'sensitive') return true;
     }
     return false;
   } catch {
@@ -186,13 +224,24 @@ export function hasSensitiveKeycastTarget(targets) {
 }
 
 function isCompositionKey(ev) {
-  return ev.isComposing === true || ev.keyCode === 229 || ev.which === 229 || ev.key === 'Process';
+  if (!ev) return false;
+  try {
+    return ev.isComposing === true || ev.keyCode === 229 || ev.which === 229 || ev.key === 'Process';
+  } catch {
+    return true;
+  }
 }
 
 export function normalizeKeyToken(ev) {
   if (!ev || isCompositionKey(ev)) return null;
-  const key = typeof ev.key === 'string' ? ev.key : '';
-  const code = typeof ev.code === 'string' ? ev.code : '';
+  let key = '';
+  let code = '';
+  try {
+    key = typeof ev.key === 'string' ? ev.key : '';
+    code = typeof ev.code === 'string' ? ev.code : '';
+  } catch {
+    return null;
+  }
 
   if (key === 'Meta' || key === 'OS') return '⌘';
   if (key === 'Shift') return '⇧';
@@ -246,14 +295,29 @@ function isModifierToken(tok) {
   return tok === '⌘' || tok === '⇧' || tok === '⌥' || tok === '⌃';
 }
 
-export function createKeycastStateMachine({
-  maxChips = 2,
-  holdReleaseMs = 600,
-  comboLingerMs = 1200,
-  controlLingerMs = 1000,
-  pointerLingerMs = 800,
-  now = Date.now,
-} = {}) {
+export function createKeycastStateMachine(opts) {
+  const {
+    maxChips = 2,
+    holdReleaseMs = 600,
+    comboLingerMs = 1200,
+    controlLingerMs = 1000,
+    pointerLingerMs = 800,
+    now = Date.now,
+  } = opts && typeof opts === 'object' ? opts : {};
+  const safeMs = (val, fallback) => (typeof val === 'number' && Number.isFinite(val) && val >= 0 ? val : fallback);
+  const safeHoldReleaseMs = safeMs(holdReleaseMs, 600);
+  const safeComboLingerMs = safeMs(comboLingerMs, 1200);
+  const safeControlLingerMs = safeMs(controlLingerMs, 1000);
+  const safePointerLingerMs = safeMs(pointerLingerMs, 800);
+  const nowFn = typeof now === 'function' ? now : Date.now;
+  const safeNow = (raw) => {
+    if (typeof raw === 'number' && Number.isFinite(raw)) return raw;
+    try {
+      const cur = nowFn();
+      if (typeof cur === 'number' && Number.isFinite(cur)) return cur;
+    } catch {}
+    return Date.now();
+  };
   const chipCap = Number.isFinite(maxChips) ? Math.max(0, Math.floor(maxChips)) : 2;
   const heldModifiers = new Set();
   let spaceHeld = false;
@@ -261,13 +325,16 @@ export function createKeycastStateMachine({
   let chips = [];
   let seq = 0;
 
-  const prune = (nowMs = now()) => {
+  const prune = (rawNowMs) => {
+    const nowMs = safeNow(rawNowMs);
     const before = chips.length;
     chips = chips.filter((c) => c.held || c.expiresAt > nowMs);
     return chips.length !== before;
   };
 
-  const pushChip = (tokens, { held = false, lingerMs = comboLingerMs, kind = 'combo', nowMs = now() } = {}) => {
+  const pushChip = (tokens, { held = false, lingerMs = safeComboLingerMs, kind = 'combo', nowMs: rawNowMs } = {}) => {
+    const nowMs = safeNow(rawNowMs);
+    const safeLinger = safeMs(lingerMs, safeComboLingerMs);
     const safeTokens = tokens.filter((t) => KEYCAST_ALLOWLIST.has(t));
     if (!safeTokens.length) return null;
     const signature = safeTokens.join('+');
@@ -285,16 +352,16 @@ export function createKeycastStateMachine({
       if (held && last.held) {
         return last;
       }
-      if (!held && !last.held && (nowMs - last.updatedAt) <= Math.max(lingerMs, 1200)) {
+      if (!held && !last.held && (nowMs - last.updatedAt) <= Math.max(safeLinger, 1200)) {
         last.count += 1;
         last.updatedAt = nowMs;
-        last.expiresAt = nowMs + lingerMs;
+        last.expiresAt = nowMs + safeLinger;
         return last;
       }
       if (!held && last.held) {
         last.held = false;
         last.updatedAt = nowMs;
-        last.expiresAt = nowMs + lingerMs;
+        last.expiresAt = nowMs + safeLinger;
         return last;
       }
     }
@@ -308,7 +375,7 @@ export function createKeycastStateMachine({
       kind,
       createdAt: nowMs,
       updatedAt: nowMs,
-      expiresAt: held ? Infinity : nowMs + lingerMs,
+      expiresAt: held ? Infinity : nowMs + safeLinger,
     };
     chips.push(chip);
     while (chips.length > chipCap) {
@@ -326,10 +393,12 @@ export function createKeycastStateMachine({
 
   // Recover a lost keyup on the next explicit false flag, even during IME.
   // A true flag on keyup means the other side of that modifier is still down.
-  const releaseModifiers = (ev, released, nowMs) => {
+  const releaseModifiers = (ev, released, rawNowMs) => {
+    const nowMs = safeNow(rawNowMs);
     let changed = false;
     for (const token of heldModifiers) {
-      const flag = ev?.[MODIFIER_FLAGS[token]];
+      let flag;
+      try { flag = ev?.[MODIFIER_FLAGS[token]]; } catch { flag = false; }
       if (flag === false || (token === released && flag !== true)) {
         heldModifiers.delete(token);
         changed = true;
@@ -341,16 +410,27 @@ export function createKeycastStateMachine({
     chip.updatedAt = nowMs;
     if (!heldModifiers.size) {
       chip.held = false;
-      chip.expiresAt = nowMs + holdReleaseMs;
+      chip.expiresAt = nowMs + safeHoldReleaseMs;
     } else {
       chip.tokens = collectHeldModifiers(null, heldModifiers);
       chip.signature = chip.tokens.join('+');
     }
   };
 
-  const onKeyDown = (ev, {
-    target = ev?.target, nowMs = now(), [RESOLVED_KEY_CLASS]: targetClass = classifyKeycastTarget(target),
-  } = {}) => {
+  const onKeyDown = (ev, ctx) => {
+    const o = ctx && typeof ctx === 'object' ? ctx : {};
+    const nowMs = safeNow(o.nowMs);
+    let targetClass;
+    if (Object.hasOwn(o, RESOLVED_KEY_CLASS)) {
+      targetClass = o[RESOLVED_KEY_CLASS];
+    } else {
+      try {
+        const target = Object.hasOwn(o, 'target') ? o.target : ev?.target;
+        targetClass = classifyKeycastTarget(target);
+      } catch {
+        targetClass = 'sensitive';
+      }
+    }
     if (targetClass === 'sensitive') {
       clearAll();
       return { suppressed: true, reason: 'sensitive', chips: snapshot(nowMs) };
@@ -382,7 +462,7 @@ export function createKeycastStateMachine({
         existingHold.signature = orderedMods.join('+');
         existingHold.updatedAt = nowMs;
       } else {
-        pushChip(orderedMods, { held: true, lingerMs: holdReleaseMs, kind: 'modifier-hold', nowMs });
+        pushChip(orderedMods, { held: true, lingerMs: safeHoldReleaseMs, kind: 'modifier-hold', nowMs });
       }
       return { suppressed: false, chips: snapshot(nowMs) };
     }
@@ -396,11 +476,11 @@ export function createKeycastStateMachine({
 
     if (targetClass === 'editable') {
       if (hasCommandModifier) {
-        pushChip([...mods, tok], { held: false, lingerMs: comboLingerMs, kind: 'combo', nowMs });
+        pushChip([...mods, tok], { held: false, lingerMs: safeComboLingerMs, kind: 'combo', nowMs });
         return { suppressed: false, chips: snapshot(nowMs) };
       }
       if (EDITABLE_ALLOWED_CONTROLS.has(tok) && !mods.length) {
-        pushChip([tok], { held: false, lingerMs: controlLingerMs, kind: 'control', nowMs });
+        pushChip([tok], { held: false, lingerMs: safeControlLingerMs, kind: 'control', nowMs });
         return { suppressed: false, chips: snapshot(nowMs) };
       }
       return { suppressed: true, reason: 'editable-plain-typing', chips: snapshot(nowMs) };
@@ -408,20 +488,26 @@ export function createKeycastStateMachine({
 
     // Non-editable desk surface
     if (mods.length > 0) {
-      pushChip([...mods, tok], { held: false, lingerMs: comboLingerMs, kind: 'combo', nowMs });
+      pushChip([...mods, tok], { held: false, lingerMs: safeComboLingerMs, kind: 'combo', nowMs });
       return { suppressed: false, chips: snapshot(nowMs) };
     }
     if (CONTROL_KEYS.has(tok) || tok === 'Space') {
-      pushChip([tok], { held: false, lingerMs: controlLingerMs, kind: 'control', nowMs });
+      pushChip([tok], { held: false, lingerMs: safeControlLingerMs, kind: 'control', nowMs });
       return { suppressed: false, chips: snapshot(nowMs) };
     }
     return { suppressed: true, reason: 'bare-char-ignored', chips: snapshot(nowMs) };
   };
 
-  const onKeyUp = (ev, { nowMs = now() } = {}) => {
+  const onKeyUp = (ev, ctx) => {
+    const nowMs = safeNow(ctx?.nowMs);
     // Composition must never emit a key, but it can end a pre-IME hold. Some
     // IMEs report key='Process' and only identify the released key via code.
-    const { key, code } = ev ?? {};
+    let key;
+    let code;
+    try {
+      key = ev?.key;
+      code = ev?.code;
+    } catch {}
     const released = !key || key === 'Process' || key === 'Unidentified'
       ? /^(Meta|Control|Shift|Alt)(?:Left|Right)$/.exec(code)?.[1] : key;
     const tok = normalizeKeyToken({ key: released, code });
@@ -431,8 +517,16 @@ export function createKeycastStateMachine({
     return { chips: snapshot(nowMs) };
   };
 
-  const onPointerAction = (actionKind, ev, { target = ev?.target, nowMs = now() } = {}) => {
-    const targetClass = classifyKeycastTarget(target);
+  const onPointerAction = (actionKind, ev, ctx) => {
+    const o = ctx && typeof ctx === 'object' ? ctx : {};
+    const nowMs = safeNow(o.nowMs);
+    let targetClass;
+    try {
+      const target = Object.hasOwn(o, 'target') ? o.target : ev?.target;
+      targetClass = classifyKeycastTarget(target);
+    } catch {
+      targetClass = 'sensitive';
+    }
     if (targetClass === 'sensitive') {
       clearAll();
       return { suppressed: true, reason: 'sensitive', chips: snapshot(nowMs) };
@@ -441,12 +535,12 @@ export function createKeycastStateMachine({
     const hasSpace = spaceHeld && targetClass === 'none';
 
     if (actionKind === 'rightclick') {
-      pushChip([...mods, '우클릭'], { held: false, lingerMs: pointerLingerMs, kind: 'pointer', nowMs });
+      pushChip([...mods, '우클릭'], { held: false, lingerMs: safePointerLingerMs, kind: 'pointer', nowMs });
       return { suppressed: false, chips: snapshot(nowMs) };
     }
     if (actionKind === 'click') {
       if (!mods.length) return { suppressed: true, reason: 'bare-click', chips: snapshot(nowMs) };
-      pushChip([...mods, '클릭'], { held: false, lingerMs: pointerLingerMs, kind: 'pointer', nowMs });
+      pushChip([...mods, '클릭'], { held: false, lingerMs: safePointerLingerMs, kind: 'pointer', nowMs });
       return { suppressed: false, chips: snapshot(nowMs) };
     }
     if (actionKind === 'drag') {
@@ -458,25 +552,26 @@ export function createKeycastStateMachine({
         existing.signature = existing.tokens.join('+');
         existing.updatedAt = nowMs;
       } else {
-        const chip = pushChip([...prefix, '드래그'], { held: true, lingerMs: pointerLingerMs, kind: 'pointer', nowMs });
+        const chip = pushChip([...prefix, '드래그'], { held: true, lingerMs: safePointerLingerMs, kind: 'pointer', nowMs });
         activeDragChipId = chip?.id || null;
       }
       return { suppressed: false, chips: snapshot(nowMs) };
     }
     if (actionKind === 'wheel') {
       if (!mods.length) return { suppressed: true, reason: 'bare-wheel', chips: snapshot(nowMs) };
-      pushChip([...mods, '휠 줌'], { held: false, lingerMs: pointerLingerMs, kind: 'pointer', nowMs });
+      pushChip([...mods, '휠 줌'], { held: false, lingerMs: safePointerLingerMs, kind: 'pointer', nowMs });
       return { suppressed: false, chips: snapshot(nowMs) };
     }
     return { suppressed: true, reason: 'unknown-pointer', chips: snapshot(nowMs) };
   };
 
-  const onPointerEnd = ({ nowMs = now() } = {}) => {
+  const onPointerEnd = (ctx) => {
+    const nowMs = safeNow(ctx?.nowMs);
     if (activeDragChipId) {
       const chip = chips.find((c) => c.id === activeDragChipId);
       if (chip) {
         chip.held = false;
-        chip.expiresAt = nowMs + pointerLingerMs;
+        chip.expiresAt = nowMs + safePointerLingerMs;
         chip.updatedAt = nowMs;
       }
       activeDragChipId = null;
@@ -490,7 +585,8 @@ export function createKeycastStateMachine({
     return { chips: [] };
   };
 
-  const snapshot = (nowMs = now()) => {
+  const snapshot = (rawNowMs) => {
+    const nowMs = safeNow(rawNowMs);
     prune(nowMs);
     return chips.map((c) => ({
       id: c.id,
@@ -564,6 +660,7 @@ export function mountKeycastHud({
       try { win.clearTimeout(pruneTimer); } catch {}
       pruneTimer = null;
     }
+    if (disposed) return;
     const finiteExpiries = list.map((c) => c.expiresAt).filter((t) => Number.isFinite(t));
     if (!finiteExpiries.length) return;
     const soonest = Math.min(...finiteExpiries);
@@ -615,13 +712,11 @@ export function mountKeycastHud({
 
   const unwrapElementNode = (node) => {
     if (!node) return null;
-    try {
-      const nt = node.nodeType;
-      if (nt === 3) {
-        return nextParentNode(node);
-      }
-      if (nt === 1 || nt === undefined) return node;
-    } catch {}
+    const nt = node.nodeType;
+    if (nt === 3) {
+      return nextParentNode(node);
+    }
+    if (nt === 1 || nt === undefined) return node;
     return null;
   };
   // An earlier shortcut listener can move focus mid-dispatch. Keep the usual
@@ -631,7 +726,13 @@ export function mountKeycastHud({
     const visited = new Map();
     let focusOrigins, target = null, editableTarget = null, sensitive = false;
     const inspect = (node) => {
-      const start = unwrapElementNode(node);
+      let start;
+      try {
+        start = unwrapElementNode(node);
+      } catch {
+        sensitive = true; // Fail closed on throwing nodeType / parentNode.
+        return;
+      }
       if (!start || sensitive || focusOrigins?.has(start)) return;
       target ??= start;
       let el = start;
@@ -650,24 +751,27 @@ export function mountKeycastHud({
         }
         if (preferEditable && kind === 'editable') editableTarget ??= el;
         let next;
-        try { next = el.shadowRoot?.activeElement; } catch { break; }
+        try { next = el.shadowRoot?.activeElement; } catch {
+          sensitive = true; // Fail closed on opaque/throwing shadowRoot.
+          return;
+        }
         if (!next) break;
         (focusOrigins ??= new Map()).set(el, start);
         el = next;
       }
     };
-    try { inspect(ev?.originalTarget); } catch {}
-    try { inspect(ev?.explicitOriginalTarget); } catch {}
-    try {
+    try { inspect(ev?.originalTarget); } catch { sensitive = true; }
+    if (!sensitive) try { inspect(ev?.explicitOriginalTarget); } catch { sensitive = true; }
+    if (!sensitive) try {
       const path = ev?.composedPath?.();
       if (Array.isArray(path)) {
         const length = path.length;
         if (length > MAX_CONTEXT_NODES) sensitive = true;
         for (let i = 0; i < length && !sensitive; i++) inspect(path[i]);
       }
-    } catch {}
-    try { inspect(ev?.target); } catch {}
-    try { inspect(doc.activeElement); } catch {}
+    } catch { sensitive = true; }
+    if (!sensitive) try { inspect(ev?.target); } catch { sensitive = true; }
+    if (!sensitive) try { inspect(doc.activeElement); } catch { sensitive = true; }
     if (!sensitive) {
       if (!preferEditable) return { target };
       return { target: editableTarget ?? target, [RESOLVED_KEY_CLASS]: editableTarget ? 'editable' : 'none' };
@@ -678,6 +782,7 @@ export function mountKeycastHud({
     return null;
   };
   const onKeyDown = (ev) => {
+    if (disposed) return;
     // Only keystrokes follow the editor behind a retargeted host. Pointer
     // gestures still belong to their original surface, not the focused field.
     const context = displayContext(ev, true);
@@ -686,13 +791,17 @@ export function mountKeycastHud({
     render();
   };
   const onKeyUp = (ev) => {
+    if (disposed) return;
     if (!displayContext(ev)) return;
     stateMachine.onKeyUp(ev);
     render();
   };
-  const onFocusIn = (ev) => { displayContext(ev); };
+  const onFocusIn = (ev) => {
+    if (disposed) return;
+    displayContext(ev);
+  };
   const onPointerDown = (ev) => {
-    if (!ev) return;
+    if (disposed || !ev) return;
     const context = displayContext(ev);
     if (!context) return;
     const { target } = context;
@@ -713,7 +822,7 @@ export function mountKeycastHud({
     }
   };
   const onPointerMove = (ev) => {
-    if (!pointerDown || !ev) return;
+    if (disposed || !pointerDown || !ev) return;
     if (!dragging) {
       const dist = Math.hypot((Number(ev.clientX) || 0) - pointerStartX, (Number(ev.clientY) || 0) - pointerStartY);
       if (dist < 6) return;
@@ -725,7 +834,7 @@ export function mountKeycastHud({
     render();
   };
   const onPointerUp = (ev) => {
-    if (!pointerDown || !displayContext(ev)) return;
+    if (disposed || !pointerDown || !displayContext(ev)) return;
     pointerDown = false;
     if (dragging) {
       dragging = false;
@@ -734,19 +843,21 @@ export function mountKeycastHud({
     }
   };
   const onWheel = (ev) => {
-    if (!ev || !(ev.metaKey || ev.ctrlKey || ev.altKey || ev.shiftKey)) return;
+    if (disposed || !ev || !(ev.metaKey || ev.ctrlKey || ev.altKey || ev.shiftKey)) return;
     const context = displayContext(ev);
     if (!context) return;
     stateMachine.onPointerAction('wheel', ev, context);
     render();
   };
   const onBlur = () => {
+    if (disposed) return;
     pointerDown = false;
     dragging = false;
     stateMachine.onBlur();
     render();
   };
   const onVisibilityChange = () => {
+    if (disposed) return;
     if (doc.hidden) onBlur();
   };
 
@@ -768,18 +879,18 @@ export function mountKeycastHud({
       try { win.clearTimeout(pruneTimer); } catch {}
       pruneTimer = null;
     }
-    win.removeEventListener('keydown', onKeyDown, true);
-    win.removeEventListener('keyup', onKeyUp, true);
-    doc.removeEventListener('focusin', onFocusIn, true);
-    win.removeEventListener('pointerdown', onPointerDown, true);
-    win.removeEventListener('pointermove', onPointerMove, true);
-    win.removeEventListener('pointerup', onPointerUp, true);
-    win.removeEventListener('pointercancel', onPointerUp, true);
-    win.removeEventListener('wheel', onWheel, true);
-    win.removeEventListener('blur', onBlur);
-    doc.removeEventListener('visibilitychange', onVisibilityChange);
+    try { win.removeEventListener('keydown', onKeyDown, true); } catch {}
+    try { win.removeEventListener('keyup', onKeyUp, true); } catch {}
+    try { doc.removeEventListener('focusin', onFocusIn, true); } catch {}
+    try { win.removeEventListener('pointerdown', onPointerDown, true); } catch {}
+    try { win.removeEventListener('pointermove', onPointerMove, true); } catch {}
+    try { win.removeEventListener('pointerup', onPointerUp, true); } catch {}
+    try { win.removeEventListener('pointercancel', onPointerUp, true); } catch {}
+    try { win.removeEventListener('wheel', onWheel, true); } catch {}
+    try { win.removeEventListener('blur', onBlur); } catch {}
+    try { doc.removeEventListener('visibilitychange', onVisibilityChange); } catch {}
     stateMachine.clearAll();
-    container.remove?.();
+    try { container.remove?.(); } catch {}
   };
 
   return Object.freeze({

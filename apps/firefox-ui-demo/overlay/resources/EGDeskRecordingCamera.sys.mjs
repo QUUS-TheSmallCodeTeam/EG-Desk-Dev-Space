@@ -28,11 +28,60 @@ export const RECORDING_SESSION_STATES = Object.freeze({
   STOPPED: 'stopped',
 });
 
+const CAM_UNSAFE_CTRL_RE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069\u200e\u200f\u061c]+/g;
+const CAM_LONE_SURROGATE_RE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
+const CAM_SECRET_PEM_RE = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----|$)/g;
+const CAM_SECRET_URL_CREDS_RE = /\b([a-z][a-z0-9+.-]{1,20}:\/\/)[^\s/"'<>?#]+:[^\s/"'<>?#]*@/gi;
+const CAM_SECRET_BEARER_RE = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi;
+const CAM_SECRET_COOKIE_RE = /\b((?:set-)?cookie)\s*([:=])\s*(?:"[^"\n]+"|'[^'\n]+'|[^\s,;]+)/gi;
+const CAM_SECRET_JWT_RE = /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\b/g;
+const CAM_SECRET_TOKEN_RE = /\b(?:sk-[A-Za-z0-9_-]{12,}|(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9_-]{10,}|AIza[0-9A-Za-z_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|(?:AKIA|ASIA)[0-9A-Z]{16}|ya29\.[A-Za-z0-9._-]{16,})\b|(?<![A-Za-z0-9_./-])1\/\/0[A-Za-z0-9._-]{20,}(?![A-Za-z0-9._-])/gi;
+const CAM_SECRET_KV_RE = /\b(api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|secret[_-]?key|client[_-]?secret|password|passwd|pwd|secret)\s*([:=])\s*(?:"[^"\n]+"|'[^'\n]+'|[^\s,;]+)/gi;
+const CAM_SECRET_KO_KV_RE = /(?<![0-9.,kKmM만천백억\p{L}])(비밀\s*번호|패스워드|비번|암호(?!화)|시크릿(?:\s*키)?|인증\s*토큰|액세스\s*토큰|리프레시\s*토큰|API\s*키|비밀\s*키|보안\s*키)\s*([:=])\s*(?:"[^"\n]+"|'[^'\n]+'|[^\s,;]+)/giu;
+
+function safeCamStr(value) {
+  if (typeof value === 'string') return value;
+  if (value === null || value === undefined || typeof value === 'symbol') return '';
+  try { return String(value); } catch { return ''; }
+}
+
+function sliceCamUtf16Safe(str, max) {
+  if (!str || !(max > 0)) return '';
+  if (str.length <= max) return str;
+  let cut = max;
+  const last = str.charCodeAt(cut - 1);
+  if (last >= 0xd800 && last <= 0xdbff) cut -= 1;
+  return str.slice(0, cut);
+}
+
+function sanitizeCamErrorText(value, maxLen = 200) {
+  let out = safeCamStr(value)
+    .replace(CAM_UNSAFE_CTRL_RE, ' ')
+    .replace(CAM_LONE_SURROGATE_RE, '')
+    .replace(CAM_SECRET_PEM_RE, '[REDACTED]')
+    .replace(CAM_SECRET_URL_CREDS_RE, '$1[REDACTED]@')
+    .replace(CAM_SECRET_BEARER_RE, '$1 [REDACTED]')
+    .replace(CAM_SECRET_COOKIE_RE, '$1$2 [REDACTED]')
+    .replace(CAM_SECRET_JWT_RE, '[REDACTED]')
+    .replace(CAM_SECRET_TOKEN_RE, '[REDACTED]')
+    .replace(CAM_SECRET_KV_RE, '$1$2[REDACTED]');
+  if (/[\u1100-\u11ff]/.test(out)) {
+    const nfc = out.normalize('NFC');
+    const replaced = nfc.replace(CAM_SECRET_KO_KV_RE, '$1$2 [REDACTED]');
+    if (replaced !== nfc) out = replaced;
+  } else {
+    out = out.replace(CAM_SECRET_KO_KV_RE, '$1$2 [REDACTED]');
+  }
+  return sliceCamUtf16Safe(out.replace(/\s+/g, ' ').trim(), maxLen);
+}
+
 /** 녹화 세션 이벤트(detail 또는 브리지 브로드캐스트)의 상태 값. 필드 이름은 state(P6a 스키마), status 도 받는다. */
 export function recordingSessionStateOf(detail) {
   if (!detail || typeof detail !== 'object') return null;
-  if (detail.state !== undefined) return detail.state;
-  if (detail.status !== undefined) return detail.status;
+  try {
+    if (detail.state !== undefined) return detail.state;
+    if (detail.status !== undefined) return detail.status;
+  } catch {}
   return null;
 }
 
@@ -121,7 +170,8 @@ export function writeRecordingCameraEnabled(prefs, enabled, prefKey = RECORDING_
  * getUserMedia 거부/실패 오류를 상태 기록용 짧은 사유 코드로 분류한다.
  */
 export function classifyMediaError(error) {
-  const name = String(error?.name || '');
+  let name = '';
+  try { name = safeCamStr(error?.name); } catch {}
   if (name === 'NotAllowedError' || name === 'PermissionDeniedError' || name === 'SecurityError') {
     return 'permission-denied';
   }
@@ -140,15 +190,16 @@ export function classifyMediaError(error) {
 /**
  * 드래그/창 리사이즈 시 원형 카메라가 창 밖으로 벗어나지 않도록 좌표를 제한한다.
  */
-export function clampCameraPosition({
-  x,
-  y,
-  size = RECORDING_CAMERA_DEFAULTS.size,
-  viewportWidth = 1280,
-  viewportHeight = 720,
-  margin = RECORDING_CAMERA_DEFAULTS.margin,
-  topSafeInset = RECORDING_CAMERA_DEFAULTS.topSafeInset,
-} = {}) {
+export function clampCameraPosition(opts) {
+  const {
+    x,
+    y,
+    size = RECORDING_CAMERA_DEFAULTS.size,
+    viewportWidth = 1280,
+    viewportHeight = 720,
+    margin = RECORDING_CAMERA_DEFAULTS.margin,
+    topSafeInset = RECORDING_CAMERA_DEFAULTS.topSafeInset,
+  } = opts && typeof opts === 'object' ? opts : {};
   const w = Number.isFinite(viewportWidth) && viewportWidth > 0 ? viewportWidth : 1280;
   const h = Number.isFinite(viewportHeight) && viewportHeight > 0 ? viewportHeight : 720;
   const s = Number.isFinite(size) && size > 0 ? size : RECORDING_CAMERA_DEFAULTS.size;
@@ -196,22 +247,37 @@ function stopStreamTracks(stream) {
  * 녹화 시작/정지 이벤트(window CustomEvent 'egdesk-recording-state' 및 브리지 'recording' 브로드캐스트)를
  * 수신해 HUD(층 3)에 원형 카메라를 표시하고, 정지·숨김·해제 시 모든 트랙을 stop 한다.
  */
-export function createRecordingCameraController({
-  window: win,
-  document: doc,
-  navigator: navOverride = null,
-  prefs = null,
-  host = null,
-  now = () => Date.now(),
-  onStatusChange = null,
-  size = RECORDING_CAMERA_DEFAULTS.size,
-  margin = RECORDING_CAMERA_DEFAULTS.margin,
-  topSafeInset = RECORDING_CAMERA_DEFAULTS.topSafeInset,
-  // 임시 이름: 시작 이벤트의 userInitiated 를 창 쪽에서 한 번 더 확인하는 함수(녹화 버튼이 실제로 눌린 녹화인지).
-  // 없으면 이벤트의 userInitiated === true 만 본다.
-  confirmUserStart = null,
-} = {}) {
+export function createRecordingCameraController(opts) {
+  const {
+    window: win,
+    document: doc,
+    navigator: navOverride = null,
+    prefs = null,
+    host = null,
+    now: rawNow = () => Date.now(),
+    onStatusChange = null,
+    size: rawSize = RECORDING_CAMERA_DEFAULTS.size,
+    margin: rawMargin = RECORDING_CAMERA_DEFAULTS.margin,
+    topSafeInset: rawTopSafeInset = RECORDING_CAMERA_DEFAULTS.topSafeInset,
+    // 임시 이름: 시작 이벤트의 userInitiated 를 창 쪽에서 한 번 더 확인하는 함수(녹화 버튼이 실제로 눌린 녹화인지).
+    // 없으면 이벤트의 userInitiated === true 만 본다.
+    confirmUserStart = null,
+  } = opts && typeof opts === 'object' ? opts : {};
   if (!win || !doc) return null;
+
+  const size = typeof rawSize === 'number' && Number.isFinite(rawSize) && rawSize > 0 ? rawSize : RECORDING_CAMERA_DEFAULTS.size;
+  const margin = typeof rawMargin === 'number' && Number.isFinite(rawMargin) && rawMargin >= 0 ? rawMargin : RECORDING_CAMERA_DEFAULTS.margin;
+  const topSafeInset = typeof rawTopSafeInset === 'number' && Number.isFinite(rawTopSafeInset) && rawTopSafeInset >= 0
+    ? rawTopSafeInset
+    : RECORDING_CAMERA_DEFAULTS.topSafeInset;
+  const nowFn = typeof rawNow === 'function' ? rawNow : (() => Date.now());
+  const now = () => {
+    try {
+      const n = nowFn();
+      if (typeof n === 'number' && Number.isFinite(n)) return n;
+    } catch {}
+    return Date.now();
+  };
 
   const createEl = (tag, attrs = {}) => {
     const node = typeof doc.createElementNS === 'function'
@@ -327,21 +393,30 @@ export function createRecordingCameraController({
     } catch {}
   };
 
-  const getStatus = () => Object.freeze({
-    state,
-    recording,
-    recordingId,
-    enabled,
-    visible: !container.hidden && state === RECORDING_CAMERA_STATES.ACTIVE,
-    reason,
-    errorName,
-    errorMessage,
-    trackCount: activeStream && typeof activeStream.getTracks === 'function' ? activeStream.getTracks().length : 0,
-    position: customPosition ? { ...customPosition } : { anchor: 'bottom-right' },
-    userInitiated: userSession,
-    hiddenForSession,
-    updatedAt,
-  });
+  const getStatus = () => {
+    let trackCount = 0;
+    try {
+      if (activeStream && typeof activeStream.getTracks === 'function') {
+        const list = activeStream.getTracks();
+        if (Array.isArray(list)) trackCount = list.length;
+      }
+    } catch {}
+    return Object.freeze({
+      state,
+      recording,
+      recordingId,
+      enabled,
+      visible: !container.hidden && state === RECORDING_CAMERA_STATES.ACTIVE,
+      reason,
+      errorName,
+      errorMessage,
+      trackCount,
+      position: customPosition ? { ...customPosition } : { anchor: 'bottom-right' },
+      userInitiated: userSession,
+      hiddenForSession,
+      updatedAt,
+    });
+  };
 
   const applyCustomPosition = (pos) => {
     if (!container.style) return;
@@ -458,8 +533,12 @@ export function createRecordingCameraController({
       detachAndStopStream();
       state = RECORDING_CAMERA_STATES.UNAVAILABLE;
       reason = classifyMediaError(error);
-      errorName = String(error?.name || 'Error').slice(0, 80);
-      errorMessage = String(error?.message || error || '').slice(0, 200);
+      let rawName = 'Error';
+      let rawMsg = '';
+      try { rawName = safeCamStr(error?.name) || 'Error'; } catch {}
+      try { rawMsg = safeCamStr(error?.message) || safeCamStr(error); } catch {}
+      errorName = sanitizeCamErrorText(rawName, 80) || 'Error';
+      errorMessage = sanitizeCamErrorText(rawMsg, 200);
       emitStatus();
       return getStatus();
     }
@@ -546,7 +625,12 @@ export function createRecordingCameraController({
 
   const handleRecordingState = (detail) => {
     if (disposed || !detail || typeof detail !== 'object') return Promise.resolve(getStatus());
-    const id = detail.id != null ? String(detail.id) : null;
+    let id = null;
+    try {
+      id = detail.id != null ? safeCamStr(detail.id) : null;
+    } catch {
+      id = null;
+    }
 
     if (isRecordingSessionStarted(detail)) {
       const userStarted = confirmsUserStart(detail);
@@ -631,7 +715,8 @@ export function createRecordingCameraController({
     return handleRecordingState(event);
   };
 
-  const setEnabled = (nextEnabled, { persist = true } = {}) => {
+  const setEnabled = (nextEnabled, opts) => {
+    const { persist = true } = opts && typeof opts === 'object' ? opts : {};
     if (disposed) return Promise.resolve(getStatus());
     const on = normalizeRecordingCameraEnabled(nextEnabled);
     enabled = on;
@@ -666,18 +751,21 @@ export function createRecordingCameraController({
   const endDrag = () => {
     if (!dragState) return;
     dragState = null;
-    container.classList?.remove?.('egd-recording-camera-dragging');
-    win.removeEventListener?.('pointermove', onPointerMove, true);
-    win.removeEventListener?.('pointerup', onPointerUp, true);
-    win.removeEventListener?.('pointercancel', onPointerUp, true);
-    win.removeEventListener?.('blur', endDrag);
+    try { container.classList?.remove?.('egd-recording-camera-dragging'); } catch {}
+    try { win.removeEventListener?.('pointermove', onPointerMove, true); } catch {}
+    try { win.removeEventListener?.('pointerup', onPointerUp, true); } catch {}
+    try { win.removeEventListener?.('pointercancel', onPointerUp, true); } catch {}
+    try { win.removeEventListener?.('blur', endDrag); } catch {}
   };
 
   const onPointerMove = (ev) => {
-    if (!dragState || disposed) return;
+    if (!dragState || disposed || !ev) return;
     if (dragState.pointerId != null && ev.pointerId != null && ev.pointerId !== dragState.pointerId) return;
-    const nextX = Number(ev.clientX) - dragState.offsetX;
-    const nextY = Number(ev.clientY) - dragState.offsetY;
+    const cx = Number(ev.clientX);
+    const cy = Number(ev.clientY);
+    if (!Number.isFinite(cx) || !Number.isFinite(cy)) return;
+    const nextX = cx - dragState.offsetX;
+    const nextY = cy - dragState.offsetY;
     applyCustomPosition({ x: nextX, y: nextY });
     ev.preventDefault?.();
   };
@@ -694,16 +782,18 @@ export function createRecordingCameraController({
     if (ev.button !== undefined && ev.button !== 0) return;
     if (ev.target === hideButton || ev.target?.closest?.('.egd-recording-camera-hide')) return;
     if (dragState) endDrag();
-    const rect = container.getBoundingClientRect?.() || {
-      left: (win.innerWidth || 1280) - size - margin,
-      top: (win.innerHeight || 720) - size - margin,
-      width: size,
-      height: size,
-    };
+    const fallbackW = Number.isFinite(win.innerWidth) && win.innerWidth > 0 ? win.innerWidth : 1280;
+    const fallbackH = Number.isFinite(win.innerHeight) && win.innerHeight > 0 ? win.innerHeight : 720;
+    let rect = null;
+    try { rect = container.getBoundingClientRect?.() || null; } catch { rect = null; }
+    const rectLeft = Number.isFinite(rect?.left) ? rect.left : (fallbackW - size - margin);
+    const rectTop = Number.isFinite(rect?.top) ? rect.top : (fallbackH - size - margin);
+    const cx = Number.isFinite(Number(ev.clientX)) ? Number(ev.clientX) : rectLeft;
+    const cy = Number.isFinite(Number(ev.clientY)) ? Number(ev.clientY) : rectTop;
     dragState = {
       pointerId: ev.pointerId ?? null,
-      offsetX: Number(ev.clientX || 0) - Number(rect.left || 0),
-      offsetY: Number(ev.clientY || 0) - Number(rect.top || 0),
+      offsetX: cx - rectLeft,
+      offsetY: cy - rectTop,
     };
     container.classList?.add?.('egd-recording-camera-dragging');
     win.addEventListener?.('pointermove', onPointerMove, true);
@@ -726,6 +816,7 @@ export function createRecordingCameraController({
   };
 
   const onResize = () => {
+    if (disposed) return;
     if (customPosition) applyCustomPosition(customPosition);
   };
 
@@ -754,13 +845,13 @@ export function createRecordingCameraController({
     errorMessage = null;
     detachAndStopStream();
     state = RECORDING_CAMERA_STATES.IDLE;
-    container.removeEventListener?.('pointerdown', onPointerDown);
-    hideButton.removeEventListener?.('click', onHideClick);
-    win.removeEventListener?.(RECORDING_STATE_EVENT, onCustomRecordingEvent);
-    win.removeEventListener?.('resize', onResize);
-    win.removeEventListener?.('unload', onUnload);
-    win.removeEventListener?.('pagehide', onUnload);
-    container.remove?.();
+    try { container.removeEventListener?.('pointerdown', onPointerDown); } catch {}
+    try { hideButton.removeEventListener?.('click', onHideClick); } catch {}
+    try { win.removeEventListener?.(RECORDING_STATE_EVENT, onCustomRecordingEvent); } catch {}
+    try { win.removeEventListener?.('resize', onResize); } catch {}
+    try { win.removeEventListener?.('unload', onUnload); } catch {}
+    try { win.removeEventListener?.('pagehide', onUnload); } catch {}
+    try { container.remove?.(); } catch {}
   };
 
   applyDefaultPosition();

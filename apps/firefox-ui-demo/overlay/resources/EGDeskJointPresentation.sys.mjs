@@ -1,6 +1,7 @@
 import {worksitePlans} from './EGDeskAdjacentWorkbench.sys.mjs';
 import {overallPlans,describeComposition} from './EGDeskCompositionChoice.sys.mjs';
 import {DECISION_FAILURE_COPY} from './EGDeskAccountSettingsView.sys.mjs';
+import {setSystemTimeout, clearSystemTimeout} from './EGDeskSystemTimer.sys.mjs';
 // Privileged Joint Board preview. No preferences, network primitives or direct card mutations.
 export const PRESENTATION_OPTIONS = Object.freeze({ keep: '현재 배치 유지', overview: '선택 자료 전체 보기',
   focus: '지정 자료 한 장에 집중', pair: '선택한 두 장 나란히 비교',front:'지정 자료만 앞으로',redesign:'재배치 제안',retrieval:'오래된 결과 접기',tidy:'자리를 살려 전체 정리',handoff:'업무 순서대로 인계 보기',workbench:'주 작업과 참고 자료 함께 보기' });
@@ -22,7 +23,7 @@ export async function readPresentationDecision(http) {
   return null;
 }
 const numeric = Number.isFinite;
-const validRect = r => !!r && [r.x, r.y, r.width, r.height].every(numeric) && r.width > 0 && r.height > 0;
+const validRect = r => !!r && [r.x, r.y, r.width, r.height, r.x + r.width, r.y + r.height].every(numeric) && r.width > 0 && r.height > 0;
 const rect = ({ x, y, width, height }) => ({ x, y, width, height });
 const right = r => r.x + r.width;
 const bottom = r => r.y + r.height;
@@ -46,22 +47,54 @@ const isWide = s => s.viewport.width >= 664;
 const isTall = s => s.viewport.height >= 200;
 const canMove = c => c.movable === true && c.pinned === false;
 
+const JP_UNSAFE_CTRL_RE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069\u200e\u200f\u061c]+/g;
+const JP_LONE_SURROGATE_RE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
+const JP_SECRET_RE = /\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}|\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\b|\b(?:sk-[A-Za-z0-9_-]{12,}|(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9_-]{10,}|AIza[0-9A-Za-z_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|(?:AKIA|ASIA)[0-9A-Z]{16}|ya29\.[A-Za-z0-9._-]{16,})\b|(?<![A-Za-z0-9_./-])1\/\/0[A-Za-z0-9._-]{20,}(?![A-Za-z0-9._-])|\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|secret[_-]?key|client[_-]?secret|password|passwd|pwd|secret)\s*[:=]\s*(?:"[^"\n]+"|'[^'\n]+'|[^\s,;]+)/gi;
+const JP_KO_SECRET_RE = /(?<![0-9.,kKmM만천백억\p{L}])(비밀\s*번호|패스워드|비번|암호(?!화)|시크릿(?:\s*키)?|인증\s*토큰|액세스\s*토큰|리프레시\s*토큰|API\s*키|비밀\s*키|보안\s*키)\s*([:=])\s*(?:"[^"\n]+"|'[^'\n]+'|[^\s,;]+)/giu;
+
+function sanitizeCardTitle(raw) {
+  if (typeof raw !== 'string') {
+    if (raw === null || raw === undefined || typeof raw === 'symbol') return '자료';
+    try { raw = String(raw); } catch { return '자료'; }
+  }
+  let out = raw
+    .replace(JP_UNSAFE_CTRL_RE, ' ')
+    .replace(JP_LONE_SURROGATE_RE, '')
+    .replace(JP_SECRET_RE, '[REDACTED]');
+  if (/[\u1100-\u11ff]/.test(out)) {
+    const nfc = out.normalize('NFC');
+    const replaced = nfc.replace(JP_KO_SECRET_RE, '$1$2 [REDACTED]');
+    if (replaced !== nfc) out = replaced;
+  } else {
+    out = out.replace(JP_KO_SECRET_RE, '$1$2 [REDACTED]');
+  }
+  return out.replace(/\s+/g, ' ').trim() || '자료';
+}
+
 // Same camera-relative world plane as the cards. At rest viewport = chrome safe area in client coordinates.
 export function presentationWorldBounds(s) {
+  if (!s || typeof s !== 'object' || !validRect(s.viewport) || !s.camera || typeof s.camera !== 'object') return null;
   const { viewport: v, camera: { x, y, zoom } } = s;
-  return { x: (v.x - x) / zoom, y: (v.y - y) / zoom, width: v.width / zoom, height: v.height / zoom };
+  if (![x, y, zoom].every(numeric) || zoom <= 0) return null;
+  const out = { x: (v.x - x) / zoom, y: (v.y - y) / zoom, width: v.width / zoom, height: v.height / zoom };
+  return validRect(out) ? out : null;
 }
 function fitCamera(s, bounds) {
+  if (!validRect(bounds) || !validRect(s?.viewport) || !s?.camera) return null;
   const { viewport: v, camera: c } = s;
+  if (!numeric(c.minZoom) || !numeric(c.maxZoom) || c.minZoom <= 0 || c.maxZoom < c.minZoom) return null;
   const wanted = Math.min(v.width / bounds.width, v.height / bounds.height, c.maxZoom);
-  if (wanted < c.minZoom) return null;
+  if (!numeric(wanted) || wanted < c.minZoom || wanted <= 0) return null;
   const zoom = wanted, x = v.x + v.width / 2 - (bounds.x + bounds.width / 2) * zoom;
   const y = v.y + v.height / 2 - (bounds.y + bounds.height / 2) * zoom;
-  return { x, y, zoom };
+  return numeric(x) && numeric(y) ? { x, y, zoom } : null;
 }
 function pairTargets(s, cards) {
   if (cards.length !== 2 || !cards.every(canMove) || !isWide(s) || !isTall(s)) return null;
-  const { zoom } = s.camera, safe = expand(presentationWorldBounds(s), -Math.ceil(8 / zoom));
+  const world = presentationWorldBounds(s);
+  if (!world) return null;
+  const { zoom } = s.camera, safe = expand(world, -Math.ceil(8 / zoom));
+  if (!validRect(safe)) return null;
   const gap = Math.ceil(24 / zoom), half = Math.floor((safe.width - gap) / 2);
   const ids = new Set(cards.map(c => c.id));
   const blockers = [ ...s.cards.filter(c => !ids.has(c.id)).map(c => c.rect), ...s.obstacles ].map(r => expand(r, 2));
@@ -98,17 +131,20 @@ function pairTargets(s, cards) {
 export function presentationPlan(s, cards, focusId, option) {
   const empty = { option, framing: null, camera: null, targets: [] };
   if (option === 'keep') return empty;
+  if (!s || typeof s !== 'object' || !Array.isArray(cards) || !validRect(s.viewport) || !s.camera || !numeric(s.camera.zoom) || s.camera.zoom <= 0) return null;
   if(['tidy','handoff','workbench'].includes(option))return s.overall?overallPlans(s,cards,focusId)[option]??null:null;
-  if(option==='front'){const c=cards.find(x=>x.id===focusId);if(!c||!canMove(c)||!s.overall)return null;return {...empty,targets:[{id:c.id,rect:rect(c.rect),z:Math.max(s.topZ??0,...s.cards.map(x=>x.z||0))+1}]};}
+  if(option==='front'){const c=cards.find(x=>x.id===focusId);if(!c||!canMove(c)||!s.overall||!validRect(c.rect))return null;const topBase=numeric(s.topZ)?s.topZ:0;const cardZs=(Array.isArray(s.cards)?s.cards:[]).map(x=>numeric(x?.z)?x.z:0);return {...empty,targets:[{id:c.id,rect:rect(c.rect),z:Math.max(topBase,...cardZs)+1}]};}
   if (option === 'pair') {
     const targets = pairTargets(s, cards);
     return targets ? { ...empty, targets } : null;
   }
   const framed = option === 'overview' ? cards : option === 'focus' ? cards.filter(c => c.id === focusId) : [];
-  if (!framed.length) return null;
+  if (!framed.length || !framed.every(c => validRect(c?.rect))) return null;
   const bounds = expand(cover(framed.map(c => c.rect)), 28 / s.camera.zoom);
   const camera = fitCamera(s, bounds);
-  return camera ? { ...empty, framing: presentationWorldBounds({ ...s, camera }), camera } : null;
+  if (!camera) return null;
+  const framing = presentationWorldBounds({ ...s, camera });
+  return framing ? { ...empty, framing, camera } : null;
 }
 
 // Copy a closed, primitive-only projection snapshot before retaining it. raw.revision is an opaque host key.
@@ -123,7 +159,7 @@ function snapshot(raw) {
     .flatMap(c => {
       if (seen.has(c.id)) return [];
       seen.add(c.id);
-      return [{ id: c.id, collapsed: c.collapsed === true, revision: c.revision, rect: rect(c.rect),z:Number.isFinite(c.z)?c.z:0,inFrame:c.inFrame!==false, title: String(c.title || '자료'),
+      return [{ id: c.id, collapsed: c.collapsed === true, revision: c.revision, rect: rect(c.rect),z:Number.isFinite(c.z)?c.z:0,inFrame:c.inFrame!==false, title: sanitizeCardTitle(c.title),
         kind: KINDS.has(c.kind) ? c.kind : null, maySendDescriptor: c.maySendDescriptor === true,
         movable: c.movable === true, pinned: c.pinned !== false,
         minWidth: numeric(c.minWidth) && c.minWidth > 0 ? c.minWidth : 230,
@@ -136,11 +172,15 @@ function snapshot(raw) {
     obstacles: raw.obstacles.filter(validRect).map(rect), decision };
 }
 export function decisionReviewPacket(p) {
-  return { model: MODEL, input: [{ role: 'user', content: [{ type: 'input_text', text: p.cue },
-    { type: 'input_json', data: { selected: p.items.map(({ slot, kind, focus }) => ({ slot, kind, designatedFocus: focus })),
-      availableWidth: p.wide ? '두 장 폭' : '한 장 폭' } }] }],
+  const safeOptions = Array.isArray(p?.options)
+    ? p.options.filter(k => typeof k === 'string' && Object.hasOwn(PRESENTATION_OPTIONS, k))
+    : [];
+  const safeItems = Array.isArray(p?.items) ? p.items : [];
+  return { model: MODEL, input: [{ role: 'user', content: [{ type: 'input_text', text: p?.cue },
+    { type: 'input_json', data: { selected: safeItems.map(({ slot, kind, focus }) => ({ slot, kind, designatedFocus: focus })),
+      availableWidth: p?.wide ? '두 장 폭' : '한 장 폭' } }] }],
     questions: [{ type: 'choice', name: 'board_view', instructions: QUESTION,
-      choices: p.options.map(k => ({ value: PRESENTATION_OPTIONS[k] })) }] };
+      choices: safeOptions.map(k => ({ value: PRESENTATION_OPTIONS[k] })) }] };
 }
 const normalizeCue = cue => {
   if (typeof cue !== 'string') return '';
@@ -149,22 +189,29 @@ const normalizeCue = cue => {
 };
 
 // Controller owns a single session and one local inverse. Dependency functions are privileged, synchronous except request.
-export function createPresentationController(h) {
+export function createPresentationController(rawH) {
+  const h = rawH && typeof rawH === 'object' ? rawH : {};
   let active = null, undo = null, applied = 0;
   const now = h.now || (() => performance.now());
+  const setTimer = typeof h.setTimeout === 'function' ? h.setTimeout : (typeof h.window?.setTimeout === 'function' ? h.window.setTimeout.bind(h.window) : setSystemTimeout);
+  const clearTimer = typeof h.clearTimeout === 'function' ? h.clearTimeout : (typeof h.window?.clearTimeout === 'function' ? h.window.clearTimeout.bind(h.window) : clearSystemTimeout);
   const checkAtHost = !!(h.readDecision || h.verifyDecisionAuthority);
   function read(key) { try { return snapshot(h.read(key)); } catch { return null; } }
   function cancelTicket(ticket, request) {
     if (!TICKET.test(ticket || '')) return;
-    try { Promise.resolve(request(PRESENTATION_DECISION_PATHS.cancel, { ticket }, { signal: AbortSignal.timeout(2000) })).catch(() => {}); } catch {}
+    let opts = {};
+    try {
+      if (typeof AbortSignal?.timeout === 'function') opts = { signal: AbortSignal.timeout(2000) };
+    } catch {}
+    try { Promise.resolve(request(PRESENTATION_DECISION_PATHS.cancel, { ticket }, opts)).catch(() => {}); } catch {}
   }
   function discard(a) {
     const job = a.job;
     a.job = null;
     a.suggestion = null;
     if (job) {
-      clearTimeout(job.timer);
-      job.controller.abort();
+      try { clearTimer(job.timer); } catch {}
+      try { job.controller.abort(); } catch {}
       cancelTicket(job.ticket, job.request);
     }
   }
@@ -305,7 +352,7 @@ export function createPresentationController(h) {
     discard(a); a.message = '';
     let { options, ...send } = dto;const job = { phase: 'prepare', request: h.request, controller: new AbortController() };
     a.job = job;
-    job.timer = setTimeout(() => expire(a, job), 8000);
+    job.timer = setTimer(() => expire(a, job), 8000);
     emit();
     try {
       if(a.snapshot.overall){const cs=selected(a),ids=cs.map(c=>c.id),measured=await h.measure(a.key,ids,{photo:true});if(!live(a,job))return;if(!measured?.photo||measured.scene?.length!==ids.length)throw Error('photo-unavailable');const scenes=measured.scene;const ix=cs.findIndex(c=>c.id===a.focusId),f=scenes[ix];const front=f&&['inside','partial'].includes(f.frame)&&['inside','partial'].includes(f.clip)&&f.obscured&&['partial','miss'].includes(f.reach)&&canMove(cs[ix]);const feasible=choices(a);const shareablePlans=worksitePlans({...a.snapshot,cards:cs,obstacles:[]},cs,a.focusId);const extra=['tidy','handoff','workbench'].filter(k=>!!shareablePlans[k]&&!!feasible[k]);const composition=describeComposition(a.snapshot,cs,a.focusId,feasible);
@@ -329,8 +376,8 @@ export function createPresentationController(h) {
       if(a.snapshot.overall){const packet=p.packet,parts=packet?.input?.[0]?.content,photo=parts?.find(x=>x.type==='input_image');const equalPhoto=job.photo===photo?.image_url||await h.equalPixels?.(job.photo,photo?.image_url);if(!live(a,job))return;if(packet?.model!==MODEL||!Array.isArray(parts)||parts.length!==3||parts[0]?.text!==text||!equalPhoto||photo?.detail!=='low'||packet.questions?.length!==1||!Array.isArray(packet.questions[0].choices)||!same(packet.questions[0].choices.map(x=>x.value),p.options.map(k=>PRESENTATION_OPTIONS[k]))){discard(a);a.message='검토 자료가 실제 요청과 일치하지 않아 전송하지 않았습니다.';emit();return;}job.photo=photo.image_url;job.packet=packet;}else job.packet=decisionReviewPacket(p);
       job.phase = 'review';
       job.expires = now() + data.expiresInMs;
-      clearTimeout(job.timer);
-      job.timer = setTimeout(() => expire(a, job), data.expiresInMs);
+      try { clearTimer(job.timer); } catch {}
+      job.timer = setTimer(() => expire(a, job), data.expiresInMs);
       emit();
     } catch (err) {
       if(live(a,job)){discard(a);a.message=err?.message==='photo-unavailable'?'사진에 담을 수 있는 작업창이 아닙니다. 선택을 바꾸거나 수동으로 정리하세요.':err?.message==='impossible-option'?'다른 창을 건드리지 않고 적용할 수 없는 구성이 있습니다. 수동으로 정리하세요.':'검토를 불러오지 못했습니다. 수동으로 구성을 고르세요.';emit();}
@@ -353,7 +400,8 @@ export function createPresentationController(h) {
       if (checkAtHost && !await checkDecision(a, job)) return;
       if (!live(a, job)) return;
       if (now() >= job.expires) { expire(a, job); return; }
-      clearTimeout(job.timer); a.job = null;
+      try { clearTimer(job.timer); } catch {}
+      a.job = null;
       if (a.snapshot.decision.mode === 'on' && data?.status === 'preview' && job.options.includes(data.preview) && choices(a)[data.preview]) {
         if (data.preview === 'keep' && a.choice !== 'keep') {
           // "Change nothing" is not a preview. The user's own pick and their pending choice stay as they were.
@@ -460,32 +508,38 @@ export function createJointPresentation(h) {
     return n;
   };
   function onKey(ev) {
-    if (ev.key !== 'Escape' || ev.defaultPrevented || ev.isComposing || ev.keyCode === 229 || ev.repeat ||
+    if (!ev || ev.key !== 'Escape' || ev.defaultPrevented || ev.isComposing || ev.keyCode === 229 || ev.which === 229 || ev.key === 'Process' || ev.repeat ||
         (ev.target?.ownerDocument && ev.target.ownerDocument !== d) ||
         ['browser', 'iframe', 'webview'].includes(ev.target?.localName)) return false;
-    ev.preventDefault(); ev.stopImmediatePropagation();
+    ev.preventDefault?.(); ev.stopImmediatePropagation?.();
     api.close({ restoreFocus: true });
     return true;
   }
-  function dismiss({ restoreFocus, reason }) {
-    if (listening) { w.removeEventListener('keydown', onKey, true); listening = false; }
+  function dismiss({ restoreFocus, reason } = {}) {
+    if (listening) { listening = false; try { w.removeEventListener('keydown', onKey, true); } catch {} }
     const returnTo = anchor;
-    const wasFocused = panel?.contains(d.activeElement);
-    panel?.remove(); layer?.remove();
-    if (returnTo?.isConnected) returnTo.setAttribute('aria-expanded', 'false');
+    let wasFocused = false;
+    try { wasFocused = Boolean(panel?.contains(d.activeElement)); } catch {}
+    try { panel?.remove(); } catch {}
+    try { layer?.remove(); } catch {}
+    try { if (returnTo?.isConnected) returnTo.setAttribute('aria-expanded', 'false'); } catch {}
     panel = layer = anchor = key = null;
     previousPhase = manualCue = '';
-    if ((restoreFocus || (reason && wasFocused)) && returnTo?.isConnected) returnTo.focus({ preventScroll: true });
-    if (reason) h.notice?.(reason);
+    try { if ((restoreFocus || (reason && wasFocused)) && returnTo?.isConnected) returnTo.focus({ preventScroll: true }); } catch {}
+    if (reason) try { h.notice?.(reason); } catch {}
   }
   function position(v) {
-    const safe = v.viewport, a = anchor?.getBoundingClientRect?.();
-    const width = Math.min(330, Math.max(1, Math.min(w.innerWidth - 16, safe.width)));
-    const baseline = a && a.left >= safe.x + width + 12 ? a.left - width - 12 : right(safe) - width;
+    const safe = v.viewport;
+    let a = null;
+    try { a = anchor?.getBoundingClientRect?.() || null; } catch {}
+    const winW = numeric(w.innerWidth) && w.innerWidth > 0 ? w.innerWidth : safe.width;
+    const winH = numeric(w.innerHeight) && w.innerHeight > 0 ? w.innerHeight : safe.height;
+    const width = Math.min(330, Math.max(1, Math.min(winW - 16, safe.width)));
+    const baseline = a && numeric(a.left) && a.left >= safe.x + width + 12 ? a.left - width - 12 : right(safe) - width;
     panel.style.width = `${width}px`;
-    panel.style.left = `${Math.max(8, Math.min(baseline, w.innerWidth - width - 8))}px`;
+    panel.style.left = `${Math.max(8, Math.min(baseline, winW - width - 8))}px`;
     panel.style.top = `${Math.max(8, safe.y)}px`;
-    panel.style.maxHeight = `${Math.max(1, Math.min(safe.height, w.innerHeight - Math.max(8, safe.y) - 8))}px`;
+    panel.style.maxHeight = `${Math.max(1, Math.min(safe.height, winH - Math.max(8, safe.y) - 8))}px`;
   }
   function render(v) {
     const first = !panel;
@@ -507,7 +561,7 @@ export function createJointPresentation(h) {
     const picked = new Set(v.selected), markers = v.cards.filter(c => picked.has(c.id));
     const number = new Map(markers.map((c, i) => [c.id, i + 1]));
     const world = [];
-    if (v.plan?.framing) world.push(nextFrame(v.plan.framing, 'egd-joint-presentation-mark--frame', PRESENTATION_OPTIONS[v.choice], v.zoom));
+    if (v.plan?.framing) world.push(nextFrame(v.plan.framing, 'egd-joint-presentation-mark--frame', Object.hasOwn(PRESENTATION_OPTIONS, v.choice) ? PRESENTATION_OPTIONS[v.choice] : '', v.zoom));
     for (const t of v.plan?.targets || []) world.push(nextFrame(t.rect, 'egd-joint-presentation-mark--target', (v.choice==='front'?'앞으로':v.choice==='pair'?'비교 위치':'정리할 자리')+' '+number.get(t.id), v.zoom));
     for (const c of markers) world.push(nextFrame(c.rect, 'egd-joint-presentation-mark--selected', `${number.get(c.id)}${v.focusId === c.id ? ' · 초점' : ''}`, v.zoom));
     layer.replaceChildren(...world);
@@ -548,11 +602,12 @@ export function createJointPresentation(h) {
       row.append(radio, make('span', label)); choices.append(row);
     }
     if (!v.options.includes('pair')) choices.append(make('p', '비교하려면 고정되지 않은 두 장과 충분한 빈 화면이 필요합니다.'));
-    const status = make('p', v.suggestion ? `${v.message} ${PRESENTATION_OPTIONS[v.suggestion]}` : v.message,
+    const status = make('p', v.suggestion && Object.hasOwn(PRESENTATION_OPTIONS, v.suggestion) ? `${v.message} ${PRESENTATION_OPTIONS[v.suggestion]}` : v.message,
       { role: 'status', ...test('status') });
     if (!status.textContent) status.hidden = true;
     const actions = make('footer', null);
-    const applyText = ({redesign:'내 화면에 적용',retrieval:'내 화면에 적용',front:'이 자료만 앞으로',tidy:'내 책상 정리 적용',handoff:'내 화면에 인계 순서 적용',workbench:'내 책상에 적용', pair: '두 장을 내 화면에 배치', overview: '내 카메라에 적용', focus: '내 카메라에 적용' })[v.choice] || '변경 없이 닫기';
+    const applyLabels = {redesign:'내 화면에 적용',retrieval:'내 화면에 적용',front:'이 자료만 앞으로',tidy:'내 책상 정리 적용',handoff:'내 화면에 인계 순서 적용',workbench:'내 책상에 적용', pair: '두 장을 내 화면에 배치', overview: '내 카메라에 적용', focus: '내 카메라에 적용' };
+    const applyText = Object.hasOwn(applyLabels, v.choice) ? applyLabels[v.choice] : '변경 없이 닫기';
     const apply = button(applyText, 'apply', () => api.apply());
     apply.disabled = !!v.phase;
     actions.append(apply, button('취소', 'cancel', () => api.close({ restoreFocus: true })));

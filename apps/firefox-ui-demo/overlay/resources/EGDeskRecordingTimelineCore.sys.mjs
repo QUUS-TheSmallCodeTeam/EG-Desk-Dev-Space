@@ -145,24 +145,30 @@ export function resolveConsoleMessageWallMs({ timeStamp, startedAtMs, nowMs = Da
  */
 export function normalizeRecordingSessionEvent(raw, fallbackNowMs = Date.now()) {
   if (!raw || typeof raw !== 'object') return null;
-  // Shared P6S-a/P6S-b contract names the field `status` ('started' | 'stopped').
-  // Prefer `status` whenever present; fall back to legacy `state` only when `status` is absent.
-  const hasStatus = Object.hasOwn(raw, 'status') && raw.status !== undefined;
-  const rawState = hasStatus
-    ? (typeof raw.status === 'string' ? raw.status : '')
-    : (typeof raw.state === 'string' ? raw.state : '');
-  // Missing or unknown values normalize to a stop value (contract: only 'started' starts).
-  const state = rawState.trim().toLowerCase() || 'unknown';
-  const id = typeof raw.id === 'string' ? raw.id.trim() : '';
-  const dir = typeof raw.dir === 'string' ? raw.dir.trim() : '';
-  const startedAtMs = parseFiniteInt(raw.startedAtMs) ?? Math.round(fallbackNowMs);
-  return {
-    state,
-    id,
-    dir,
-    startedAtMs,
-    ...(typeof raw.userInitiated === 'boolean' ? { userInitiated: raw.userInitiated } : {}),
-  };
+  try {
+    // Shared P6S-a/P6S-b contract names the field `status` ('started' | 'stopped').
+    // Prefer `status` whenever present; fall back to legacy `state` only when `status` is absent.
+    const hasStatus = Object.hasOwn(raw, 'status') && raw.status !== undefined;
+    const rawState = hasStatus
+      ? (typeof raw.status === 'string' ? raw.status : '')
+      : (typeof raw.state === 'string' ? raw.state : '');
+    // Missing or unknown values normalize to a stop value (contract: only 'started' starts).
+    const state = rawState.trim().toLowerCase() || 'unknown';
+    const id = typeof raw.id === 'string' ? raw.id.trim() : '';
+    const dir = typeof raw.dir === 'string' ? raw.dir.trim() : '';
+    const safeFallback = parseFiniteInt(fallbackNowMs) ?? Date.now();
+    const startedAtMs = parseFiniteInt(raw.startedAtMs) ?? safeFallback;
+    const userInitiated = raw.userInitiated;
+    return {
+      state,
+      id,
+      dir,
+      startedAtMs,
+      ...(typeof userInitiated === 'boolean' ? { userInitiated } : {}),
+    };
+  } catch {
+    return null;
+  }
 }
 
 // ── Privacy & Redaction ────────────────────────────────────────────────────
@@ -349,9 +355,9 @@ const TWO_FA_FOLLOW_RE = /^fa(?:ctor|code|token|input|field|pin|otp|key|secret|v
 const SENSITIVE_COMPOUND_TOKEN_RE = /(?:password|passwd|passcode|passphrase|pwd|verification|onetime|authcode|verifycode|securitycode|backupcode|recoverycode|accesscode|confirmationcode|creditcard|debitcard|cardnumber|ccnumber|cccsc|cccvv|cccvc|ccexp|socialsecurity|residentregistration|jumin|apikey|accesskey|secretkey|privatekey|signingkey|encryptionkey|masterkey|recoverykey|sessionkey|sshkey|pgpkey|gpgkey|licensekey|authkey|clientkey|twofactor|multifactor|token)|^(?:pin(?:code|num|number|no|digit|digits|input|field|pad|entry|val|value|check|verify|confirm|reset|change|auth|login|pass|pw|pwd)|(?:user|card|atm|bank|sim|pay|payment|wallet|device|screen|lock|unlock|login|auth|security|account|member|new|old|cur|current|confirm|retype|verify|enter|input|my|secret|pass|easy|simple|transfer|withdraw|debit|credit|checkout)pin|(?:otp|totp|hotp)(?:code|num|number|no|digit|digits|input|field|val|value|check|verify|confirm|token|key|secret|pass|pin|auth|login)|(?:user|email|mail|sms|phone|mobile|login|auth|verify|confirm|enter|input|my|one|app|bank|pay|payment|card|security|mfa)(?:otp|totp|hotp)|mfa(?:code|num|number|input|field|token|key|secret|verify|confirm|auth|login|pin|otp)|(?:user|login|auth|verify|enter|input|my|account|security)mfa|(?:credit|debit|payment|pay|bank|user|my)?cardno|(?:card|cc|credit|debit|payment|pay|bank|user|my|sec|security)?(?:cvv|cvc|csc)(?:code|num|number|no|input|field|val|value)?|(?:user|my|tax|employee|applicant|member|customer|patient|spouse|primary|secondary|last)?ssn(?:num|number|no|code|id|input|field|last|digits|digit|part|prefix|suffix|confirm|verify)?|[a-z]*secrets?|secret(?:key|keys|code|codes|token|tokens|val|value|word|phrase|question|answer|input|field|id|num|number|pin|pass|pwd))$/;
 
 // Korean sensitive field descriptors (allows optional whitespace; avoids '암호화' encryption labels and '핀 고정'/'핀보드').
-const SENSITIVE_KO_FIELD_RE = /비밀\s*번호|패스워드|암호(?!화)|인증\s*(?:코드|번호)|보안\s*(?:코드|번호)|주민\s*(?:등록\s*)?번호|외국인\s*등록\s*번호|신용\s*카드|카드\s*번호|핀\s*(?:번호|코드)|(?:결제|간편|카드|계좌|출금|이체)\s*핀|일회용\s*(?:번호|코드|비밀\s*번호|암호|패스워드)|여권\s*번호/u;
+const SENSITIVE_KO_FIELD_RE = /비밀\s*(?:번호|키)|패스워드|암호(?!화)|시크릿|인증\s*(?:코드|번호|토큰)|보안\s*(?:코드|번호|키)|주민\s*(?:등록\s*)?번호|외국인\s*등록\s*번호|신용\s*카드|카드\s*번호|계좌\s*번호|핀\s*(?:번호|코드)|(?:결제|간편|카드|계좌|출금|이체)\s*핀|일회용\s*(?:번호|코드|비밀\s*번호|암호|패스워드)|여권\s*번호/u;
 
-const SENSITIVE_AUTOCOMPLETE_RE = /\b(current-password|new-password|one-time-code|cc-number|cc-csc|cc-exp)\b/i;
+const SENSITIVE_AUTOCOMPLETE_RE = /\b(current-password|new-password|one-time-code|password|cc-[a-z0-9-]+)\b/i;
 
 const FORBIDDEN_DATA_KEYS = new Set([
   'body',
@@ -382,15 +388,37 @@ const FORBIDDEN_DATA_KEYS = new Set([
 
 const TOKEN_VALUE_PATTERNS = [
   /^eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}$/,
-  /^(?:sk|pk)_(?:live|test)_[A-Za-z0-9_-]{10,}$/i,
+  /^(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9_-]{10,}$/i,
   /^sk-[A-Za-z0-9_-]{12,}$/,
   /^gh[pousr]_[A-Za-z0-9]{16,}$/,
   /^github_pat_[A-Za-z0-9_]{20,}$/,
   /^AIza[0-9A-Za-z_-]{20,}$/,
-  /^AKIA[0-9A-Z]{16}$/,
+  /^ya29\.[A-Za-z0-9._-]{16,}$/,
+  /^1\/\/0[A-Za-z0-9._-]{20,}$/,
+  /^(?:AKIA|ASIA)[0-9A-Z]{16}$/,
   /^xox[baprs]-[A-Za-z0-9-]{10,}$/,
   /^[A-Fa-f0-9]{32,}$/,
 ];
+
+const BIDI_AND_INVIS_RE = /[\u202a-\u202e\u2066-\u2069\u200e\u200f\u061c]/g;
+const LONE_SURROGATE_RE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
+const KO_SECRET_KV_RE = /(?<![0-9.,kKmM만천백억\p{L}])(비밀\s*번호|패스워드|비번|암호(?!화)|시크릿(?:\s*키)?|인증\s*토큰|액세스\s*토큰|리프레시\s*토큰|API\s*키|비밀\s*키|보안\s*키)([ \t]*[:=][ \t]*)(?:"(?!\[REDACTED\])[^"\r\n]+"|'(?!\[REDACTED\])[^'\r\n]+'|(?!\[REDACTED\])[^\s"',;&)}\]]+)/giu;
+
+function sliceUtf16Safe(str, max) {
+  if (typeof str !== 'string' || !str || !(max > 0)) return '';
+  if (str.length <= max) return str;
+  let cut = max;
+  const code = str.charCodeAt(cut - 1);
+  if (code >= 0xd800 && code <= 0xdbff) cut -= 1;
+  return str.slice(0, cut);
+}
+
+function stripUnsafeChars(str) {
+  return str
+    .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '')
+    .replace(BIDI_AND_INVIS_RE, '')
+    .replace(LONE_SURROGATE_RE, '');
+}
 
 function looksLikeSecretValue(value) {
   if (typeof value !== 'string') return false;
@@ -422,10 +450,13 @@ function safeCoerceString(raw) {
  * - data: payloads are masked; length is capped.
  */
 export function sanitizeUrl(rawUrl, maxChars = TIMELINE_LIMITS.urlMaxChars, _depth = 0) {
-  if (typeof rawUrl !== 'string' || !rawUrl.trim()) {
+  if (typeof rawUrl !== 'string') {
     return { url: '', origin: null, path: null, queryRedacted: false };
   }
-  const input = rawUrl.trim();
+  const input = stripUnsafeChars(rawUrl).trim();
+  if (!input) {
+    return { url: '', origin: null, path: null, queryRedacted: false };
+  }
   if (LOCAL_FILE_TOKEN_RE.test(input)) {
     return {
       url: input,
@@ -441,6 +472,16 @@ export function sanitizeUrl(rawUrl, maxChars = TIMELINE_LIMITS.urlMaxChars, _dep
     return {
       url: `${meta},${REDACTED_VALUE}`,
       origin: 'data:',
+      path: null,
+      queryRedacted: true,
+    };
+  }
+  const unsafeScript = /^(javascript|vbscript):/i.exec(input);
+  if (unsafeScript) {
+    const scheme = unsafeScript[1].toLowerCase();
+    return {
+      url: `${scheme}:${REDACTED_VALUE}`,
+      origin: `${scheme}:`,
       path: null,
       queryRedacted: true,
     };
@@ -635,17 +676,28 @@ export function maskUrlPath(pathname, { isFile = false } = {}) {
 export function sanitizeHeaders(headers) {
   const out = {};
   if (!headers) return out;
-  const entries = Array.isArray(headers)
-    ? headers.map(item => (item && typeof item === 'object' ? [item.name ?? item[0], item.value ?? item[1]] : []))
-    : typeof headers === 'object'
-      ? Object.entries(headers)
-      : [];
+  const entries = [];
+  if (Array.isArray(headers)) {
+    for (let i = 0; i < headers.length && i < 128; i++) {
+      try {
+        const item = headers[i];
+        if (item && typeof item === 'object') entries.push([item.name ?? item[0], item.value ?? item[1]]);
+      } catch {}
+    }
+  } else if (typeof headers === 'object') {
+    let keys = [];
+    try { keys = Object.keys(headers); } catch {}
+    for (let i = 0; i < keys.length && i < 128; i++) {
+      const k = keys[i];
+      try { entries.push([k, headers[k]]); } catch {}
+    }
+  }
   for (const [rawName, rawValue] of entries) {
     if (typeof rawName !== 'string' || !rawName) continue;
     const name = rawName.trim().toLowerCase();
     if (SENSITIVE_HEADER_RE.test(name)) continue;
     if (!SAFE_METADATA_HEADERS.has(name)) continue;
-    const value = safeCoerceString(rawValue).trim().slice(0, 160);
+    const value = stripUnsafeChars(safeCoerceString(rawValue)).trim().slice(0, 160);
     if (value) out[name] = value;
   }
   return out;
@@ -844,7 +896,7 @@ const TEXT_SECRET_PATTERNS = [
   },
   // Known API/provider key prefixes
   {
-    re: /\b(?:sk-[A-Za-z0-9_-]{12,}|(?:sk|pk)_(?:live|test)_[A-Za-z0-9_-]{10,}|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,}|AIza[0-9A-Za-z_-]{20,}|(?:AKIA|ASIA)[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,})\b/g,
+    re: /\b(?:sk-[A-Za-z0-9_-]{12,}|(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9_-]{10,}|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,}|AIza[0-9A-Za-z_-]{20,}|ya29\.[A-Za-z0-9._-]{16,}|(?:AKIA|ASIA)[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,})\b|(?<![A-Za-z0-9_./-])1\/\/0[A-Za-z0-9._-]{20,}(?![A-Za-z0-9._-])/g,
     replace: () => REDACTED_VALUE,
   },
   // URLs embedded inside text (http/https and DB/remote schemes): origin + masked path only,
@@ -949,7 +1001,8 @@ function redactHighEntropyRun(run) {
  * Redacts token/secret patterns and enforces a strict character limit.
  * Never returns raw credentials or unbounded text.
  */
-export function sanitizeText(raw, { maxChars = TIMELINE_LIMITS.consoleMaxChars, _skipUrlPattern = false } = {}) {
+export function sanitizeText(raw, opts) {
+  const { maxChars = TIMELINE_LIMITS.consoleMaxChars, _skipUrlPattern = false } = opts && typeof opts === 'object' ? opts : {};
   let str = safeCoerceString(raw);
   const limit = Number.isFinite(maxChars) && maxChars > 0 ? Math.floor(maxChars) : TIMELINE_LIMITS.consoleMaxChars;
   let truncated = false;
@@ -957,13 +1010,13 @@ export function sanitizeText(raw, { maxChars = TIMELINE_LIMITS.consoleMaxChars, 
   // this cut is truncated away below and never shown in part.
   const workCap = Math.max(limit * 4, 4096);
   if (str.length > workCap) {
-    str = str.slice(0, workCap);
+    str = sliceUtf16Safe(str, workCap);
     truncated = true;
   }
   let redacted = false;
-  // Strip non-whitespace control chars (e.g. NUL bytes) BEFORE secret/PEM matching so injected
-  // control chars cannot split PEM headers or tokens and get stripped afterward.
-  str = str.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '');
+  // Strip non-whitespace control chars, BiDi overrides, and lone surrogates BEFORE secret/PEM matching
+  // so injected control chars cannot split PEM headers or tokens and get stripped afterward.
+  str = stripUnsafeChars(str);
   // Multi-line blocks first (before newlines are folded).
   str = str.replace(PRIVATE_KEY_BLOCK_RE, () => {
     redacted = true;
@@ -986,8 +1039,22 @@ export function sanitizeText(raw, { maxChars = TIMELINE_LIMITS.consoleMaxChars, 
     });
     str = next;
   }
+  // Redact Korean secret key-value patterns (both NFC and macOS NFD), preserving Gate 120 token counts (e.g. 13,579토큰: PG).
+  if (/[\u1100-\u11ff]/.test(str)) {
+    const nfc = str.normalize('NFC');
+    const koNext = nfc.replace(KO_SECRET_KV_RE, (_, label, sep) => {
+      redacted = true;
+      return `${label}${sep}${REDACTED_VALUE}`;
+    });
+    if (koNext !== nfc) str = koNext;
+  } else {
+    str = str.replace(KO_SECRET_KV_RE, (_, label, sep) => {
+      redacted = true;
+      return `${label}${sep}${REDACTED_VALUE}`;
+    });
+  }
   if (str.length > limit) {
-    str = `${str.slice(0, Math.max(1, limit - 1))}…`;
+    str = `${sliceUtf16Safe(str, Math.max(1, limit - 1))}…`;
     truncated = true;
   }
   return { text: str, truncated, redacted };
@@ -1001,17 +1068,22 @@ export function sanitizeText(raw, { maxChars = TIMELINE_LIMITS.consoleMaxChars, 
  * Nothing in this round writes terminal text to disk; this is the redaction primitive for
  * text sources that arrive in pieces.
  */
-export function createLineRedactionBuffer({
-  onLine,
-  maxChars = TIMELINE_LIMITS.consoleMaxChars,
-  maxPendingChars = TIMELINE_LIMITS.pendingLineMaxChars,
-} = {}) {
+export function createLineRedactionBuffer(opts) {
+  const {
+    onLine,
+    maxChars = TIMELINE_LIMITS.consoleMaxChars,
+    maxPendingChars = TIMELINE_LIMITS.pendingLineMaxChars,
+  } = opts && typeof opts === 'object' ? opts : {};
+  const safeMaxChars = Number.isFinite(maxChars) && maxChars >= 1 ? Math.floor(maxChars) : TIMELINE_LIMITS.consoleMaxChars;
+  const safeMaxPending = Number.isFinite(maxPendingChars) && maxPendingChars >= 1
+    ? Math.floor(maxPendingChars)
+    : TIMELINE_LIMITS.pendingLineMaxChars;
   let pending = '';
   let inPrivateKey = false;
   const emit = typeof onLine === 'function' ? onLine : () => {};
 
   function emitLine(rawLine) {
-    const line = safeCoerceString(rawLine).replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '');
+    const line = stripUnsafeChars(safeCoerceString(rawLine));
     if (inPrivateKey) {
       if (PRIVATE_KEY_END_RE.test(line)) inPrivateKey = false;
       emit({ text: REDACTED_VALUE, redacted: true, truncated: false });
@@ -1020,11 +1092,11 @@ export function createLineRedactionBuffer({
     if (PRIVATE_KEY_BEGIN_RE.test(line) && !PRIVATE_KEY_END_RE.test(line)) {
       inPrivateKey = true;
       const before = line.slice(0, line.search(PRIVATE_KEY_BEGIN_RE));
-      const head = before ? sanitizeText(before, { maxChars }).text : '';
+      const head = before ? sanitizeText(before, { maxChars: safeMaxChars }).text : '';
       emit({ text: `${head}${REDACTED_VALUE}`, redacted: true, truncated: false });
       return;
     }
-    emit(sanitizeText(line, { maxChars }));
+    emit(sanitizeText(line, { maxChars: safeMaxChars }));
   }
 
   return {
@@ -1039,10 +1111,10 @@ export function createLineRedactionBuffer({
         emitLine(line);
         nl = pending.search(/\r?\n/);
       }
-      while (pending.length > maxPendingChars) {
-        const window = pending.slice(0, maxPendingChars);
+      while (pending.length > safeMaxPending) {
+        const window = pending.slice(0, safeMaxPending);
         const cut = Math.max(window.lastIndexOf(' '), window.lastIndexOf('\t'));
-        const at = cut > 0 ? cut + 1 : maxPendingChars;
+        const at = cut > 0 ? cut + 1 : safeMaxPending;
         emitLine(pending.slice(0, at));
         pending = pending.slice(at);
       }
@@ -1188,8 +1260,10 @@ function isSensitiveFieldText(raw) {
   const bounded = trimmed.length > SENSITIVE_FIELD_MAX_CHARS
     ? trimmed.slice(0, SENSITIVE_FIELD_MAX_CHARS)
     : trimmed;
-  if (SENSITIVE_KO_FIELD_RE.test(bounded)) return true;
-  const tokens = tokenizeFieldIdentifier(bounded);
+  let normalized = bounded;
+  try { normalized = bounded.normalize('NFC'); } catch {}
+  if (SENSITIVE_KO_FIELD_RE.test(normalized)) return true;
+  const tokens = tokenizeFieldIdentifier(normalized);
   for (let i = 0; i < tokens.length; i++) {
     const tok = tokens[i];
     if (SENSITIVE_EXACT_TOKENS.has(tok)) return true;
@@ -1208,49 +1282,65 @@ function isSensitiveFieldText(raw) {
  */
 export function isSensitiveElementInfo(info = {}) {
   if (!info || typeof info !== 'object') return false;
-  const inputType = safeCoerceString(info.inputType || info.type).toLowerCase();
-  if (inputType === 'password') return true;
-  if (info.sensitiveAttr === true || info.privateAttr === true) return true;
-  const autocomplete = safeCoerceString(info.autocomplete).toLowerCase();
-  if (SENSITIVE_AUTOCOMPLETE_RE.test(autocomplete)) return true;
-  const fields = [
-    info.autocomplete,
-    info.name,
-    info.id,
-    info.ariaLabel,
-    info['aria-label'],
-    info.placeholder,
-    info.label,
-  ];
-  for (const field of fields) {
-    if (isSensitiveFieldText(field)) return true;
+  try {
+    const inputType = safeCoerceString(info.inputType || info.type).toLowerCase();
+    if (inputType === 'password') return true;
+    if (info.sensitiveAttr === true || info.privateAttr === true) return true;
+    const autocomplete = safeCoerceString(info.autocomplete).toLowerCase();
+    if (SENSITIVE_AUTOCOMPLETE_RE.test(autocomplete)) return true;
+    const fields = [
+      info.autocomplete,
+      info.name,
+      info.id,
+      info.ariaLabel,
+      info['aria-label'],
+      info.placeholder,
+      info.label,
+    ];
+    for (const field of fields) {
+      if (isSensitiveFieldText(field)) return true;
+    }
+    return false;
+  } catch {
+    return true; // Fail closed when inspecting element metadata throws.
   }
-  return false;
 }
 
 /**
  * Produces a privacy-safe descriptor of a touched DOM element.
  * Never includes input values (especially password / OTP / auth-code values).
  */
-export function describeTouchedElement(info = {}, eventType = 'click') {
+export function describeTouchedElement(rawInfo = {}, eventType = 'click') {
+  const info = rawInfo && typeof rawInfo === 'object' ? rawInfo : {};
   const sensitiveField = isSensitiveElementInfo(info);
-  const tag = (safeCoerceString(info.tag || info.tagName) || 'unknown').toLowerCase().slice(0, 32);
-  const id = typeof info.id === 'string' && info.id.trim() ? info.id.trim().slice(0, 64) : null;
-  const role = typeof info.role === 'string' && info.role.trim() ? info.role.trim().slice(0, 40) : null;
-  const name = typeof info.name === 'string' && info.name.trim() ? info.name.trim().slice(0, 64) : null;
-  const inputType = typeof info.inputType === 'string' && info.inputType.trim()
-    ? info.inputType.trim().toLowerCase().slice(0, 32)
+  const safeProp = (key) => {
+    try { return info[key]; } catch { return undefined; }
+  };
+  const cleanMeta = (val, max) => {
+    if (typeof val !== 'string') return null;
+    const cleaned = stripUnsafeChars(val).replace(/[\r\n\t]+/g, ' ').trim();
+    return cleaned ? sliceUtf16Safe(cleaned, max) : null;
+  };
+  const tag = (stripUnsafeChars(safeCoerceString(safeProp('tag') || safeProp('tagName'))) || 'unknown').toLowerCase().slice(0, 32);
+  const id = cleanMeta(safeProp('id'), 64);
+  const role = cleanMeta(safeProp('role'), 40);
+  const name = cleanMeta(safeProp('name'), 64);
+  const rawInputType = safeProp('inputType');
+  const inputType = typeof rawInputType === 'string' && rawInputType.trim()
+    ? stripUnsafeChars(rawInputType).trim().toLowerCase().slice(0, 32)
     : null;
   let label = null;
-  if (!sensitiveField && typeof info.label === 'string' && info.label.trim()) {
-    label = sanitizeText(info.label.trim(), { maxChars: TIMELINE_LIMITS.labelMaxChars }).text;
+  const rawLabel = safeProp('label');
+  if (!sensitiveField && typeof rawLabel === 'string' && rawLabel.trim()) {
+    label = sanitizeText(rawLabel.trim(), { maxChars: TIMELINE_LIMITS.labelMaxChars }).text;
   }
-  const safeKey = typeof info.key === 'string' && info.key
-    ? (sensitiveField ? '[REDACTED]' : (/^(Enter|Escape|Tab|Backspace|Delete|Space|ArrowUp|ArrowDown|ArrowLeft|ArrowRight|Home|End|PageUp|PageDown|F[1-9]|F1[0-2])$/.test(info.key) ? info.key : '[key]'))
+  const rawKey = safeProp('key');
+  const safeKey = typeof rawKey === 'string' && rawKey
+    ? (sensitiveField ? '[REDACTED]' : (/^(Enter|Escape|Tab|Backspace|Delete|Space|ArrowUp|ArrowDown|ArrowLeft|ArrowRight|Home|End|PageUp|PageDown|F[1-9]|F1[0-2])$/.test(rawKey) ? rawKey : '[key]'))
     : null;
   const selectorHint = id ? `${tag}#${id}` : name ? `${tag}[name="${name}"]` : role ? `${tag}[role="${role}"]` : tag;
   return {
-    eventType: (safeCoerceString(eventType) || 'click').slice(0, 24),
+    eventType: (stripUnsafeChars(safeCoerceString(eventType)) || 'click').slice(0, 24),
     tag,
     ...(id ? { id } : {}),
     ...(role ? { role } : {}),
@@ -1316,7 +1406,9 @@ function matchesTarget(state, targetRef, targetKey) {
  *          c) pointer/click/submit/change event occurs,
  *          d) idle gap exceeds `burstGapMs` (default 1500ms).
  */
-export function createKeyInputCoalescer({ burstGapMs = TYPING_BURST_GAP_MS } = {}) {
+export function createKeyInputCoalescer(opts) {
+  const rawGap = opts && typeof opts === 'object' ? opts.burstGapMs : TYPING_BURST_GAP_MS;
+  const burstGapMs = Number.isFinite(rawGap) && rawGap >= 0 ? rawGap : TYPING_BURST_GAP_MS;
   let sensitiveTarget = null; // { targetWeak, targetKey, stepId }
   let typingBurst = null; // { targetWeak, targetKey, stepId, lastAtMs }
 
@@ -1669,16 +1761,27 @@ function sanitizeDataValue(value, depth = 0) {
     return sanitizeText(value, { maxChars: TIMELINE_LIMITS.dataStringMaxChars }).text;
   }
   if (Array.isArray(value)) {
-    return value.slice(0, 32).map(item => sanitizeDataValue(item, depth + 1));
+    const out = [];
+    let len = 0;
+    try { len = Math.min(value.length, 32); } catch { return []; }
+    for (let i = 0; i < len; i++) {
+      try { out.push(sanitizeDataValue(value[i], depth + 1)); } catch { out.push(null); }
+    }
+    return out;
   }
   if (typeof value === 'object') {
     const out = {};
     let isLocalFileObj = false;
     let count = 0;
-    for (const [k, v] of Object.entries(value)) {
+    let keys = [];
+    try { keys = Object.keys(value); } catch { return out; }
+    for (let i = 0; i < keys.length; i++) {
       if (count >= 40) break;
-      if (v === undefined) continue;
+      const k = keys[i];
       if (k === '__proto__' || k === 'prototype' || k === 'constructor') continue;
+      let v;
+      try { v = value[k]; } catch { continue; }
+      if (v === undefined) continue;
       const normKey = k.replace(/[_-]/g, '').toLowerCase();
       if (FORBIDDEN_DATA_KEYS.has(normKey)) continue;
       if (normKey === 'headers' || normKey === 'requestheaders' || normKey === 'responseheaders') {
@@ -1710,28 +1813,30 @@ function sanitizeDataValue(value, depth = 0) {
  * Defense-in-depth (Lane TLREDACT2 / TLOBJ3): strips top-level and nested `text` / `message` / `args`
  * from `console` and `js.error` entries unless `includeConsoleText === true` (opt-in debug flag, default off).
  */
-export function buildTimelineEntry({
-  startedAtMs,
-  wallMs = Date.now(),
-  source,
-  cardId = null,
-  stepId = undefined,
-  kind,
-  data = {},
-  includeConsoleText = false,
-} = {}) {
+export function buildTimelineEntry(opts) {
+  const {
+    startedAtMs,
+    wallMs = Date.now(),
+    source,
+    cardId = null,
+    stepId = undefined,
+    kind,
+    data = {},
+    includeConsoleText = false,
+  } = opts && typeof opts === 'object' ? opts : {};
   if (!VALID_SOURCES.has(source)) {
     throw new TypeError(`Invalid timeline source: ${safeCoerceString(source) || typeof source}`);
   }
   const safeWallMs = parseFiniteInt(wallMs) ?? Date.now();
   const safeStartMs = parseFiniteInt(startedAtMs) ?? safeWallMs;
-  const safeCardId = typeof cardId === 'string' && cardId.trim()
-    ? cardId.trim().slice(0, TIMELINE_LIMITS.cardIdMaxChars)
-    : null;
-  const safeStepId = typeof stepId === 'string' && stepId.trim()
-    ? stepId.trim().slice(0, TIMELINE_LIMITS.stepIdMaxChars)
-    : null;
-  const safeKind = typeof kind === 'string' && kind.trim() ? kind.trim().slice(0, 80) : 'event';
+  const cleanId = (val, max) => {
+    if (typeof val !== 'string') return null;
+    const s = stripUnsafeChars(val).replace(/[\r\n\t]+/g, ' ').trim();
+    return s ? sliceUtf16Safe(s, max) : null;
+  };
+  const safeCardId = cleanId(cardId, TIMELINE_LIMITS.cardIdMaxChars);
+  const safeStepId = cleanId(stepId, TIMELINE_LIMITS.stepIdMaxChars);
+  const safeKind = cleanId(kind, 80) || 'event';
   const sanitizedData = sanitizeDataValue(data && typeof data === 'object' ? data : { value: data });
   if (isConsoleTextKind(safeKind) && includeConsoleText !== true && sanitizedData && typeof sanitizedData === 'object') {
     stripConsoleBodyValues(sanitizedData, 0);
