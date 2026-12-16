@@ -35,6 +35,11 @@ export function looseTileInset(width, height, gap = LOOSE_GRID_GAP) {
 
 /** The tile's screen box: the card's screen box moved in by the inset on every edge (same centre). */
 export function looseTileRect(rect, gap = LOOSE_GRID_GAP) {
-  const inset = looseTileInset(rect?.width, rect?.height, gap);
-  return { x: rect.x + inset, y: rect.y + inset, width: rect.width - inset * 2, height: rect.height - inset * 2 };
+  if (!rect || typeof rect !== 'object') return { x: 0, y: 0, width: 0, height: 0 };
+  const x = Number.isFinite(rect.x) ? rect.x : 0;
+  const y = Number.isFinite(rect.y) ? rect.y : 0;
+  const width = Number.isFinite(rect.width) && rect.width > 0 ? rect.width : 0;
+  const height = Number.isFinite(rect.height) && rect.height > 0 ? rect.height : 0;
+  const inset = looseTileInset(width, height, gap);
+  return { x: x + inset, y: y + inset, width: width - inset * 2, height: height - inset * 2 };
 }

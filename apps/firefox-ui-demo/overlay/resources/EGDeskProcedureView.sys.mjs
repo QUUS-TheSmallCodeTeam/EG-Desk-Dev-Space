@@ -318,19 +318,35 @@ export const TALK_COPY = Object.freeze({
   receiptConfirmOn: (name, revision, n) => `절차 ${name} v${revision}: ${n}단계 앞에서 한 번 묻기`,
   receiptConfirmOff: (name, revision, n) => `절차 ${name} v${revision}: ${n}단계 앞에서 묻지 않기`,
   receiptUndone: (name, revision) => `절차 ${name} v${revision}: 이전 내용으로 되돌림`,
-  askRemove: (name, n, kind) => `절차 ${name}의 ${n}단계는 실행할 때 확인받는 단계(${CONFIRM_KIND_WORDS[kind] || CONFIRM_KIND_WORDS.submit})입니다. 정말 뺄까요?`,
-  askConfirmOff: (name, n, kind) => `절차 ${name}의 ${n}단계(${CONFIRM_KIND_WORDS[kind] || CONFIRM_KIND_WORDS.submit})를 앞으로 묻지 않고 진행할까요?`,
+  askRemove: (name, n, kind) => `절차 ${name}의 ${n}단계는 실행할 때 확인받는 단계(${Object.hasOwn(CONFIRM_KIND_WORDS, kind) ? CONFIRM_KIND_WORDS[kind] : CONFIRM_KIND_WORDS.submit})입니다. 정말 뺄까요?`,
+  askConfirmOff: (name, n, kind) => `절차 ${name}의 ${n}단계(${Object.hasOwn(CONFIRM_KIND_WORDS, kind) ? CONFIRM_KIND_WORDS[kind] : CONFIRM_KIND_WORDS.submit})를 앞으로 묻지 않고 진행할까요?`,
   askYes: '그렇게 하기',
   askNo: '그대로 두기',
 });
-export const procedureTalkEnabled = (bridgeState) => bridgeState?.capabilities?.browserProcedures === true && bridgeState?.capabilities?.procedureByTalk === true;
+export const procedureTalkEnabled = (bridgeState) => {
+  try { return bridgeState?.capabilities?.browserProcedures === true && bridgeState?.capabilities?.procedureByTalk === true; }
+  catch { return false; }
+};
+const safeTalkString = (value) => {
+  if (typeof value === 'string') return value.toWellFormed();
+  if (value == null) return '';
+  try { return String(value).toWellFormed(); } catch { return ''; }
+};
 /** The request for a finished turn: the person's last message and the turn's ids; null when there is nothing to ask. */
-export function procedureTalkRequest({ run, messages, clientThreadId } = {}) {
-  if (!run || run.status !== 'completed' || !run.conversationId || !run.runId || typeof clientThreadId !== 'string' || !clientThreadId) return null;
-  const user = (messages || []).filter((m) => m?.role === 'user').at(-1);
-  const message = String(user?.text ?? user?.content ?? '').trim();
-  if (!message || message.length > 4000) return null;
-  return { message, clientThreadId, turn: { conversationId: run.conversationId, runId: run.runId, ...(run.answerId ? { answerId: run.answerId } : {}) } };
+export function procedureTalkRequest(input = {}) {
+  try {
+    const { run, messages, clientThreadId } = input && typeof input === 'object' ? input : {};
+    if (!run || run.status !== 'completed' || !run.conversationId || !run.runId || typeof clientThreadId !== 'string' || !clientThreadId) return null;
+    const list = Array.isArray(messages) ? messages : [];
+    const user = list.filter((m) => m && typeof m === 'object' && m.role === 'user').at(-1);
+    const rawMsg = user?.text ?? user?.content ?? '';
+    if (typeof rawMsg !== 'string' && typeof rawMsg !== 'number' && typeof rawMsg !== 'boolean') return null;
+    const message = safeTalkString(rawMsg).trim();
+    if (!message || message.length > 4000) return null;
+    return { message, clientThreadId, turn: { conversationId: run.conversationId, runId: run.runId, ...(run.answerId ? { answerId: run.answerId } : {}) } };
+  } catch {
+    return null;
+  }
 }
 /**
  * controller: asks the bridge once per finished turn. request(path, init) -> parsed JSON (the bridge's own authenticated fetch).
@@ -339,58 +355,75 @@ export function procedureTalkRequest({ run, messages, clientThreadId } = {}) {
  */
 // After a failed read of the receipts the next try waits this long (the same 5 s as the MemBrain controller).
 export const RECEIPT_RETRY_MS = 5000;
-export function createProcedureTalkController({ request, invalidate = () => {}, now = Date.now } = {}) {
+const TALK_CACHE_CAP = 400;
+const setBounded = (map, key, val) => {
+  if (!map.has(key) && map.size >= TALK_CACHE_CAP) map.delete(map.keys().next().value);
+  map.set(key, val);
+};
+export function createProcedureTalkController(options = {}) {
+  const opts = options && typeof options === 'object' ? options : {};
+  const request = typeof opts.request === 'function' ? opts.request : async () => { throw new Error('no request'); };
+  const invalidate = typeof opts.invalidate === 'function' ? opts.invalidate : () => {};
+  const rawNow = typeof opts.now === 'function' ? opts.now : Date.now;
+  const safeNow = () => {
+    try {
+      const t = rawNow();
+      return Number.isFinite(t) && t > 0 ? t : Date.now();
+    } catch {
+      return Date.now();
+    }
+  };
   const entries = new Map();
   const slots = new Map();
   const watched = new Set(); // turns this window saw running: only those are asked once finished (an old turn found after a restart is never judged)
   const redraw = () => { try { invalidate(); } catch { /* drawing only */ } };
   const read = (result) => {
-    if (result?.status === 'changed' && typeof result.receiptText === 'string' && result.receiptText) return { status: 'receipt', text: result.receiptText };
-    if (result?.status === 'ask' && typeof result.text === 'string' && result.text && typeof result.pendingId === 'string') return { status: 'ask', text: result.text, yes: String(result.yes || TALK_COPY.askYes), no: String(result.no || TALK_COPY.askNo), pendingId: result.pendingId };
+    if (result?.status === 'changed' && typeof result.receiptText === 'string' && result.receiptText) return { status: 'receipt', text: result.receiptText.toWellFormed() };
+    if (result?.status === 'ask' && typeof result.text === 'string' && result.text && typeof result.pendingId === 'string') return { status: 'ask', text: result.text.toWellFormed(), yes: safeTalkString(result.yes || TALK_COPY.askYes), no: safeTalkString(result.no || TALK_COPY.askNo), pendingId: result.pendingId };
     return { status: 'none' };
   };
   return {
     entry: (key) => entries.get(key) || null,
-    watch(key) { if (key && !watched.has(key)) { watched.add(key); if (watched.size > 400) watched.delete(watched.values().next().value); } },
+    watch(key) { if (key && !watched.has(key)) { watched.add(key); if (watched.size > TALK_CACHE_CAP) watched.delete(watched.values().next().value); } },
     /** May this finished turn be asked now: seen running in this window and not asked yet. */
     due: (key) => watched.has(key) && !entries.has(key),
-    skip(key) { if (key && !entries.has(key)) entries.set(key, { status: 'none' }); },
+    skip(key) { if (key && !entries.has(key)) setBounded(entries, key, { status: 'none' }); },
     receiptFor(conversationId, answerId) {
       if (!conversationId || !answerId) return null;
       const slot = slots.get(conversationId);
-      if (!slot || (slot.failedAt && now() - slot.failedAt >= RECEIPT_RETRY_MS)) { void this.loadReceipts(conversationId); return slot?.byAnswer.get(answerId) || null; }
+      if (!slot || (slot.failedAt && safeNow() - slot.failedAt >= RECEIPT_RETRY_MS)) { void this.loadReceipts(conversationId); return slot?.byAnswer.get(answerId) || null; }
       return slot.byAnswer.get(answerId) || null;
     },
     async loadReceipts(conversationId) {
       const prior = slots.get(conversationId);
-      if (!conversationId || (prior && !(prior.failedAt && now() - prior.failedAt >= RECEIPT_RETRY_MS))) return;
+      if (!conversationId || (prior && !(prior.failedAt && safeNow() - prior.failedAt >= RECEIPT_RETRY_MS))) return;
       const slot = { byAnswer: new Map(), failedAt: 0 };
-      slots.set(conversationId, slot);
+      setBounded(slots, conversationId, slot);
       try {
         const found = await request(`/v1/procedures/talk/receipts?conversationId=${encodeURIComponent(conversationId)}`, { method: 'GET' });
-        for (const row of Array.isArray(found?.receipts) ? found.receipts : []) if (typeof row?.answerId === 'string' && row.answerId && typeof row.text === 'string' && row.text) slot.byAnswer.set(row.answerId, { text: row.text });
+        for (const row of Array.isArray(found?.receipts) ? found.receipts : []) if (typeof row?.answerId === 'string' && row.answerId && typeof row.text === 'string' && row.text) slot.byAnswer.set(row.answerId, { text: row.text.toWellFormed() });
         if (slot.byAnswer.size) redraw();
-      } catch { slot.failedAt = now() || 1; }
+      } catch { slot.failedAt = safeNow() || 1; }
     },
     async ensure(key, body) {
       if (!watched.has(key) || entries.has(key) || !body) return;
-      entries.set(key, { status: 'asking' });
+      setBounded(entries, key, { status: 'asking' });
       try {
         const entry = read(await request('/v1/procedures/talk', { method: 'POST', body: JSON.stringify(body) }));
-        entries.set(key, { ...entry, turn: body.turn });
+        setBounded(entries, key, { ...entry, turn: body.turn });
         if (entry.status === 'receipt') slots.delete(body.turn?.conversationId);
-      } catch { entries.set(key, { status: 'none' }); }
+      } catch { setBounded(entries, key, { status: 'none' }); }
       redraw();
     },
     async answer(key, answer) {
       const entry = entries.get(key);
       if (entry?.status !== 'ask' || (answer !== 'yes' && answer !== 'no')) return;
-      entries.set(key, { status: 'answering' }); redraw();
+      setBounded(entries, key, { status: 'answering' }); redraw();
       try {
         const next = read(await request('/v1/procedures/talk/answer', { method: 'POST', body: JSON.stringify({ pendingId: entry.pendingId, answer, turn: entry.turn }) }));
-        entries.set(key, next.status === 'receipt' ? next : { status: 'none' });
+        setBounded(entries, key, next.status === 'receipt' ? next : { status: 'none' });
         if (next.status === 'receipt') slots.delete(entry.turn?.conversationId);
-      } catch { entries.set(key, { status: 'none' }); }
+      } catch { setBounded(entries, key, { status: 'none' }); }
       redraw();
     },
   };

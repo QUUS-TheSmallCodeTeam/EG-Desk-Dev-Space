@@ -9,48 +9,74 @@ const HEX = /^[a-f0-9]{64}$/;
 export const SHOW_MAX_CARDS = 30;
 const text = value => (typeof value === 'string' && value.trim() ? value.trim() : '');
 
-export const showTalkEnabled = bridgeState => bridgeState?.capabilities?.showByTalk === true;
+export const showTalkEnabled = bridgeState => { try { return bridgeState?.capabilities?.showByTalk === true; } catch { return false; } };
 
 /** The open cards as the request carries them: [{ id, kind, focused, self }] (never a name), first SHOW_MAX_CARDS, ids once. */
-export function showTalkCards({ views = [], focusedId = null, selfId = null } = {}) {
-  const out = [];
-  const seen = new Set();
-  for (const view of Array.isArray(views) ? views : []) {
-    const id = text(view?.id);
-    if (!id || seen.has(id)) continue;
-    seen.add(id);
-    out.push({ id, kind: text(view.kind) || 'card', focused: id === focusedId, self: id === selfId });
-    if (out.length >= SHOW_MAX_CARDS) break;
+export function showTalkCards(options = {}) {
+  try {
+    const { views = [], focusedId = null, selfId = null } = options && typeof options === 'object' ? options : {};
+    const out = [];
+    const seen = new Set();
+    for (const view of Array.isArray(views) ? views : []) {
+      const id = text(view?.id);
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      out.push({ id, kind: text(view.kind) || 'card', focused: id === focusedId, self: id === selfId });
+      if (out.length >= SHOW_MAX_CARDS) break;
+    }
+    return out;
+  } catch {
+    return [];
   }
-  return out;
 }
 
 /** The request for a finished turn of a DM: the person's message and the cards; null when there is nothing to ask. */
-export function showTalkRequest({ run, thread, dm = false, clientThreadId, cards } = {}) {
-  if (!run || run.status !== 'completed' || !run.runId || dm !== true || !text(clientThreadId) || !Array.isArray(cards) || !cards.length) return null;
-  const user = (thread?.messages || []).filter(m => m?.role === 'user').at(-1);
-  const message = String(user?.text ?? user?.content ?? '').trim();
-  if (!message || message.length > 4000) return null;
-  return { message, clientThreadId, cards, turn: { ...(run.conversationId ? { conversationId: run.conversationId } : {}), runId: run.runId, ...(run.answerId ? { answerId: run.answerId } : {}) } };
+export function showTalkRequest(options = {}) {
+  try {
+    const { run, thread, dm = false, clientThreadId, cards } = options && typeof options === 'object' ? options : {};
+    if (!run || run.status !== 'completed' || !run.runId || dm !== true || !text(clientThreadId) || !Array.isArray(cards) || !cards.length) return null;
+    const list = Array.isArray(thread?.messages) ? thread.messages : [];
+    const user = list.filter(m => m && typeof m === 'object' && m.role === 'user').at(-1);
+    const rawMsg = user?.text ?? user?.content ?? '';
+    if (typeof rawMsg !== 'string' && typeof rawMsg !== 'number' && typeof rawMsg !== 'boolean') return null;
+    const message = String(rawMsg).toWellFormed().trim();
+    if (!message || message.length > 4000) return null;
+    return { message, clientThreadId, cards, turn: { ...(run.conversationId ? { conversationId: run.conversationId } : {}), runId: run.runId, ...(run.answerId ? { answerId: run.answerId } : {}) } };
+  } catch {
+    return null;
+  }
 }
 
 /**
  * showTalkPlan({ rect, safe, pan, zoom, revealRectPan }) → { pan, moved }: the camera the card needs, from the surface's own reveal helper (the smallest pan that
  * shows the whole card; zoom is never changed; a card that cannot fit follows the helper's rule). moved is false when the card is already wholly on screen.
  */
-export function showTalkPlan({ rect, safe, pan, zoom, revealRectPan } = {}) {
-  if (typeof revealRectPan !== 'function' || !pan) return { pan: pan || null, moved: false };
-  const next = revealRectPan(rect, safe, { pan, zoom });
-  if (!next || !Number.isFinite(next.x) || !Number.isFinite(next.y)) return { pan, moved: false };
-  return { pan: next, moved: next.x !== pan.x || next.y !== pan.y };
+export function showTalkPlan(options = {}) {
+  try {
+    const { rect, safe, pan, zoom, revealRectPan } = options && typeof options === 'object' ? options : {};
+    if (typeof revealRectPan !== 'function' || !pan || !Number.isFinite(pan.x) || !Number.isFinite(pan.y) || !Number.isFinite(zoom) || zoom <= 0) {
+      return { pan: pan || null, moved: false };
+    }
+    const next = revealRectPan(rect, safe, { pan, zoom });
+    if (!next || !Number.isFinite(next.x) || !Number.isFinite(next.y)) return { pan, moved: false };
+    return { pan: next, moved: next.x !== pan.x || next.y !== pan.y };
+  } catch {
+    return { pan: null, moved: false };
+  }
 }
 
 /** controller: watch(key) while the turn runs, ensure(key, request) once finished; apply({ cardId }) is called only for a fresh answer. */
-export function createShowByTalkController({ fetch: doFetch, apply = () => {} } = {}) {
+export function createShowByTalkController(options = {}) {
+  const { fetch: doFetch, apply = () => {} } = options && typeof options === 'object' ? options : {};
   const entries = new Map();
   const watched = new Set();
+  const setEntry = (key, val) => {
+    if (!entries.has(key) && entries.size >= 400) entries.delete(entries.keys().next().value);
+    entries.set(key, val);
+  };
   let markerPromise = null;
   const headers = async () => {
+    if (typeof doFetch !== 'function') throw new Error('fetch');
     markerPromise ||= doFetch(MARKER_URL, { cache: 'no-store' }).then(r => (r.ok ? r.json() : Promise.reject(new Error('marker')))).then(m => {
       if (m?.version !== 1 || !HEX.test(m.profileId || '') || !HEX.test(m.token || '')) throw new Error('marker');
       return { 'Content-Type': 'application/json', 'X-EGDesk-Ontology-Profile': m.profileId, 'X-EGDesk-Ontology-Token': m.token };
@@ -61,19 +87,19 @@ export function createShowByTalkController({ fetch: doFetch, apply = () => {} } 
     watch(key) { if (key && !watched.has(key)) { watched.add(key); if (watched.size > 400) watched.delete(watched.values().next().value); } },
     /** May this finished turn be asked now: seen running in this window and not asked yet. */
     due: key => watched.has(key) && !entries.has(key),
-    skip(key) { if (key && !entries.has(key)) entries.set(key, { status: 'none' }); },
+    skip(key) { if (key && !entries.has(key)) setEntry(key, { status: 'none' }); },
     async ensure(key, request) {
       if (!watched.has(key) || entries.has(key) || !request) return;
-      entries.set(key, { status: 'asking' });
+      setEntry(key, { status: 'asking' });
       try {
         const response = await doFetch(`${BRIDGE_BASE}/ontology/show-card-intent`, { method: 'POST', cache: 'no-store', credentials: 'omit', headers: await headers(), body: JSON.stringify(request) });
         if (!response.ok) throw new Error('bridge');
         const result = await response.json();
         if (result?.status === 'show' && typeof result.cardId === 'string' && result.cardId) {
-          entries.set(key, { status: 'shown' });
+          setEntry(key, { status: 'shown' });
           if (result.apply === true) { try { apply({ cardId: result.cardId }); } catch { /* the card is simply not moved */ } }
-        } else entries.set(key, { status: 'none' });
-      } catch { entries.set(key, { status: 'none' }); }
+        } else setEntry(key, { status: 'none' });
+      } catch { setEntry(key, { status: 'none' }); }
     },
   };
 }

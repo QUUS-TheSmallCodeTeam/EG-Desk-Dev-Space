@@ -30,8 +30,11 @@ export function isCameraFocusZoomCapEnabled(bridgeState) {
 
 function parseFinitePx(value, fallback = 0) {
   if (typeof value === 'number') return Number.isFinite(value) ? value : fallback;
-  const parsed = Number.parseFloat(value);
-  return Number.isFinite(parsed) ? parsed : fallback;
+  if (typeof value === 'string') {
+    const parsed = Number.parseFloat(value);
+    return Number.isFinite(parsed) ? parsed : fallback;
+  }
+  return fallback;
 }
 
 /**
@@ -41,12 +44,13 @@ function parseFinitePx(value, fallback = 0) {
  * 임시 이름 (Lane P2F): enabled === false(되돌림 플래그 꺼짐)이면 어느 경우든 1배 집중 화면을 쓴다.
  * 제품 경로(focusStageSyncFrame)가 단일 카드 분기를 고를 때 이 함수를 실제로 부른다.
  */
-export function shouldUseCameraOnlyFocus({
-  mode = null,
-  initialBrowserFocus = false,
-  hasSplit = false,
-  enabled = true,
-} = {}) {
+export function shouldUseCameraOnlyFocus(options = {}) {
+  const {
+    mode = null,
+    initialBrowserFocus = false,
+    hasSplit = false,
+    enabled = true,
+  } = options && typeof options === 'object' ? options : {};
   return enabled !== false
     && (mode === 'focus' || mode === 'maximized')
     && initialBrowserFocus !== true
@@ -70,11 +74,12 @@ export function extractWorldRectFromCardRect(rect) {
  * bottomClearance > 0 이면 아래 집중 보기 알약(종료 버튼 포함)이 카드 하단을 덮지 않도록
  * 아래쪽 여백도 함께 뺀 사각형을 돌려준다.
  */
-export function applyChromeBarTopClearance(safeRect, {
-  chromeBarHeight = 0,
-  topGap = CAMERA_FOCUS_CHROME_TOP_GAP_PX,
-  bottomClearance = 0,
-} = {}) {
+export function applyChromeBarTopClearance(safeRect, options = {}) {
+  const {
+    chromeBarHeight = 0,
+    topGap = CAMERA_FOCUS_CHROME_TOP_GAP_PX,
+    bottomClearance = 0,
+  } = options && typeof options === 'object' ? options : {};
   const left = parseFinitePx(safeRect?.left, 0);
   const top = parseFinitePx(safeRect?.top, 0);
   const width = Math.max(1, parseFinitePx(safeRect?.width, 1280));
@@ -124,11 +129,14 @@ export function computeCameraFocusPose(worldRect, safeRect, maxZoom = 4, options
   const safeHeight = Math.max(1, parseFinitePx(effectiveSafe?.height, 720));
   const hardCap = Number.isFinite(maxZoom) && maxZoom > 0 ? maxZoom : 4;
   const cap = Math.min(hardCap, CAMERA_FOCUS_ZOOM_CAP);
-  const zoom = Math.min(cap, safeWidth / width, safeHeight / height);
+  const rawZoom = Math.min(cap, safeWidth / width, safeHeight / height);
+  const zoom = Number.isFinite(rawZoom) && rawZoom > 0 ? rawZoom : Math.min(cap, 1);
+  const panX = safeLeft + (safeWidth - width * zoom) / 2 - x * zoom;
+  const panY = safeTop + (safeHeight - height * zoom) / 2 - y * zoom;
   return {
     pan: {
-      x: safeLeft + (safeWidth - width * zoom) / 2 - x * zoom,
-      y: safeTop + (safeHeight - height * zoom) / 2 - y * zoom,
+      x: Number.isFinite(panX) ? panX : 0,
+      y: Number.isFinite(panY) ? panY : 0,
     },
     zoom,
   };
@@ -138,15 +146,16 @@ export function computeCameraFocusPose(worldRect, safeRect, maxZoom = 4, options
  * 임시 이름: 집중 보기에서 Cmd- 또는 중간 정지 후 이어지는 줌아웃 목표 카메라를 계산한다.
  * 이전 카메라로 한 번에 튀지 않고 현재 배율에서 화면 중심 기준으로 부드럽게 한 단계 줄인다.
  */
-export function computeZoomOutStepCamera({
-  currentCamera,
-  focusZoom = 1,
-  viewport,
-  stepFactor = CAMERA_FOCUS_ZOOM_OUT_STEP,
-  maxRatio = CAMERA_FOCUS_REVEAL_SETTLE_RATIO,
-  minZoom = 0.01,
-  settleOnly = false,
-} = {}) {
+export function computeZoomOutStepCamera(options = {}) {
+  const {
+    currentCamera,
+    focusZoom = 1,
+    viewport,
+    stepFactor = CAMERA_FOCUS_ZOOM_OUT_STEP,
+    maxRatio = CAMERA_FOCUS_REVEAL_SETTLE_RATIO,
+    minZoom = 0.01,
+    settleOnly = false,
+  } = options && typeof options === 'object' ? options : {};
   const safeMin = Number.isFinite(minZoom) && minZoom > 0 ? minZoom : 0.01;
   const safeFocus = Number.isFinite(focusZoom) && focusZoom > 0 ? focusZoom : 1;
   const curZoom = Math.max(safeMin, Number.isFinite(currentCamera?.zoom) && currentCamera.zoom > 0
@@ -166,13 +175,16 @@ export function computeZoomOutStepCamera({
   const cy = vh / 2;
   const curPanX = parseFinitePx(currentCamera?.pan?.x, 0);
   const curPanY = parseFinitePx(currentCamera?.pan?.y, 0);
-  const ratio = nextZoom / curZoom;
+  const rawRatio = nextZoom / curZoom;
+  const ratio = Number.isFinite(rawRatio) && rawRatio > 0 ? rawRatio : 1;
+  const panX = cx - (cx - curPanX) * ratio;
+  const panY = cy - (cy - curPanY) * ratio;
   return {
     pan: {
-      x: cx - (cx - curPanX) * ratio,
-      y: cy - (cy - curPanY) * ratio,
+      x: Number.isFinite(panX) ? panX : curPanX,
+      y: Number.isFinite(panY) ? panY : curPanY,
     },
-    zoom: nextZoom,
+    zoom: Number.isFinite(nextZoom) && nextZoom > 0 ? nextZoom : safeMin,
   };
 }
 
@@ -180,11 +192,12 @@ export function computeZoomOutStepCamera({
  * 임시 이름: Esc 또는 종료 버튼으로 집중 보기를 나갈 때 돌아갈 이전 카메라를 결정한다.
  * 첫 실행 브라우저 화면이 아니고 previousCamera가 유효하면 그 카메라로 그대로 복귀한다.
  */
-export function computeZoomExitTargetCamera({
-  isInitial = false,
-  previousCamera = null,
-  fallbackCamera = null,
-} = {}) {
+export function computeZoomExitTargetCamera(options = {}) {
+  const {
+    isInitial = false,
+    previousCamera = null,
+    fallbackCamera = null,
+  } = options && typeof options === 'object' ? options : {};
   if (!isInitial && previousCamera && Number.isFinite(previousCamera.zoom) && previousCamera.zoom > 0) {
     return {
       pan: {
@@ -202,7 +215,7 @@ export function computeZoomExitTargetCamera({
  * 카메라 전용 집중 보기에서는 left/top/width/height가 변하지 않으므로 DOM 크기 쓰기가 0회가 된다.
  */
 export function applyCardRectIfChanged(card, rect) {
-  if (!card?.style || !rect) return false;
+  if (!card?.style || !rect || typeof rect !== 'object') return false;
   let changed = false;
   for (const key of ['left', 'top', 'width', 'height', 'zIndex']) {
     if (key in rect && card.style[key] !== rect[key]) {
@@ -218,7 +231,7 @@ export function applyCardRectIfChanged(card, rect) {
  * 임시 분할 크기를 원래 사각형으로 복원한다.
  */
 export function restoreSplitPrimaryIfNeeded(card, fullscreen, applyRectFn = applyCardRectIfChanged) {
-  if (!card || !fullscreen?._splitPrimaryResized) return false;
+  if (!card || !fullscreen || typeof fullscreen !== 'object' || !fullscreen._splitPrimaryResized) return false;
   if (fullscreen.rect && typeof applyRectFn === 'function') {
     applyRectFn(card, fullscreen.rect);
   }
@@ -233,13 +246,14 @@ export function restoreSplitPrimaryIfNeeded(card, fullscreen, applyRectFn = appl
 /**
  * 임시 이름: 카메라 전용 집중 보기와 2분할 보기 루트/카드 클래스를 동기화한다.
  */
-export function syncCameraFocusClasses({
-  document: doc = null,
-  card = null,
-  active = false,
-  splitActive = false,
-  FocusStage = null,
-} = {}) {
+export function syncCameraFocusClasses(options = {}) {
+  const {
+    document: doc = null,
+    card = null,
+    active = false,
+    splitActive = false,
+    FocusStage = null,
+  } = options && typeof options === 'object' ? options : {};
   const rootClasses = doc?.documentElement?.classList;
   const stageCls = FocusStage?.FOCUS_STAGE_CLASS || 'egd-card-focus-stage';
   const framedCls = FocusStage?.FOCUS_FRAMED_CLASS || 'egd-card-focus-framed';

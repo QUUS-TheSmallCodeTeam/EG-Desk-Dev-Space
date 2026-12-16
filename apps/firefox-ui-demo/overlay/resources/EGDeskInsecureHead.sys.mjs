@@ -16,8 +16,11 @@ export const INSECURE_HEAD_TEXT_CLASS = 'egd-insecure-head-text';
 export const INSECURE_HEAD_KIND = 'insecure';
 
 /** Only with the look on, on a loaded page (not the start page) whose connection is not secure. Loading keeps "불러오는 중" as before. */
-export function insecureHeadWanted({ designOn, security, loading, startPage } = {}) {
-  return designOn === true && security === INSECURE_HEAD_KIND && loading !== true && startPage !== true;
+export function insecureHeadWanted(options = {}) {
+  try {
+    const { designOn, security, loading, startPage } = options && typeof options === 'object' ? options : {};
+    return designOn === true && security === INSECURE_HEAD_KIND && loading !== true && startPage !== true;
+  } catch { return false; }
 }
 
 /**
@@ -27,18 +30,20 @@ export function insecureHeadWanted({ designOn, security, loading, startPage } = 
  * surface writes them just before). An element without the mark is not written at all. makeIcon() returns the picture child
  * (a span with INSECURE_HEAD_ICON_CLASS, display none inline, aria-hidden), makeText(label) the words child. Returns whether the mark is on.
  */
-export function applyInsecureHead(statusEl, want, { label, makeIcon, makeText, compact } = {}) {
+export function applyInsecureHead(statusEl, want, options = {}) {
   try {
     if (!statusEl || typeof statusEl.setAttribute !== 'function') return false;
-    if (want === true && label) {
+    const { label, makeIcon, makeText, compact } = options && typeof options === 'object' ? options : {};
+    const validLabel = typeof label === 'string' && label.trim() ? label.toWellFormed() : '';
+    if (want === true && validLabel) {
       const icon = typeof makeIcon === 'function' ? makeIcon() : null;
-      const text = typeof makeText === 'function' ? makeText(label) : null;
+      const text = typeof makeText === 'function' ? makeText(validLabel) : null;
       if (!icon || !text) return false;
       statusEl.replaceChildren(icon, text);
       const mark = compact === true ? INSECURE_HEAD_ICON : INSECURE_HEAD_WORDS;
       if (statusEl.getAttribute(INSECURE_HEAD_ATTR) !== mark) statusEl.setAttribute(INSECURE_HEAD_ATTR, mark);
-      statusEl.title = label;
-      statusEl.setAttribute('aria-label', label);
+      statusEl.title = validLabel;
+      statusEl.setAttribute('aria-label', validLabel);
       return true;
     }
     if (statusEl.hasAttribute?.(INSECURE_HEAD_ATTR)) {

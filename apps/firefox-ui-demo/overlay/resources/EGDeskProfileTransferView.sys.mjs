@@ -5,16 +5,33 @@ const BUSY = new Set(['reading', 'previewing', 'committing', 'fetching', 'saving
 const TERMINAL_BINDING = new Set(['stale', 'disposed'])
 const EXPORT_UNKNOWN_MESSAGE = '파일이 일부 또는 전부 저장되었을 수 있습니다. 저장 위치의 파일을 확인하기 전에는 다시 저장하지 마세요.'
 export const EXPORT_EXISTS_MESSAGE = '같은 이름의 파일이 있습니다. 기존 파일은 덮어쓰지 않습니다. 다른 이름이나 위치를 선택해 주세요.'
-const text = value => typeof value === 'string' ? value : ''
+const text = value => typeof value === 'string' ? value.toWellFormed() : ''
 const binding = value => Number.isSafeInteger(value) && value >= 0
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value)
+const safeProp = (target, key) => {
+  if (!target || typeof target !== 'object') return undefined
+  try { return target[key] } catch { return undefined }
+}
+const safeKeys = target => {
+  if (!object(target)) return []
+  try { return Object.keys(target) } catch { return [] }
+}
+const safeRevisionText = value => {
+  if (typeof value === 'number') return Number.isFinite(value) ? String(value) : ''
+  if (typeof value === 'string') return value.toWellFormed()
+  return ''
+}
 
 function exportCopy(value) {
-  if (!object(value) || !/^[a-z0-9][a-z0-9-]{0,79}$/.test(text(value.profileId))
-      || !Number.isSafeInteger(value.revision) || value.revision < 1 || value.revision > 999999999
-      || (value.hash != null && !/^[0-9a-f]{64}$/.test(text(value.hash)))) return null
-  return Object.freeze({ profileId: value.profileId, revision: value.revision,
-    ...(value.hash == null ? {} : { hash: value.hash }) })
+  if (!object(value)) return null
+  const profileId = safeProp(value, 'profileId')
+  const revision = safeProp(value, 'revision')
+  const hash = safeProp(value, 'hash')
+  if (!/^[a-z0-9][a-z0-9-]{0,79}$/.test(text(profileId))
+      || !Number.isSafeInteger(revision) || revision < 1 || revision > 999999999
+      || (hash != null && !/^[0-9a-f]{64}$/.test(text(hash)))) return null
+  return Object.freeze({ profileId, revision,
+    ...(hash == null ? {} : { hash }) })
 }
 
 /**
@@ -41,7 +58,8 @@ function exportCopy(value) {
  * Existing Settings CSS supplies the bounded, scrollable instructions area;
  * its text is complete, not truncated or interpreted as markup.
  */
-export function createEGDeskProfileTransferView({ document } = {}) {
+export function createEGDeskProfileTransferView(options = {}) {
+  const document = safeProp(options, 'document')
   if (typeof document?.createElement !== 'function') throw new TypeError('A document is required')
   const make = (tag, className = '', value) => {
     const node = document.createElement(tag)
@@ -78,14 +96,21 @@ export function createEGDeskProfileTransferView({ document } = {}) {
   const metadata = value => {
     // Unknown values retain their original text, never URLs or rich content.
     if (value == null) return '미설정'
-    if (typeof value === 'string') return value
-    return JSON.stringify(value)
+    if (typeof value === 'string') return value.toWellFormed()
+    if (typeof value === 'bigint') return `${value.toString()}n`
+    if (typeof value === 'symbol' || typeof value === 'function') return '미설정'
+    try {
+      const encoded = JSON.stringify(value)
+      return typeof encoded === 'string' ? encoded.toWellFormed() : '미설정'
+    } catch {
+      return '미설정'
+    }
   }
   const named = (value, names) => names.find(([key]) => key === value)?.[1] ?? metadata(value)
   const fields = (value, definitions) => !object(value) ? metadata(value) : list([
-    ...definitions.map(([key, label, format = metadata]) => `${label}: ${format(value[key])}`),
-    ...Object.keys(value).filter(key => !definitions.some(([known]) => key === known))
-      .map(key => `${key}: ${metadata(value[key])}`),
+    ...definitions.map(([key, label, format = metadata]) => `${label}: ${format(safeProp(value, key))}`),
+    ...safeKeys(value).filter(key => !definitions.some(([known]) => key === known))
+      .map(key => `${key.toWellFormed()}: ${metadata(safeProp(value, key))}`),
   ])
   const model = value => fields(value, [
     ['engine', '엔진', engine => named(engine, [['codex', 'Codex'], ['claude', 'Claude']])],
@@ -106,20 +131,27 @@ export function createEGDeskProfileTransferView({ document } = {}) {
     if (value != null && !object(value)) return metadata(value)
     // Project only the shared note input to the coerced mode. The imported
     // value stays intact; native approval settings may not prompt every time.
-    const notes = toolCeilingNotes(value?.terminal === 'allow' ? { ...value, terminal: 'ask' } : value)
+    const terminalVal = safeProp(value, 'terminal')
+    let notes = []
+    try {
+      const safeCeiling = value == null ? value : Object.fromEntries(
+        PROFILE_TOOL_CEILING_AXES.map(({ axis }) => [axis, axis === 'terminal' && terminalVal === 'allow' ? 'ask' : safeProp(value, axis)]),
+      )
+      notes = toolCeilingNotes(safeCeiling)
+    } catch { notes = [] }
     return list([
       ...PROFILE_TOOL_CEILING_AXES.map(({ axis, label, options }) => `${label}: ${value == null
-        ? '별도 제한 미설정' : options.find(option => option.value === value[axis])?.label ?? metadata(value[axis])}`),
+        ? '별도 제한 미설정' : options.find(option => option.value === safeProp(value, axis))?.label ?? metadata(safeProp(value, axis))}`),
       ...(value == null ? ['현재 연결과 승인 설정을 따릅니다. 모든 권한을 허용한다는 뜻은 아닙니다.'] : [
-        ...Object.keys(value).filter(key => !PROFILE_TOOL_CEILING_AXES.some(({ axis }) => axis === key))
-          .map(key => `${key}: ${metadata(value[key])}`),
+        ...safeKeys(value).filter(key => !PROFILE_TOOL_CEILING_AXES.some(({ axis }) => axis === key))
+          .map(key => `${key.toWellFormed()}: ${metadata(safeProp(value, key))}`),
         ...notes,
-        ...(value.terminal === 'allow' ? ['자동 승인은 제공하지 않으며 현재 승인 설정을 따릅니다.'] : []),
+        ...(terminalVal === 'allow' ? ['자동 승인은 제공하지 않으며 현재 승인 설정을 따릅니다.'] : []),
       ]),
     ])
   }
   const adjustment = item => {
-    const field = text(item?.field), reason = text(item?.reason)
+    const field = text(safeProp(item, 'field')), reason = text(safeProp(item, 'reason'))
     const label = named(field, [['name', '이름'], ['description', '역할'], ['color', '아바타 색상'],
       ['emoji', '아바타 이모지'], ['vibe', '말투 메모'], ['avatar', '아바타'], ['instructions', '지침'],
       ['model', '모델'], ['tools', '허용 도구'], ['disallowedTools', '제외 도구'], ['toolCeiling', '도구 범위']])
@@ -136,20 +168,29 @@ export function createEGDeskProfileTransferView({ document } = {}) {
     return `${label}: ${message}`
   }
 
-  function update({ state, actions, exportTarget = null } = {}) {
+  function update(input = {}) {
     if (disposed) return element
-    if (binding(state?.binding) && state.binding < latestBinding) return element
+    const state = safeProp(input, 'state')
+    const actions = safeProp(input, 'actions')
+    const exportTarget = safeProp(input, 'exportTarget') ?? null
+    const stateBinding = safeProp(state, 'binding')
+    if (binding(stateBinding) && stateBinding < latestBinding) return element
     revoke()
-    if (binding(state?.binding)) latestBinding = state.binding
+    if (binding(stateBinding)) latestBinding = stateBinding
     const ticket = generation, target = exportCopy(exportTarget)
-    const statusName = text(state?.status)
-    const valid = binding(state?.binding) && actions?.binding === state.binding
+    const statusName = text(safeProp(state, 'status'))
+    const valid = binding(stateBinding) && safeProp(actions, 'binding') === stateBinding
       && !TERMINAL_BINDING.has(statusName)
     const busy = BUSY.has(statusName), uncertain = statusName === 'unknown'
     const locked = !valid || busy || uncertain
-    const confirmation = state?.confirmation // Deliberately NOT copied.
-    const canConfirm = valid && state?.canConfirm === true && object(confirmation)
-      && object(state?.body) && object(state?.preview) && !busy && !uncertain
+    const confirmation = safeProp(state, 'confirmation') // Deliberately NOT copied.
+    const stateBody = safeProp(state, 'body')
+    const statePreview = safeProp(state, 'preview')
+    const stateOperation = safeProp(state, 'operation')
+    const stateCode = safeProp(state, 'code')
+    const stateSource = safeProp(state, 'source')
+    const canConfirm = valid && safeProp(state, 'canConfirm') === true && object(confirmation)
+      && object(stateBody) && object(statePreview) && !busy && !uncertain
     const commandButtons = []
     let invoked = false, cancelInvoked = false
     const current = node => !disposed && generation === ticket && element.isConnected === true
@@ -160,17 +201,17 @@ export function createEGDeskProfileTransferView({ document } = {}) {
     status.setAttribute('aria-atomic', 'true')
     // Presentation only: the write boundary's status, never a code alone,
     // determines whether the outcome is known. Keep the raw flow receipt intact.
-    const exportNotice = state?.operation === 'export' ? uncertain ? EXPORT_UNKNOWN_MESSAGE
-      : statusName === 'failed' && state?.code === 'TEXT_FILE_EXISTS' ? EXPORT_EXISTS_MESSAGE : null : null
-    status.textContent = exportNotice || text(state?.message) || (valid
+    const exportNotice = stateOperation === 'export' ? uncertain ? EXPORT_UNKNOWN_MESSAGE
+      : statusName === 'failed' && stateCode === 'TEXT_FILE_EXISTS' ? EXPORT_EXISTS_MESSAGE : null : null
+    status.textContent = exportNotice || text(safeProp(state, 'message')) || (valid
       ? 'Markdown 파일을 골라 내용을 확인한 뒤 초안으로 가져오세요.'
       : 'Agent 연결을 확인한 뒤 다시 열어 주세요.')
     status.setAttribute('data-state', statusName || 'unbound')
-    status.setAttribute('data-code', text(state?.code))
+    status.setAttribute('data-code', text(stateCode))
     const button = (selector, label, method, argument, disabled, cancel = false, primary = false) => {
       const node = hook(make('button', `egd-settings-btn${primary ? ' egd-settings-btn-primary' : ''}`, label), selector)
       node.type = 'button'
-      const callback = actions?.[method]
+      const callback = safeProp(actions, method)
       node.disabled = disabled || typeof callback !== 'function'
       const listener = () => {
         if (!current(node) || node.disabled || !valid || (cancel ? cancelInvoked : invoked)) return
@@ -204,43 +245,48 @@ export function createEGDeskProfileTransferView({ document } = {}) {
     const content = [head, controls, targetNote, status]
     // These export explanations now lead the live status; do not repeat them
     // below it or suggest another write while the export outcome is unknown.
-    if (!exportNotice && state?.code === 'TEXT_FILE_EXISTS') content.push(make('p', 'egd-settings-callout', EXPORT_EXISTS_MESSAGE))
-    if (!exportNotice && uncertain) content.push(make('p', 'egd-settings-callout', state?.operation === 'import'
+    if (!exportNotice && stateCode === 'TEXT_FILE_EXISTS') content.push(make('p', 'egd-settings-callout', EXPORT_EXISTS_MESSAGE))
+    if (!exportNotice && uncertain) content.push(make('p', 'egd-settings-callout', stateOperation === 'import'
       ? '초안이 만들어졌을 수 있습니다. Agent 목록에서 결과를 확인하기 전에는 다시 가져오지 마세요.'
       : EXPORT_UNKNOWN_MESSAGE))
 
-    if (object(state?.body) && object(state?.preview)) {
+    if (object(stateBody) && object(statePreview)) {
       const preview = hook(make('section', 'egd-settings-section'), 'import-preview')
-      const details = make('dl', 'egd-settings-detail-list'), body = state.body, warnings = state.preview
+      const details = make('dl', 'egd-settings-detail-list'), body = stateBody, warnings = statePreview
       preview.append(make('h4', 'egd-settings-section-title', '가져온 파일 내용'))
-      const instructions = hook(make('div', 'egd-settings-instructions', text(body.instructions)), 'import-instructions')
+      const instructions = hook(make('div', 'egd-settings-instructions', text(safeProp(body, 'instructions'))), 'import-instructions')
       instructions.setAttribute('tabindex', '0')
       instructions.setAttribute('role', 'region')
       instructions.setAttribute('aria-label', '가져올 Agent 지침 전문')
-      details.append(row('파일', text(state.source?.filename)), row('이름', text(body.name)), row('역할', text(body.role)),
-        row('지침', instructions), row('모델', model(body.model)), row('아바타', avatar(body.avatar)),
-        row('도구 범위', toolCeiling(body.toolCeiling)))
-      const unknownFields = Array.isArray(warnings.unknownFields) ? warnings.unknownFields.map(text) : []
-      const count = Number.isSafeInteger(warnings.unknownFieldCount) ? warnings.unknownFieldCount : unknownFields.length
+      details.append(row('파일', text(safeProp(stateSource, 'filename'))), row('이름', text(safeProp(body, 'name'))), row('역할', text(safeProp(body, 'role'))),
+        row('지침', instructions), row('모델', model(safeProp(body, 'model'))), row('아바타', avatar(safeProp(body, 'avatar'))),
+        row('도구 범위', toolCeiling(safeProp(body, 'toolCeiling'))))
+      const rawUnknown = safeProp(warnings, 'unknownFields')
+      const unknownFields = Array.isArray(rawUnknown) ? rawUnknown.map(text) : []
+      const rawUnknownCount = safeProp(warnings, 'unknownFieldCount')
+      const count = Number.isSafeInteger(rawUnknownCount) ? rawUnknownCount : unknownFields.length
+      const rawUnmapped = safeProp(warnings, 'unmappedTools')
+      const rawAdjusted = safeProp(warnings, 'adjusted')
       details.append(row('지원하지 않는 항목', hook(list([
         `전체 ${count}개 · 이름 표시 ${unknownFields.length}개`, ...unknownFields]), 'import-unknown-fields')),
-      row('연결되지 않은 도구', hook(list(Array.isArray(warnings.unmappedTools) ? warnings.unmappedTools.map(text) : []), 'import-unmapped-tools')),
-      row('변경된 설정', hook(list(Array.isArray(warnings.adjusted)
-        ? warnings.adjusted.map(adjustment) : []), 'import-adjusted')))
+      row('연결되지 않은 도구', hook(list(Array.isArray(rawUnmapped) ? rawUnmapped.map(text) : []), 'import-unmapped-tools')),
+      row('변경된 설정', hook(list(Array.isArray(rawAdjusted)
+        ? rawAdjusted.map(adjustment) : []), 'import-adjusted')))
       preview.append(details, make('p', 'egd-settings-callout', '가져온 Agent는 검토할 초안입니다. 자동 활성화하거나 대화방에 배정하지 않습니다.'))
       const confirmControls = make('div', 'egd-settings-detail-actions')
       confirmControls.append(button('settings-agent-import-confirm', '초안 가져오기', 'confirmImport', confirmation, !canConfirm, false, true))
       preview.append(confirmControls)
       content.push(preview)
-    } else if (state?.recoverable && state?.source) {
-      content.push(make('p', 'egd-settings-notice', `선택한 원문을 유지했습니다: ${text(state.source.filename)}`))
+    } else if (safeProp(state, 'recoverable') && stateSource) {
+      content.push(make('p', 'egd-settings-notice', `선택한 원문을 유지했습니다: ${text(safeProp(stateSource, 'filename'))}`))
     }
-    if (state?.operation === 'export') {
+    if (stateOperation === 'export') {
       const details = make('dl', 'egd-settings-detail-list')
+      const rawOmitted = safeProp(state, 'omitted')
       // The receipt's identity can differ from a later visible selection: show
       // both explicitly, never describe the receipt as that newer selection.
-      details.append(row('이번 내보내기', `${text(state.profileId)} · 버전 ${state.revision ?? ''} · ${state.format === 'codex-toml' ? 'Codex TOML' : 'Markdown'}`),
-        row('파일', text(state.fileName)), row('내보내기 제외 항목', hook(list(Array.isArray(state.omitted) ? state.omitted.map(text) : []), 'transfer-omitted')))
+      details.append(row('이번 내보내기', `${text(safeProp(state, 'profileId'))} · 버전 ${safeRevisionText(safeProp(state, 'revision'))} · ${safeProp(state, 'format') === 'codex-toml' ? 'Codex TOML' : 'Markdown'}`),
+        row('파일', text(safeProp(state, 'fileName'))), row('내보내기 제외 항목', hook(list(Array.isArray(rawOmitted) ? rawOmitted.map(text) : []), 'transfer-omitted')))
       content.push(details)
     }
     if (valid && (busy || canConfirm)) {

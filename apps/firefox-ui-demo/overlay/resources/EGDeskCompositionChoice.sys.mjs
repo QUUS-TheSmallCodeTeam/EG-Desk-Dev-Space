@@ -16,7 +16,7 @@ const overlap = (a, b, gap = 0) => a.x < R(b) + gap && R(a) + gap > b.x && a.y <
 const hitArea = (a, b) => Math.max(0, Math.min(R(a), R(b)) - Math.max(a.x, b.x)) * Math.max(0, Math.min(B(a), B(b)) - Math.max(a.y, b.y));
 const inside = (a, b) => a.x >= b.x && a.y >= b.y && R(a) <= R(b) && B(a) <= B(b);
 const pos = (r, x, y) => ({ x, y, width: r.width, height: r.height });
-const valid = r => r && [r.x, r.y, r.width, r.height, R(r), B(r)].every(n) && r.width > 0 && r.height > 0;
+const valid = r => r && [r.x, r.y, r.width, r.height, R(r), B(r), area(r)].every(n) && r.width > 0 && r.height > 0 && area(r) > 0;
 const same = (a, b) => a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
 const movable = c => c.movable === true && c.pinned === false;
 const positive = (value, fallback) => n(value) && value > 0 ? value : fallback;
@@ -46,6 +46,7 @@ function context(s, selected, focusId) {
     const r = project(raw.rect);
     if (!valid(r)) return null;
     const minW = Math.ceil(positive(raw.minWidth, 230)) * z, minH = Math.ceil(positive(raw.minHeight, 150)) * z;
+    if (!n(minW) || !n(minH)) return null;
     cards.push({ id, raw, r, minW, minH, move: movable(raw) });
   }
   if (cards.length !== ids.size || cards.length > MAX_LOCAL) return null;
@@ -92,7 +93,7 @@ function certify(c, walls, intents, work) {
     if (!next) return null;
     const {rect, r} = land(c, card, next);
     const changed = !same(rect, card.raw.rect);
-    if (changed && (!card.move || r.width + 1e-6 < card.minW || r.height + 1e-6 < card.minH)) return null;
+    if (changed && (!card.move || !valid(rect) || r.width + 1e-6 < card.minW || r.height + 1e-6 < card.minH)) return null;
     if (!valid(r) || !inside(r, changed ? c.safe : c.box) || walls.some(w => overlap(r, w, CLEAR)) ||
         landed.some(o => overlap(r, o, CLEAR)) || (work && overlap(r, work))) return null;
     landed.push(r);
@@ -338,52 +339,60 @@ function workbench(c, walls) {
 }
 /** Pure local candidates. Missing option means no useful certified proposal. */
 export function overallPlans(s, cards, focusId) {
-  const c = context(s, cards, focusId), plans = {};
-  if (!c?.cards.some(a => a.move) || !valid(c.safe)) return plans;
-  const walls = blockers(s, c);
-  const add = (option, plan) => { if (plan) plans[option] = { option, camera: null, framing: null, targets: plan.targets }; };
-  add('tidy', tidy(c, walls));
-  if (c.focus && c.cards.length <= MAX_COMPOSE) {
-    add('handoff', handoff(c, walls, knownLinks(s, c)));
-    add('workbench', workbench(c, walls));
+  try {
+    const c = context(s, cards, focusId), plans = {};
+    if (!c?.cards.some(a => a.move) || !valid(c.safe)) return plans;
+    const walls = blockers(s, c);
+    const add = (option, plan) => { if (plan) plans[option] = { option, camera: null, framing: null, targets: plan.targets }; };
+    add('tidy', tidy(c, walls));
+    if (c.focus && c.cards.length <= MAX_COMPOSE) {
+      add('handoff', handoff(c, walls, knownLinks(s, c)));
+      add('workbench', workbench(c, walls));
+    }
+    return plans;
+  } catch {
+    return {};
   }
-  return plans;
 }
 const NEUTRAL = Object.freeze({ density: 'sparse', readability: 'mixed', alignment: 'aligned', flow: 'unlinked',
   focus: 'competing', distribution: 'balanced', openSpace: 'room', movement: 'low' });
 /** Current selected geometry only. Never read actual candidate feasibility/targets, which can encode private blockers. */
 export function describeComposition(s, cards, focusId, _plans) {
-  const c = context(s, cards, focusId);
-  if (!c?.cards.length) return { ...NEUTRAL };
-  const rs = c.cards.map(a => a.r), v = c.box, full = area(v);
-  const read = c.cards.filter(({r, minW, minH}) => r.width >= Math.max(READ[0], minW) && r.height >= Math.max(READ[1], minH) &&
-    hitArea(r, v) >= area(r) * .88).length;
-  // Fixed coarse sampling estimates occupied union, excluding every unselected or protected shape.
-  let occupied = 0;
-  for (let y = 0; y < 12; y++) for (let x = 0; x < 12; x++) {
-    const px = (x + .5) * v.width / 12, py = (y + .5) * v.height / 12;
-    if (rs.some(r => px >= r.x && px < R(r) && py >= r.y && py < B(r))) occupied++;
+  try {
+    const c = context(s, cards, focusId);
+    if (!c?.cards.length) return { ...NEUTRAL };
+    const rs = c.cards.map(a => a.r), v = c.box, full = area(v);
+    const read = c.cards.filter(({r, minW, minH}) => r.width >= Math.max(READ[0], minW) && r.height >= Math.max(READ[1], minH) &&
+      hitArea(r, v) >= area(r) * .88).length;
+    // Fixed coarse sampling estimates occupied union, excluding every unselected or protected shape.
+    let occupied = 0;
+    for (let y = 0; y < 12; y++) for (let x = 0; x < 12; x++) {
+      const px = (x + .5) * v.width / 12, py = (y + .5) * v.height / 12;
+      if (rs.some(r => px >= r.x && px < R(r) && py >= r.y && py < B(r))) occupied++;
+    }
+    const density = occupied / 144;
+    const zones = [[0, 0], [1, 0], [2, 0], [0, 1], [1, 1], [2, 1], [0, 2], [1, 2], [2, 2]];
+    const room = zones.some(([x, y]) => {
+      const r = { x: x * v.width * .32 + v.width * .02, y: y * v.height * .32 + v.height * .02,
+        width: v.width * .30, height: v.height * .30 };
+      return r.width >= 110 && r.height >= 74 && !rs.some(a => overlap(a, r));
+    });
+    const aligned = rs.filter(a => rs.some(b => a !== b && Math.min(Math.abs(a.x - b.x), Math.abs(X(a) - X(b)), Math.abs(R(a) - R(b)),
+      Math.abs(a.y - b.y), Math.abs(Y(a) - Y(b)), Math.abs(B(a) - B(b))) < 14)).length;
+    const clip = rs.reduce((sum, r) => sum + 1 - hitArea(r, v) / area(r), 0) / rs.length;
+    const edgeHeavy = rs.filter(r => X(r) < v.width * .22 || X(r) > v.width * .78 || Y(r) < v.height * .20 || Y(r) > v.height * .80).length;
+    const conflicts = rs.filter((a, i) => rs.some((b, j) => i !== j && hitArea(a, b) > Math.min(area(a), area(b)) * .14)).length / rs.length;
+    const focus = c.focus?.r;
+    const prominent = focus && hitArea(focus, v) > area(focus) * .85 && (rs.length === 1 ||
+      area(focus) >= Math.max(...rs.filter(r => r !== focus).map(area)) * 1.22);
+    const effort = clip * 2 + conflicts + (rs.length > 1 && aligned < rs.length * .55 ? .38 : 0) + (!room ? .20 : 0);
+    return { density: density < .26 ? 'sparse' : density <= .62 ? 'balanced' : 'dense',
+      readability: read === rs.length ? 'comfortable' : read === 0 ? 'small' : 'mixed',
+      alignment: rs.length === 1 || aligned >= rs.length * .65 ? 'aligned' : 'scattered',
+      flow: knownLinks(s, c).length ? 'linked' : 'unlinked', focus: prominent ? 'prominent' : 'competing',
+      distribution: edgeHeavy > rs.length * .6 && rs.some(r => area(r) / full < .48) ? 'edge-heavy' : 'balanced',
+      openSpace: room ? 'room' : 'limited', movement: effort > .75 ? 'major' : effort > .32 ? 'moderate' : 'low' };
+  } catch {
+    return { ...NEUTRAL };
   }
-  const density = occupied / 144;
-  const zones = [[0, 0], [1, 0], [2, 0], [0, 1], [1, 1], [2, 1], [0, 2], [1, 2], [2, 2]];
-  const room = zones.some(([x, y]) => {
-    const r = { x: x * v.width * .32 + v.width * .02, y: y * v.height * .32 + v.height * .02,
-      width: v.width * .30, height: v.height * .30 };
-    return r.width >= 110 && r.height >= 74 && !rs.some(a => overlap(a, r));
-  });
-  const aligned = rs.filter(a => rs.some(b => a !== b && Math.min(Math.abs(a.x - b.x), Math.abs(X(a) - X(b)), Math.abs(R(a) - R(b)),
-    Math.abs(a.y - b.y), Math.abs(Y(a) - Y(b)), Math.abs(B(a) - B(b))) < 14)).length;
-  const clip = rs.reduce((sum, r) => sum + 1 - hitArea(r, v) / area(r), 0) / rs.length;
-  const edgeHeavy = rs.filter(r => X(r) < v.width * .22 || X(r) > v.width * .78 || Y(r) < v.height * .20 || Y(r) > v.height * .80).length;
-  const conflicts = rs.filter((a, i) => rs.some((b, j) => i !== j && hitArea(a, b) > Math.min(area(a), area(b)) * .14)).length / rs.length;
-  const focus = c.focus?.r;
-  const prominent = focus && hitArea(focus, v) > area(focus) * .85 && (rs.length === 1 ||
-    area(focus) >= Math.max(...rs.filter(r => r !== focus).map(area)) * 1.22);
-  const effort = clip * 2 + conflicts + (rs.length > 1 && aligned < rs.length * .55 ? .38 : 0) + (!room ? .20 : 0);
-  return { density: density < .26 ? 'sparse' : density <= .62 ? 'balanced' : 'dense',
-    readability: read === rs.length ? 'comfortable' : read === 0 ? 'small' : 'mixed',
-    alignment: rs.length === 1 || aligned >= rs.length * .65 ? 'aligned' : 'scattered',
-    flow: knownLinks(s, c).length ? 'linked' : 'unlinked', focus: prominent ? 'prominent' : 'competing',
-    distribution: edgeHeavy > rs.length * .6 && rs.some(r => area(r) / full < .48) ? 'edge-heavy' : 'balanced',
-    openSpace: room ? 'room' : 'limited', movement: effort > .75 ? 'major' : effort > .32 ? 'moderate' : 'low' };
 }

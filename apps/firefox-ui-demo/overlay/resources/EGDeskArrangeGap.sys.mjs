@@ -33,15 +33,20 @@ export function arrangeGapPx(bridgeState) {
 
 /** World pixels to keep clear for an arranging action at this camera scale. Off (px null) is the old 24. */
 export function arrangeGapWorld(px, zoom, base = ARRANGE_GAP_WORLD_BASE) {
-  if (!Number.isInteger(px) || px < ARRANGE_GAP_MIN_PX || px > ARRANGE_GAP_MAX_PX) return base;
+  const safeBase = Number.isFinite(base) && base >= 0 ? base : ARRANGE_GAP_WORLD_BASE;
+  if (!Number.isInteger(px) || px < ARRANGE_GAP_MIN_PX || px > ARRANGE_GAP_MAX_PX) return safeBase;
   const scale = Number.isFinite(zoom) && zoom > 0 ? Math.max(ARRANGE_GAP_MIN_ZOOM, zoom) : 1;
-  return Math.max(base, Math.ceil(px / scale));
+  return Math.max(safeBase, Math.ceil(px / scale));
 }
 
 /** Occupied rects grown so that a placement call that keeps its own `gap: base` ends up `world` clear of them. Off returns the same list. */
 export function growOccupied(occupied, world, base = ARRANGE_GAP_WORLD_BASE) {
+  if (!Number.isFinite(world) || !Number.isFinite(base) || !Array.isArray(occupied)) return occupied;
   const extra = world - base;
-  if (!(extra > 0) || !Array.isArray(occupied)) return occupied;
-  return occupied.map(rect => rect && [rect.x, rect.y, rect.width, rect.height].every(Number.isFinite)
-    ? { ...rect, x: rect.x - extra, y: rect.y - extra, width: rect.width + extra * 2, height: rect.height + extra * 2 } : rect);
+  if (!(extra > 0) || !Number.isFinite(extra)) return occupied;
+  return occupied.map(rect => {
+    if (!rect || ![rect.x, rect.y, rect.width, rect.height].every(Number.isFinite)) return rect;
+    const next = { ...rect, x: rect.x - extra, y: rect.y - extra, width: rect.width + extra * 2, height: rect.height + extra * 2 };
+    return [next.x, next.y, next.width, next.height].every(Number.isFinite) ? next : rect;
+  });
 }
