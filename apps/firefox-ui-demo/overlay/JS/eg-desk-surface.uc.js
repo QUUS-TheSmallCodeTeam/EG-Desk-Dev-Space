@@ -20952,7 +20952,8 @@
       const zoom = Math.max(0.001, state.zoomTarget || state.zoom || 1);
       const nextWidth = mod.fitOntologyCardWidth(rect, safe, { zoom, minWidth: 680 });
       if (!(nextWidth > 0) || !card.style) return false;
-      card.style.width = `${nextWidth}px`;
+      const nextWidthPx = `${nextWidth}px`;
+      if (card.style.width !== nextWidthPx) card.style.width = nextWidthPx;
       return true;
     } catch { return false; }
   }
@@ -21483,7 +21484,7 @@
       }),
       update: (node, payload) => {
         agentOnsiteRenderChildren(node, payload);
-        if (node?.parentNode) agentOnsiteSyncBadgeInset(node.parentNode, node);
+        if (node?.parentNode && !node.parentNode._egdOnsiteSyncingBadge) agentOnsiteSyncBadgeInset(node.parentNode, node);
       },
       onEdgeChange: () => {
         try { state.refreshCanvasEdgeDots?.(); } catch { /* display only */ }
@@ -21552,7 +21553,15 @@
     const prevMark = card.querySelector?.(`:scope > .${AgentOn.AGENT_ONSITE_CLASS}`)
       || [...(card.children || [])].find(child => child?.classList?.contains?.(AgentOn.AGENT_ONSITE_CLASS))
       || null;
-    const ok = ctrl.sync(card, fact, opts) === true;
+    const prevSyncing = card._egdOnsiteSyncingBadge;
+    card._egdOnsiteSyncingBadge = true;
+    let ok = false;
+    try {
+      ok = ctrl.sync(card, fact, opts) === true;
+    } finally {
+      if (prevSyncing) card._egdOnsiteSyncingBadge = prevSyncing;
+      else delete card._egdOnsiteSyncingBadge;
+    }
     if (ok) {
       const nextMark = (prevMark && prevMark.parentNode === card) ? prevMark
         : card.querySelector?.(`:scope > .${AgentOn.AGENT_ONSITE_CLASS}`)
@@ -34006,9 +34015,115 @@
           }
         }
       }
+      // Fast-path incremental lifecycle patch for live SSE run.started / message.started / message.completed / run.completed:
+      // reuses the single canonical message loop below for ONLY the 0-2 changed/appended tail rows while keeping
+      // historic bubbles, .egd-codex-messages, composer, and ResizeObserver alive (0 full DOM wipes, 0 static-pin duplication).
+      const lifecycleMeta = codex?._lifecycleEmitMeta;
+      let lifecyclePatch = null;
+      if (lifecycleMeta && (lifecycleMeta.eventName === 'run.started' || lifecycleMeta.eventName === 'message.started'
+        || lifecycleMeta.eventName === 'message.completed' || lifecycleMeta.eventName === 'run.completed')) {
+        const planIncrementalLifecycle = () => {
+          if (!Array.isArray(codex.threads)) return null;
+          const explicitThread = codex.activeThreadId ? getCodexThreadById(codex, codex.activeThreadId) : null;
+          const activeThread = explicitThread || (codex.detachedBoardThread === true ? null : (codex.threads[0] || null));
+          const hudViewNow = normalizeHudView(codex.hudView) === 'conversation' && explicitThread ? 'conversation' : 'list';
+          if (hudViewNow !== 'conversation' || !activeThread) return null;
+          const liveMsgEl = body.querySelector('.egd-codex-messages');
+          const convEl = body.querySelector('.egd-codex-conversation-pane');
+          if (!liveMsgEl || !convEl || liveMsgEl.dataset?.threadId !== activeThread.id) return null;
+          if (lifecycleMeta.run?.localThreadId && lifecycleMeta.run.localThreadId !== activeThread.id) {
+            return (!body.querySelector('.egd-codex-thread-rail') && !codex.error) ? { noopOtherThread: true } : null;
+          }
+          if (!activeThread.messages?.length || liveMsgEl.querySelector('.egd-codex-empty-state')) return null;
+          if (codex.error || codex.threadMenu || codex.boardBindMenu || codex.memberMenu || codex.engineMenu
+            || codex.agentPeek || codex.messageMenu || codex.boardMove || codex.messageSelect
+            || codex.localHistoryStatus === 'error' || codex.boardMemberHistoryPartialRooms?.has?.(activeThread.id)) return null;
+          if (activeThread.sendError || activeThread.preparingInput || activeThread.resuming
+            || activeThread.boardSubmitNotice || ChatState.nativeBindingHeld(activeThread)) return null;
+          if (codex.membrainOntologyUi === true || codex.placeContextUi === true || codex.browserStepsUi === true
+            || Object.keys(codex).some((k) => k.endsWith('TalkUi') && codex[k] === true)) return null;
+          if ((codex.planProposals?.length || 0) > 0 || (codex.browserUserControlNotices?.length || 0) > 0
+            || (activeThread.routing?.shared?.length || 0) > 0) return null;
+          if (body.querySelector('[data-testid="chat-run-error"], [data-testid="chat-run-rate-limit"], [data-testid="chat-send-notice"], [data-testid="chat-reconcile"], [data-testid="chat-task-list"]')) return null;
+          if (typeof ChatState.taskBoardSummary === 'function' && (ChatState.taskBoardSummary(codex.taskBoard)?.total || 0) > 0) return null;
+          const curRun = codexCurrentRun(activeThread);
+          const threadReqs = Object.values(codex.chatProtocol?.requests || {}).filter(req => ChatState.requestBelongsToThread(req, activeThread));
+          if (threadReqs.some(req => ['submitting', 'unconfirmed'].includes(req.status))) return null;
+          if (typeof runProjectTalkAsking === 'function' && runProjectTalkAsking(activeThread.id)) return null;
+          if (curRun && (curRun.status === 'failed' || curRun.error || ChatState.runRateLimitNotice(curRun)
+            || (curRun.pendingApprovals?.length || 0) > 0 || ChatState.pendingUserInputCount(curRun) > 0)) return null;
+          if (curRun && ChatState.computerUseView(curRun, { formatTime: formatMessageTime })) return null;
+          if (curRun?.activities?.some(a => a.kind === 'hostNotice' && a.id === 'host:topic-answer-grounding')) return null;
+          const subAgentsNow = ChatState.subAgentSummary(curRun);
+          const resultScopeNow = ChatStatusView.resultScope(curRun, subAgentsNow.rows.map(({ display }) => display.status));
+          if (subAgentsNow.blocked || resultScopeNow) return null;
+          const statusRow = convEl.querySelector('[data-testid="chat-run-status"]');
+          if (!statusRow) return null;
+          const visibleEntries = [];
+          const displayKeyNow = item => ChatState.displayRunKey(item, activeThread.type === 'group');
+          const lastAnswerByKey = new Map();
+          for (let i = 0; i < activeThread.messages.length; i += 1) {
+            const m = activeThread.messages[i];
+            if (!m) continue;
+            if (m.role === 'assistant' && m.status === 'streaming' && !m.content) continue;
+            if (ChatState.awaitResumeMessageView?.(m) || ChatState.systemNoticeMessageView?.(m)) return null;
+            const mk = displayKeyNow(m);
+            if (mk && m.role === 'assistant') lastAnswerByKey.set(mk, m.id);
+            visibleEntries.push({ message: m, index: i });
+          }
+          const existingRows = Array.from(liveMsgEl.children || []).filter(c => c?.dataset?.testid === 'chat-message');
+          if (!existingRows.length || visibleEntries.length < existingRows.length || visibleEntries.length > existingRows.length + 1) return null;
+          for (let i = 0; i < existingRows.length; i += 1) {
+            if (existingRows[i]?.dataset?.messageId !== visibleEntries[i].message.id) return null;
+          }
+          const patchIds = new Set();
+          if (lifecycleMeta.messageId) patchIds.add(lifecycleMeta.messageId);
+          if (lifecycleMeta.flushedDeltaIds) for (const id of lifecycleMeta.flushedDeltaIds) patchIds.add(id);
+          const curRunKey = displayKeyNow(curRun);
+          if (lifecycleMeta.eventName === 'run.completed' && curRunKey && lastAnswerByKey.has(curRunKey)) {
+            patchIds.add(lastAnswerByKey.get(curRunKey));
+          }
+          let firstDiffVisIdx = existingRows.length;
+          for (let i = Math.max(0, existingRows.length - 2); i < existingRows.length; i += 1) {
+            if (patchIds.has(visibleEntries[i].message.id)) {
+              firstDiffVisIdx = i;
+              break;
+            }
+          }
+          for (const pid of patchIds) {
+            const idx = visibleEntries.findIndex(e => e.message.id === pid);
+            if (idx >= 0 && idx < firstDiffVisIdx) return null;
+          }
+          const startRawIdx = firstDiffVisIdx < visibleEntries.length
+            ? visibleEntries[firstDiffVisIdx].index
+            : activeThread.messages.length;
+          const wasAtBottom = pendingMessageScroll?.element === liveMsgEl
+            ? Boolean(pendingMessageScroll.state?.atBottom)
+            : ChatHistoryView.atLogBottom(liveMsgEl);
+          return {
+            liveMsgEl,
+            convEl,
+            statusRow,
+            startRawIdx,
+            replaceRows: existingRows.slice(firstDiffVisIdx),
+            prevRowBeforePatch: firstDiffVisIdx > 0 ? existingRows[firstDiffVisIdx - 1] : null,
+            prevMsgBeforePatch: firstDiffVisIdx > 0 ? visibleEntries[firstDiffVisIdx - 1].message : null,
+            firstPatchedMsg: firstDiffVisIdx < visibleEntries.length ? visibleEntries[firstDiffVisIdx].message : null,
+            prevLastAnswerId: liveMsgEl.dataset?.lastAnswerId || '',
+            wasAtBottom,
+          };
+        };
+        lifecyclePatch = planIncrementalLifecycle();
+        if (lifecyclePatch?.noopOtherThread) {
+          taskAnswerReveal.afterRender();
+          return;
+        }
+      }
       const quietMemory = typeof memoryQuiet === 'function' && memoryQuiet(codex);
       if (quietMemory) codexBridge.closeMemoryEvidence?.(body);
       membrainLiveDrawn = new Set();
+      let _noticeScroll = null, _taskScroll = null, _inputState = null, _messageState = null, _focusState = null;
+      if (!lifecyclePatch) {
       body._codexManualSendOwner?.release?.();
       body._codexManualSendOwner = null;
       const oldInput = body.querySelector('.egd-codex-input');
@@ -34049,6 +34164,9 @@
       composerObserver = null;
       const focusState = chatFocusSnapshot(body, document.activeElement);
       body.textContent = '';
+      _noticeScroll = noticeScroll; _taskScroll = taskScroll; _inputState = inputState; _messageState = messageState; _focusState = focusState;
+      }
+      const noticeScroll = _noticeScroll, taskScroll = _taskScroll, inputState = _inputState, messageState = _messageState, focusState = _focusState;
       if (!Array.isArray(codex.threads)) codex.threads = [];
       const threadsList = codex.threads;
       const explicitActiveThread = codex.activeThreadId
@@ -35446,6 +35564,10 @@
           let lastDayAt = null;
           const renderedAt = Date.now();
           activeThread.messages.forEach((message, index) => {
+            if (lifecyclePatch && index < lifecyclePatch.startRawIdx) {
+              if (Number.isFinite(message.createdAt) && message.createdAt > 0) lastDayAt = message.createdAt;
+              return;
+            }
             if (Number.isFinite(message.createdAt)) appendControlNotices(message.createdAt);
             appendSharedBlocks(sharedPlacement.beforeMessageId.get(message.id));
             if (message.role === 'assistant' && message.status === 'streaming' && !message.content) return;
@@ -36025,6 +36147,124 @@
         if (!activeThread.messages.some(message => message.role === 'assistant' && message.runId === run?.runId)) {
           const chips = buildCodexResultChips(null, activeThread, run?.artifacts);
           if (chips) conversation.appendChild(chips);
+        }
+        if (lifecyclePatch) {
+          const { liveMsgEl, convEl, statusRow, replaceRows, prevRowBeforePatch, prevMsgBeforePatch, firstPatchedMsg, prevLastAnswerId, wasAtBottom } = lifecyclePatch;
+          for (const oldRow of replaceRows) oldRow.remove?.();
+          for (const tail of Array.from(liveMsgEl.children || [])) {
+            if (tail?.dataset?.testid === 'chat-agent-working'
+              || tail?.classList?.contains?.('egd-codex-working-row')
+              || tail?.dataset?.testid === 'chat-engine-wait'
+              || tail?.classList?.contains?.('egd-codex-computer-use-row')) {
+              tail.remove?.();
+            }
+          }
+          const dockAnchor = Array.from(liveMsgEl.children || []).find(c =>
+            c?.classList?.contains?.('egd-codex-new-message-dock') || c?.classList?.contains?.('egd-codex-jump-bottom-dock')) || null;
+          while (messages.firstChild) liveMsgEl.insertBefore(messages.firstChild, dockAnchor);
+          if (prevRowBeforePatch && prevMsgBeforePatch && firstPatchedMsg) {
+            const pDelta = firstPatchedMsg.createdAt && prevMsgBeforePatch.createdAt ? Math.abs(firstPatchedMsg.createdAt - prevMsgBeforePatch.createdAt) : Infinity;
+            const prevAuthor = codexMessageAuthorLabel(prevMsgBeforePatch);
+            const nextAuthor = codexMessageAuthorLabel(firstPatchedMsg);
+            if (prevMsgBeforePatch.role === firstPatchedMsg.role && prevAuthor === nextAuthor
+              && prevMsgBeforePatch.boardMemberProfileId === firstPatchedMsg.boardMemberProfileId && pDelta < 120000) {
+              prevRowBeforePatch.querySelector?.('.egd-codex-bubble')?.classList?.add?.('egd-codex-bubble-grouped-next');
+            }
+          }
+          const nextLastAnswerId = messages.dataset?.lastAnswerId || '';
+          if (liveMsgEl.dataset) {
+            liveMsgEl.dataset.lastUserMessageId = messages.dataset?.lastUserMessageId || '';
+            liveMsgEl.dataset.lastAnswerId = nextLastAnswerId;
+          }
+          const freshStatus = conversation.querySelector('[data-testid="chat-run-status"]');
+          if (freshStatus && statusRow?.parentNode === convEl) {
+            convEl.replaceChild(freshStatus, statusRow);
+          }
+          const actionsWrap = body.querySelector('.egd-codex-compose-actions');
+          const liveInput = body.querySelector('.egd-codex-input');
+          const liveSend = body.querySelector('[data-testid="chat-send"]');
+          if (actionsWrap) {
+            const existingStop = actionsWrap.querySelector('[data-testid="chat-stop"]');
+            const showStop = Boolean(run && ChatState.isRunBusy(run));
+            if (showStop) {
+              const stopDisabled = Boolean(run.stopPending || run.stopRequested || run.status === 'stopping');
+              const stopLabel = run.stopUnconfirmed || (stopDisabled && !codex.connected)
+                ? '중지 확인 필요' : stopDisabled ? '중지 요청 중' : '중지';
+              if (existingStop) {
+                if (existingStop.dataset) {
+                  existingStop.dataset.runId = run.runId || '';
+                  existingStop.dataset.conversationId = run.conversationId || '';
+                }
+                existingStop.disabled = stopDisabled;
+                if (existingStop.textContent !== stopLabel) existingStop.textContent = stopLabel;
+              } else {
+                const newStop = el('button', {
+                  class: 'egd-codex-stop', type: 'button', 'aria-label': '이 업무 중지',
+                  data: { testid: 'chat-stop', runId: run.runId, conversationId: run.conversationId },
+                  disabled: stopDisabled ? 'true' : null,
+                  onclick: () => codexBridge.interrupt(activeThread.id),
+                }, stopLabel);
+                actionsWrap.insertBefore(newStop, liveSend || null);
+              }
+            } else if (existingStop) {
+              existingStop.remove?.();
+            }
+          }
+          if (liveSend && liveInput) {
+            const nativeSendHeld = activeThread.conversationId && !ChatState.canResumeNativeThread(activeThread, codex.authStatus, codex);
+            let invalidProject = false;
+            try { ChatState.normalizeRequestProjectTarget(activeThread.requestProjectTarget); } catch { invalidProject = true; }
+            const roomProjectBlock = chatRoomProjectSendBlock(activeThread);
+            const replyNow = (codex.replyOpen === true || codex.inRunMessageOpen === true) && !activeThread.inputSources?.length && !activeThread.briefingInputs?.length && activeThread.requestProjectTarget == null;
+            const sendingBlocked = Boolean(codex.isSending) && !replyNow;
+            liveSend.disabled = nativeSendHeld || sendingBlocked || !liveInput.value.trim() || !activeEngine.ready || invalidProject || !!roomProjectBlock;
+            liveSend.title = nativeSendHeld ? '보관된 연결을 현재 계정에 자동 연결하지 않습니다'
+              : invalidProject ? CHAT_REQUEST_PROJECT_INVALID : roomProjectBlock || activeEngine.reason
+                || (sendingBlocked ? '요청을 보내는 중입니다.' : '보내기');
+          }
+          if (wasAtBottom) {
+            liveMsgEl.scrollTop = liveMsgEl.scrollHeight;
+            newMessageNotice = null;
+            const existingNewMsgDock = liveMsgEl.querySelector?.('.egd-codex-new-message-dock');
+            if (existingNewMsgDock) existingNewMsgDock.remove?.();
+            const pinIntent = {
+              element: liveMsgEl,
+              state: {
+                threadId: liveMsgEl.dataset?.threadId || activeThread.id,
+                lastUserMessageId: liveMsgEl.dataset?.lastUserMessageId || '',
+                lastAnswerId: nextLastAnswerId,
+                atBottom: true,
+                top: 0,
+                anchor: null,
+              },
+              place: () => { liveMsgEl.scrollTop = liveMsgEl.scrollHeight; },
+            };
+            pendingMessageScroll = pinIntent;
+            if (typeof requestAnimationFrame === 'function') {
+              requestAnimationFrame(() => {
+                if (!liveMsgEl.isConnected || pendingMessageScroll !== pinIntent) return;
+                pinIntent.place();
+                pendingMessageScroll = null;
+              });
+            }
+          } else {
+            const nextNotice = ChatHistoryView.nextNewMessageNotice(newMessageNotice, {
+              threadId: liveMsgEl.dataset?.threadId || activeThread.id, readingAbove: true,
+              previousAnswerId: prevLastAnswerId, answerId: nextLastAnswerId,
+            });
+            if (nextNotice && !newMessageNotice && !liveMsgEl.querySelector('.egd-codex-new-message-dock')) {
+              newMessageNotice = nextNotice;
+              const clearNewMessage = () => { newMessageNotice = null; newMessageDock.remove(); };
+              const newMessageDock = buildCodexNewMessageButton(() => {
+                pendingMessageScroll = null;
+                liveMsgEl.scrollTop = liveMsgEl.scrollHeight;
+                clearNewMessage();
+              });
+              liveMsgEl.appendChild(newMessageDock);
+            }
+          }
+          taskAnswerReveal.afterRender();
+          return;
         }
       }
 
@@ -37401,6 +37641,8 @@
       if (typeof syncOpenConversation === 'function') syncOpenConversation();
       const deltaMeta = state?.codex?._activeDeltaEvent || null;
       if (deltaMeta && state?.codex) state.codex._activeDeltaEvent = null;
+      const lifecycleMeta = state?.codex?._activeLifecycleEvent || null;
+      if (lifecycleMeta && state?.codex) state.codex._activeLifecycleEvent = null;
       if (deltaMeta && typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
         let pending = state.codex._pendingDeltaEmit;
         if (!pending) {
@@ -37447,6 +37689,9 @@
       if (!state?.codex?._deltaEmitBatch && state?.codex?._pendingDeltaEmit) {
         const stale = state.codex._pendingDeltaEmit;
         state.codex._pendingDeltaEmit = null;
+        if (lifecycleMeta && stale.messageIds?.size > 0) {
+          lifecycleMeta.flushedDeltaIds = new Set(stale.messageIds);
+        }
         if (stale.rafId && typeof window !== 'undefined') {
           try { window.cancelAnimationFrame?.(stale.rafId); } catch {}
         }
@@ -37457,9 +37702,11 @@
       if (projectPanel?._projectScopeCurrent && !projectPanel._projectScopeCurrent()) {
         projectPanel._finishProjectScope(); projectPanel.remove();
       } else projectPanel?._refreshProjectDetails?.();
+      if (lifecycleMeta && state?.codex) state.codex._lifecycleEmitMeta = lifecycleMeta;
       for (const listener of listeners) {
         try { listener(state.codex); } catch (error) { console.warn(TAG, 'codex listener failed', error); }
       }
+      if (state?.codex?._lifecycleEmitMeta) state.codex._lifecycleEmitMeta = null;
       renderCodexActivityPanel();
       if (typeof refreshFileCardAgentBadges === 'function') refreshFileCardAgentBadges();
       scheduleDeskSessionSave();
@@ -38696,6 +38943,15 @@
             }
             if (run && (event.event === 'message.delta' || event.event === 'summary.delta') && state?.codex) {
               state.codex._activeDeltaEvent = {
+                eventName: event.event,
+                messageId: event.details?.messageId || event.itemId || null,
+                runId: run.runId || null,
+                conversationId: run.conversationId || null,
+                run,
+              };
+            } else if (run && (event.event === 'run.started' || event.event === 'message.started'
+              || event.event === 'message.completed' || event.event === 'run.completed') && state?.codex) {
+              state.codex._activeLifecycleEvent = {
                 eventName: event.event,
                 messageId: event.details?.messageId || event.itemId || null,
                 runId: run.runId || null,

@@ -1910,6 +1910,7 @@ export function createCardChromeLayerController({
   let focusedCardId = null; // 임시 이름 (Lane N3OPT-D): 저배율 키보드 초점 카드 ID
   let everEnabled = false;
   let rafId = 0;
+  let syncSeq = 0;
   let destroyed = false;
   let pendingFullSync = false; // 임시 이름: Lane PERF camera-only vs full metadata sync coalescing
   let pendingCameraSync = false;
@@ -2227,10 +2228,160 @@ export function createCardChromeLayerController({
     }
   };
 
+  const applyItemPosition = (entry, leftNum, topNum, snapDpr = null) => {
+    if (translatePositionEnabled) {
+      const tf = formatCardChromeTranslate3d(leftNum, topNum, snapDpr);
+      if (entry.cache.left !== '0px') { entry.cache.left = '0px'; entry.item.style.left = '0px'; }
+      if (entry.cache.top !== '0px') { entry.cache.top = '0px'; entry.item.style.top = '0px'; }
+      if (entry.cache.transform !== tf) { entry.cache.transform = tf; entry.item.style.transform = tf; }
+    } else {
+      const leftPx = `${leftNum}px`;
+      const topPx = `${topNum}px`;
+      if (entry.cache.transform) { entry.cache.transform = ''; entry.item.style.transform = ''; }
+      if (entry.cache.left !== leftPx) { entry.cache.left = leftPx; entry.item.style.left = leftPx; }
+      if (entry.cache.top !== topPx) { entry.cache.top = topPx; entry.item.style.top = topPx; }
+    }
+  };
+
+  // Same-frame arithmetic projection for actively dragged/resized card chrome bar (0 gBCR, 0 gCS).
+  const syncActivePointerEntrySameFrame = (card, nextWorld, isResize, camera) => {
+    if (destroyed || !enabled || !card?.id) return false;
+    const entry = entries.get(card.id);
+    if (!entry || entry.card !== card || !entry.item?.isConnected) return false;
+    const g = entry.lastSyncGeom;
+    if (!g || g.minimizedActive || g.isFullscreen) return false;
+    const zoom = Math.max(0.01, parseNum(camera?.zoom, 1));
+    if (!Number.isFinite(g.zoom) || Math.abs(zoom - g.zoom) > 1e-6) return false;
+    const panX = parseNum(camera?.pan?.x, 0);
+    const panY = parseNum(camera?.pan?.y, 0);
+    const anchorLeft = Number.isFinite(g.worldLeft) ? g.worldLeft : nextWorld.anchorLeft;
+    const anchorTop = Number.isFinite(g.worldTop) ? g.worldTop : nextWorld.anchorTop;
+    if (!Number.isFinite(anchorLeft) || !Number.isFinite(anchorTop)) return false;
+    const curLeft = parseNum(card.style?.left, nextWorld.left);
+    const curTop = parseNum(card.style?.top, nextWorld.top);
+    const screenLeft = g.screenLeft + (panX - g.panX) + (curLeft - anchorLeft) * zoom;
+    const screenTop = g.screenTop + (panY - g.panY) + (curTop - anchorTop) * zoom;
+    let screenWidth = g.screenWidth;
+    let screenHeight = g.screenHeight;
+    if (isResize) {
+      const useResizeAnchorH = Boolean(nextWorld.hadMaxHeight && g.syncSeq === nextWorld.startSyncSeq);
+      const anchorWidth = Number.isFinite(g.worldWidth) ? g.worldWidth : nextWorld.anchorWidth;
+      const anchorHeight = (!useResizeAnchorH && Number.isFinite(g.worldHeight)) ? g.worldHeight : nextWorld.anchorHeight;
+      if (!Number.isFinite(anchorWidth) || !Number.isFinite(anchorHeight)) return false;
+      const curWidth = parseNum(card.style?.width, nextWorld.width);
+      const curHeight = parseNum(card.style?.height, nextWorld.height);
+      screenWidth = g.screenWidth + (curWidth - anchorWidth) * zoom;
+      screenHeight = g.screenHeight + (curHeight - anchorHeight) * zoom;
+      if (!(screenWidth > 0 && screenHeight > 0)) return false;
+    }
+    const screenRect = {
+      left: screenLeft,
+      top: screenTop,
+      width: screenWidth,
+      height: screenHeight,
+      right: screenLeft + screenWidth,
+      bottom: screenTop + screenHeight,
+    };
+    const layout = computeChromeLayoutState(screenRect, {
+      viewportWidth: g.vpW,
+      viewportHeight: g.vpH,
+      fullscreen: false,
+      focusMode: g.focusMode,
+      resizable: g.resizable,
+      barHeight: g.baseBarHeight + g.effectiveSubbarHeight,
+      topClamp: topClampEnabled,
+    });
+    if (!layout.visible) return false;
+    const leftNum = Math.round(screenLeft * 10) / 10;
+    const topNum = Math.round(screenTop * 10) / 10;
+    const snapDpr = translatePositionEnabled ? readCardChromeDevicePixelRatio(win) : null;
+    applyItemPosition(entry, leftNum, topNum, snapDpr);
+    const zVal = parseInt(card.style?.zIndex, 10);
+    const zStr = Number.isFinite(zVal) ? String(zVal) : g.zStr;
+    if (entry.cache.zIndex !== zStr) { entry.cache.zIndex = zStr; entry.item.style.zIndex = zStr; }
+    const widthPx = `${Math.round(screenWidth * 10) / 10}px`;
+    const heightPx = `${Math.round(screenHeight * 10) / 10}px`;
+    if (isResize) {
+      if (entry.cache.width !== widthPx) { entry.cache.width = widthPx; entry.item.style.width = widthPx; }
+      if (entry.cache.height !== heightPx) { entry.cache.height = heightPx; entry.item.style.height = heightPx; }
+      const narrowAttr = layout.narrow ? '1' : '0';
+      const densityAttr = layout.density || (layout.narrow ? 'narrow' : 'full');
+      const resizableAttr = layout.showResize ? '1' : '0';
+      if (entry.cache.narrow !== narrowAttr) {
+        entry.cache.narrow = narrowAttr;
+        entry.item.dataset.narrow = narrowAttr;
+        entry.item.setAttribute('data-narrow', narrowAttr);
+      }
+      if (entry.cache.density !== densityAttr) {
+        entry.cache.density = densityAttr;
+        entry.item.dataset.chromeDensity = densityAttr;
+        entry.item.setAttribute('data-chrome-density', densityAttr);
+      }
+      if (entry.cache.resizable !== resizableAttr) {
+        entry.cache.resizable = resizableAttr;
+        entry.item.dataset.resizable = resizableAttr;
+        entry.item.setAttribute('data-resizable', resizableAttr);
+        for (const hit of entry.resizeEls) hit.hidden = !layout.showResize;
+      }
+    }
+    const barTopOffset = (topClampEnabled && layout.topClamped) ? layout.barTopOffset : null;
+    if (topClampEnabled && barTopOffset !== null) {
+      const clampedAbsTop = Math.round((screenTop + barTopOffset) * 10) / 10;
+      const barTopPx = `${Math.round((clampedAbsTop - topNum) * 10) / 10}px`;
+      if (entry.cache.barTop !== barTopPx) {
+        entry.cache.barTop = barTopPx;
+        entry.bar.style.top = barTopPx;
+      }
+      if (entry.cache.topClamped !== '1') {
+        entry.cache.topClamped = '1';
+        entry.item.setAttribute(CARD_CHROME_TOP_CLAMPED_ATTR, '1');
+      }
+    } else {
+      if (entry.cache.barTop) {
+        entry.cache.barTop = '';
+        entry.bar.style.top = '';
+      }
+      if (entry.cache.topClamped !== undefined) {
+        delete entry.cache.topClamped;
+        entry.item.removeAttribute?.(CARD_CHROME_TOP_CLAMPED_ATTR);
+      }
+    }
+    const dockTopAttr = layout.dockInsideTop ? '1' : '0';
+    if (entry.cache.dockInsideTop !== dockTopAttr) {
+      entry.cache.dockInsideTop = dockTopAttr;
+      entry.item.dataset.dockInsideTop = dockTopAttr;
+      entry.item.setAttribute('data-dock-inside-top', dockTopAttr);
+    }
+    if (entry.dim && occludedBarDim) {
+      const isTopClampedNow = Boolean(topClampEnabled && barTopOffset !== null);
+      syncDimEntry(entry, {
+        leftPx: `${leftNum}px`,
+        topPx: `${topNum}px`,
+        widthPx: isResize ? widthPx : (entry.cache.width || widthPx),
+        heightPx: isResize ? heightPx : (entry.cache.height || heightPx),
+        zStr,
+        occlusion: g.occlusion,
+        effectiveBarHeight: g.baseBarHeight,
+        barTopOffset: isTopClampedNow ? barTopOffset : null,
+        barTopPx: isTopClampedNow ? (entry.cache.barTop || '') : '',
+        topClamped: isTopClampedNow,
+        suppressInFocus: Boolean(state?.cardFullscreen?.cardId),
+        activeAttr: g.activeAttr,
+        selectedAttr: g.selectedAttr,
+        narrowAttr: entry.cache.narrow || (layout.narrow ? '1' : '0'),
+        densityAttr: entry.cache.density || layout.density || 'full',
+        hybridMode: g.hybridMode,
+        effectiveSubbarHeight: g.effectiveSubbarHeight,
+      });
+    }
+    return true;
+  };
+
   const onWindowMouseMove = (ev) => {
     if (!activeDrag && !activeResize) return;
     if (!Number.isFinite(ev?.clientX) || !Number.isFinite(ev?.clientY)) return;
-    const zoom = Math.max(0.01, parseNum(readCamera().zoom, 1));
+    const camera = readCamera();
+    const zoom = Math.max(0.01, parseNum(camera.zoom, 1));
     if (activeDrag) {
       const { card } = activeDrag;
       if (!card?.isConnected) { endActivePointerOp(false); return; }
@@ -2239,10 +2390,18 @@ export function createCardChromeLayerController({
       if (Math.abs(ev.clientX - activeDrag.startX) > 1 || Math.abs(ev.clientY - activeDrag.startY) > 1) {
         activeDrag.moved = true;
       }
-      card.style.left = `${activeDrag.left + dx}px`;
-      card.style.top = `${activeDrag.top + dy}px`;
+      const nextLeft = activeDrag.left + dx;
+      const nextTop = activeDrag.top + dy;
+      card.style.left = `${nextLeft}px`;
+      card.style.top = `${nextTop}px`;
       markCardOccDirty(card);
       try { onGeometryMutated?.(card, 'move'); } catch {}
+      syncActivePointerEntrySameFrame(card, {
+        left: nextLeft,
+        top: nextTop,
+        anchorLeft: activeDrag.left,
+        anchorTop: activeDrag.top,
+      }, false, camera);
       scheduleSync();
       return;
     }
@@ -2262,6 +2421,18 @@ export function createCardChromeLayerController({
       markCardOccDirty(card);
       try { card._deskWindowShell?.notifyResize?.(); } catch {}
       try { onGeometryMutated?.(card, 'resize'); } catch {}
+      syncActivePointerEntrySameFrame(card, {
+        left: next.left,
+        top: next.top,
+        width: next.width,
+        height: next.height,
+        anchorLeft: activeResize.left,
+        anchorTop: activeResize.top,
+        anchorWidth: activeResize.width,
+        anchorHeight: activeResize.height,
+        hadMaxHeight: activeResize.hadMaxHeight,
+        startSyncSeq: activeResize.startSyncSeq,
+      }, true, camera);
       scheduleSync();
     }
   };
@@ -2361,7 +2532,8 @@ export function createCardChromeLayerController({
     const style = typeof win?.getComputedStyle === 'function' ? win.getComputedStyle(card) : null;
     const { width, height } = measureResizeStartCssSize(card, style, { width: 320, height: 250 });
     const { left, top } = measureResizeStartCssOrigin(card, style);
-    if (card.style?.maxHeight) {
+    const hadMaxHeight = Boolean(card.style?.maxHeight);
+    if (hadMaxHeight) {
       card.style.height = `${height}px`;
       card.style.maxHeight = '';
     }
@@ -2374,6 +2546,8 @@ export function createCardChromeLayerController({
       top,
       width,
       height,
+      hadMaxHeight,
+      startSyncSeq: syncSeq,
       moved: false,
       limits: {
         minWidth: parseNum(style?.minWidth, 320) || 320,
@@ -3747,6 +3921,7 @@ export function createCardChromeLayerController({
         layout,
         zIndex,
         isFullscreen,
+        resizable,
         active,
         selected,
         hybridMode: hybrid ? hybrid.mode : null,
@@ -4245,21 +4420,8 @@ export function createCardChromeLayerController({
     // 임시 이름 (Lane PERFXLATE): 플래그 켜짐에서는 left/top 을 0px 로 고정하고 transform: translate3d(x, y, 0) 으로만 이동한다.
     // 임시 이름 (Lane XLATESNAP): 플래그 켜짐에서만 이 창의 devicePixelRatio 를 읽어 translate 값을 장치 픽셀 격자에 맞춘다(꺼짐에서는 읽지도 쓰지도 않는다).
     const translateSnapDpr = translatePositionEnabled ? readCardChromeDevicePixelRatio(win) : null;
-    const applyItemPosition = (entry, leftNum, topNum) => {
-      if (translatePositionEnabled) {
-        const tf = formatCardChromeTranslate3d(leftNum, topNum, translateSnapDpr);
-        if (entry.cache.left !== '0px') { entry.cache.left = '0px'; entry.item.style.left = '0px'; }
-        if (entry.cache.top !== '0px') { entry.cache.top = '0px'; entry.item.style.top = '0px'; }
-        if (entry.cache.transform !== tf) { entry.cache.transform = tf; entry.item.style.transform = tf; }
-      } else {
-        const leftPx = `${leftNum}px`;
-        const topPx = `${topNum}px`;
-        if (entry.cache.transform) { entry.cache.transform = ''; entry.item.style.transform = ''; }
-        if (entry.cache.left !== leftPx) { entry.cache.left = leftPx; entry.item.style.left = leftPx; }
-        if (entry.cache.top !== topPx) { entry.cache.top = topPx; entry.item.style.top = topPx; }
-      }
-    };
     const focusedIds = focusTabPolicyEnabled ? resolveFocusedChromeCardIds(state) : null; // 임시 이름 (Lane FOCUSTAB)
+    const nextSyncSeq = syncSeq + 1;
     const activeIds = new Set();
     for (const m of measured) {
       const { card, screenRect, layout, zIndex, isFullscreen, active, selected } = m;
@@ -4277,6 +4439,7 @@ export function createCardChromeLayerController({
         if (partialSyncEnabled) setItemOffscreen(entry, !layout.visible); // 임시 이름 (Lane PERFCHROME)
         else if (entry.item.hidden !== !layout.visible) entry.item.hidden = !layout.visible;
         if (!layout.visible) {
+          entry.lastSyncGeom = null;
           if (entry.dim) removeDimEntry(entry);
           continue;
         }
@@ -4285,6 +4448,7 @@ export function createCardChromeLayerController({
         if (partialSyncEnabled) setItemOffscreen(entry, shouldHide); // 임시 이름 (Lane PERFCHROME)
         else if (entry.item.hidden !== shouldHide) entry.item.hidden = shouldHide;
         if (shouldHide) {
+          entry.lastSyncGeom = null;
           if (entry.dim) removeDimEntry(entry);
           applyFocusTabExclusion(entry, true);
           if (entry.cache.offscreen !== '1') {
@@ -4295,12 +4459,13 @@ export function createCardChromeLayerController({
           continue;
         }
         if (!layout.visible) {
+          entry.lastSyncGeom = null;
           if (entry.dim) removeDimEntry(entry);
           // 임시 이름 (Lane FOCUSTAB): 데스크에서 화면 밖 카드 바는 숨기지 않고 화면 위쪽(음수 y, overflow:hidden 클립 영역)에 한 번만 주차해 Tab 순서를 유지한다.
           const parkWidth = '260px';
           const parkHeight = '32px';
           const zStr = String(zIndex);
-          applyItemPosition(entry, 0, CARD_CHROME_OFFSCREEN_PARK_TOP_PX);
+          applyItemPosition(entry, 0, CARD_CHROME_OFFSCREEN_PARK_TOP_PX, translateSnapDpr);
           if (entry.cache.width !== parkWidth) { entry.cache.width = parkWidth; entry.item.style.width = parkWidth; }
           if (entry.cache.height !== parkHeight) { entry.cache.height = parkHeight; entry.item.style.height = parkHeight; }
           if (entry.cache.zIndex !== zStr) { entry.cache.zIndex = zStr; entry.item.style.zIndex = zStr; }
@@ -4364,7 +4529,7 @@ export function createCardChromeLayerController({
       const heightPx = `${Math.round(screenRect.height * 10) / 10}px`;
       const zStr = String(zIndex);
 
-      applyItemPosition(entry, leftNum, topNum);
+      applyItemPosition(entry, leftNum, topNum, translateSnapDpr);
       if (entry.cache.width !== widthPx) { entry.cache.width = widthPx; entry.item.style.width = widthPx; }
       if (entry.cache.height !== heightPx) { entry.cache.height = heightPx; entry.item.style.height = heightPx; }
       if (entry.cache.zIndex !== zStr) { entry.cache.zIndex = zStr; entry.item.style.zIndex = zStr; }
@@ -4503,7 +4668,36 @@ export function createCardChromeLayerController({
           applyFocusTabExclusion(entry, focusExcluded);
         }
       }
+      entry.lastSyncGeom = {
+        syncSeq: nextSyncSeq,
+        screenLeft: screenRect.left,
+        screenTop: screenRect.top,
+        screenWidth: screenRect.width,
+        screenHeight: screenRect.height,
+        worldLeft: parseNum(card.style?.left, NaN),
+        worldTop: parseNum(card.style?.top, NaN),
+        worldWidth: parseNum(card.style?.width, NaN),
+        worldHeight: parseNum(card.style?.height, NaN),
+        panX: camera.pan.x,
+        panY: camera.pan.y,
+        zoom: camera.zoom,
+        vpW: viewportWidth,
+        vpH: viewportHeight,
+        focusMode,
+        isFullscreen,
+        resizable: m.resizable,
+        baseBarHeight: m.baseBarHeight,
+        effectiveSubbarHeight: m.subbarState?.visible ? m.subbarState.height : 0,
+        minimizedActive: Boolean(m.minimizedTileState?.active),
+        hybridMode: m.hybridMode,
+        zStr,
+        activeAttr,
+        selectedAttr,
+        occlusion,
+      };
     }
+
+    syncSeq = nextSyncSeq;
 
     dirtyMetadataIds.clear();
     lightDirtyIds.clear(); // 임시 이름 (Lane PERFCHROME)

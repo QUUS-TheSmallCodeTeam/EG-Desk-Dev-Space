@@ -1508,8 +1508,21 @@ export function createOnsitePresence({
         return;
       }
     }
+    const edgeUnchanged = Boolean(
+      prev
+      && prev.kind === next.kind
+      && prev.state === next.state
+      && prev.name === next.name
+      && prev.agentKey === next.agentKey
+      && prev.avatar === next.avatar
+      && prev.colorSlot === next.colorSlot
+      && prev.statusText === next.statusText
+      && (prev.face?.photo || '') === (next.face?.photo || '')
+      && (prev.face?.text || '') === (next.face?.text || '')
+      && (prev.face?.toneClass || '') === (next.face?.toneClass || '')
+    );
     edges.set(cardId, next);
-    notifyEdge();
+    if (!edgeUnchanged) notifyEdge();
   };
 
   const resolveFace = (avatar, name) => {
