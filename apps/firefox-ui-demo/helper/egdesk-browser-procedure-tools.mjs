@@ -55,23 +55,25 @@ const ALLOWED_PROCEDURE_ARGS = Object.freeze(Object.assign(Object.create(null), 
   [PROCEDURE_TOOL_NAMES.update]: ['procedureId', 'name', 'removeSteps', 'setDefaults', 'setConfirm'],
 }))
 
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+
 export function validateProcedureArgs(tool, args) {
   if (!record(args)) return 'arguments must be an object'
   const allowed = typeof tool === 'string' && Object.hasOwn(ALLOWED_PROCEDURE_ARGS, tool) ? ALLOWED_PROCEDURE_ARGS[tool] : null
   if (!allowed) return 'unknown tool'
-  if (Object.keys(args).some(key => !allowed.includes(key))) return 'unknown argument'
+  if (Object.keys(args).some(key => FORBIDDEN_KEYS.has(key) || !allowed.includes(key))) return 'unknown argument'
   if ([PROCEDURE_TOOL_NAMES.run, PROCEDURE_TOOL_NAMES.update].includes(tool) && (typeof args.procedureId !== 'string' || !args.procedureId || args.procedureId.length > PROCEDURE_LIMITS.id)) return 'procedureId is required'
   if (args.cardId !== undefined && (typeof args.cardId !== 'string' || !args.cardId || args.cardId.length > PROCEDURE_LIMITS.cardId)) return 'cardId must be a Card id'
   if (args.name !== undefined && (typeof args.name !== 'string' || !args.name.trim() || args.name.length > PROCEDURE_LIMITS.name)) return 'name must be 1 to 80 characters'
   for (const key of ['values', 'setDefaults']) {
     if (args[key] === undefined) continue
     if (!record(args[key]) || Object.keys(args[key]).length > PROCEDURE_LIMITS.values) return `${key} must be an object of at most ${PROCEDURE_LIMITS.values} strings`
-    if (Object.entries(args[key]).some(([name, text]) => !name || name.length > PROCEDURE_LIMITS.valueName || typeof text !== 'string' || text.length > PROCEDURE_LIMITS.valueChars)) return `${key} must map parameter names to texts`
+    if (Object.entries(args[key]).some(([name, text]) => FORBIDDEN_KEYS.has(name) || !name || name.length > PROCEDURE_LIMITS.valueName || typeof text !== 'string' || text.length > PROCEDURE_LIMITS.valueChars)) return `${key} must map parameter names to texts`
   }
   if (args.fromStep !== undefined && (typeof args.fromStep !== 'string' || !args.fromStep || args.fromStep.length > PROCEDURE_LIMITS.stepId)) return 'fromStep must be a step id'
   if (args.confirmed !== undefined && !strings(args.confirmed, PROCEDURE_LIMITS.stepId)) return 'confirmed must be a list of step ids'
   if (args.removeSteps !== undefined && !strings(args.removeSteps, PROCEDURE_LIMITS.stepId)) return 'removeSteps must be a list of step ids'
-  if (args.setConfirm !== undefined && (!record(args.setConfirm) || Object.values(args.setConfirm).some(kind => kind !== null && !['submit', 'payment', 'delete'].includes(kind)))) return 'setConfirm must map step ids to submit, payment, delete or null'
+  if (args.setConfirm !== undefined && (!record(args.setConfirm) || Object.keys(args.setConfirm).some(k => FORBIDDEN_KEYS.has(k)) || Object.values(args.setConfirm).some(kind => kind !== null && !['submit', 'payment', 'delete'].includes(kind)))) return 'setConfirm must map step ids to submit, payment, delete or null'
   return null
 }
 
@@ -103,9 +105,16 @@ const summarize = p => !Array.isArray(p?.steps) ? { id: p?.id, name: p?.name, ho
  *   browser: { reflexScope(run, event, cardId) } (the Browser provider's own scope: callTool, client, authorizeDispatch)
  *   onStep(run, event): the browser.task.step frames of a run (the same hook as the browser task tool)
  */
-export function createProcedureTools({ procedures, browser, env = process.env, onStep = null, thresholds, timeoutMs = FOREGROUND_DECISION_TIMEOUT_MS, now = Date.now, talk = null } = {}) {
+export function createProcedureTools({ procedures, browser, env = process.env, onStep = null, thresholds, timeoutMs = FOREGROUND_DECISION_TIMEOUT_MS, now: rawNow = Date.now, talk = null } = {}) {
   if (!procedureToolsEnabled(env) || !procedures || ['list', 'get', 'save', 'update', 'captureDraft'].some(name => typeof procedures[name] !== 'function')) return null
   if (!browser || typeof browser.reflexScope !== 'function') throw new TypeError('the procedure tools need the Browser provider (reflexScope)')
+  const now = () => {
+    try {
+      const t = typeof rawNow === 'function' ? Number(rawNow()) : Date.now()
+      if (Number.isFinite(t)) return t
+    } catch {}
+    return Date.now()
+  }
   const t = decisionThresholds(thresholds)
   const busy = new Set()
   const cardsOf = run => (Array.isArray(run?.browserBinding?.cards) ? run.browserBinding.cards : [])
@@ -124,13 +133,19 @@ export function createProcedureTools({ procedures, browser, env = process.env, o
     busy.add(key)
     try {
       const scope = browser.reflexScope(run, { callId: `${event?.callId ?? 'procedure'}.run`, namespace: null }, picked.cardId)
+      const guardedCallTool = async (toolName, toolArgs) => {
+        if (!cardsOf(run).some(card => card?.cardId === picked.cardId && card?.permission === 'interact')) {
+          throw Object.assign(new Error('Browser card interaction grant revoked mid-flight'), { code: 'BROWSER_INTERACTION_NOT_GRANTED' })
+        }
+        return scope.callTool(toolName, toolArgs)
+      }
       const decide = scope?.client ? async ({ goal, snapshot, change }) => {
         const { options } = buildReflexCandidates(snapshot, { textComboboxes: true })
         if (!options.length) return null
         const out = await decideReflexStep({ goal, snapshot, options, today: localDay(now()), motion: null, ...(change ? { change } : {}), client: scope.client, thresholds: t, timeoutMs, authorizeDispatch: scope.authorizeDispatch })
         return out?.kind === 'act' ? out.option.item.element.ref : null
       } : null
-      const result = await runProcedure({ procedure, cardId: picked.cardId, values: args.values ?? {}, fromStep: args.fromStep ?? null, confirmed: args.confirmed ?? [], tools: { callTool: scope.callTool }, decide, onStep, run })
+      const result = await runProcedure({ procedure, cardId: picked.cardId, values: args.values ?? {}, fromStep: args.fromStep ?? null, confirmed: args.confirmed ?? [], tools: { callTool: guardedCallTool }, decide, onStep, run })
       tell(run, procedure.id, Number.isInteger(result?.index) && result.index >= 0 ? result.index : result?.status === 'done' ? procedure.steps.length - 1 : null)
       return reply({ ...result, procedureId: procedure.id, name: procedure.name, cardId: picked.cardId })
     } finally { busy.delete(key) }

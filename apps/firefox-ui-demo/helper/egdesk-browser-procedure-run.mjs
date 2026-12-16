@@ -21,10 +21,15 @@ export const CHANGE_LOOKS = 3 // re-observations after a refused act on a changi
 export const PROCEDURE_RUN_STATUSES = Object.freeze(['done', 'needs_confirm', 'needs_value', 'human_step', 'cannot_proceed'])
 const MAX_PROCEDURE_STEPS = 100
 const STALE_CODES = new Set(['BROWSER_OBSERVATION_STALE', 'BROWSER_TARGET_STALE'])
-const NAV_REFUSED_CODES = new Set(['BROWSER_NAVIGATE_OUT_OF_SCOPE', 'BROWSER_CARD_OPAQUE', 'BROWSER_INTERACTION_NOT_GRANTED', 'BROWSER_RUN_ENDED', 'BROWSER_CARD_NOT_SELECTED', 'BROWSER_ACTION_NEEDS_PERSON', 'INVALID_BROWSER_TOOL', 'BROWSER_BINDING_FORBIDDEN'])
+const NAV_REFUSED_CODES = new Set(['BROWSER_NAVIGATE_OUT_OF_SCOPE', 'BROWSER_CARD_OPAQUE', 'BROWSER_INTERACTION_NOT_GRANTED', 'BROWSER_RUN_ENDED', 'BROWSER_CARD_NOT_SELECTED', 'BROWSER_ACTION_NEEDS_PERSON', 'INVALID_BROWSER_TOOL', 'BROWSER_BINDING_FORBIDDEN', 'BROWSER_GRANT_REVOKED', 'BROWSER_LEASE_LOST', 'BROWSER_PERMISSION_DENIED'])
+const isNavRefusedCode = code => typeof code === 'string' && (NAV_REFUSED_CODES.has(code) || /(?:PERMISSION|GRANT|LEASE|DENIED|REVOKED|FORBIDDEN|UNAUTH|DEMOT|ENDED|OPAQUE|OUT_OF_SCOPE)/i.test(code))
+const isHttpWebUrl = value => {
+  if (typeof value !== 'string' || !value.trim()) return false
+  try { const u = new URL(value); return (u.protocol === 'http:' || u.protocol === 'https:') && Boolean(u.hostname) } catch { return false }
+}
 const CODE = /^[A-Za-z][A-Za-z0-9_]{2,63}$/
-const INVISIBLE_FORMAT_RE = /[\u00AD\u034F\u180E\u200B-\u200F\u2060-\u2065\uFEFF]/g
-const cleanText = value => String(value ?? '').normalize('NFKC').replace(INVISIBLE_FORMAT_RE, '')
+const INVISIBLE_FORMAT_RE = /[\u00AD\u034F\u180E\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]/g
+const cleanText = value => String(value ?? '').replace(INVISIBLE_FORMAT_RE, '').normalize('NFKC').replace(INVISIBLE_FORMAT_RE, '')
 // the controls only the person operates, by their own name (the sensitive-label vocabulary of the reflex loop, plus sign-in words)
 const PERSON_LABEL = /password|passcode|비밀\s*번호|패스워드|\bpin\b|otp|인증\s*(?:번호|코드)|보안\s*코드|card\s*number|카드\s*번호|cvc|cvv|주민\s*등록|로그인|sign[\s-]?in|log[\s-]?in/i
 const isPersonLabel = value => { const clean = cleanText(value); return isSensitiveLabel(clean) || PERSON_LABEL.test(clean) }
@@ -73,10 +78,17 @@ export function matchTarget(elements, target) {
  */
 export async function runProcedure({ procedure, cardId, values = {}, fromStep = null, confirmed = [], tools, decide = null, signal = undefined, onStep = null, run = null, clock = Date.now } = {}) {
   if (!record(procedure) || !Array.isArray(procedure.steps) || typeof cardId !== 'string' || !cardId || typeof tools?.callTool !== 'function') throw new TypeError('runProcedure needs a procedure, a cardId and tools.callTool')
+  const safeClock = () => {
+    try {
+      const t = typeof clock === 'function' ? Number(clock()) : Date.now()
+      if (Number.isFinite(t)) return t
+    } catch {}
+    return Date.now()
+  }
   const task = { taskId: `${procedure.id}.r${++runCounter}`, cardId, eventSeq: 0 }
   const done = []
   const confirmedIds = new Set(Array.isArray(confirmed) ? confirmed : [])
-  const started = clock()
+  const started = safeClock()
   const emit = (info, by = 'decision', status = null) => {
     const event = taskStepEvent(task, info, { seq: task.eventSeq + 1, by, status })
     if (!event) return
@@ -84,7 +96,7 @@ export async function runProcedure({ procedure, cardId, values = {}, fromStep = 
     try { onStep?.(run, event) } catch { /* an observer never affects the run */ }
   }
   const finish = (status, extra = {}) => {
-    emit({ op: 'end', code: extra.code ?? (Object.hasOwn(WIRE_STATUS, status) ? WIRE_STATUS[status] : undefined), ok: status === 'done', stepMs: clock() - started }, 'decision', status)
+    emit({ op: 'end', code: extra.code ?? (Object.hasOwn(WIRE_STATUS, status) ? WIRE_STATUS[status] : undefined), ok: status === 'done', stepMs: Math.max(0, safeClock() - started) }, 'decision', status)
     return { status, ...extra, done }
   }
   const call = (name, args) => tools.callTool(name, args)
@@ -135,22 +147,23 @@ export async function runProcedure({ procedure, cardId, values = {}, fromStep = 
   async function startPage() {
     const start = procedure.start
     if (!record(start) || typeof start.url !== 'string') return null
+    if (!isHttpWebUrl(start.url)) return finish('cannot_proceed', { code: 'step_invalid', stepId: null, index: -1 })
     if (signal?.aborted) return finish('cannot_proceed', { stepId: null, index: -1, code: 'aborted' })
     const first = await observe()
     if (signal?.aborted) return finish('cannot_proceed', { stepId: null, index: -1, code: 'aborted' })
     if (hostOf(first.snapshot.url) === String(start.host ?? '').toLowerCase()) return null
-    const t0 = clock()
+    const t0 = safeClock()
     const meta = { op: 'open', target: start.host }
     try {
       await call('egdesk_browser_navigate', { cardId, observationId: first.observationId, expectedRevision: first.snapshot.revision, url: start.url, postcondition: { kind: 'url', value: start.url } })
     } catch (error) {
       if (isBrowserUserHold(error)) throw error
-      if (NAV_REFUSED_CODES.has(error?.code) || !(await landed(start.url, first.snapshot.url))) {
-        emit({ failed: 'egdesk_browser_navigate', ok: false, stepMs: clock() - t0, code: codeOf(error), ...meta })
+      if (isNavRefusedCode(error?.code) || !(await landed(start.url, first.snapshot.url))) {
+        emit({ failed: 'egdesk_browser_navigate', ok: false, stepMs: Math.max(0, safeClock() - t0), code: codeOf(error), ...meta })
         return finish('cannot_proceed', { code: codeOf(error), stepId: null, index: -1 })
       }
     }
-    emit({ action: 'egdesk_browser_navigate', ok: true, stepMs: clock() - t0, ...meta })
+    emit({ action: 'egdesk_browser_navigate', ok: true, stepMs: Math.max(0, safeClock() - t0), ...meta })
     await settle(true)
     return null
   }
@@ -177,18 +190,18 @@ export async function runProcedure({ procedure, cardId, values = {}, fromStep = 
       const planned = plan(step, element, { observationId, snapshot })
       if (planned.stop) return finish('cannot_proceed', { ...where, code: planned.stop })
       if (signal?.aborted) return finish('cannot_proceed', { ...where, code: 'aborted' })
-      const t0 = clock()
+      const t0 = safeClock()
       const meta = stepMeta(step, element, planned.tool)
       try {
         await call(planned.tool, planned.args)
       } catch (error) {
         if (isBrowserUserHold(error)) throw error
-        if (planned.tool === 'egdesk_browser_navigate' && !NAV_REFUSED_CODES.has(error?.code) && await landed(planned.args.url, snapshot.url)) { emit({ action: planned.tool, ok: true, stepMs: clock() - t0, ...meta }); return null }
+        if (planned.tool === 'egdesk_browser_navigate' && !isNavRefusedCode(error?.code) && await landed(planned.args.url, snapshot.url)) { emit({ action: planned.tool, ok: true, stepMs: Math.max(0, safeClock() - t0), ...meta }); return null }
         if (STALE_CODES.has(error?.code)) { previous = { snapshot, ref: element?.ref ?? null }; continue }
-        emit({ failed: planned.tool, ok: false, stepMs: clock() - t0, code: codeOf(error), ...meta })
+        emit({ failed: planned.tool, ok: false, stepMs: Math.max(0, safeClock() - t0), code: codeOf(error), ...meta })
         return finish('cannot_proceed', { ...where, code: codeOf(error) })
       }
-      emit({ action: planned.tool, ok: true, stepMs: clock() - t0, ...meta })
+      emit({ action: planned.tool, ok: true, stepMs: Math.max(0, safeClock() - t0), ...meta })
       await settle(planned.loads === true)
       return null
     }
@@ -212,7 +225,10 @@ export async function runProcedure({ procedure, cardId, values = {}, fromStep = 
   // What stays with the person even when the procedure saved it: sign-in and credential controls, a permission grant; and a payment or delete press the saved step did not mark for confirmation.
   function guardTarget(step, element, snapshot, where) {
     const label = String(element.label ?? '')
-    if (isPersonLabel(label) || label === 'Sensitive field' || element.sensitive === true || isPasswordToken(element.role) || isPasswordToken(element.nav?.type) || element.nav?.sensitiveRegion === true) {
+    const elName = typeof element.name === 'string' ? element.name : ''
+    const stepName = typeof step.target?.name === 'string' ? step.target.name : ''
+    const stepLabel = typeof step.target?.label === 'string' ? step.target.label : ''
+    if (isPersonLabel(label) || isPersonLabel(elName) || isPersonLabel(stepName) || isPersonLabel(stepLabel) || label === 'Sensitive field' || element.sensitive === true || isPasswordToken(element.role) || isPasswordToken(element.type) || isPasswordToken(element.nav?.type) || element.nav?.sensitiveRegion === true) {
       return finish('human_step', { ...where, code: 'person_only_controls', controls: [label.slice(0, 60)] })
     }
     if (!['click', 'press'].includes(step.op) && !(step.op === 'fill' || step.op === 'select')) return null
@@ -247,7 +263,7 @@ export async function runProcedure({ procedure, cardId, values = {}, fromStep = 
   function plan(step, element, { observationId, snapshot }) {
     const base = { cardId, observationId, expectedRevision: snapshot.revision }
     switch (step.op) {
-      case 'navigate': return typeof step.url === 'string' ? { tool: 'egdesk_browser_navigate', args: { ...base, url: step.url, postcondition: { kind: 'url', value: step.url } }, loads: true } : { stop: 'step_invalid' }
+      case 'navigate': return isHttpWebUrl(step.url) ? { tool: 'egdesk_browser_navigate', args: { ...base, url: step.url, postcondition: { kind: 'url', value: step.url } }, loads: true } : { stop: 'step_invalid' }
       case 'history': return { tool: 'egdesk_browser_history', args: { ...base, action: step.action }, loads: true }
       case 'scroll': return { tool: 'egdesk_browser_scroll', args: { ...base, direction: step.direction ?? 'down', amount: Number.isFinite(step.amount) && step.amount <= 0.5 ? 'half' : 'page' } }
       case 'fill': case 'select': {

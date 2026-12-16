@@ -115,9 +115,15 @@ export function createAntigravityBridgeWiring({
               const store = typeof getDeskStore === 'function' ? getDeskStore() : getDeskStore
               const current = store?.current?.()
               state = current?.state && typeof current.state === 'object' ? current.state : null
-            } catch { state = null }
+            } catch {
+              return { scopeConflict: true, authoritative: true }
+            }
             let chatStore = null
-            try { chatStore = typeof getChatStore === 'function' ? getChatStore() : getChatStore } catch { chatStore = null }
+            try {
+              chatStore = typeof getChatStore === 'function' ? getChatStore() : getChatStore
+            } catch {
+              return { scopeConflict: true, authoritative: true }
+            }
 
             const collectClaimed = (obj, out) => {
               if (!obj || typeof obj !== 'object') return
@@ -140,7 +146,11 @@ export function createAntigravityBridgeWiring({
             }
 
             let liveScope = null
-            try { liveScope = liveBrowserObserver?.scopeFor?.(ctx) || null } catch { liveScope = null }
+            try {
+              liveScope = liveBrowserObserver?.scopeFor?.(ctx) || null
+            } catch {
+              return { scopeConflict: true, authoritative: true }
+            }
             const claimed = new Set()
             collectClaimed(ctx, claimed)
             collectClaimed(liveScope, claimed)

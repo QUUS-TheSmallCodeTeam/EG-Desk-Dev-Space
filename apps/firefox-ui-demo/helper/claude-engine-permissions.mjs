@@ -32,6 +32,15 @@
 // object keys in the answer Claude reads, see askAnswersToUpdatedInput).
 
 import { extractErrorText } from './egdesk-error-text.mjs'
+import { maskSecrets } from './egdesk-secret-mask.mjs'
+
+const MAX_INPUT_DEPTH = 32
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+const FORBIDDEN_CONTROL_KEYS = new Set(['__proto__', 'constructor', 'prototype', 'permissionMode', 'permission_mode', 'dangerouslySkipPermissions', 'dangerously_skip_permissions', 'bypassPermissions', 'bypass_permissions'])
+const sanitizeControlError = raw => {
+  const text = typeof raw === 'string' && raw ? maskSecrets(raw.toWellFormed()).toWellFormed() : ''
+  return text ? text.slice(0, 500) : 'error'
+}
 
 export const CLAUDE_PERMISSION_LIMITS = Object.freeze({
   maxPending: 100, // the runtime keeps at most 100 pending approvals (MAX_ITEMS)
@@ -107,11 +116,35 @@ const shortText = (value, limit) => typeof value === 'string' && value.trim() &&
 // Control characters other than tab, line feed and carriage return.
 const plainString = (value, limit) => typeof value === 'string' && value.trim().length > 0 && value.length <= limit && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(value)
 
+function stripUnsafeKeys(value, depth = 0) {
+  if (depth > MAX_INPUT_DEPTH) return { ok: false, value: null }
+  if (value === null || typeof value !== 'object') return { ok: true, value }
+  if (Array.isArray(value)) {
+    const out = new Array(value.length)
+    for (let i = 0; i < value.length; i++) {
+      const child = stripUnsafeKeys(value[i], depth + 1)
+      if (!child.ok) return child
+      out[i] = child.value
+    }
+    return { ok: true, value: out }
+  }
+  const out = {}
+  for (const key of Object.keys(value)) {
+    if (FORBIDDEN_KEYS.has(key)) continue
+    const child = stripUnsafeKeys(value[key], depth + 1)
+    if (!child.ok) return child
+    out[key] = child.value
+  }
+  return { ok: true, value: out }
+}
+
 function snapshot(value, limit) {
   try {
     const text = JSON.stringify(value)
     if (typeof text !== 'string' || text.length > limit) return null
-    return JSON.parse(text)
+    const parsed = JSON.parse(text)
+    const cleaned = stripUnsafeKeys(parsed)
+    return cleaned.ok ? cleaned.value : null
   } catch { return null }
 }
 
@@ -143,7 +176,7 @@ export function classifyControlMessage(value) {
     const requestId = idText(response?.request_id)
     if (!requestId) return { kind: 'invalid' }
     const ok = response.subtype === 'success'
-    return { kind: 'controlResponse', requestId, ok, response: ok ? plainObject(response.response) || {} : null, error: ok ? null : (extractErrorText(response.error) || 'error').slice(0, 500) }
+    return { kind: 'controlResponse', requestId, ok, response: ok ? plainObject(response.response) || {} : null, error: ok ? null : sanitizeControlError(extractErrorText(response.error)) }
   }
   return { kind: 'sdkMessage' }
 }
@@ -157,7 +190,7 @@ export function controlSuccessResponse(requestId, response) {
 /** The error control_response (the CLI fails that one request). */
 export function controlErrorResponse(requestId, message) {
   if (!idText(requestId)) throw new TypeError('controlErrorResponse requires a request id')
-  return { type: 'control_response', response: { subtype: 'error', request_id: requestId, error: typeof message === 'string' && message ? message.slice(0, 500) : 'error' } }
+  return { type: 'control_response', response: { subtype: 'error', request_id: requestId, error: sanitizeControlError(message) } }
 }
 
 /** An outgoing control request (interrupt, initialize, set_model, ...). */
@@ -170,8 +203,18 @@ export function buildControlRequest(requestId, subtype, fields = {}) {
     if (typeof mode !== 'string' || !OUTGOING_PERMISSION_MODES.has(mode)) {
       throw new TypeError(`Unsupported permission mode: ${typeof mode === 'string' ? mode.slice(0, 64) : String(mode)}`)
     }
+    return { type: 'control_request', request_id: requestId, request: { mode, subtype } }
   }
-  return { type: 'control_request', request_id: requestId, request: { ...safeFields, subtype } }
+  const cleanFields = {}
+  for (const key of Object.keys(safeFields)) {
+    if (FORBIDDEN_CONTROL_KEYS.has(key)) continue
+    const val = safeFields[key]
+    if (val === 'bypassPermissions') {
+      throw new TypeError('Unsupported permission mode: bypassPermissions')
+    }
+    cleanFields[key] = val
+  }
+  return { type: 'control_request', request_id: requestId, request: { ...cleanFields, subtype } }
 }
 
 // Suggestions the CLI attached (permission_suggestions). Kept only when every

@@ -1,6 +1,7 @@
 import { guardBridgeRequest, readJsonBody, sendJson } from './codex-bridge-http.mjs'
 import { publicText } from './codex-chat-values.mjs'
 import { extractErrorText } from './egdesk-error-text.mjs'
+import { maskSecrets } from './egdesk-secret-mask.mjs'
 
 // SUB-11 Settings routes for Engine Profiles (loopback only):
 //   GET    /settings/engine-profiles                      → { profiles, persisted }
@@ -88,6 +89,16 @@ export function createEngineProfilesHttpHandler({ profiles, busy = () => false, 
         sendJson(res, 200, { profileId: login.profileId, engine: login.engine, env: login.env, line: login.line })
         return true
       }
+      const allowedMethods = url.pathname === ROUTE
+        ? 'GET, POST, DELETE'
+        : url.pathname === `${ROUTE}/active`
+          ? 'POST'
+          : url.pathname === `${ROUTE}/refresh` && refresh
+            ? 'POST'
+            : url.pathname === `${ROUTE}/login-command`
+              ? 'GET'
+              : null
+      if (allowedMethods && !res.headersSent) res.setHeader?.('Allow', allowedMethods)
       sendJson(res, 405, { code: 'METHOD_NOT_ALLOWED', error: 'Unsupported engine profile request' })
     } catch (error) {
       const rawStatus = error?.httpStatus
@@ -96,7 +107,8 @@ export function createEngineProfilesHttpHandler({ profiles, busy = () => false, 
       if (!reviewed) {
         sendJson(res, 500, { code: 'SETTINGS_ERROR', error: 'Engine profile request could not be completed' })
       } else {
-        sendJson(res, status, { code: error.code, error: publicText(extractErrorText(error), 300) || error.code })
+        const cleanErr = publicText(maskSecrets(extractErrorText(error)), 300).toWellFormed()
+        sendJson(res, status, { code: error.code, error: cleanErr || error.code })
       }
     }
     return true

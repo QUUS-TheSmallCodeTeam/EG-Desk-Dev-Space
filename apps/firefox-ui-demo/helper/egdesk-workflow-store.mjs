@@ -1,4 +1,4 @@
-import { constants, closeSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync } from 'node:fs'
+import { chmodSync, constants, closeSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync } from 'node:fs'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { hasSymlinkAncestorSync, isOwnedAndPrivate, isPrivateSqliteFile } from './egdesk-private-files.mjs'
@@ -114,6 +114,9 @@ export function readLegacyFile(directory, fileName) {
   if (typeof fileName !== 'string' || !fileName || fileName.includes('\0') || fileName.includes('/') || fileName.includes('\\') || fileName === '.' || fileName === '..') {
     throw new TypeError('Legacy workflow filename must be a single path segment')
   }
+  if (hasSymlinkAncestorSync(directory)) {
+    throw new TypeError('Legacy workflow directory must not be a symbolic link')
+  }
   const filePath = path.join(directory, fileName)
   let stat
   try { stat = lstatSync(filePath) }
@@ -182,7 +185,24 @@ export function openWorkflowStore({ directory } = {}) {
   closeSync(openSync(filename, constants.O_CREAT | constants.O_RDWR | (constants.O_NOFOLLOW || 0), 0o600))
   if (!privateDatabase(lstatSync(filename))) throw new TypeError('Workflow database must be a private, unlinked regular file')
   let db
-  try { db = new DatabaseSync(filename); initialize(db) }
+  try {
+    db = new DatabaseSync(filename)
+    initialize(db)
+    for (const suffix of ['-wal', '-shm', '-journal']) {
+      const sidecar = `${filename}${suffix}`
+      try {
+        const st = lstatSync(sidecar)
+        if (!st.isSymbolicLink() && st.isFile() && st.nlink === 1 && (st.mode & 0o077) !== 0) {
+          chmodSync(sidecar, 0o600)
+        }
+      } catch (err) {
+        if (err?.code !== 'ENOENT') throw err
+      }
+      if (!isPrivateSqliteFile(sidecar, { ephemeral: true })) {
+        fail('WORKFLOW_STORE_OPEN_FAILED', 'Workflow database sidecar must be a private, unlinked regular file')
+      }
+    }
+  }
   catch (error) {
     try { db?.close() } catch { /* Keep the original error. */ }
     if (['WORKFLOW_STORE_CORRUPT', 'WORKFLOW_STORE_UNSUPPORTED_VERSION', 'WORKFLOW_STORE_OPEN_FAILED'].includes(error.code)) throw error

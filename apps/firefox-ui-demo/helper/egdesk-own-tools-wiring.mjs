@@ -6,6 +6,7 @@ import { createCommandRunner } from './egdesk-command-runner.mjs'
 import { createFileToolsProvider } from './egdesk-file-tools.mjs'
 import { createGateHookBroker } from './egdesk-gate-hook-broker.mjs'
 import { egdeskCodexSelectionFromEnv } from './egdesk-native-capabilities.mjs'
+import { hasSymlinkAncestorSync } from './egdesk-private-files.mjs'
 
 // The bridge's wiring of EG-Desk's own tools (c19). Developer flag EGDESK_OWN_TOOLS=on, default off: without it this returns null and
 // the bridge passes nothing new (no provider, no ownTools, no ledger), so every current path is unchanged.
@@ -16,6 +17,35 @@ export const OWN_TOOLS_FLAG = 'EGDESK_OWN_TOOLS'
 export const ownToolsEnabled = env => env?.[OWN_TOOLS_FLAG] === 'on'
 // c20: EGDESK_OWN_TOOLS=shadow keeps Codex's own tools as today and only records what the own tools would have done.
 export const ownToolsShadow = env => env?.[OWN_TOOLS_FLAG] === 'shadow'
+
+function hasSymlinkAncestorWithFs(dirPath, fsImpl) {
+  if (fsImpl === fs) return hasSymlinkAncestorSync(dirPath)
+  if (typeof fsImpl?.lstatSync !== 'function') return false
+  if (typeof dirPath !== 'string' || !dirPath || dirPath.includes('\0') || !path.isAbsolute(dirPath)) return true
+  const pathImpl = /^[A-Za-z]:[\\/]/.test(dirPath) ? path.win32 : path.posix
+  const cleanDir = pathImpl.resolve(dirPath)
+  const root = pathImpl.parse(cleanDir).root
+  const rel = cleanDir.slice(root.length)
+  if (!rel) return false
+  const parts = rel.split(/[\\/]+/).filter(Boolean)
+  let cur = root
+  for (const part of parts) {
+    cur = pathImpl.join(cur, part)
+    let st
+    try { st = fsImpl.lstatSync(cur) } catch (err) {
+      if (err?.code === 'ENOENT') break
+      return true
+    }
+    if (st.isSymbolicLink()) {
+      if (process.platform === 'darwin' && (cur === '/tmp' || cur === '/var' || cur === '/etc') && st.uid === 0) {
+        try { if (typeof fsImpl.realpathSync === 'function' && fsImpl.realpathSync(cur) === `/private${cur}`) continue } catch {}
+      }
+      return true
+    }
+    if (!st.isDirectory()) return true
+  }
+  return false
+}
 
 /** The empty folder Codex runs in: <dataDir>/engine-folders/empty, owner-only. Null when it cannot be made or is not empty. */
 export function prepareEngineFolder(dataDir, { fsImpl = fs } = {}) {
@@ -33,8 +63,10 @@ export function prepareEngineFolder(dataDir, { fsImpl = fs } = {}) {
     }
   }
   try {
+    if (hasSymlinkAncestorWithFs(cleanDataDir, fsImpl)) return null
     if (!checkExistingDir(cleanDataDir) || !checkExistingDir(parent) || !checkExistingDir(folder)) return null
     fsImpl.mkdirSync(folder, { recursive: true, mode: 0o700 })
+    if (hasSymlinkAncestorWithFs(folder, fsImpl)) return null
     if (typeof fsImpl.lstatSync === 'function') {
       const dataStat = fsImpl.lstatSync(cleanDataDir)
       const parentStat = fsImpl.lstatSync(parent)

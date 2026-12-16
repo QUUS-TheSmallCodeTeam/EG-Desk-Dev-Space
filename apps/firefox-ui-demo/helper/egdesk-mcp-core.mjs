@@ -183,9 +183,22 @@ function safeEqual(left, right) {
   return timingSafeEqual(a, b)
 }
 
+const KO_GUIDANCE_SECRET_LABELS = ['비밀번호', '패스워드', '비번', '암호', '인증번호', '토큰', '인증키', '인증 키', 'API키', 'API 키', 'api키', 'api 키']
+const KO_GUIDANCE_COUNT_UNIT = ['만', '천', '백', '억'].flatMap(u => [u, u.normalize('NFD')]).join('|')
+const KO_GUIDANCE_SECRET_RE = new RegExp(
+  `(?<![0-9](?:[kKmM]|${KO_GUIDANCE_COUNT_UNIT})?)(?:${[...new Set(KO_GUIDANCE_SECRET_LABELS.flatMap(w => [w, w.normalize('NFD')]))].join('|')})[ \\t]{0,4}[:=][ \\t]{0,4}(?!\\[(?:redacted|REDACTED|token|key|url|email|phone|account)\\])\\S+`,
+  'gi',
+)
+const EXTRA_GUIDANCE_SECRET_PATTERNS = [
+  /(?<![A-Za-z0-9])ya29\.[A-Za-z0-9._-]{16,}(?![A-Za-z0-9._-])/gi,
+  /(?<![A-Za-z0-9_./-])1\/\/0[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])/g,
+  /\b(?:set-)?cookie[ \t]*:[ \t]*[^\r\n"']+/gi,
+  KO_GUIDANCE_SECRET_RE,
+]
+
 export function sanitizeGuidanceText(raw, maxLen = 200) { // 임시 이름
   if (typeof raw !== 'string') return ''
-  let s = raw
+  let s = raw.toWellFormed()
   try {
     s = redactLocalPathsInSnippet(s)
     const redacted = redactSensitiveText(s, {
@@ -197,11 +210,15 @@ export function sanitizeGuidanceText(raw, maxLen = 200) { // 임시 이름
     })
     s = typeof redacted === 'string' ? redacted : (typeof redacted?.text === 'string' ? redacted.text : s)
   } catch {}
+  for (const re of EXTRA_GUIDANCE_SECRET_PATTERNS) {
+    s = s.replace(re, '[redacted]')
+  }
   return s
     .replace(/[\u0000-\u001f\u007f]/g, ' ')
     .replace(SENSITIVE_EMAIL_RE, '[email]')
     .replace(/\s+/g, ' ')
     .trim()
+    .toWellFormed()
     .slice(0, maxLen)
 }
 const sanitizeText = sanitizeGuidanceText
@@ -615,8 +632,34 @@ export function buildUnifiedActionCatalog() { // 임시 이름
  * Validate `args` against a JSON Schema subset used by the existing MCP tools.
  * Returns `{ ok: true }` or `{ ok: false, errors: string[] }`.
  */
-export function validateArgsAgainstSchema(value, schema, pathLabel = 'args') { // 임시 이름
+export function validateArgsAgainstSchema(value, schema, pathLabel = 'args', { skipTopKeys = null } = {}) { // 임시 이름
   const errors = []
+  const MAX_SCHEMA_DEPTH = 32
+  const UNSAFE_PROP_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+
+  const checkSafeTree = (val, p, depth = 0) => {
+    if (depth > MAX_SCHEMA_DEPTH) {
+      errors.push(`${p} exceeds maximum nesting depth (${MAX_SCHEMA_DEPTH})`)
+      return
+    }
+    if (!val || typeof val !== 'object') return
+    if (Array.isArray(val)) {
+      for (let i = 0; i < val.length; i++) {
+        checkSafeTree(val[i], `${p}[${i}]`, depth + 1)
+      }
+      return
+    }
+    for (const key of Object.keys(val)) {
+      if (UNSAFE_PROP_KEYS.has(key)) {
+        errors.push(`${p}.${key} is not an allowed property`)
+        continue
+      }
+      if (depth === 0 && skipTopKeys && skipTopKeys.has(key)) continue
+      checkSafeTree(val[key], `${p}.${key}`, depth + 1)
+    }
+  }
+
+  checkSafeTree(value, pathLabel, 0)
 
   const check = (val, sch, p) => {
     if (!plainObject(sch)) return
@@ -633,15 +676,10 @@ export function validateArgsAgainstSchema(value, schema, pathLabel = 'args') { /
           }
         }
       }
-      for (const key of Object.keys(val)) {
-        if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
-          errors.push(`${p}.${key} is not an allowed property`)
-        }
-      }
       const props = plainObject(sch.properties) ? sch.properties : null
       if (sch.additionalProperties === false) {
         for (const key of Object.keys(val)) {
-          if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue
+          if (UNSAFE_PROP_KEYS.has(key)) continue
           if (!props || !Object.hasOwn(props, key)) {
             errors.push(`${p}.${key} is not an allowed property`)
           }
@@ -923,7 +961,8 @@ async function fetchBridgeJson({
   signal = null,
 }) {
   const url = `${origin}${pathname}`
-  const signals = [AbortSignal.timeout(timeoutMs)]
+  const safeTimeoutMs = Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.floor(timeoutMs) : DEFAULT_TIMEOUT_MS
+  const signals = [AbortSignal.timeout(safeTimeoutMs)]
   if (signal) signals.push(signal)
   const combined = signals.length === 1 ? signals[0] : AbortSignal.any(signals)
 
@@ -1817,6 +1856,7 @@ export function createEgdeskMcpServer({ // 임시 이름
   guidanceOutputLimitTokens = null, // 임시 이름: 주어지면 지침 응답 전체가 이 한도(의 EGDESK_GUIDANCE_OUTPUT_MARGIN 비율) 안에 들도록 카드 목록·규칙 절을 줄인다
 } = {}) {
   const origin = resolveBriefBridgeOrigin({ baseUrl, port, env })
+  const effectiveTimeoutMs = Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.floor(timeoutMs) : DEFAULT_TIMEOUT_MS
   const effectiveMaxResponseBytes =
     Number.isSafeInteger(maxResponseBytes) && maxResponseBytes > 0
       ? maxResponseBytes
@@ -1824,7 +1864,7 @@ export function createEgdeskMcpServer({ // 임시 이름
   const useCustomActions = Array.isArray(customActions)
   // 임시 이름: EGDESK_LEGACY_TOOL_REDACT(기본 꺼짐). 꺼짐이면 null 이고 action 응답은 기존 핸들러 응답 그대로다.
   const legacyRedactor = isLegacyToolRedactEnabled(env)
-    ? createLegacyToolRedactor({ origin, fetchImpl, timeoutMs, maxResponseBytes: effectiveMaxResponseBytes })
+    ? createLegacyToolRedactor({ origin, fetchImpl, timeoutMs: effectiveTimeoutMs, maxResponseBytes: effectiveMaxResponseBytes })
     : null
 
   // Delegate directly to existing MCP servers (no duplicated handler logic).
@@ -1834,7 +1874,7 @@ export function createEgdeskMcpServer({ // 임시 이름
         baseUrl: origin,
         env,
         fetchImpl,
-        timeoutMs,
+        timeoutMs: effectiveTimeoutMs,
         defaultAgent,
       })
   const deskServer = useCustomActions
@@ -1843,7 +1883,7 @@ export function createEgdeskMcpServer({ // 임시 이름
         baseUrl: origin,
         env,
         fetchImpl,
-        timeoutMs,
+        timeoutMs: effectiveTimeoutMs,
         maxResponseBytes: effectiveMaxResponseBytes,
       })
 
@@ -1853,7 +1893,7 @@ export function createEgdeskMcpServer({ // 임시 이름
   const cardHttpNonce = typeof env?.EGDESK_CARD_MCP_NONCE === 'string' ? env.EGDESK_CARD_MCP_NONCE : ''
   const useExternalCardForwarder = !useCustomActions && !cardServer && !cardReader && isLoopbackMcpUrl(cardHttpUrl) && Boolean(cardHttpNonce)
   const externalCardForwarder = useExternalCardForwarder
-    ? createHttpMcpForwarder({ url: cardHttpUrl, nonce: cardHttpNonce, fetchImpl, timeoutMs })
+    ? createHttpMcpForwarder({ url: cardHttpUrl, nonce: cardHttpNonce, fetchImpl, timeoutMs: effectiveTimeoutMs })
     : null
 
   const delegatedCardServer = !useCustomActions && (cardServer || cardReader)
@@ -2203,7 +2243,7 @@ export function createEgdeskMcpServer({ // 임시 이름
     if (name !== EGDESK_UNIFIED_MCP_TOOL_NAME) {
       return toolError(
         'UNKNOWN_TOOL',
-        `알 수 없는 도구 '${String(name)}'입니다. 단일 도구 '${EGDESK_UNIFIED_MCP_TOOL_NAME}'만 사용할 수 있습니다.`,
+        `알 수 없는 도구 '${sanitizeText(String(name), 64)}'입니다. 단일 도구 '${EGDESK_UNIFIED_MCP_TOOL_NAME}'만 사용할 수 있습니다.`,
         {
           expectedTool: EGDESK_UNIFIED_MCP_TOOL_NAME,
           expectedSchema: EGDESK_UNIFIED_MCP_TOOL.inputSchema,
@@ -2218,16 +2258,15 @@ export function createEgdeskMcpServer({ // 임시 이름
     }
 
     const input = rawArgs || {}
-    const topCheck = validateArgsAgainstSchema(input, EGDESK_UNIFIED_MCP_TOOL.inputSchema, 'input')
+    const rawAction = input.action
+    const hasAction = typeof rawAction === 'string' && rawAction.trim().length > 0
+    const topCheck = validateArgsAgainstSchema(input, EGDESK_UNIFIED_MCP_TOOL.inputSchema, 'input', hasAction ? { skipTopKeys: new Set(['args']) } : {})
     if (!topCheck.ok) {
       return toolError('INVALID_INPUT', `잘못된 egdesk 입력입니다: ${topCheck.errors.join('; ')}`, {
         validationErrors: topCheck.errors,
         expectedSchema: EGDESK_UNIFIED_MCP_TOOL.inputSchema,
       })
     }
-
-    const rawAction = input.action
-    const hasAction = typeof rawAction === 'string' && rawAction.trim().length > 0
 
     // 1) No action -> guidance hook (returns context, rules, action catalog + schemas, session token)
     if (!hasAction) {
@@ -2274,7 +2313,7 @@ export function createEgdeskMcpServer({ // 임시 이름
     if (!actionEntry) {
       return toolError(
         'UNKNOWN_ACTION',
-        `알 수 없는 action '${actionName}'입니다. 사용 가능한 action 중 하나를 지정하세요.`,
+        `알 수 없는 action '${sanitizeText(actionName, 64)}'입니다. 사용 가능한 action 중 하나를 지정하세요.`,
         {
           availableActions: catalog.list.map(a => ({
             action: a.action,
@@ -2419,7 +2458,7 @@ export function createEgdeskMcpServer({ // 임시 이름
         return {
           jsonrpc: JSONRPC,
           id,
-          error: { code: METHOD_NOT_FOUND, message: `Method '${message.method.slice(0, 64)}' is not supported` },
+          error: { code: METHOD_NOT_FOUND, message: `Method '${sanitizeText(message.method, 64)}' is not supported` },
         }
     }
   }

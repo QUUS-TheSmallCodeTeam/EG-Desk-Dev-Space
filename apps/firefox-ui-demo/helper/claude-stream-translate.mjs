@@ -302,8 +302,9 @@ export function createClaudeTranslator({ threadId, turnId = null, egdeskMcpServe
 
   function textDelta(block, text) {
     if (!block || !text) return []
-    if (text.length > L.maxDelta) stats.dropped.truncatedText++
-    return [n('item/agentMessage/delta', { itemId: block.itemId, delta: text.slice(0, L.maxDelta) })]
+    const clean = text.toWellFormed()
+    if (clean.length > L.maxDelta) stats.dropped.truncatedText++
+    return [n('item/agentMessage/delta', { itemId: block.itemId, delta: clean.slice(0, L.maxDelta).toWellFormed() })]
   }
 
   // The complete AssistantMessage of a streamed text block arrives before that
@@ -345,10 +346,10 @@ export function createClaudeTranslator({ threadId, turnId = null, egdeskMcpServe
         // An assistant message with `error` carries Claude's own error notice,
         // not an answer; the classified error reaches the turn instead.
         if (failure) { stats.withheld.errorNotices++; continue }
-        let text = typeof block.text === 'string' ? block.text : ''
+        let text = typeof block.text === 'string' ? block.text.toWellFormed() : ''
         const itemId = textItemId(messageId)
         if (!itemId) { skip('assistant/malformed'); continue }
-        if (text.length > L.maxAgentText) { text = text.slice(0, L.maxAgentText); stats.dropped.truncatedText++ }
+        if (text.length > L.maxAgentText) { text = text.slice(0, L.maxAgentText).toWellFormed(); stats.dropped.truncatedText++ }
         out.push(n('item/completed', { item: { id: itemId, type: 'agentMessage', text, phase: null } }))
       } else if (THINKING_BLOCKS.has(type)) stats.withheld.thinkingBlocks++
       else if (type === 'tool_use') out.push(...onToolUse(block))
@@ -372,10 +373,11 @@ export function createClaudeTranslator({ threadId, turnId = null, egdeskMcpServe
     }
     if (FILE_TOOLS.has(name)) {
       const target = input[FILE_TOOLS.get(name)]
+      const safePath = typeof target === 'string' ? target.toWellFormed().replace(/[\u0000-\u001f\u007f]/g, '').slice(0, L.maxPath).toWellFormed() : ''
       // Path only. Write cannot tell a new file from an overwrite → update.
       return [n('item/started', { item: keep('item', {
         id, type: 'fileChange', status: 'inProgress',
-        changes: typeof target === 'string' && target ? [{ path: target.slice(0, L.maxPath), kind: { type: 'update' } }] : [],
+        changes: safePath ? [{ path: safePath, kind: { type: 'update' } }] : [],
       }) })]
     }
     if (AGENT_TOOLS.has(name)) {

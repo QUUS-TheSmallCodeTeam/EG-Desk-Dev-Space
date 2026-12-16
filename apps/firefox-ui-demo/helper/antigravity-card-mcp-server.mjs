@@ -20,6 +20,7 @@ import { fileURLToPath } from 'node:url'
 import { publicText } from './codex-chat-values.mjs'
 import { extractErrorText } from './egdesk-error-text.mjs'
 import { isAuthOpaqueUrl } from './egdesk-auth-opaque.mjs'
+import { maskSecrets } from './egdesk-secret-mask.mjs'
 import {
   isSensitivePreviewUrl,
   previewThumbnailPolicy,
@@ -97,12 +98,38 @@ const INVALID_REQUEST = -32600
 const METHOD_NOT_FOUND = -32601
 const INVALID_PARAMS = -32602
 const INTERNAL_ERROR = -32603
+const MAX_JSON_DEPTH = 32
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+const UTF8_STRICT = new TextDecoder('utf-8', { fatal: true })
 
 const plainObject = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value)
 const jsonRpcId = value => (typeof value === 'string' && value.length <= 300) || Number.isSafeInteger(value) ? value : undefined
 const cleanLine = (value, max) => {
   if (typeof value !== 'string') return ''
-  return publicText(value.replace(/\s+/g, ' ').trim(), max)
+  return publicText(value.toWellFormed().replace(/\s+/g, ' ').trim(), max)
+}
+
+function sanitizeRpcPayload(value, depth = 0) {
+  if (depth > MAX_JSON_DEPTH) return { ok: false, value: null }
+  if (typeof value === 'string') return { ok: true, value: value.isWellFormed() ? value : value.toWellFormed() }
+  if (value === null || typeof value !== 'object') return { ok: true, value }
+  if (Array.isArray(value)) {
+    const out = new Array(value.length)
+    for (let i = 0; i < value.length; i++) {
+      const child = sanitizeRpcPayload(value[i], depth + 1)
+      if (!child.ok) return child
+      out[i] = child.value
+    }
+    return { ok: true, value: out }
+  }
+  const out = {}
+  for (const key of Object.keys(value)) {
+    if (FORBIDDEN_KEYS.has(key)) continue
+    const child = sanitizeRpcPayload(value[key], depth + 1)
+    if (!child.ok) return child
+    out[key] = child.value
+  }
+  return { ok: true, value: out }
 }
 
 const EXTRA_OPAQUE_AUTH_HOSTS = Object.freeze(['accounts.google.com'])
@@ -799,7 +826,9 @@ function resolveCardScope(ctx, state, liveCardIds, resolveScopeFn = null) {
     try {
       const extra = resolveScopeFn(ctx)
       if (plainObject(extra)) resolved = extra
-    } catch {}
+    } catch {
+      return conflictScope()
+    }
   }
   if (resolved?.scopeConflict === true) return conflictScope()
   // When resolveScopeFn returns an authoritative scope (backed by chatStore/deskStore),
@@ -1224,7 +1253,7 @@ export function createEgdeskReadOnlyCardReader({
             const errCode = /^[A-Z0-9_]{1,64}$/.test(live.error.code) ? live.error.code : 'BROWSER_OBSERVATION_UNAVAILABLE'
             liveError = {
               code: errCode,
-              message: cleanLine(extractErrorText(live.error.message), 200) || 'Live Browser observation unavailable',
+              message: cleanLine(maskSecrets(extractErrorText(live.error.message)), 200) || 'Live Browser observation unavailable',
             }
           } else {
             const livePolicy = cardSecurityPolicy(live, screen)
@@ -1343,7 +1372,11 @@ function readRequestBody(req, maxBytes) {
     req.on('end', () => {
       if (done) return
       done = true
-      resolve(Buffer.concat(chunks).toString('utf8'))
+      try {
+        resolve(UTF8_STRICT.decode(Buffer.concat(chunks)))
+      } catch {
+        reject(Object.assign(new Error('Invalid UTF-8 request body'), { statusCode: 400, code: 'INVALID_UTF8' }))
+      }
     })
     req.on('aborted', () => {
       fail(Object.assign(new Error('Request aborted before completion'), { code: 'REQUEST_ABORTED' }))
@@ -1431,8 +1464,14 @@ export function createAntigravityCardMcpServer({
     return null
   }
 
-  async function innerHandleRpc(message, sessionContext = {}, sessionNonce = null) {
+  async function innerHandleRpc(rawMessage, sessionContext = {}, sessionNonce = null) {
     stats.requests++
+    const sanitized = sanitizeRpcPayload(rawMessage)
+    if (!sanitized.ok) {
+      stats.rejected++
+      return rpcErr(jsonRpcId(rawMessage?.id), INVALID_REQUEST, 'Invalid JSON-RPC 2.0 request: nesting depth limit exceeded')
+    }
+    const message = sanitized.value
     if (!plainObject(message) || message.jsonrpc !== JSONRPC || typeof message.method !== 'string') {
       stats.rejected++
       return rpcErr(jsonRpcId(message?.id), INVALID_REQUEST, 'Invalid JSON-RPC 2.0 request')
@@ -1608,6 +1647,16 @@ export function createAntigravityCardMcpServer({
             send(403, { error: 'Forbidden host' })
             return
           }
+          if (req.headers.origin !== undefined) {
+            const originHeader = String(req.headers.origin || '').trim().toLowerCase()
+            const allowedOrigins = new Set([`http://127.0.0.1:${listeningPort}`, `http://localhost:${listeningPort}`])
+            if (!allowedOrigins.has(originHeader)) {
+              stats.authFailed++
+              notify({ kind: 'auth', outcome: 'rejected', reason: 'forbidden_origin' })
+              send(403, { error: 'Forbidden origin' })
+              return
+            }
+          }
           let pathname
           try {
             pathname = new URL(req.url || '/', `http://${host}:${listeningPort}`).pathname
@@ -1660,6 +1709,11 @@ export function createAntigravityCardMcpServer({
           send(200, reply)
         } catch (error) {
           if (error?.code === 'REQUEST_ABORTED' || res.destroyed || res.writableEnded) {
+            return
+          }
+          if (error?.statusCode === 400 && error?.code === 'INVALID_UTF8') {
+            stats.rejected++
+            send(400, rpcErr(null, PARSE_ERROR, 'Invalid UTF-8'))
             return
           }
           if (error?.statusCode === 413) {

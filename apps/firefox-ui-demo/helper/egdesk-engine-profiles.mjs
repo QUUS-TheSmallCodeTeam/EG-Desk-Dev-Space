@@ -1,7 +1,7 @@
 import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readSync, realpathSync, renameSync, rmSync, unlinkSync, writeSync } from 'node:fs'
 import { randomBytes } from 'node:crypto'
 import path from 'node:path'
-import { isOwnedAndPrivate } from './egdesk-private-files.mjs'
+import { hasSymlinkAncestorSync, isOwnedAndPrivate } from './egdesk-private-files.mjs'
 
 // SUB-11 Engine Profiles: which login (account slot) an engine runs with.
 // One small private JSON file beside the bridge settings:
@@ -32,9 +32,22 @@ const errorCode = error => (typeof error?.code === 'string' && /^[A-Z0-9_]{1,32}
 const isPlainObject = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value) && Object.getPrototypeOf(value) === Object.prototype
 const profileError = (code, message, httpStatus = 400) => Object.assign(new Error(message), { code, httpStatus })
 
-/** A label the person typed: NFC-normalized, trimmed, 1..60 characters, no control characters. */
+const UTF8_STRICT = new TextDecoder('utf-8', { fatal: true })
+const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+
+function hasUnsafeKeys(value, depth = 0) {
+  if (depth > 32) return true
+  if (!value || typeof value !== 'object') return false
+  if (Array.isArray(value)) return value.some(item => hasUnsafeKeys(item, depth + 1))
+  for (const key of Object.keys(value)) {
+    if (UNSAFE_KEYS.has(key) || hasUnsafeKeys(value[key], depth + 1)) return true
+  }
+  return false
+}
+
+/** A label the person typed: NFC-normalized, trimmed, 1..60 characters, no control characters or lone surrogates. */
 export function normalizeProfileLabel(value) {
-  if (typeof value !== 'string') return null
+  if (typeof value !== 'string' || !value.isWellFormed()) return null
   const label = value.normalize('NFC').replace(/\s+/g, ' ').trim()
   return label && Array.from(label).length <= 60 && !/[\u0000-\u001f\u007f]/.test(label) ? label : null
 }
@@ -44,7 +57,7 @@ class ContentError extends Error {}
 function parseFile(text) {
   let data
   try { data = JSON.parse(text) } catch { throw new ContentError('not JSON') }
-  if (!isPlainObject(data)) throw new ContentError('not an object')
+  if (!isPlainObject(data) || hasUnsafeKeys(data)) throw new ContentError('not an object')
   if (data.version !== ENGINE_PROFILES_VERSION) {
     if (Number.isSafeInteger(data.version) && data.version > ENGINE_PROFILES_VERSION) return { unsupported: true }
     throw new ContentError('unknown version')
@@ -89,7 +102,9 @@ function readPrivate(file) {
       read += n
     }
     if (read > MAX_FILE_BYTES) throw new ContentError('too large')
-    return { text: buffer.subarray(0, read).toString('utf8') }
+    let text
+    try { text = UTF8_STRICT.decode(buffer.subarray(0, read)) } catch { throw new ContentError('invalid UTF-8') }
+    return { text }
   } finally { closeSync(fd) }
 }
 
@@ -110,15 +125,26 @@ const shellQuote = value => `'${String(value).replace(/'/g, `'\\''`)}'`
  */
 export function openEngineProfiles({ dataDir, log = defaultLog, now = Date.now, randomId = () => randomBytes(6).toString('hex'), isolatedCodex = false } = {}) {
   const say = message => { try { log(message) } catch {} }
+  const safeNow = () => {
+    try {
+      const ts = typeof now === 'function' ? Number(now()) : Date.now()
+      if (Number.isSafeInteger(ts) && ts >= 0) return ts
+    } catch {}
+    return Date.now()
+  }
   let status = 'unavailable', writable = false, dir = null, file = null, enginesDir = null
   let profiles = [], active = {}
   try {
     if (typeof dataDir !== 'string' || !dataDir || dataDir.includes('\0') || !path.isAbsolute(dataDir)) throw Object.assign(new Error('dataDir must be absolute'), { code: 'INVALID_DATA_DIR' })
     const targetDir = path.resolve(dataDir)
+    if (hasSymlinkAncestorSync(targetDir)) throw Object.assign(new Error('not private'), { code: 'NOT_PRIVATE' })
     let existing = null
     try { existing = lstatSync(targetDir) } catch (error) { if (error?.code !== 'ENOENT') throw error }
     if (existing && (!existing.isDirectory() || existing.isSymbolicLink())) throw Object.assign(new Error('not private'), { code: 'NOT_PRIVATE' })
-    if (!existing) mkdirSync(targetDir, { recursive: true, mode: 0o700 })
+    if (!existing) {
+      mkdirSync(targetDir, { recursive: true, mode: 0o700 })
+      if (hasSymlinkAncestorSync(targetDir)) throw Object.assign(new Error('not private'), { code: 'NOT_PRIVATE' })
+    }
     const stat = lstatSync(targetDir)
     dir = realpathSync.native(targetDir)
     if (!stat.isDirectory() || stat.isSymbolicLink() || !isOwnedAndPrivate(dir, stat, 0o077)) throw Object.assign(new Error('not private'), { code: 'NOT_PRIVATE' })
@@ -139,7 +165,7 @@ export function openEngineProfiles({ dataDir, log = defaultLog, now = Date.now, 
       }
     } catch (error) {
       if (error instanceof ContentError) {
-        const aside = `${ENGINE_PROFILES_FILE}.corrupt-${now()}-${randomBytes(4).toString('hex')}`
+        const aside = `${ENGINE_PROFILES_FILE}.corrupt-${safeNow()}-${randomBytes(4).toString('hex')}`
         try { renameSync(file, path.join(dir, aside)); status = 'recovered'; writable = true; say(`${ENGINE_PROFILES_FILE} was not valid (${error.message}); kept it as ${aside}`) }
         catch (moveError) { status = 'unreadable'; say(`${ENGINE_PROFILES_FILE} was not valid (${error.message}) and could not be set aside (${errorCode(moveError)})`) }
       } else { status = 'unreadable'; say(`${ENGINE_PROFILES_FILE} could not be read (${errorCode(error)})`) }
@@ -180,6 +206,9 @@ export function openEngineProfiles({ dataDir, log = defaultLog, now = Date.now, 
   const activeId = engine => (engine === 'claude' && active.claude && find(active.claude) ? active.claude : (typeof engine === 'string' && Object.hasOwn(DEFAULT_ENGINE_PROFILE_IDS, engine) ? DEFAULT_ENGINE_PROFILE_IDS[engine] : null))
 
   function assertPrivateDir(target) {
+    if (hasSymlinkAncestorSync(target)) {
+      throw Object.assign(new Error('not private'), { code: 'NOT_PRIVATE' })
+    }
     const stat = lstatSync(target)
     if (!stat.isDirectory() || stat.isSymbolicLink() || realpathSync.native(target) !== target || !isOwnedAndPrivate(target, stat, 0o077)) {
       throw Object.assign(new Error('not private'), { code: 'NOT_PRIVATE' })

@@ -8,10 +8,14 @@ import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { extractErrorText } from './egdesk-error-text.mjs'
 import { endStdioProcessGracefully, gracefulExitOn } from './egdesk-graceful-exit.mjs' // 임시 이름 (round 20261215 EXITFIX), flag default off
+import { maskSecrets } from './egdesk-secret-mask.mjs'
 import { redactLocalPathsInSnippet, redactSensitiveText } from '../overlay/resources/EGDeskTextSanitizer.sys.mjs'
 
 const HEADER_NAME = 'X-EGDesk-Mcp-Nonce'
 const CR_BYTE = Buffer.from([0x0d])
+const MAX_JSON_DEPTH = 32
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+const UTF8_STRICT = new TextDecoder('utf-8', { fatal: true })
 export const MAX_LINE_BYTES = 256 * 1024
 export const MAX_RESPONSE_BYTES = 4 * 1024 * 1024
 export const DEFAULT_FETCH_TIMEOUT_MS = 15_000
@@ -19,10 +23,33 @@ export const DEFAULT_FETCH_TIMEOUT_MS = 15_000
 const safeJsonRpcId = value =>
   (typeof value === 'string' && value.length <= 300) || Number.isSafeInteger(value) ? value : null
 
+function sanitizeIncomingJson(value, depth = 0) {
+  if (depth > MAX_JSON_DEPTH) return { ok: false, value: null }
+  if (typeof value === 'string') return { ok: true, value: value.isWellFormed() ? value : value.toWellFormed() }
+  if (value === null || typeof value !== 'object') return { ok: true, value }
+  if (Array.isArray(value)) {
+    const out = new Array(value.length)
+    for (let i = 0; i < value.length; i++) {
+      const child = sanitizeIncomingJson(value[i], depth + 1)
+      if (!child.ok) return child
+      out[i] = child.value
+    }
+    return { ok: true, value: out }
+  }
+  const out = {}
+  for (const key of Object.keys(value)) {
+    if (FORBIDDEN_KEYS.has(key)) continue
+    const child = sanitizeIncomingJson(value[key], depth + 1)
+    if (!child.ok) return child
+    out[key] = child.value
+  }
+  return { ok: true, value: out }
+}
+
 function sanitizeBridgeErrorText(raw) {
   const text = typeof raw === 'string' ? raw : ''
   if (!text) return 'MCP bridge error'
-  let s = text
+  let s = text.toWellFormed()
   try {
     s = redactLocalPathsInSnippet(s)
     const redacted = redactSensitiveText(s, {
@@ -34,10 +61,25 @@ function sanitizeBridgeErrorText(raw) {
     })
     s = typeof redacted === 'string' ? redacted : (typeof redacted?.text === 'string' ? redacted.text : s)
   } catch {}
+  try {
+    s = maskSecrets(s)
+  } catch {}
   return s
-    .replace(/\b(?:sk-[A-Za-z0-9_-]{12,}|ghp_[A-Za-z0-9]{20,}|Bearer\s+[A-Za-z0-9._~+/=-]{12,})\b/g, '[redacted]')
+    .replace(/\b(?:sk-[A-Za-z0-9_-]{12,}|ghp_[A-Za-z0-9]{20,}|Bearer\s+[A-Za-z0-9._~+/=-]{12,})\b/gi, '[redacted]')
     .replace(/(?:\/Users\/|\/home\/|\/private\/var\/|[A-Za-z]:\\Users\\)[^\s"'<>|]+/g, '[local-path]')
+    .toWellFormed()
     .slice(0, 300)
+}
+
+function sanitizeForwardedErrorReply(reply) {
+  if (!reply || typeof reply !== 'object') return reply
+  if (reply.error && typeof reply.error === 'object' && typeof reply.error.message === 'string') {
+    return {
+      ...reply,
+      error: { ...reply.error, message: sanitizeBridgeErrorText(reply.error.message) },
+    }
+  }
+  return reply
 }
 
 async function readBoundedText(response, maxBytes, signal = null) {
@@ -142,12 +184,12 @@ export function createHttpMcpForwarder({
     if (!response.ok) {
       try {
         const parsed = JSON.parse(text)
-        if (parsed && parsed.jsonrpc === '2.0') return parsed
+        if (parsed && parsed.jsonrpc === '2.0') return sanitizeForwardedErrorReply(parsed)
       } catch {}
       throw new Error(`EG-Desk card MCP server returned HTTP ${response.status}`)
     }
     const trimmed = text.trim()
-    return trimmed ? JSON.parse(trimmed) : null
+    return trimmed ? sanitizeForwardedErrorReply(JSON.parse(trimmed)) : null
   }
 }
 
@@ -237,19 +279,41 @@ export function attachStdioMcpBridge({
           writeLine({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } })
           return
         }
+        const cleaned = sanitizeIncomingJson(message)
+        if (!cleaned.ok) {
+          writeLine({
+            jsonrpc: '2.0',
+            id: safeJsonRpcId(message?.id),
+            error: { code: -32600, message: 'Invalid JSON-RPC 2.0 request: nesting depth limit exceeded' },
+          })
+          return
+        }
+        const safeMessage = cleaned.value
         try {
-          const reply = await forward(message, { signal: abortController.signal })
+          const reply = await forward(safeMessage, { signal: abortController.signal })
           if (reply !== null && reply !== undefined) writeLine(reply)
         } catch (error) {
           if (closed || abortController.signal.aborted) return
-          if (message && typeof message === 'object' && Object.hasOwn(message, 'id') && message.id !== undefined) {
+          if (safeMessage && typeof safeMessage === 'object' && Object.hasOwn(safeMessage, 'id') && safeMessage.id !== undefined) {
             writeLine({
               jsonrpc: '2.0',
-              id: safeJsonRpcId(message.id),
+              id: safeJsonRpcId(safeMessage.id),
               error: { code: -32603, message: sanitizeBridgeErrorText(extractErrorText(error)) },
             })
           }
         }
+      } finally {
+        trackExit()
+      }
+    })
+  }
+
+  const enqueueParseError = () => {
+    trackEnter()
+    chain = chain.then(() => {
+      try {
+        if (closed || abortController.signal.aborted) return
+        writeLine({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } })
       } finally {
         trackExit()
       }
@@ -264,7 +328,14 @@ export function attachStdioMcpBridge({
     const trimmedCr = combined.length > 0 && combined[combined.length - 1] === 0x0d
       ? combined.subarray(0, combined.length - 1)
       : combined
-    enqueueLine(trimmedCr.toString('utf8'), trimmedCr.length)
+    let decoded
+    try {
+      decoded = UTF8_STRICT.decode(trimmedCr)
+    } catch {
+      enqueueParseError()
+      return
+    }
+    enqueueLine(decoded, trimmedCr.length)
   }
 
   const appendSegment = (segment, terminated) => {

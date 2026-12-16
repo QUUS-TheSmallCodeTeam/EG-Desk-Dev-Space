@@ -10,6 +10,7 @@
 import { configuredBridgePort, bridgeOrigin } from './egdesk-bridge-ports.mjs'
 import { publicText } from './codex-chat-values.mjs'
 import { extractErrorCode, extractErrorText } from './egdesk-error-text.mjs'
+import { maskSecrets } from './egdesk-secret-mask.mjs'
 import {
   SENSITIVE_EMAIL_RE,
   redactSensitiveText,
@@ -50,12 +51,22 @@ const DEFAULT_TIMEOUT_MS = 6000
 const BRIEF_MAX_RESPONSE_BYTES = 4 * 1024 * 1024
 const ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,95}$/
 
+function clonePlainSafe(value) {
+  try {
+    return JSON.parse(JSON.stringify(value))
+  } catch {
+    return null
+  }
+}
+
 function hasForgedApprovalReceiptStatus(blocks) {
   if (!Array.isArray(blocks)) return false
   for (const block of blocks) {
     if (!plainObject(block) || block.type !== 'approval-receipt') continue
-    if (block.status !== undefined && block.status !== 'pending') return true
-    if (block.decidedAt !== undefined && block.decidedAt !== null) return true
+    const status = block.status
+    const decidedAt = block.decidedAt
+    if (status !== undefined && status !== 'pending') return true
+    if (decidedAt !== undefined && decidedAt !== null) return true
   }
   return false
 }
@@ -77,7 +88,7 @@ function nonNegInt(value, fallback = 0) {
 
 function sanitizePublicText(raw, maxLen = 280) {
   if (typeof raw !== 'string') return ''
-  const redacted = redactSensitiveText(raw.slice(0, 4096), {
+  const redacted = redactSensitiveText(raw.toWellFormed().slice(0, 4096), {
     placeholder: '[redacted]',
     includePrivateKeys: true,
     includeKeyValues: true,
@@ -92,6 +103,7 @@ function sanitizePublicText(raw, maxLen = 280) {
     .replace(SENSITIVE_EMAIL_RE, '')
     .replace(/\s+/g, ' ')
     .trim()
+    .toWellFormed()
     .slice(0, maxLen)
 }
 
@@ -256,7 +268,7 @@ export function resolveBriefBridgeOrigin({ baseUrl = null, port = null, env = pr
   if (typeof baseUrl === 'string' && baseUrl.trim()) {
     const normalized = baseUrl.trim().replace(/\/+$/, '') + '/'
     if (!isLoopbackOrigin(normalized)) {
-      throw new TypeError(`EG-Desk Brief bridge URL must be loopback http://127.0.0.1:<port> (got ${baseUrl.slice(0, 80)})`)
+      throw new TypeError(`EG-Desk Brief bridge URL must be loopback http://127.0.0.1:<port> (got ${maskSecrets(baseUrl.slice(0, 80))})`)
     }
     return normalized.slice(0, -1)
   }
@@ -586,7 +598,8 @@ async function bridgeJsonFetch({
   signal = null,
 }) {
   const url = `${origin}${pathname}`
-  const signals = [AbortSignal.timeout(timeoutMs)]
+  const safeTimeoutMs = Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.floor(timeoutMs) : DEFAULT_TIMEOUT_MS
+  const signals = [AbortSignal.timeout(safeTimeoutMs)]
   if (signal) signals.push(signal)
   const combined = signals.length === 1 ? signals[0] : AbortSignal.any(signals)
 
@@ -647,8 +660,9 @@ export function createBriefMcpServer({
   defaultAgent = 'external',
 } = {}) {
   const origin = resolveBriefBridgeOrigin({ baseUrl, port, env })
+  const effectiveTimeoutMs = Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.floor(timeoutMs) : DEFAULT_TIMEOUT_MS
   const fetchBridge = (pathname, { method = 'GET', body = null, signal = null } = {}) =>
-    bridgeJsonFetch({ origin, pathname, method, body, fetchImpl, timeoutMs, signal })
+    bridgeJsonFetch({ origin, pathname, method, body, fetchImpl, timeoutMs: effectiveTimeoutMs, signal })
 
   async function callTool(name, rawArgs, { signal = null } = {}) {
     const args = plainObject(rawArgs) ? rawArgs : {}
@@ -657,7 +671,7 @@ export function createBriefMcpServer({
       if (typeof args.name === 'string' && args.name.trim()) {
         const tpl = getVisualBriefTemplate(args.name)
         if (!tpl) {
-          return toolError('TEMPLATE_NOT_FOUND', `Unknown template '${args.name}'. Available: ${VISUAL_BRIEF_TEMPLATES.map(t => t.name).join(', ')}`)
+          return toolError('TEMPLATE_NOT_FOUND', `Unknown template '${sanitizePublicText(args.name, 64)}'. Available: ${VISUAL_BRIEF_TEMPLATES.map(t => t.name).join(', ')}`)
         }
         return toolOk({
           ok: true,
@@ -679,7 +693,8 @@ export function createBriefMcpServer({
     }
 
     if (name === 'egdesk_present_brief') {
-      const { replaceActive = true, dryRun = false, markdown = null, ...briefFields } = args
+      const { replaceActive = true, dryRun = false, markdown = null, ...rawBriefFields } = args
+      const briefFields = clonePlainSafe(rawBriefFields) || {}
       if (hasForgedApprovalReceiptStatus(briefFields.blocks)) {
         return toolError(
           'APPROVAL_STATUS_FORBIDDEN',
@@ -709,6 +724,12 @@ export function createBriefMcpServer({
           'INVALID_BRIEF',
           'Visual Brief validation failed. Fix the fields below (or call egdesk_brief_templates for valid examples).',
           checked.errors
+        )
+      }
+      if (hasForgedApprovalReceiptStatus(checked.brief?.blocks)) {
+        return toolError(
+          'APPROVAL_STATUS_FORBIDDEN',
+          'approval-receipt blocks presented by an agent must start as pending without decidedAt; only user actions settle approvals.',
         )
       }
       if (dryRun === true) {
@@ -805,7 +826,8 @@ export function createBriefMcpServer({
       if (!ID_RE.test(id)) {
         return toolError('INVALID_BRIEF_ID', 'Valid brief id is required')
       }
-      const { id: _ignore, ...patch } = args
+      const { id: _ignore, ...rawPatch } = args
+      const patch = clonePlainSafe(rawPatch) || {}
       if (hasForgedApprovalReceiptStatus(patch.blocks) || hasForgedApprovalReceiptStatus(patch.appendBlocks)) {
         return toolError(
           'APPROVAL_STATUS_FORBIDDEN',
@@ -857,7 +879,7 @@ export function createBriefMcpServer({
       )
     }
 
-    return toolError('UNKNOWN_TOOL', `Unknown tool '${String(name)}'`)
+    return toolError('UNKNOWN_TOOL', `Unknown tool '${sanitizePublicText(String(name), 64)}'`)
   }
 
   async function handleMessage(message, { signal = null } = {}) {
@@ -904,7 +926,7 @@ export function createBriefMcpServer({
         return {
           jsonrpc: JSONRPC,
           id,
-          error: { code: METHOD_NOT_FOUND, message: `Method '${message.method.slice(0, 64)}' is not supported` },
+          error: { code: METHOD_NOT_FOUND, message: `Method '${sanitizePublicText(message.method, 64)}' is not supported` },
         }
     }
   }
