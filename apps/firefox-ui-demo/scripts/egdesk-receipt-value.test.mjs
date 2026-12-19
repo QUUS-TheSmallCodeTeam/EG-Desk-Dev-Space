@@ -141,6 +141,6 @@ test('6: flag off identity: the lane commit minus its own inserted pieces is the
 test('7: hygiene: the lane\'s added text has no em dash and no home path', () => {
   for (const rel of ['helper/egdesk-membrain-auto.mjs', 'overlay/resources/EGDeskMembrainOntology.sys.mjs', 'scripts/egdesk-receipt-value.test.mjs']) {
     const added = read(rel).split('\n').filter(l => /RCPTVALUE|RECEIPT_VALUE|recordValue|receiptValue/.test(l))
-    for (const l of added) { assert.equal(l.includes('\u2014') && !/doesNotMatch/.test(l), false); assert.equal(l.includes('/Users/' + 'minsoocha'), false) }
+    for (const l of added) { assert.equal(l.includes('\u2014') && !/doesNotMatch/.test(l), false); assert.equal(/\/Users\/[A-Za-z0-9._-]+/.test(l), false) }
   }
 })

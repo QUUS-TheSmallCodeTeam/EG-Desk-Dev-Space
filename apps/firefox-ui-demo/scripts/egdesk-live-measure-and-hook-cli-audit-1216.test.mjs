@@ -420,7 +420,7 @@ test('9. egdesk-decision-real-measure: inert import; refuses duplicate --out, si
 test('10. egdesk-entry-first-step-real-measure: removes hardcoded personal key file, inert import, dry-run default, strict args, and redacts error secrets', async () => {
   const script = path.join(HERE, 'egdesk-entry-first-step-real-measure.mjs')
   const src = fs.readFileSync(script, 'utf8')
-  assert.doesNotMatch(src, /openai-api-key-20261122|\/Users\/minsoocha\/\.aside/, 'must not hardcode personal API key attachment path')
+  assert.doesNotMatch(src, /openai-api-key-\d{8}|\/Users\/[A-Za-z0-9._-]+\/\.aside/, 'must not hardcode personal API key attachment path')
   assertInertImport(script, 'egdesk-entry-first-step-real-measure')
 
   // Dry run by default without any key or network
@@ -486,7 +486,7 @@ test('11. egdesk-entry-placeless-measure: inert import; refuses invalid --budget
 test('12. egdesk-entry-route-real-measure: removes hardcoded personal key file, inert import, dry-run default, strict args, call ceiling, and secret redaction', async () => {
   const script = path.join(HERE, 'egdesk-entry-route-real-measure.mjs')
   const src = fs.readFileSync(script, 'utf8')
-  assert.doesNotMatch(src, /openai-api-key-20261122|\/Users\/minsoocha\/\.aside/, 'must not hardcode personal API key attachment path')
+  assert.doesNotMatch(src, /openai-api-key-\d{8}|\/Users\/[A-Za-z0-9._-]+\/\.aside/, 'must not hardcode personal API key attachment path')
   assertInertImport(script, 'egdesk-entry-route-real-measure')
 
   const dry = runNode(script, ['2', 'late'])
@@ -524,7 +524,7 @@ test('12. egdesk-entry-route-real-measure: removes hardcoded personal key file, 
 test('13. egdesk-post-submit-real-measure: removes hardcoded key file, inert import, dry-run default, strict goalIndex, and fixes error-as-ok false-green scoring', async () => {
   const script = path.join(HERE, 'egdesk-post-submit-real-measure.mjs')
   const src = fs.readFileSync(script, 'utf8')
-  assert.doesNotMatch(src, /openai-api-key-20261122|\/Users\/minsoocha\/\.aside/, 'must not hardcode personal API key attachment path')
+  assert.doesNotMatch(src, /openai-api-key-\d{8}|\/Users\/[A-Za-z0-9._-]+\/\.aside/, 'must not hardcode personal API key attachment path')
   assertInertImport(script, 'egdesk-post-submit-real-measure')
 
   const dry = runNode(script, ['2', '1'])

@@ -1,0 +1,304 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>시안 C · 우측 미니 점프 알약 + 퀵 집중</title>
+<style>
+  :root {
+    --wood: #ece7dc;
+    --paper: #fffefa;
+    --ink: #222723;
+    --muted: #555c54;
+    --line: #cbc7bd;
+    --line-strong: #5c635a;
+    --primary: #2f5239;
+    --primary-soft: #dfebe0;
+    --blue-bg: #e4eef9;
+    --blue-ink: #1d4b82;
+    --good-bg: #e1efe4;
+    --good-ink: #1d4d2c;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0; height: 100%; overflow: hidden;
+    background: #faf9f5; color: var(--ink);
+    font-family: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Pretendard", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  .shell {
+    display: flex; flex-direction: column; height: 100vh;
+    padding: 28px 30px 26px; gap: 20px;
+  }
+  .head {
+    display: flex; align-items: center; justify-content: space-between; gap: 14px;
+  }
+  .title-wrap { display: flex; align-items: center; gap: 14px; }
+  .badge-id {
+    background: var(--primary); color: #fffefa;
+    font-size: 30px; font-weight: 800; padding: 8px 20px; border-radius: 999px;
+  }
+  h1 { margin: 0; font-size: 38px; font-weight: 800; letter-spacing: -0.02em; }
+  .live-pill {
+    font-size: 27px; font-weight: 800; padding: 10px 20px; border-radius: 999px;
+    background: var(--paper); border: 2.5px solid var(--line-strong); color: var(--muted);
+    white-space: nowrap; transition: background 0.15s, color 0.15s, border-color 0.15s;
+  }
+  .live-pill.desk { background: var(--good-bg); color: var(--good-ink); border-color: var(--primary); }
+  .live-pill.card { background: var(--blue-bg); color: var(--blue-ink); border-color: #3568a8; }
+
+  .hint-bar {
+    font-size: 28px; font-weight: 600; color: var(--muted);
+    background: var(--paper); border: 2px solid var(--line); border-radius: 16px;
+    padding: 14px 22px; display: flex; align-items: center; justify-content: space-between;
+  }
+  .hint-bar strong { color: var(--ink); }
+
+  .desk-stage {
+    flex: 1 1 auto; min-height: 0; position: relative;
+    border-radius: 22px; border: 3px solid var(--line-strong);
+    background-color: var(--wood);
+    background-image: radial-gradient(circle, rgba(90, 96, 88, 0.24) 2px, transparent 2px);
+    background-size: 42px 42px;
+    overflow: hidden;
+    display: flex; align-items: center; justify-content: center;
+    transition: background-color 0.2s;
+  }
+  .desk-stage.focus-on {
+    background-color: #2c312d;
+    background-image: none;
+  }
+  .desk-mover {
+    display: flex; align-items: center; gap: 18px;
+    transform: translate(0px, 0px);
+    transition: transform 0.1s ease-out;
+  }
+  .mock-card {
+    width: 980px; height: 670px;
+    background: var(--paper); border: 3px solid var(--primary);
+    border-radius: 22px; box-shadow: 0 14px 36px rgba(34, 39, 35, 0.12);
+    display: flex; flex-direction: column; overflow: hidden;
+    transition: width 0.2s, height 0.2s;
+  }
+  .desk-stage.focus-on .mock-card {
+    width: 1180px; height: 730px;
+    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
+  }
+  .mock-card-head {
+    padding: 18px 26px; background: #f5f3ec; border-bottom: 2px solid var(--line);
+    display: flex; align-items: center; justify-content: space-between;
+    font-size: 29px; font-weight: 800; color: var(--ink);
+  }
+  .focus-exit-btn {
+    display: none; appearance: none;
+    background: var(--primary); color: #fffefa; border: none;
+    border-radius: 999px; padding: 8px 20px; font-size: 24px; font-weight: 800; cursor: pointer;
+  }
+  .desk-stage.focus-on .focus-exit-btn { display: inline-flex; }
+  .desk-stage.focus-on .mode-tag { display: none; }
+  .mode-tag {
+    font-size: 24px; font-weight: 700; color: var(--primary);
+    background: var(--primary-soft); padding: 5px 16px; border-radius: 999px;
+  }
+  .mock-body {
+    flex: 1 1 auto; min-height: 0; overflow: hidden; position: relative;
+    padding: 24px 30px;
+  }
+  .mock-content {
+    display: flex; flex-direction: column; gap: 20px;
+    transition: transform 0.22s ease;
+  }
+  .doc-item {
+    background: #faf9f5; border: 2px solid #dedad0; border-radius: 16px;
+    padding: 18px 24px;
+  }
+  .doc-item h3 { margin: 0 0 8px; font-size: 30px; font-weight: 800; color: var(--ink); }
+  .doc-item p { margin: 0; font-size: 26px; line-height: 1.45; color: var(--muted); }
+
+  /* OPTION C: Minimal Floating Vertical Pill (Page Jump + Quick Focus) */
+  .mini-pill {
+    width: 84px;
+    background: var(--paper); border: 3px solid var(--line-strong);
+    border-radius: 999px; box-shadow: 0 12px 28px rgba(34, 39, 35, 0.14);
+    display: flex; flex-direction: column; align-items: center;
+    padding: 16px 0; gap: 16px; user-select: none;
+  }
+  .desk-stage.focus-on .mini-pill { display: none; }
+  .pill-btn {
+    width: 58px; height: 58px; border-radius: 999px;
+    border: 2px solid var(--line-strong); background: #f5f4ee; color: var(--ink);
+    font-size: 27px; font-weight: 800; cursor: pointer;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .pill-btn:hover { background: var(--primary-soft); border-color: var(--primary); color: var(--primary); }
+  .pill-btn.focus-btn {
+    background: var(--primary); color: #fffefa; border-color: var(--primary);
+    font-size: 24px;
+  }
+  .dots { display: flex; flex-direction: column; gap: 10px; align-items: center; }
+  .dot {
+    width: 14px; height: 14px; border-radius: 999px;
+    background: #d0ccc2; transition: transform 0.15s, background 0.15s;
+  }
+  .dot.on { background: var(--primary); transform: scale(1.35); }
+  .page-lbl { font-size: 21px; font-weight: 800; color: var(--primary); }
+  .sep { width: 42px; height: 2px; background: var(--line); }
+
+  .desk-badge {
+    position: absolute; left: 20px; bottom: 18px;
+    background: rgba(255, 254, 250, 0.92); border: 2px solid var(--line-strong);
+    border-radius: 12px; padding: 8px 16px; font-size: 24px; font-weight: 700; color: var(--muted);
+  }
+  .verdict { display: flex; gap: 16px; }
+  .pill-pro, .pill-con {
+    flex: 1 1 0; padding: 14px 20px; border-radius: 14px; font-size: 27px; font-weight: 700;
+  }
+  .pill-pro { background: var(--good-bg); color: var(--good-ink); border: 2px solid #96bd9f; }
+  .pill-con { background: #f8efe4; color: #7d4517; border: 2px solid #dec2a2; }
+</style>
+</head>
+<body>
+<div class="shell">
+  <div class="head">
+    <div class="title-wrap">
+      <span class="badge-id">시안 C</span>
+      <h1>우측 미니 점프 알약</h1>
+    </div>
+    <span class="live-pill" id="livePill">▲▼ 점프 · ⤢ 집중 보기 체험</span>
+  </div>
+  <div class="hint-bar">
+    <span><strong>책상에서</strong> = ▲▼ 한 화면씩 훑기 (긴 막대 없음)</span>
+    <span><strong>길게 읽을 땐</strong> = ⤢ 눌러 집중 보기에서 자연 휠</span>
+  </div>
+  <div class="desk-stage" id="deskStage">
+    <div class="desk-mover" id="deskMover">
+      <div class="mock-card" id="mockCard">
+        <div class="mock-card-head">
+          <span>📄 주간 기획 회의록 (긴 문서 예시)</span>
+          <span class="mode-tag">책상 모드 · 휠=책상 이동</span>
+          <button type="button" class="focus-exit-btn" id="exitFocusBtn">← 책상으로 돌아가기</button>
+        </div>
+        <div class="mock-body" id="mockBody">
+          <div class="mock-content" id="mockContent"></div>
+        </div>
+      </div>
+      <div class="mini-pill">
+        <button type="button" class="pill-btn" id="btnPrev" title="이전 화면">▲</button>
+        <div class="dots" id="dots"></div>
+        <span class="page-lbl" id="pageLbl">1/4</span>
+        <button type="button" class="pill-btn" id="btnNext" title="다음 화면">▼</button>
+        <div class="sep"></div>
+        <button type="button" class="pill-btn focus-btn" id="btnFocus" title="집중 보기에서 휠 스크롤">⤢</button>
+      </div>
+    </div>
+    <div class="desk-badge" id="deskPos">책상 카메라 위치: (0, 0)</div>
+  </div>
+  <div class="verdict">
+    <div class="pill-pro">✓ 장점: 긴 막대 없어 가장 깔끔 · 철학 일치</div>
+    <div class="pill-con">△ 고려: 긴 문서의 중간 위치 점프는 약함</div>
+  </div>
+</div>
+<script>
+const ITEMS = [
+  ['1/4 · 시안 C의 철학', '책상은 "전체 배치와 훑기", 집중 보기는 "깊이 읽기"로 역할을 깔끔하게 나눕니다.'],
+  ['2/4 · 긴 스크롤바 제거', '카드 옆에 긴 트랙 대신 작은 알약 하나만 띄워 캔버스가 가장 쾌적합니다.'],
+  ['3/4 · ▲▼ 1클릭 페이지 점프', '책상에서 다음 단락이 궁금할 때만 ▲/▼로 한 화면씩 가볍게 넘겨 봅니다.'],
+  ['4/4 · ⤢ 1클릭 집중 보기 전환', '지금 오른쪽 ⤢ 버튼을 눌러 보세요! 집중 보기에서는 휠이 바로 카드 안을 스크롤합니다.'],
+  ['5 · 집중 보기 테스트 구역', '집중 보기 상태에서는 트랙패드/휠이 평소 브라우저처럼 부드럽게 문서를 움직입니다.'],
+  ['6 · 책상 복귀 시 다시 통일', '← 책상으로 돌아가기를 누르면 즉시 휠=캔버스 이동으로 돌아옵니다.'],
+];
+
+const contentEl = document.getElementById('mockContent');
+for (const [t, p] of ITEMS) {
+  const d = document.createElement('div');
+  d.className = 'doc-item';
+  d.innerHTML = `<h3>${t}</h3><p>${p}</p>`;
+  contentEl.appendChild(d);
+}
+
+const deskStage = document.getElementById('deskStage');
+const deskMover = document.getElementById('deskMover');
+const mockBody = document.getElementById('mockBody');
+const dotsEl = document.getElementById('dots');
+const pageLbl = document.getElementById('pageLbl');
+const livePill = document.getElementById('livePill');
+const deskPos = document.getElementById('deskPos');
+
+let panX = 0, panY = 0;
+let pageIdx = 0;
+const TOTAL_PAGES = 4;
+let focusMode = false;
+let focusScrollY = 0;
+let pillTimer = 0;
+
+function setPill(mode, text) {
+  livePill.className = 'live-pill ' + mode;
+  livePill.textContent = text;
+  clearTimeout(pillTimer);
+  pillTimer = setTimeout(() => {
+    livePill.className = 'live-pill';
+    livePill.textContent = focusMode ? '집중 보기 ON · 휠=카드 스크롤' : '▲▼ 점프 · ⤢ 집중 보기 체험';
+  }, 1800);
+}
+
+function renderPages() {
+  dotsEl.replaceChildren(...Array.from({ length: TOTAL_PAGES }, (_, i) => {
+    const s = document.createElement('span');
+    s.className = 'dot' + (i === pageIdx ? ' on' : '');
+    return s;
+  }));
+  pageLbl.textContent = `${pageIdx + 1}/${TOTAL_PAGES}`;
+  const maxContent = Math.max(0, contentEl.scrollHeight - mockBody.clientHeight + 40);
+  const y = Math.round((pageIdx / (TOTAL_PAGES - 1)) * maxContent);
+  focusScrollY = y;
+  contentEl.style.transform = `translateY(${-y}px)`;
+}
+
+deskStage.addEventListener('wheel', (ev) => {
+  ev.preventDefault();
+  if (focusMode) {
+    const maxContent = Math.max(0, contentEl.scrollHeight - mockBody.clientHeight + 40);
+    focusScrollY = Math.max(0, Math.min(maxContent, focusScrollY + ev.deltaY * 0.7));
+    contentEl.style.transition = 'none';
+    contentEl.style.transform = `translateY(${-Math.round(focusScrollY)}px)`;
+    setPill('card', `🔵 집중 보기 자연 휠 (${Math.round((focusScrollY / Math.max(1, maxContent)) * 100)}%)`);
+    return;
+  }
+  panX = Math.max(-140, Math.min(140, panX - ev.deltaX * 0.45));
+  panY = Math.max(-90, Math.min(90, panY - ev.deltaY * 0.45));
+  deskMover.style.transform = `translate(${Math.round(panX)}px, ${Math.round(panY)}px)`;
+  deskStage.style.backgroundPosition = `${Math.round(panX)}px ${Math.round(panY)}px`;
+  deskPos.textContent = `책상 카메라 위치: (${Math.round(panX)}, ${Math.round(panY)})`;
+  setPill('desk', '🟢 책상(캔버스) 이동 중! (휠 안 갇힘)');
+}, { passive: false });
+
+document.getElementById('btnPrev').onclick = () => {
+  contentEl.style.transition = 'transform 0.22s ease';
+  pageIdx = Math.max(0, pageIdx - 1);
+  renderPages();
+  setPill('card', `🔵 페이지 점프 (${pageIdx + 1}/${TOTAL_PAGES})`);
+};
+document.getElementById('btnNext').onclick = () => {
+  contentEl.style.transition = 'transform 0.22s ease';
+  pageIdx = Math.min(TOTAL_PAGES - 1, pageIdx + 1);
+  renderPages();
+  setPill('card', `🔵 페이지 점프 (${pageIdx + 1}/${TOTAL_PAGES})`);
+};
+document.getElementById('btnFocus').onclick = () => {
+  focusMode = true;
+  panX = 0; panY = 0;
+  deskMover.style.transform = 'translate(0px, 0px)';
+  deskStage.classList.add('focus-on');
+  deskPos.textContent = '집중 보기 활성화됨 — 지금 휠을 굴려 보세요';
+  setPill('card', '🔵 집중 보기 ON · 휠=카드 스크롤');
+};
+document.getElementById('exitFocusBtn').onclick = () => {
+  focusMode = false;
+  deskStage.classList.remove('focus-on');
+  deskPos.textContent = '책상 카메라 위치: (0, 0)';
+  setPill('desk', '🟢 책상 복귀 · 휠=캔버스 이동');
+};
+
+requestAnimationFrame(renderPages);
+</script>
+</body>
+</html>

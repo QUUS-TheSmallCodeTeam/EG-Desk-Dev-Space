@@ -9,7 +9,7 @@
 
 | 찾는 내용 | 바로 가기 | 관련 정본 |
 |---|---|---|
-| EG-Desk 화면과 조작 | [0절 화면 구조](#atlas-manual-start), [1절 사용 흐름](#1-가상-사용설명서-실행부터-재진입까지) | Atlas |
+| EG-Desk 화면과 조작 | [0절 화면 구조](#atlas-manual-start), [1절 사용 흐름](#atlas-manual-journey) | Atlas |
 | **지금 할 수 있는 조작** | [처음 열기·검색](#atlas-local-guide) · [계정과 Agent](#atlas-local-accounts) · [Board 대화](#atlas-local-board) · [DM 기억 근거](#atlas-local-memory) · [같은 DM에서 주제 이어가기](#atlas-local-topic-tree) · [검토 요청·공유](#atlas-local-share) · [팀 앱](#atlas-col-05) · [파일](#atlas-tool-02) · [복구](#atlas-local-recovery) · [물리 조작·사이드 공간·분할 보기](#atlas-physical-space) · [기억 지도·개념 프레임·줌 흐름](#atlas-visual-ontology) · [브리핑 원리·책상 디자인 툴·1인칭 승인](#atlas-briefing-principle) · [에이전트 기억·동적 권한·망각](#atlas-agent-memory) · [따라보기·연속 자원·키 입력 표시](#atlas-resource-keycast) | 2026-12-13 현행 기준 반영 |
 | 제품 요소·관계·불변조건 | 2–6절 | Atlas |
 | 정확한 화면·메뉴·키보드·실패 후 복귀 | [화면·조작 상세](../../docs/references/design-synthesis/egdesk-ux-realization-proposals.md#ux-design-details) | 아래 흐름과 연결된 위임 설계 기준선; 정책 차이는 각 조건부 분기 |
@@ -390,6 +390,8 @@ System 처리 → Agent 처리 → 상태 변화 → 실패 후 다음 UI 입력
 | 편집한 파일과 디스크 상태가 다르다 | [작업사본 저장과 새 파일 저장](#atlas-tool-03)은 서로 다르고, 둘 다 외부 원본 덮어쓰기가 아니다. `[변경 비교]`의 현재 디스크 원본과 보관 기준본을 구별한다. `[원본 다시 연결]`은 덮어쓰지 않는다. 지원되는 위치에서 `[다른 이름으로 새 파일 저장]`을 쓴다. `[디스크 버전으로 검사 실행]`은 작업사본을 저장하지 않고 디스크 내용을 검사한다. |
 | 브라우저 클릭·PC 제어가 중단됐다 | 클릭 결과를 모르면 페이지를 먼저 확인한다. 시간 초과를 ‘실패’로 보고 같은 행동을 반복하지 않는다. `[Desk 밖 조작 보기]`에서 `[일시중지 · 내가 쓰기]` 또는 중지를 선택한다. 다시 맡길 때 `[Agent에게 돌려주기]`로 현재 조건을 확인한다. 끊긴 제어권은 늦은 연결 신호만으로 되살아나지 않는다. |
 | Canvas 글자나 완료 알림이 안 보인다 | 집중 보기에서 Canvas를 먼저 드러낸다. `[글자]` 편집은 조합 종료 뒤 Enter나 편집기를 벗어나 확정하고, Esc로 취소한다. 빈 내용으로 확정하면 라벨이 없어진다. Board 저장 전 실제 배치를 확인한다. 접힌 대화의 완료 알림은 해당 실행을 확인하는 입구이지 답변 본문이 아니다. |
+
+<a id="atlas-manual-journey"></a>
 
 ## 1. 가상 사용설명서 — 실행부터 재진입까지
 

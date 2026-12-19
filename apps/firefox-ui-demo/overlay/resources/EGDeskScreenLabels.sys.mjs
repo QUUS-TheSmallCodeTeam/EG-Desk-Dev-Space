@@ -12,6 +12,7 @@
 // 임시 이름: root attribute written by EGDeskCardChromeLayer, root class written by the look, host id of the gadget HUD.
 export const SCREEN_LABELS_CHROME_ATTR = 'data-egd-card-chrome-layer';
 export const SCREEN_LABELS_LOOK_CLASS = 'egd-design-virtual';
+export const SCREEN_LABELS_WORLD_FIXED_ATTR = 'data-egd-world-fixed-canvas';
 export const SCREEN_LABELS_GADGET_HOST_ID = 'egd-resource-gadget-hud';
 export const SCREEN_LABELS_GADGET_SLOT_CLASS = 'egd-resource-gadget-slot';
 
@@ -20,6 +21,8 @@ const FALLBACK_GADGET_SIZE = Object.freeze({ width: 120, height: 30 });
 export function screenLabelsActive(root) {
   if (!root) return false;
   try {
+    const worldFixed = typeof root.getAttribute === 'function' ? root.getAttribute(SCREEN_LABELS_WORLD_FIXED_ATTR) : null;
+    if (worldFixed === '1' || worldFixed === 'true') return false;
     const attr = typeof root.getAttribute === 'function' ? root.getAttribute(SCREEN_LABELS_CHROME_ATTR) : null;
     const look = Boolean(root.classList?.contains?.(SCREEN_LABELS_LOOK_CLASS));
     return Boolean(attr) && attr !== '0' && attr !== 'false' && look;

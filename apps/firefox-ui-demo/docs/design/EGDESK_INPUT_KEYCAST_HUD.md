@@ -84,7 +84,7 @@ Keycast HUD는 화면 녹화·공유 환경에서 동작하므로 **비밀번호
    - 격리 헤드리스 녹화 스크립트에서 `egdesk.display.keycast = "shortcuts"` 옵션을 켜서 모든 시뮬 `.mp4` 프레임에 입력 키캡이 자연스럽게 기록되도록 연동.
 
 ### 5.2 구현 완료 수용 기준 (Acceptance Gates)
-- [x] 비밀번호/API 키/Shadow DOM 민감 입력/일반 채팅·메모 타이핑 시 HUD가 **0회** 노출됨을 단위 테스트(`scripts/input-keycast.test.mjs`, `scripts/wave5-security-concurrency-audit.test.mjs`) + 실사 Gecko로 검증
+- [x] 비밀번호/API 키/Shadow DOM 민감 입력/일반 채팅·메모 타이핑 시 HUD가 **0회** 노출됨을 단위 테스트(`scripts/input-keycast-hud.test.mjs`, `scripts/wave5-security-concurrency-audit.test.mjs`) + 실사 Gecko로 검증
 - [x] `⌘K`, `Esc`, `Space`, `Tab`, 방향키, `⌥1`, `Shift+드래그`, `창 blur 후 고착 해제` 동작 단위 테스트 통과
 - [x] `1024×768`~`1440×900` 라이트/다크/고대비 + 우측 사이드독 환경에서 `0px` 크롬 충돌 및 WCAG AA(`>= 4.5:1`) 통과 (Blind Visual Auditor 6-Cell Matrix `PASS`)
 - [x] 실제 헤드리스 `.mp4` 녹화 영상(Flow 18)에서 키캡이 프레임별로 선명히 판독됨을 Blind Visual Auditor 육안 검증 완료

@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>책상 휠·스크롤 동작 도식 (시안 A 반영 완료)</title>
+<style>
+  :root {
+    --bg: #faf9f5;
+    --card: #fffefa;
+    --ink: #222723;
+    --muted: #555c54;
+    --line: #cfccc2;
+    --line-strong: #585f56;
+    --primary: #2f5239;
+    --primary-soft: #e0ece1;
+    --warn-bg: #f8efe4;
+    --warn-ink: #824713;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0; height: 100%; overflow: hidden;
+    background: var(--bg); color: var(--ink);
+    font-family: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Pretendard", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  .shell {
+    display: flex; flex-direction: column; height: 100vh;
+    padding: 34px 40px 30px; gap: 24px;
+  }
+  .head {
+    display: flex; align-items: center; justify-content: space-between; gap: 18px;
+  }
+  h1 { margin: 0; font-size: 46px; font-weight: 900; letter-spacing: -0.025em; }
+  .pill-done {
+    background: var(--primary); color: #fffefa;
+    font-size: 28px; font-weight: 800; padding: 10px 24px; border-radius: 999px;
+    white-space: nowrap;
+  }
+  .grid {
+    flex: 1 1 auto; min-height: 0;
+    display: grid; grid-template-columns: repeat(3, 1fr); gap: 24px;
+  }
+  .state-box {
+    background: var(--card); border: 3px solid var(--line-strong); border-radius: 24px;
+    padding: 24px 24px 22px; display: flex; flex-direction: column; gap: 18px;
+  }
+  .state-box.highlight {
+    border-color: var(--primary); box-shadow: 0 12px 32px rgba(47, 82, 57, 0.14);
+  }
+  .step-tag {
+    display: inline-flex; align-items: center; gap: 10px;
+    font-size: 26px; font-weight: 800; color: var(--primary);
+  }
+  .step-num {
+    width: 40px; height: 40px; border-radius: 999px;
+    background: var(--primary-soft); border: 2px solid var(--primary);
+    display: inline-flex; align-items: center; justify-content: center; font-size: 24px;
+  }
+  .state-title {
+    margin: 0; font-size: 36px; font-weight: 900; letter-spacing: -0.02em;
+  }
+  .diagram-svg {
+    flex: 1 1 auto; min-height: 0;
+    background: #efede5; border: 2px solid var(--line); border-radius: 18px;
+    display: flex; align-items: center; justify-content: center; padding: 14px;
+  }
+  .diagram-svg svg { width: 100%; height: 100%; display: block; }
+  .rules {
+    display: flex; flex-direction: column; gap: 10px;
+  }
+  .rule {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 11px 16px; border-radius: 12px; font-size: 25px; font-weight: 700;
+    background: #f5f3ec; border: 1.5px solid var(--line);
+  }
+  .rule .k { color: var(--muted); }
+  .rule .v { color: var(--primary); font-weight: 800; }
+  .rule.warn .v { color: var(--warn-ink); }
+  .foot {
+    text-align: center; font-size: 28px; font-weight: 700; color: var(--muted);
+    background: var(--primary-soft); border: 2px solid #9dbba1; border-radius: 16px;
+    padding: 14px 22px; color: var(--primary);
+  }
+</style>
+</head>
+<body>
+<div class="shell">
+  <div class="head">
+    <h1>시안 A+B · 3단계 상태 도식</h1>
+    <span class="pill-done">실제 EG-Desk 반영 완료</span>
+  </div>
+  <div class="grid">
+    <!-- State 1: Inactive -->
+    <div class="state-box">
+      <div class="step-tag"><span class="step-num">1</span> 평소 (비활성)</div>
+      <h2 class="state-title">레일 숨김 · 캔버스 활공</h2>
+      <div class="diagram-svg">
+        <svg viewBox="0 0 360 280" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <rect x="64" y="34" width="210" height="212" rx="18" fill="#FFFEFA" stroke="#7A8178" stroke-width="4"/>
+          <line x1="64" y1="74" x2="274" y2="74" stroke="#D2CEC4" stroke-width="3"/>
+          <circle cx="88" cy="54" r="6" fill="#C4C0B6"/><circle cx="108" cy="54" r="6" fill="#C4C0B6"/><circle cx="128" cy="54" r="6" fill="#C4C0B6"/>
+          <rect x="88" y="96" width="162" height="16" rx="8" fill="#E3E0D6"/>
+          <rect x="88" y="126" width="132" height="16" rx="8" fill="#E3E0D6"/>
+          <rect x="88" y="156" width="150" height="16" rx="8" fill="#E3E0D6"/>
+          <!-- Hidden ghost rail -->
+          <rect x="292" y="64" width="24" height="156" rx="12" stroke="#B6B3A8" stroke-width="3" stroke-dasharray="7 7"/>
+          <text x="304" y="246" text-anchor="middle" fill="#8B8F88" font-size="18" font-weight="800">숨김</text>
+          <!-- 4-way pan arrows over card -->
+          <path d="M169 196 L169 224 M159 214 L169 224 L179 214" stroke="#2F5239" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M169 196 L169 168 M159 178 L169 168 L179 178" stroke="#2F5239" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M169 196 L136 196 M146 186 L136 196 L146 206" stroke="#2F5239" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M169 196 L202 196 M192 186 L202 196 L192 206" stroke="#2F5239" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+      </div>
+      <div class="rules">
+        <div class="rule"><span class="k">우측 레일</span><span class="v">완전 숨김</span></div>
+        <div class="rule"><span class="k">휠 · 트랙패드</span><span class="v">캔버스 이동 · 줌</span></div>
+      </div>
+    </div>
+
+    <!-- State 2: Active on Desk -->
+    <div class="state-box highlight">
+      <div class="step-tag"><span class="step-num">2</span> 클릭 (활성화)</div>
+      <h2 class="state-title">레일 등장 · 호버 휠/드래그</h2>
+      <div class="diagram-svg">
+        <svg viewBox="0 0 360 280" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <rect x="52" y="34" width="212" height="212" rx="18" fill="#FFFEFA" stroke="#2F5239" stroke-width="5"/>
+          <line x1="52" y1="74" x2="264" y2="74" stroke="#C8D6C9" stroke-width="3"/>
+          <circle cx="76" cy="54" r="6" fill="#D96B52"/><circle cx="96" cy="54" r="6" fill="#E3B34C"/><circle cx="116" cy="54" r="6" fill="#4E9E63"/>
+          <rect x="76" y="96" width="164" height="16" rx="8" fill="#DCE6DC"/>
+          <rect x="76" y="126" width="136" height="16" rx="8" fill="#DCE6DC"/>
+          <rect x="76" y="156" width="152" height="16" rx="8" fill="#DCE6DC"/>
+          <text x="158" y="218" text-anchor="middle" fill="#2F5239" font-size="19" font-weight="800">본문 휠 = 캔버스 이동</text>
+          <!-- Active Docked Right Rail -->
+          <rect x="280" y="54" width="38" height="176" rx="19" fill="#FFFEFA" stroke="#2F5239" stroke-width="4"/>
+          <circle cx="299" cy="74" r="11" fill="#E0ECE1" stroke="#2F5239" stroke-width="2.5"/>
+          <path d="M294 77 L299 70 L304 77" stroke="#2F5239" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+          <rect x="291" y="94" width="16" height="94" rx="8" fill="#E6E3D9"/>
+          <rect x="292" y="110" width="14" height="44" rx="7" fill="#2F5239"/>
+          <circle cx="299" cy="210" r="11" fill="#E0ECE1" stroke="#2F5239" stroke-width="2.5"/>
+          <path d="M294 207 L299 214 L304 207" stroke="#2F5239" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+          <text x="299" y="256" text-anchor="middle" fill="#2F5239" font-size="18" font-weight="900">호버 휠·드래그</text>
+        </svg>
+      </div>
+      <div class="rules">
+        <div class="rule"><span class="k">본문 휠</span><span class="v">캔버스 이동</span></div>
+        <div class="rule"><span class="k">레일 호버 휠</span><span class="v">카드 스크롤</span></div>
+      </div>
+    </div>
+
+    <!-- State 3: Focus Mode -->
+    <div class="state-box">
+      <div class="step-tag"><span class="step-num">3</span> 집중 보기 (⤢)</div>
+      <h2 class="state-title">자연 휠 스크롤 복귀</h2>
+      <div class="diagram-svg">
+        <svg viewBox="0 0 360 280" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <rect x="24" y="24" width="312" height="232" rx="20" fill="#FFFEFA" stroke="#2F5239" stroke-width="4.5"/>
+          <line x1="24" y1="64" x2="336" y2="64" stroke="#D2CEC4" stroke-width="3"/>
+          <rect x="52" y="88" width="210" height="18" rx="9" fill="#DCE6DC"/>
+          <rect x="52" y="122" width="180" height="18" rx="9" fill="#E3E0D6"/>
+          <rect x="52" y="156" width="230" height="18" rx="9" fill="#E3E0D6"/>
+          <rect x="52" y="190" width="196" height="18" rx="9" fill="#E3E0D6"/>
+          <!-- Vertical scroll arrow inside Focus card -->
+          <path d="M298 106 L298 206 M286 118 L298 106 L310 118 M286 194 L298 206 L310 194" stroke="#2F5239" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+          <text x="180" y="240" text-anchor="middle" fill="#2F5239" font-size="19" font-weight="800">외부 레일 숨김 · 휠 = 문서 스크롤</text>
+        </svg>
+      </div>
+      <div class="rules">
+        <div class="rule"><span class="k">우측 레일</span><span class="v">자동 숨김</span></div>
+        <div class="rule"><span class="k">휠 · 트랙패드</span><span class="v">카드 내부 스크롤</span></div>
+      </div>
+    </div>
+  </div>
+  <div class="foot">→ 오른쪽 카드를 클릭해 레일이 뜨면, 본문 휠(캔버스 이동)과 레일 호버 트랙패드(카드 스크롤)를 바로 체험해 보세요</div>
+</div>
+</body>
+</html>

@@ -71,7 +71,7 @@ export function run(src, on, { onsite = false, immediate = false, fullscreenFit 
     requestAnimationFrame(fn) { frames.set(++seq, fn); return seq; }, cancelAnimationFrame(id) { frames.delete(id); } };
   const document = { getElementById: id => byId.get(id), activeElement: null, hidden: false,
     documentElement: node('root'), addEventListener() {}, removeEventListener() {} };
-  const state = { pan: { x: 0, y: 0 }, panTarget: { x: -160, y: 24 }, zoom: 1, zoomTarget: .65, surface: {}, agenda: {}, codex: {} };
+  const state = { pan: { x: 0, y: 0 }, panTarget: { x: -160, y: 24 }, zoom: 1, zoomTarget: .65, pureZoom: false, surface: {}, agenda: {}, codex: {} };
   for (const [id, box] of [['rail', rect(0, 0, 1280, 24)], ['dock', rect(400, 680, 480, 40)], ['bag', rect(0, 200, 20, 300)], ['hud', rect(1150, 50, 130, 600)]]) {
     node({ rail: 'egd-desk-rail', dock: 'egd-dock', bag: 'egd-preset-bag', hud: 'egd-hud' }[id], box);
   }

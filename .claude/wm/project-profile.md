@@ -13,7 +13,7 @@
 - **Type**: Electron desktop application
 - **Language**: TypeScript (primary), + HTML/CSS (renderer), + Markdown (docs)
 - **Phase**: **Early implementation** — 셸 구축 완료, Desk Home v1 구현 중
-- **Repository**: `/Users/minsoocha/Projects/EG-Desk-Dev-Space`
+- **Repository**: `.`
 - **Git**: main branch, 초기 커밋 위주 (Electron/React 전환은 아직 uncommitted working copy)
 
 ## 2. Core Concept

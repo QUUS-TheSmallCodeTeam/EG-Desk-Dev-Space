@@ -78,7 +78,22 @@ export const VIEW_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,191}$/;
 const LABEL_PATTERN = /^[a-z][a-z0-9-]{0,31}$/;
 
 const finite = (...values) => values.every(Number.isFinite);
+const MAX_WORLD_COORD = 1e7;
+const MAX_WORLD_EXTENT = 2e7;
+const MAX_PLACEMENT_GAP_PX = 2400;
+const MAX_PLACEMENT_SIZE_PX = 100000;
 const viewId = value => typeof value === 'string' && VIEW_ID_PATTERN.test(value) ? value : null;
+
+function isSafeWorldRect(rect) {
+  if (!rect || !finite(rect.x, rect.y, rect.width, rect.height)) return false;
+  if (rect.width < 0 || rect.height < 0) return false;
+  if (Math.abs(rect.x) > MAX_WORLD_COORD || Math.abs(rect.y) > MAX_WORLD_COORD) return false;
+  if (rect.width > MAX_WORLD_EXTENT || rect.height > MAX_WORLD_EXTENT) return false;
+  const r = rect.x + rect.width;
+  const b = rect.y + rect.height;
+  return Number.isFinite(r) && Number.isFinite(b)
+    && Math.abs(r) <= MAX_WORLD_EXTENT && Math.abs(b) <= MAX_WORLD_EXTENT;
+}
 
 // Accepts { x, y, width, height }, { left, top, width, height } or
 // { left, top, right, bottom }; null when it is not a usable rect.
@@ -92,7 +107,7 @@ export function toWorldRect(value) {
   } else if (finite(value.left, value.top, value.right, value.bottom)) {
     rect = { x: value.left, y: value.top, width: value.right - value.left, height: value.bottom - value.top };
   }
-  return rect && Number.isFinite(rect.width) && Number.isFinite(rect.height) && rect.width >= 0 && rect.height >= 0 ? rect : null;
+  return isSafeWorldRect(rect) ? rect : null;
 }
 
 const toBox = value => {
@@ -147,7 +162,8 @@ function axisDistance(moving, other, axis) {
 
 function snapCandidates(rect, candidates, { viewport, excludeIds, threshold }) {
   const box = viewport ? toBox(viewport) : null;
-  const excluded = new Set(Array.isArray(excludeIds) || excludeIds instanceof Set ? excludeIds : []);
+  const isSetLike = Boolean(excludeIds && typeof excludeIds[Symbol.iterator] === 'function' && Object.prototype.toString.call(excludeIds) === '[object Set]');
+  const excluded = new Set(Array.isArray(excludeIds) || isSetLike ? excludeIds : []);
   const list = (Array.isArray(candidates) ? candidates : []).filter(item => !(item?.id != null && excluded.has(item.id)))
     .map(toWorldRect).filter(other => other && other.width > 0 && other.height > 0 && (!box || intersectsBox(other, box)));
   if (list.length <= CANVAS_SNAP_MAX_CANDIDATES) return list;
@@ -1216,5 +1232,2733 @@ export function removeProjectionMember(projections, { viewId: id, projectionId =
   return {
     projections: rebuildProjections(projections, new Map([[owner.id, withoutMember(owner, key)]])),
     changed: true, from: owner.id, member,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Whole-Board-Aware Contextual Placement Engine
+//
+// Core philosophy: "Briefing is a Principle, Not a detached zone" and
+// "모델은 좌표를 직접 찍지 않는다". Callers specify semantic anchor intent,
+// and this pure spatial solver reads the whole board (cards + 32px Layer 2
+// chrome bars, Entity Frames, magnetic connectors, HUD safe viewport) to find
+// natural, 0px²-overlap contextual pockets right beside the relevant work —
+// without ever mutating or moving any existing card.
+
+export const BOARD_CHROME_BAR_HEIGHT_PX = 32;
+export const DEFAULT_HUD_SAFE_INSETS = Object.freeze({ top: 64, left: 96, right: 84, bottom: 84 });
+export const CONTEXTUAL_PLACEMENT_GAP_PX = 48;
+
+const PLACEMENT_CLUSTER_PROXIMITY_PX = 120;
+const PLACEMENT_DEFAULT_SIZE = Object.freeze({ width: 420, height: 240 });
+const PLACEMENT_EPS = 1e-6;
+const PLACEMENT_ARTIFACT_KINDS = new Set([
+  'widget', 'visual-widget', 'artboard', 'memo',
+  'diagram', 'compare', 'chart', 'approval',
+  'brief', 'briefing', 'visual-brief', 'note', 'sticky',
+]);
+const PLACEMENT_RELATION_ALIASES = Object.freeze({
+  auto: 'auto',
+  'update-existing': 'update-existing',
+  'explain-beside': 'explain-beside',
+  'extend-flow': 'extend-flow',
+  'annotate-near': 'annotate-near',
+  'explain-anchor': 'explain-beside',
+  'compare-with': 'explain-beside',
+  standalone: 'auto',
+});
+const PLACEMENT_PREFERRED_SIDES = new Set(['right', 'below', 'left', 'above']);
+function normalizePlacementRelation(raw) {
+  if (typeof raw !== 'string') return 'auto';
+  const key = raw.trim().toLowerCase();
+  return Object.hasOwn(PLACEMENT_RELATION_ALIASES, key) ? PLACEMENT_RELATION_ALIASES[key] : 'auto';
+}
+function normalizePreferredSide(raw) {
+  if (typeof raw !== 'string') return null;
+  const key = raw.trim().toLowerCase();
+  return PLACEMENT_PREFERRED_SIDES.has(key) ? key : null;
+}
+const PLACEMENT_STOPWORDS = new Set([
+  'the', 'and', 'for', 'with', 'from', 'that', 'this', 'into', 'onto',
+  'of', 'to', 'in', 'on', 'at', 'by', 'is', 'are', 'be', 'a', 'an',
+]);
+const CJK_OR_HANGUL_RE = /[\p{Script=Hangul}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
+const STRATEGY_ORDER = Object.freeze([
+  'beside-right', 'below-aligned', 'beside-left', 'above-aligned',
+  'cluster-flank-right', 'cluster-flank-below', 'cluster-flank-left', 'cluster-flank-above',
+  'spiral-open-pocket', 'empty-board-center', 'empty-board-origin', 'update-existing',
+]);
+
+const round2 = value => {
+  const rounded = Math.round(value * 100) / 100;
+  return Math.abs(rounded) < PLACEMENT_EPS ? 0 : rounded;
+};
+const round3 = value => {
+  const rounded = Math.round(value * 1000) / 1000;
+  return Math.abs(rounded) < PLACEMENT_EPS ? 0 : rounded;
+};
+const round4 = value => {
+  const rounded = Math.round(value * 10000) / 10000;
+  return Math.abs(rounded) < PLACEMENT_EPS ? 0 : rounded;
+};
+
+function cleanPlacementId(value) {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function cleanPlacementIdList(value) {
+  if (typeof value === 'string') {
+    const single = cleanPlacementId(value);
+    return single ? [single] : [];
+  }
+  if (!Array.isArray(value)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const item of value) {
+    const id = cleanPlacementId(item);
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    out.push(id);
+  }
+  return out;
+}
+
+function normPlacementText(value) {
+  if (typeof value !== 'string') return '';
+  return value.normalize('NFC').toLocaleLowerCase().replace(/\s+/g, ' ').trim();
+}
+
+function tokenizePlacementText(value) {
+  const normalized = normPlacementText(value);
+  if (!normalized) return [];
+  const parts = normalized.split(/[^\p{L}\p{N}]+/u);
+  const out = [];
+  const seen = new Set();
+  for (const part of parts) {
+    if (!part || seen.has(part)) continue;
+    if (part.length === 1 && !CJK_OR_HANGUL_RE.test(part)) continue;
+    if (PLACEMENT_STOPWORDS.has(part)) continue;
+    seen.add(part);
+    out.push(part);
+  }
+  return out;
+}
+
+function tokenJaccard(tokensA, tokensB) {
+  if (!tokensA.length || !tokensB.length) return 0;
+  const setA = new Set(tokensA);
+  const setB = new Set(tokensB);
+  let inter = 0;
+  for (const token of setA) if (setB.has(token)) inter += 1;
+  if (inter === 0) return 0;
+  const union = setA.size + setB.size - inter;
+  return union > 0 ? inter / union : 0;
+}
+
+function rectOverlapArea(a, b) {
+  if (!a || !b) return 0;
+  const xOverlap = Math.min(right(a), right(b)) - Math.max(a.x, b.x);
+  if (!(xOverlap > PLACEMENT_EPS)) return 0;
+  const yOverlap = Math.min(bottom(a), bottom(b)) - Math.max(a.y, b.y);
+  if (!(yOverlap > PLACEMENT_EPS)) return 0;
+  const area = xOverlap * yOverlap;
+  return area > PLACEMENT_EPS ? area : 0;
+}
+
+function rectEdgeDistance(a, b) {
+  const dx = Math.max(0, a.x - right(b), b.x - right(a));
+  const dy = Math.max(0, a.y - bottom(b), b.y - bottom(a));
+  return Math.hypot(dx, dy);
+}
+
+function segmentIntersectsRect(x1, y1, x2, y2, rect) {
+  let t0 = 0;
+  let t1 = 1;
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const checks = [
+    [-dx, x1 - rect.x],
+    [dx, right(rect) - x1],
+    [-dy, y1 - rect.y],
+    [dy, bottom(rect) - y1],
+  ];
+  for (const [p, q] of checks) {
+    if (p === 0) {
+      if (q < 0) return false;
+    } else {
+      const r = q / p;
+      if (p < 0) {
+        if (r > t1) return false;
+        if (r > t0) t0 = r;
+      } else {
+        if (r < t0) return false;
+        if (r < t1) t1 = r;
+      }
+    }
+  }
+  return t0 <= t1;
+}
+
+function normalizeHudInsets(raw) {
+  if (!raw || typeof raw !== 'object') return { ...DEFAULT_HUD_SAFE_INSETS };
+  const pick = (key) => {
+    const val = raw[key];
+    return typeof val === 'number' && Number.isFinite(val) && val >= 0 && val <= MAX_WORLD_COORD
+      ? val
+      : DEFAULT_HUD_SAFE_INSETS[key];
+  };
+  return { top: pick('top'), left: pick('left'), right: pick('right'), bottom: pick('bottom') };
+}
+
+function normalizeCamera(raw) {
+  const rawZoom = raw?.zoom;
+  const zoom = typeof rawZoom === 'number' && Number.isFinite(rawZoom) && rawZoom >= 1e-4 && rawZoom <= 1e4
+    ? rawZoom
+    : 1;
+  const validPan = val => typeof val === 'number' && Number.isFinite(val) && Math.abs(val) <= MAX_WORLD_COORD;
+  const panX = validPan(raw?.pan?.x) ? raw.pan.x
+    : validPan(raw?.panX) ? raw.panX
+      : validPan(raw?.x) ? raw.x : 0;
+  const panY = validPan(raw?.pan?.y) ? raw.pan.y
+    : validPan(raw?.panY) ? raw.panY
+      : validPan(raw?.y) ? raw.y : 0;
+  return { pan: { x: panX, y: panY }, zoom };
+}
+
+function normalizeViewportScreenBox(viewport) {
+  if (!viewport || typeof viewport !== 'object') return null;
+  if (
+    viewport.x == null && viewport.left == null
+    && finite(viewport.width, viewport.height)
+    && viewport.width > 0 && viewport.height > 0
+  ) {
+    return toBox({ x: 0, y: 0, width: viewport.width, height: viewport.height });
+  }
+  return toBox(viewport);
+}
+
+function extractConnectorEndpointId(endpoint) {
+  if (typeof endpoint === 'string') return cleanPlacementId(endpoint);
+  if (!endpoint || typeof endpoint !== 'object') return null;
+  return cleanPlacementId(endpoint.id ?? endpoint.cardId ?? endpoint.viewId ?? endpoint.frameId);
+}
+
+function inferDominantAxis(cardList, connectorList) {
+  if (!Array.isArray(cardList) || cardList.length < 2) return 'balanced';
+  let minCx = Infinity, maxCx = -Infinity, minCy = Infinity, maxCy = -Infinity;
+  for (const card of cardList) {
+    const cx = card.rect.x + card.rect.width / 2;
+    const cy = card.rect.y + card.rect.height / 2;
+    if (cx < minCx) minCx = cx;
+    if (cx > maxCx) maxCx = cx;
+    if (cy < minCy) minCy = cy;
+    if (cy > maxCy) maxCy = cy;
+  }
+  const spanX = Math.max(0, maxCx - minCx);
+  const spanY = Math.max(0, maxCy - minCy);
+  const spreadTotal = spanX + spanY;
+  const sx = spreadTotal > 0 ? spanX / spreadTotal : 0.5;
+  const sy = spreadTotal > 0 ? spanY / spreadTotal : 0.5;
+
+  let connAbsDx = 0;
+  let connAbsDy = 0;
+  for (const conn of Array.isArray(connectorList) ? connectorList : []) {
+    if (!finite(conn?.dx, conn?.dy)) continue;
+    connAbsDx += Math.abs(conn.dx);
+    connAbsDy += Math.abs(conn.dy);
+  }
+  const connTotal = connAbsDx + connAbsDy;
+  let scoreX = sx;
+  let scoreY = sy;
+  if (connTotal > 0) {
+    const cx = connAbsDx / connTotal;
+    const cy = connAbsDy / connTotal;
+    scoreX = 0.45 * sx + 0.55 * cx;
+    scoreY = 0.45 * sy + 0.55 * cy;
+  }
+  if (scoreX > scoreY * 1.25) return 'horizontal';
+  if (scoreY > scoreX * 1.25) return 'vertical';
+  return 'balanced';
+}
+
+function effectiveChromeTop(chromeless, zoom = 1) {
+  if (chromeless) return 0;
+  const rawZoom = Number(zoom);
+  const safeZoom = Number.isFinite(rawZoom) && rawZoom > 0 ? Math.max(0.1, rawZoom) : 1;
+  return Math.max(BOARD_CHROME_BAR_HEIGHT_PX, Math.ceil(BOARD_CHROME_BAR_HEIGHT_PX / safeZoom));
+}
+
+function footprintOfRect(rect, chromeless, zoom = 1) {
+  const chromeTop = effectiveChromeTop(chromeless, zoom);
+  return { x: rect.x, y: rect.y - chromeTop, width: rect.width, height: rect.height + chromeTop };
+}
+
+function computeViewportFitRatio(footprint, safeRect) {
+  if (!safeRect) return null;
+  const totalArea = footprint.width * footprint.height;
+  if (!(totalArea > 0)) return 0;
+  const inside = rectOverlapArea(footprint, safeRect);
+  return round4(Math.min(1, Math.max(0, inside / totalArea)));
+}
+
+function resolveViewportWorldRect(topography, safeRect = null) {
+  const explicit = topography?.viewportWorldRect ? toWorldRect(topography.viewportWorldRect) : null;
+  if (explicit && explicit.width > 0 && explicit.height > 0) return explicit;
+  const safe = safeRect || (topography?.viewportWorldSafeRect ? toWorldRect(topography.viewportWorldSafeRect) : null);
+  if (!safe || !(safe.width > 0 && safe.height > 0)) return null;
+  const insets = normalizeHudInsets(topography?.hudInsets);
+  const zoom = normalizeCamera(topography?.camera).zoom;
+  return toWorldRect({
+    x: safe.x - insets.left / zoom,
+    y: safe.y - insets.top / zoom,
+    width: safe.width + (insets.left + insets.right) / zoom,
+    height: safe.height + (insets.top + insets.bottom) / zoom,
+  });
+}
+
+function computeHudOverlapPx2(footprint, topography) {
+  const safeRect = topography?.viewportWorldSafeRect ? toWorldRect(topography.viewportWorldSafeRect) : null;
+  if (!safeRect || !(safeRect.width > 0 && safeRect.height > 0)) return 0;
+  const vpRect = resolveViewportWorldRect(topography, safeRect);
+  if (!vpRect) return 0;
+  const inViewport = rectOverlapArea(footprint, vpRect);
+  if (!(inViewport > 0)) return 0;
+  const inSafe = rectOverlapArea(footprint, safeRect);
+  return round2(Math.max(0, inViewport - inSafe));
+}
+
+function totalObstacleOverlapPx2(footprint, obstacles) {
+  let total = 0;
+  for (const obs of obstacles) total += rectOverlapArea(footprint, obs.footprint);
+  return round2(total);
+}
+
+function hasMinGapClearance(footprint, obstacles, minGap) {
+  const gap = Math.max(0, minGap);
+  const fRight = right(footprint);
+  const fBottom = bottom(footprint);
+  for (const obs of obstacles) {
+    const o = obs.footprint;
+    const hitX = footprint.x < right(o) + gap - PLACEMENT_EPS && fRight > o.x - gap + PLACEMENT_EPS;
+    const hitY = footprint.y < bottom(o) + gap - PLACEMENT_EPS && fBottom > o.y - gap + PLACEMENT_EPS;
+    if (hitX && hitY) return false;
+  }
+  return true;
+}
+
+export function computeBoardTopography(rawInput = {}) {
+  const {
+    cards = [],
+    frames = [],
+    connectors = [],
+    viewport = null,
+    camera = null,
+    hudInsets = DEFAULT_HUD_SAFE_INSETS,
+  } = rawInput && typeof rawInput === 'object' ? rawInput : {};
+  const safeInsets = normalizeHudInsets(hudInsets);
+  const safeCamera = normalizeCamera(camera);
+  const normalizedCards = [];
+  const cardById = new Map();
+  for (const raw of Array.isArray(cards) ? cards : []) {
+    if (!raw || typeof raw !== 'object') continue;
+    if (raw.visible === false || raw.hidden === true || raw.minimized === true) continue;
+    const id = cleanPlacementId(raw.id ?? raw.cardId ?? raw.viewId);
+    if (!id || cardById.has(id)) continue;
+    const baseRect = toWorldRect(raw.rect ?? raw.geometry ?? raw);
+    if (!baseRect || !(baseRect.width > 0 && baseRect.height > 0)) continue;
+    const rect = raw.collapsed === true ? plainRect(displayRect(baseRect, { collapsed: true })) : plainRect(baseRect);
+    const kind = typeof (raw.kind ?? raw.type) === 'string' && (raw.kind ?? raw.type).trim()
+      ? (raw.kind ?? raw.type).trim().toLowerCase() : 'card';
+    const title = typeof (raw.title ?? raw.label ?? raw.name) === 'string'
+      ? (raw.title ?? raw.label ?? raw.name).trim() : '';
+    const topic = typeof raw.topic === 'string' && raw.topic.trim() ? raw.topic.trim() : null;
+    const anchorIds = cleanPlacementIdList(raw.anchorIds ?? raw.anchors);
+    const chromeless = typeof raw.chromeless === 'boolean'
+      ? raw.chromeless
+      : (kind === 'artboard' || raw.variant === 'artboard' || raw.widgetVariant === 'artboard');
+    const chromeTop = effectiveChromeTop(chromeless, safeCamera.zoom);
+    const footprint = { x: rect.x, y: rect.y - chromeTop, width: rect.width, height: rect.height + chromeTop };
+    const isArtifact = typeof raw.isArtifact === 'boolean'
+      ? raw.isArtifact
+      : (PLACEMENT_ARTIFACT_KINDS.has(kind) || Boolean(raw.widgetType) || raw.variant === 'artboard' || raw.widgetVariant === 'artboard');
+    const frameId = cleanPlacementId(raw.frameId ?? raw.entityFrameId ?? raw.projectionId ?? raw.boardId);
+    const active = raw.active === true || raw.focused === true;
+    const card = {
+      id, kind, title, topic, anchorIds, rect, footprint,
+      chromeTop, chromeless, isArtifact, frameId, active,
+    };
+    normalizedCards.push(card);
+    cardById.set(id, card);
+  }
+
+  // Normalize Entity Frames and resolve membership (explicit memberIds, card.frameId, geometric containment).
+  const normalizedFrames = [];
+  const frameById = new Map();
+  for (const raw of Array.isArray(frames) ? frames : []) {
+    if (!raw || typeof raw !== 'object') continue;
+    if (raw.visible === false || raw.hidden === true) continue;
+    const id = cleanPlacementId(raw.id ?? raw.frameId ?? raw.entityId);
+    if (!id || frameById.has(id)) continue;
+    const rawMemberIds = [];
+    for (const candidate of [raw.memberIds, raw.cardIds, raw.viewIds]) {
+      if (Array.isArray(candidate)) rawMemberIds.push(...cleanPlacementIdList(candidate));
+    }
+    if (Array.isArray(raw.members)) {
+      for (const m of raw.members) {
+        const mid = typeof m === 'string' ? cleanPlacementId(m) : cleanPlacementId(m?.viewId ?? m?.cardId ?? m?.id);
+        if (mid) rawMemberIds.push(mid);
+      }
+    }
+    const memberSet = new Set(rawMemberIds.filter(mid => cardById.has(mid)));
+    let rect = toWorldRect(raw.rect ?? raw.geometry ?? raw);
+    if (rect && !(rect.width > 0 && rect.height > 0)) rect = null;
+    if (!rect && memberSet.size > 0) {
+      const union = unionRect([...memberSet].map(mid => cardById.get(mid).footprint));
+      if (union) rect = { x: union.x - 24, y: union.y - 24, width: union.width + 48, height: union.height + 48 };
+    }
+    if (!rect) continue;
+    const title = typeof (raw.title ?? raw.label ?? raw.name) === 'string'
+      ? (raw.title ?? raw.label ?? raw.name).trim() : '';
+    const collapsed = raw.collapsed === true;
+    const rawDisplayRect = toWorldRect(raw.displayRect);
+    const collapsedCandidate = collapsed
+      && raw.collapsedSize
+      && Number.isFinite(raw.collapsedSize.width)
+      && Number.isFinite(raw.collapsedSize.height)
+      ? toWorldRect({
+          x: rect.x,
+          y: rect.y,
+          width: Math.max(120, raw.collapsedSize.width),
+          height: Math.max(48, raw.collapsedSize.height),
+        })
+      : null;
+    const displayRect = rawDisplayRect && rawDisplayRect.width > 0 && rawDisplayRect.height > 0
+      ? plainRect(rawDisplayRect)
+      : (collapsedCandidate && collapsedCandidate.width > 0 && collapsedCandidate.height > 0
+        ? plainRect(collapsedCandidate)
+        : plainRect(rect));
+    const reservedRect = collapsed ? (unionRect([rect, displayRect]) || plainRect(rect)) : plainRect(rect);
+    const frame = {
+      id,
+      title,
+      rect: plainRect(rect),
+      ...(collapsed ? { collapsed: true, displayRect, reservedRect } : {}),
+      memberIds: [...memberSet],
+    };
+    normalizedFrames.push(frame);
+    frameById.set(id, frame);
+  }
+
+  // Reconcile card -> frame membership via explicit card.frameId and geometric center containment.
+  const frameMemberSets = new Map(normalizedFrames.map(frame => [frame.id, new Set(frame.memberIds)]));
+  const frameRegionsForLookup = normalizedFrames.map(frame => ({ id: frame.id, rect: frame.rect }));
+  for (const card of normalizedCards) {
+    if (card.frameId && frameMemberSets.has(card.frameId)) {
+      frameMemberSets.get(card.frameId).add(card.id);
+      continue;
+    }
+    const alreadyOwned = normalizedFrames.find(frame => frameMemberSets.get(frame.id).has(card.id));
+    if (alreadyOwned) {
+      card.frameId = alreadyOwned.id;
+      continue;
+    }
+    const center = { x: card.rect.x + card.rect.width / 2, y: card.rect.y + card.rect.height / 2 };
+    const hit = innermostRegionAt(frameRegionsForLookup, center);
+    if (hit && frameMemberSets.has(hit.id)) {
+      frameMemberSets.get(hit.id).add(card.id);
+      card.frameId = hit.id;
+    }
+  }
+  for (const frame of normalizedFrames) {
+    frame.memberIds = [...frameMemberSets.get(frame.id)];
+  }
+
+  // Normalize Connectors and compute flow vectors.
+  const endpointCenter = id => {
+    const card = cardById.get(id);
+    if (card) return { x: card.rect.x + card.rect.width / 2, y: card.rect.y + card.rect.height / 2 };
+    const frame = frameById.get(id);
+    if (frame) return { x: frame.rect.x + frame.rect.width / 2, y: frame.rect.y + frame.rect.height / 2 };
+    return null;
+  };
+  const normalizedConnectors = [];
+  let flowDx = 0;
+  let flowDy = 0;
+  for (const raw of Array.isArray(connectors) ? connectors : []) {
+    if (!raw || typeof raw !== 'object') continue;
+    const fromId = extractConnectorEndpointId(raw.from ?? raw.fromId ?? raw.source ?? raw.sourceId ?? raw.fromCardId);
+    const toId = extractConnectorEndpointId(raw.to ?? raw.toId ?? raw.target ?? raw.targetId ?? raw.toCardId);
+    if (!fromId || !toId || fromId === toId) continue;
+    const id = cleanPlacementId(raw.id) ?? `${fromId}->${toId}`;
+    const kind = typeof raw.kind === 'string' && raw.kind.trim() ? raw.kind.trim().toLowerCase() : 'flow';
+    const label = typeof raw.label === 'string' ? raw.label.trim() : '';
+    const direction = raw.direction === 'bidirectional' ? 'bidirectional' : 'forward';
+    const p1 = endpointCenter(fromId);
+    const p2 = endpointCenter(toId);
+    const dx = p1 && p2 ? round2(p2.x - p1.x) : null;
+    const dy = p1 && p2 ? round2(p2.y - p1.y) : null;
+    let axis = 'balanced';
+    if (dx !== null && dy !== null) {
+      if (Math.abs(dx) > Math.abs(dy) * 1.15) axis = 'horizontal';
+      else if (Math.abs(dy) > Math.abs(dx) * 1.15) axis = 'vertical';
+      if (direction === 'forward') {
+        flowDx += dx;
+        flowDy += dy;
+      }
+    }
+    normalizedConnectors.push({ id, fromId, toId, kind, label, direction, dx, dy, axis });
+  }
+
+  // Connected components (clusters) by Entity Frame membership OR proximity <= 120px OR connector edges.
+  const count = normalizedCards.length;
+  const indexById = new Map(normalizedCards.map((card, idx) => [card.id, idx]));
+  const parent = Array.from({ length: count }, (_, idx) => idx);
+  const find = idx => {
+    let cur = idx;
+    while (parent[cur] !== cur) {
+      parent[cur] = parent[parent[cur]];
+      cur = parent[cur];
+    }
+    return cur;
+  };
+  const unite = (a, b) => {
+    const ra = find(a);
+    const rb = find(b);
+    if (ra !== rb) parent[rb] = ra;
+  };
+
+  // 1) Entity Frame membership edges
+  for (const frame of normalizedFrames) {
+    const indices = frame.memberIds.map(id => indexById.get(id)).filter(idx => idx !== undefined);
+    for (let i = 1; i < indices.length; i += 1) unite(indices[0], indices[i]);
+  }
+  // 2) Connector edges (card-to-card, plus frame endpoints mapped to their member cards)
+  const endpointCardIndex = id => {
+    const direct = indexById.get(id);
+    if (direct !== undefined) return direct;
+    const frame = frameById.get(id);
+    if (frame && frame.memberIds.length > 0) return indexById.get(frame.memberIds[0]);
+    return undefined;
+  };
+  for (const conn of normalizedConnectors) {
+    const a = endpointCardIndex(conn.fromId);
+    const b = endpointCardIndex(conn.toId);
+    if (a !== undefined && b !== undefined) unite(a, b);
+  }
+  // 3) Proximity <= 120px edges
+  for (let i = 0; i < count; i += 1) {
+    for (let j = i + 1; j < count; j += 1) {
+      if (find(i) === find(j)) continue;
+      if (rectEdgeDistance(normalizedCards[i].footprint, normalizedCards[j].footprint) <= PLACEMENT_CLUSTER_PROXIMITY_PX + PLACEMENT_EPS) {
+        unite(i, j);
+      }
+    }
+  }
+
+  const componentMap = new Map();
+  for (let i = 0; i < count; i += 1) {
+    const root = find(i);
+    let bucket = componentMap.get(root);
+    if (!bucket) {
+      bucket = [];
+      componentMap.set(root, bucket);
+    }
+    bucket.push(normalizedCards[i]);
+  }
+
+  const rawClusters = [];
+  for (const members of componentMap.values()) {
+    members.sort((a, b) => a.rect.y - b.rect.y || a.rect.x - b.rect.x || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    const memberIdSet = new Set(members.map(card => card.id));
+    const frameIds = [];
+    const seenFrames = new Set();
+    for (const frame of normalizedFrames) {
+      if (frame.memberIds.some(mid => memberIdSet.has(mid)) && !seenFrames.has(frame.id)) {
+        seenFrames.add(frame.id);
+        frameIds.push(frame.id);
+      }
+    }
+    const bounds = unionRect(members.map(card => card.footprint));
+    if (!bounds) continue;
+    const rectBounds = unionRect(members.map(card => card.rect)) || plainRect(bounds);
+    const frameRects = frameIds.map(fid => frameById.get(fid)?.rect).filter(Boolean);
+    const frameBounds = (frameRects.length ? unionRect([bounds, ...frameRects]) : null) || plainRect(bounds);
+    const internalConnectors = normalizedConnectors.filter(c => memberIdSet.has(c.fromId) && memberIdSet.has(c.toId));
+    rawClusters.push({
+      cardIds: members.map(card => card.id),
+      frameIds,
+      bounds,
+      rectBounds,
+      frameBounds,
+      dominantAxis: inferDominantAxis(members, internalConnectors),
+      hasActiveCard: members.some(card => card.active),
+    });
+  }
+  rawClusters.sort((a, b) => a.bounds.y - b.bounds.y || a.bounds.x - b.bounds.x
+    || (a.cardIds[0] < b.cardIds[0] ? -1 : a.cardIds[0] > b.cardIds[0] ? 1 : 0));
+  const clusters = rawClusters.map((cluster, idx) => ({ id: `cluster-${idx + 1}`, ...cluster }));
+
+  // Existing visual artifacts with normalized title/topic tokens & connected anchor IDs.
+  const existingArtifacts = [];
+  for (const card of normalizedCards) {
+    if (!card.isArtifact) continue;
+    const connected = new Set(card.anchorIds);
+    for (const conn of normalizedConnectors) {
+      if (conn.fromId === card.id && cardById.has(conn.toId)) connected.add(conn.toId);
+      else if (conn.toId === card.id && cardById.has(conn.fromId)) connected.add(conn.fromId);
+    }
+    connected.delete(card.id);
+    const titleTokens = tokenizePlacementText(card.title);
+    const topicTokens = tokenizePlacementText(card.topic);
+    const tokens = [...new Set([...titleTokens, ...topicTokens])];
+    existingArtifacts.push({
+      cardId: card.id,
+      id: card.id,
+      kind: card.kind,
+      title: card.title,
+      topic: card.topic,
+      titleTokens,
+      topicTokens,
+      tokens,
+      anchorIds: [...connected],
+      rect: plainRect(card.rect),
+      footprint: plainRect(card.footprint),
+      chromeless: card.chromeless,
+    });
+  }
+
+  // Viewport world safe rect (visible screen minus hudInsets, projected via camera).
+  const screenBox = normalizeViewportScreenBox(viewport);
+  let viewportWorldRect = null;
+  let viewportWorldSafeRect = null;
+  if (screenBox) {
+    const screenWidth = screenBox.right - screenBox.left;
+    const screenHeight = screenBox.bottom - screenBox.top;
+    const { pan, zoom } = safeCamera;
+    const rawVpRect = toWorldRect({
+      x: round2((screenBox.left - pan.x) / zoom),
+      y: round2((screenBox.top - pan.y) / zoom),
+      width: Math.max(0.01, round2(screenWidth / zoom)),
+      height: Math.max(0.01, round2(screenHeight / zoom)),
+    });
+    viewportWorldRect = rawVpRect && rawVpRect.width > 0 && rawVpRect.height > 0 ? rawVpRect : null;
+    let sLeft = screenBox.left + safeInsets.left;
+    let sTop = screenBox.top + safeInsets.top;
+    let sRight = screenBox.right - safeInsets.right;
+    let sBottom = screenBox.bottom - safeInsets.bottom;
+    if (sRight <= sLeft) {
+      const midX = (screenBox.left + screenBox.right) / 2;
+      sLeft = midX - 0.5;
+      sRight = midX + 0.5;
+    }
+    if (sBottom <= sTop) {
+      const midY = (screenBox.top + screenBox.bottom) / 2;
+      sTop = midY - 0.5;
+      sBottom = midY + 0.5;
+    }
+    const rawSafeRect = toWorldRect({
+      x: round2((sLeft - pan.x) / zoom),
+      y: round2((sTop - pan.y) / zoom),
+      width: Math.max(0.01, round2((sRight - sLeft) / zoom)),
+      height: Math.max(0.01, round2((sBottom - sTop) / zoom)),
+    });
+    viewportWorldSafeRect = rawSafeRect && rawSafeRect.width > 0 && rawSafeRect.height > 0 ? rawSafeRect : null;
+  }
+
+  const collapsedFrameBoxes = normalizedFrames
+    .filter(frame => frame.collapsed === true)
+    .map(frame => frame.reservedRect || frame.rect);
+  const boardBounds = (normalizedCards.length || collapsedFrameBoxes.length)
+    ? unionRect([...normalizedCards.map(card => card.footprint), ...collapsedFrameBoxes])
+    : null;
+  const dominantAxis = inferDominantAxis(normalizedCards, normalizedConnectors);
+
+  return {
+    cards: normalizedCards,
+    frames: normalizedFrames,
+    connectors: normalizedConnectors,
+    boardBounds,
+    dominantAxis,
+    flowVector: { dx: round2(flowDx), dy: round2(flowDy) },
+    clusters,
+    existingArtifacts,
+    viewportWorldSafeRect,
+    viewportWorldRect,
+    camera: safeCamera,
+    hudInsets: safeInsets,
+  };
+}
+
+function isCanonicalPositiveRect(r) {
+  return Boolean(
+    r && typeof r === 'object'
+    && finite(r.x, r.y, r.width, r.height)
+    && r.width > 0 && r.height > 0
+    && isSafeWorldRect(r)
+  );
+}
+
+function ensureBoardTopography(topography) {
+  if (
+    topography && typeof topography === 'object'
+    && Array.isArray(topography.cards)
+    && Array.isArray(topography.clusters)
+    && Array.isArray(topography.existingArtifacts)
+    && topography.cards.every((c) => (
+      c && typeof c === 'object'
+      && typeof c.id === 'string' && c.id.length > 0
+      && isCanonicalPositiveRect(c.rect)
+      && isCanonicalPositiveRect(c.footprint)
+    ))
+    && (topography.frames == null || (Array.isArray(topography.frames) && topography.frames.every((f) => (
+      f && typeof f === 'object'
+      && typeof f.id === 'string' && f.id.length > 0
+      && isCanonicalPositiveRect(f.rect)
+      && Array.isArray(f.memberIds)
+      && (f.collapsed !== true || f.reservedRect == null || isCanonicalPositiveRect(f.reservedRect))
+    ))))
+  ) {
+    return topography;
+  }
+  return computeBoardTopography(topography && typeof topography === 'object' ? topography : {});
+}
+
+function findUpdateExistingCandidate(topo, intent, excludeSet) {
+  const reqAnchors = cleanPlacementIdList(intent.anchorIds);
+  const intentTitleTokens = tokenizePlacementText(intent.title);
+  const intentTopicTokens = tokenizePlacementText(intent.topic);
+  const intentAllTokens = [...new Set([...intentTitleTokens, ...intentTopicTokens])];
+  const normIntentTopic = normPlacementText(intent.topic);
+  const normIntentTitle = normPlacementText(intent.title);
+
+  if (!reqAnchors.length && !intentAllTokens.length && !normIntentTopic && !normIntentTitle) return null;
+
+  const matches = [];
+  for (const artifact of topo.existingArtifacts) {
+    const cid = artifact.cardId ?? artifact.id;
+    if (!cid || excludeSet.has(cid)) continue;
+
+    const artAnchors = cleanPlacementIdList(artifact.anchorIds);
+    const anchorOverlap = tokenJaccard(reqAnchors, artAnchors);
+    const exactAnchorMatch = reqAnchors.length > 0 && artAnchors.length > 0
+      && reqAnchors.length === artAnchors.length && anchorOverlap >= 1 - PLACEMENT_EPS;
+    const anchorsMatch = reqAnchors.length > 0 && artAnchors.length > 0 && (exactAnchorMatch || anchorOverlap >= 0.6);
+
+    const artTitleTokens = Array.isArray(artifact.titleTokens) ? artifact.titleTokens : tokenizePlacementText(artifact.title);
+    const artTopicTokens = Array.isArray(artifact.topicTokens) ? artifact.topicTokens : tokenizePlacementText(artifact.topic);
+    const artAllTokens = Array.isArray(artifact.tokens) ? artifact.tokens : [...new Set([...artTitleTokens, ...artTopicTokens])];
+
+    const allOverlap = tokenJaccard(intentAllTokens, artAllTokens);
+    const topicOverlap = tokenJaccard(intentTopicTokens, artTopicTokens);
+    const titleOverlap = tokenJaccard(intentTitleTokens, artTitleTokens);
+    const textOverlap = Math.max(allOverlap, topicOverlap, titleOverlap);
+
+    const exactTopicMatch = normIntentTopic.length > 0 && normPlacementText(artifact.topic) === normIntentTopic;
+    const exactTitleMatch = normIntentTitle.length > 0 && normPlacementText(artifact.title) === normIntentTitle;
+    const effectiveTextScore = Math.max(textOverlap, exactTopicMatch || exactTitleMatch ? 1 : 0);
+    const highTextOverlap = effectiveTextScore >= 0.6;
+
+    if (!anchorsMatch && !highTextOverlap) continue;
+
+    let reason;
+    let matchScore;
+    let tier;
+    if (anchorsMatch && highTextOverlap) {
+      reason = 'topic-and-anchor-match';
+      matchScore = round3(Math.min(1, 0.5 * anchorOverlap + 0.5 * effectiveTextScore));
+      tier = 2;
+    } else if (highTextOverlap) {
+      reason = exactTopicMatch ? 'exact-topic-match' : 'topic-title-overlap';
+      matchScore = round3(effectiveTextScore);
+      tier = 1;
+    } else {
+      reason = 'same-anchors';
+      matchScore = round3(anchorOverlap);
+      tier = 0;
+    }
+    matches.push({ cardId: cid, reason, matchScore, tier, anchorsMatch, highTextOverlap });
+  }
+
+  if (!matches.length) return null;
+  matches.sort((a, b) => b.tier - a.tier || b.matchScore - a.matchScore
+    || (a.cardId < b.cardId ? -1 : a.cardId > b.cardId ? 1 : 0));
+  return matches[0];
+}
+
+function resolveAnchorFlowDirection(anchorCardIds, anchorCluster, topo) {
+  const anchorSet = new Set(anchorCardIds);
+  let dx = 0;
+  let dy = 0;
+  let count = 0;
+  for (const conn of topo.connectors || []) {
+    if (!finite(conn.dx, conn.dy)) continue;
+    if (anchorSet.has(conn.fromId) || anchorSet.has(conn.toId)) {
+      if (conn.direction === 'forward') {
+        dx += conn.dx;
+        dy += conn.dy;
+        count += 1;
+      }
+    }
+  }
+  if (count === 0 && topo.flowVector && (topo.flowVector.dx !== 0 || topo.flowVector.dy !== 0)) {
+    dx = topo.flowVector.dx;
+    dy = topo.flowVector.dy;
+  }
+  const axis = anchorCluster && anchorCluster.dominantAxis && anchorCluster.dominantAxis !== 'balanced'
+    ? anchorCluster.dominantAxis
+    : (topo.dominantAxis || 'balanced');
+
+  if (Math.abs(dx) > Math.abs(dy) * 1.2 && Math.abs(dx) > 1) return dx >= 0 ? 'right' : 'left';
+  if (Math.abs(dy) > Math.abs(dx) * 1.2 && Math.abs(dy) > 1) return dy >= 0 ? 'below' : 'above';
+  if (axis === 'vertical') return 'below';
+  if (axis === 'horizontal') return 'right';
+  return 'right';
+}
+
+function strategyDirection(strategy, candRect, anchorRect) {
+  if (strategy === 'beside-right' || strategy === 'cluster-flank-right') return 'right';
+  if (strategy === 'below-aligned' || strategy === 'cluster-flank-below') return 'below';
+  if (strategy === 'beside-left' || strategy === 'cluster-flank-left') return 'left';
+  if (strategy === 'above-aligned' || strategy === 'cluster-flank-above') return 'above';
+  const dx = (candRect.x + candRect.width / 2) - (anchorRect.x + anchorRect.width / 2);
+  const dy = (candRect.y + candRect.height / 2) - (anchorRect.y + anchorRect.height / 2);
+  if (Math.abs(dx) >= Math.abs(dy)) return dx >= 0 ? 'right' : 'left';
+  return dy >= 0 ? 'below' : 'above';
+}
+
+function scoreContextualCandidate({
+  strategy,
+  rect,
+  footprint,
+  anchorRect,
+  anchorFootprint,
+  anchorFrameIds,
+  frames,
+  connectorSegments,
+  dominantAxis,
+  flowDir,
+  relation,
+  preferredSide,
+  gap,
+  preferViewportVisible,
+  viewportWorldSafeRect,
+  hudOverlapPx2,
+  viewportFitRatio,
+}) {
+  const dir = strategyDirection(strategy, rect, anchorRect);
+  const isImmediate = strategy === 'beside-right' || strategy === 'below-aligned'
+    || strategy === 'beside-left' || strategy === 'above-aligned';
+  const isClusterFlank = strategy.startsWith('cluster-flank-');
+
+  // 1) Strategy + dominantAxis + relation alignment score
+  let axisScore = 0;
+  if (relation === 'explain-beside') {
+    const table = { right: 36, below: 24, left: 20, above: 12 };
+    axisScore = (table[dir] ?? 10) + (isImmediate ? 4 : isClusterFlank ? 0 : -12);
+  } else if (relation === 'extend-flow') {
+    const primary = flowDir;
+    const secondary = (primary === 'right' || primary === 'left') ? 'below' : 'right';
+    const opposite = primary === 'right' ? 'left' : primary === 'left' ? 'right' : primary === 'below' ? 'above' : 'below';
+    if (dir === primary) axisScore = 38;
+    else if (dir === secondary) axisScore = 22;
+    else if (dir === opposite) axisScore = 10;
+    else axisScore = 14;
+    axisScore += isImmediate ? 4 : isClusterFlank ? 1 : -10;
+  } else if (relation === 'annotate-near') {
+    const table = { right: 32, below: 30, above: 26, left: 24 };
+    axisScore = (table[dir] ?? 10) + (isImmediate ? 6 : isClusterFlank ? -2 : -14);
+  } else {
+    // 'auto' (and fallback)
+    if (dominantAxis === 'vertical') {
+      const table = { below: 34, right: 28, left: 18, above: 14 };
+      axisScore = (table[dir] ?? 10) + (isImmediate ? 4 : isClusterFlank ? 0 : -12);
+    } else if (dominantAxis === 'horizontal') {
+      const table = { right: 36, below: 24, left: 18, above: 14 };
+      axisScore = (table[dir] ?? 10) + (isImmediate ? 4 : isClusterFlank ? 0 : -12);
+    } else {
+      const table = { right: 34, below: 30, left: 20, above: 14 };
+      axisScore = (table[dir] ?? 10) + (isImmediate ? 4 : isClusterFlank ? 0 : -12);
+    }
+  }
+
+  // Honor explicit preferredSide hint when specified by caller.
+  if (preferredSide && dir === preferredSide) axisScore += 18;
+
+  // Clean visual edge alignment bonus (top-aligned horizontally or left-aligned vertically)
+  if ((dir === 'right' || dir === 'left') && Math.abs(rect.y - anchorRect.y) <= 2) axisScore += 5;
+  if ((dir === 'below' || dir === 'above') && Math.abs(rect.x - anchorRect.x) <= 2) axisScore += 5;
+
+  // 2) Proximity to anchor cluster
+  const edgeDist = rectEdgeDistance(footprint, anchorFootprint);
+  const extraDist = Math.max(0, edgeDist - gap);
+  const centerDist = Math.hypot(
+    (rect.x + rect.width / 2) - (anchorRect.x + anchorRect.width / 2),
+    (rect.y + rect.height / 2) - (anchorRect.y + anchorRect.height / 2),
+  );
+  let proximityScore = (32 / (1 + extraDist / 240)) + (8 / (1 + centerDist / 800));
+  if (extraDist > 1200) proximityScore -= Math.min(20, (extraDist - 1200) / 120);
+
+  // 3) Viewport safe fit & HUD avoidance
+  let viewportScore = 0;
+  if (viewportWorldSafeRect && viewportFitRatio !== null) {
+    const fpArea = Math.max(1, footprint.width * footprint.height);
+    const hudRatio = Math.min(1, hudOverlapPx2 / fpArea);
+    if (preferViewportVisible) {
+      const hudPenalty = hudOverlapPx2 > 0 ? (28 + hudRatio * 24) : 0;
+      viewportScore = viewportFitRatio * 48 - hudPenalty;
+    } else {
+      viewportScore = viewportFitRatio * 2;
+    }
+  }
+
+  // 4) Entity Frame cleanliness (never intrude into unrelated frames or straddle frame borders)
+  let frameScore = 0;
+  const fpArea = Math.max(1, footprint.width * footprint.height);
+  for (const frame of frames) {
+    const overlap = rectOverlapArea(footprint, frame.rect);
+    const isAnchorFrame = anchorFrameIds.has(frame.id);
+    if (overlap > 0) {
+      const ratio = overlap / fpArea;
+      if (!isAnchorFrame) {
+        // Intruding into or straddling an unrelated Entity Frame
+        frameScore -= 48 + 16 * ratio;
+      } else if (ratio < 1 - 1e-3) {
+        // Straddling the anchor's own Entity Frame border
+        frameScore -= 28;
+      } else {
+        // Cleanly contained inside anchor's own Entity Frame
+        frameScore += 2;
+      }
+    } else if (!isAnchorFrame && rectEdgeDistance(footprint, frame.rect) < gap * 0.5) {
+      frameScore -= 3;
+    }
+  }
+
+  // 5) Strong connector-crossing avoidance (crossing pockets lose cleanly to crossing-free pockets)
+  let crossingPenalty = 0;
+  for (const seg of connectorSegments) {
+    if (segmentIntersectsRect(seg.x1, seg.y1, seg.x2, seg.y2, footprint)) {
+      crossingPenalty += 28;
+      if (crossingPenalty >= 84) break;
+    }
+  }
+
+  return {
+    edgeDist,
+    score: round4(axisScore + proximityScore + viewportScore + frameScore - crossingPenalty),
+  };
+}
+
+export function resolveContextualPlacement(topography, intent = {}) {
+  const topo = ensureBoardTopography(topography);
+  const warnings = [];
+  const safeIntent = intent && typeof intent === 'object' ? intent : {};
+  const relation = normalizePlacementRelation(safeIntent.relation);
+  const preferredSide = normalizePreferredSide(safeIntent.preferredSide);
+  const minGap = typeof safeIntent.minGap === 'number' && Number.isFinite(safeIntent.minGap) && safeIntent.minGap >= 0
+    ? Math.min(MAX_PLACEMENT_GAP_PX, safeIntent.minGap)
+    : CONTEXTUAL_PLACEMENT_GAP_PX;
+  const preferViewportVisible = safeIntent.preferViewportVisible !== false;
+  const kind = typeof safeIntent.kind === 'string' && safeIntent.kind.trim() ? safeIntent.kind.trim().toLowerCase() : null;
+  const chromeless = typeof safeIntent.chromeless === 'boolean' ? safeIntent.chromeless : kind === 'artboard';
+  const topoZoom = normalizeCamera(topo?.camera).zoom;
+  const newChromeTop = effectiveChromeTop(chromeless, topoZoom);
+  const excludeSet = new Set(cleanPlacementIdList(safeIntent.excludeCardIds));
+
+  let width = safeIntent.size?.width;
+  let height = safeIntent.size?.height;
+  if (!(typeof width === 'number' && Number.isFinite(width) && width > 0 && typeof height === 'number' && Number.isFinite(height) && height > 0)) {
+    width = PLACEMENT_DEFAULT_SIZE.width;
+    height = PLACEMENT_DEFAULT_SIZE.height;
+    warnings.push('invalid-size-defaulted');
+  } else if (width > MAX_PLACEMENT_SIZE_PX || height > MAX_PLACEMENT_SIZE_PX) {
+    width = Math.min(MAX_PLACEMENT_SIZE_PX, width);
+    height = Math.min(MAX_PLACEMENT_SIZE_PX, height);
+    warnings.push('oversized-size-clamped');
+  }
+  width = Math.max(1, Math.round(width));
+  height = Math.max(1, Math.round(height));
+
+  const cardById = new Map(topo.cards.map(card => [card.id, card]));
+  const frameById = new Map((topo.frames || []).map(frame => [frame.id, frame]));
+  // Collapsed Entity Frames hide their member cards in the live DOM, so treat their reserved
+  // bounds (union of collapsed pill + expanded bounds) as hard 0px² obstacles. Placing beside a
+  // collapsed frame then guarantees 0px² overlap both while collapsed AND after expanding back.
+  const collapsedFrameObstacles = (topo.frames || [])
+    .filter(frame => frame.collapsed === true && !excludeSet.has(frame.id))
+    .map(frame => {
+      const box = plainRect(frame.reservedRect || frame.rect);
+      return {
+        id: frame.id,
+        isFrame: true,
+        rect: box,
+        footprint: box,
+      };
+    });
+  const obstacles = [
+    ...topo.cards.filter(card => !excludeSet.has(card.id)),
+    ...collapsedFrameObstacles,
+  ];
+
+  // Resolve requested anchorIds (cards AND Entity Frame IDs, preserving order, noting missing IDs).
+  const requestedAnchors = cleanPlacementIdList(safeIntent.anchorIds);
+  const foundAnchorCards = [];
+  const foundAnchorFrames = [];
+  let resolvedRequestedCount = 0;
+  for (const id of requestedAnchors) {
+    const card = cardById.get(id);
+    if (card) {
+      foundAnchorCards.push(card);
+      resolvedRequestedCount += 1;
+      continue;
+    }
+    const frame = frameById.get(id);
+    if (frame) {
+      foundAnchorFrames.push(frame);
+      resolvedRequestedCount += 1;
+    }
+  }
+  if (requestedAnchors.length > 0 && resolvedRequestedCount < requestedAnchors.length) {
+    warnings.push(resolvedRequestedCount === 0 ? 'anchors-not-found' : 'some-anchors-not-found');
+  }
+
+  // Step A: Anti-Duplication / Update-In-Place Check
+  const explicitUpdateId = cleanPlacementId(safeIntent.updateExistingCandidate);
+  let updateMatch = null;
+  if (relation !== 'extend-flow') {
+    if (explicitUpdateId && !excludeSet.has(explicitUpdateId) && cardById.has(explicitUpdateId)) {
+      updateMatch = {
+        cardId: explicitUpdateId,
+        reason: 'explicit-update-candidate',
+        matchScore: 1,
+        tier: 3,
+        anchorsMatch: true,
+        highTextOverlap: true,
+      };
+    } else {
+      updateMatch = findUpdateExistingCandidate(topo, safeIntent, excludeSet);
+    }
+  }
+  const updateExistingCandidate = updateMatch
+    ? { cardId: updateMatch.cardId, reason: updateMatch.reason, matchScore: updateMatch.matchScore }
+    : null;
+
+  const shouldUpdateInPlace = Boolean(updateMatch)
+    && (relation === 'update-existing' || (updateMatch.anchorsMatch && updateMatch.highTextOverlap));
+
+  if (shouldUpdateInPlace) {
+    const matchedCard = cardById.get(updateMatch.cardId);
+    const matchedArtifact = topo.existingArtifacts.find(a => (a.cardId ?? a.id) === updateMatch.cardId) || null;
+    if (matchedCard) {
+      const geometry = plainRect(matchedCard.rect);
+      const otherObstacles = obstacles.filter(card => card.id !== matchedCard.id);
+      const overlapPx2 = totalObstacleOverlapPx2(matchedCard.footprint, otherObstacles);
+      if (overlapPx2 > 0) warnings.push('existing-artifact-has-overlap');
+      const viewportFitRatio = computeViewportFitRatio(matchedCard.footprint, topo.viewportWorldSafeRect);
+      const hudOverlapPx2 = computeHudOverlapPx2(matchedCard.footprint, topo);
+      const anchorIdsResolved = foundAnchorCards.length
+        ? foundAnchorCards.map(c => c.id)
+        : cleanPlacementIdList(matchedArtifact?.anchorIds ?? matchedCard.anchorIds).filter(id => cardById.has(id));
+      return {
+        action: 'update-existing',
+        strategy: 'update-existing',
+        geometry,
+        overlapPx2,
+        viewportFitRatio,
+        anchorIdsResolved,
+        candidates: [{
+          strategy: 'update-existing',
+          geometry: plainRect(geometry),
+          overlapPx2,
+          viewportFitRatio,
+          hudOverlapPx2,
+          distanceToAnchor: 0,
+          score: 1000,
+        }],
+        updateExistingCandidate,
+        warnings,
+      };
+    }
+  } else if (relation === 'update-existing') {
+    warnings.push('no-matching-artifact-for-update');
+  }
+
+  // Step B: Anchor Cluster Resolution
+  // Subcase: Empty board (or all existing cards & collapsed frames excluded)
+  if (obstacles.length === 0 && foundAnchorCards.length === 0 && foundAnchorFrames.length === 0) {
+    const safeRect = topo.viewportWorldSafeRect ? toWorldRect(topo.viewportWorldSafeRect) : null;
+    let geometry;
+    let strategy;
+    if (safeRect) {
+      const fpHeight = height + newChromeTop;
+      const x = safeRect.width >= width
+        ? Math.round(safeRect.x + (safeRect.width - width) / 2)
+        : Math.round(safeRect.x);
+      const fpTop = safeRect.height >= fpHeight
+        ? Math.round(safeRect.y + (safeRect.height - fpHeight) / 2)
+        : Math.round(safeRect.y);
+      geometry = { x, y: fpTop + newChromeTop, width, height };
+      strategy = 'empty-board-center';
+    } else {
+      geometry = { x: DEFAULT_HUD_SAFE_INSETS.left, y: DEFAULT_HUD_SAFE_INSETS.top + newChromeTop, width, height };
+      strategy = 'empty-board-origin';
+    }
+    const fp = footprintOfRect(geometry, chromeless, topoZoom);
+    const viewportFitRatio = computeViewportFitRatio(fp, safeRect);
+    const hudOverlapPx2 = computeHudOverlapPx2(fp, topo);
+    if (hudOverlapPx2 > 0) warnings.push('target-exceeds-safe-viewport');
+    return {
+      action: 'place',
+      strategy,
+      geometry,
+      overlapPx2: 0,
+      viewportFitRatio,
+      anchorIdsResolved: [],
+      candidates: [{
+        strategy,
+        geometry: plainRect(geometry),
+        overlapPx2: 0,
+        viewportFitRatio,
+        hudOverlapPx2,
+        distanceToAnchor: 0,
+        score: hudOverlapPx2 > 0 ? Math.max(40, round2(100 - Math.min(50, hudOverlapPx2 / 1000))) : 100,
+      }],
+      updateExistingCandidate,
+      warnings,
+    };
+  }
+
+  let anchorCards = [...foundAnchorCards];
+  const anchorFrames = [...foundAnchorFrames];
+  let primaryCluster = null;
+  if (anchorCards.length > 0 || anchorFrames.length > 0) {
+    const anchorSetInit = new Set(anchorCards.map(c => c.id));
+    const anchorFrameIdInit = new Set(anchorFrames.map(f => f.id));
+    primaryCluster = topo.clusters.find(
+      cl => cl.cardIds.some(id => anchorSetInit.has(id)) || cl.frameIds.some(fid => anchorFrameIdInit.has(fid)),
+    ) || null;
+  } else {
+    // Fallback to active / viewport-closest / primary cluster (ignoring fully excluded clusters)
+    const safeRect = topo.viewportWorldSafeRect ? toWorldRect(topo.viewportWorldSafeRect) : null;
+    const activeClusters = topo.clusters.filter(cl => cl.cardIds.some(id => !excludeSet.has(id)));
+    const rankedClusters = [...activeClusters].sort((a, b) => {
+      if (a.hasActiveCard !== b.hasActiveCard) return a.hasActiveCard ? -1 : 1;
+      if (safeRect) {
+        const aOv = rectOverlapArea(a.bounds, safeRect);
+        const bOv = rectOverlapArea(b.bounds, safeRect);
+        if (Math.abs(aOv - bOv) > 1) return bOv - aOv;
+        const scx = safeRect.x + safeRect.width / 2;
+        const scy = safeRect.y + safeRect.height / 2;
+        const aDist = Math.hypot((a.bounds.x + a.bounds.width / 2) - scx, (a.bounds.y + a.bounds.height / 2) - scy);
+        const bDist = Math.hypot((b.bounds.x + b.bounds.width / 2) - scx, (b.bounds.y + b.bounds.height / 2) - scy);
+        if (Math.abs(aDist - bDist) > 1) return aDist - bDist;
+      }
+      return b.cardIds.length - a.cardIds.length || a.bounds.y - b.bounds.y || a.bounds.x - b.bounds.x;
+    });
+    primaryCluster = rankedClusters[0] || null;
+    anchorCards = primaryCluster
+      ? primaryCluster.cardIds.filter(id => !excludeSet.has(id)).map(id => cardById.get(id)).filter(Boolean)
+      : obstacles;
+  }
+
+  const anchorIdsResolved = [
+    ...anchorCards.map(c => c.id),
+    ...anchorFrames.map(f => f.id).filter(fid => !anchorCards.some(c => c.id === fid)),
+  ];
+  const anchorFrameBoxes = anchorFrames.map(f => plainRect(f.reservedRect || f.rect));
+  const anchorRect = unionRect([...anchorCards.map(c => c.rect), ...anchorFrameBoxes]);
+  const anchorFootprint = unionRect([...anchorCards.map(c => c.footprint), ...anchorFrameBoxes]);
+  if (!anchorRect || !anchorFootprint) {
+    const geometry = { x: DEFAULT_HUD_SAFE_INSETS.left, y: DEFAULT_HUD_SAFE_INSETS.top + newChromeTop, width, height };
+    const fp = footprintOfRect(geometry, chromeless, topoZoom);
+    const fallbackSafe = topo.viewportWorldSafeRect ? toWorldRect(topo.viewportWorldSafeRect) : null;
+    const viewportFitRatio = computeViewportFitRatio(fp, fallbackSafe);
+    const hudOverlapPx2 = computeHudOverlapPx2(fp, topo);
+    warnings.push('anchor-bounds-unavailable');
+    return {
+      action: 'place',
+      strategy: 'empty-board-origin',
+      geometry,
+      overlapPx2: 0,
+      viewportFitRatio,
+      anchorIdsResolved: [],
+      candidates: [{
+        strategy: 'empty-board-origin',
+        geometry: plainRect(geometry),
+        overlapPx2: 0,
+        viewportFitRatio,
+        hudOverlapPx2,
+        distanceToAnchor: 0,
+        score: 100,
+      }],
+      updateExistingCandidate,
+      warnings,
+    };
+  }
+
+  // Collect enclosing clusters and Entity Frames for anchor cards/frames
+  const anchorSet = new Set(anchorIdsResolved);
+  const anchorFrameIds = new Set(anchorFrames.map(f => f.id));
+  for (const frame of topo.frames || []) {
+    if (frame.memberIds.some(id => anchorSet.has(id))) anchorFrameIds.add(frame.id);
+  }
+  const anchorClusters = topo.clusters.filter(
+    cl => cl.cardIds.some(id => anchorSet.has(id)) || cl.frameIds.some(fid => anchorFrameIds.has(fid)),
+  );
+  const anchorFrameRects = (topo.frames || [])
+    .filter(frame => anchorFrameIds.has(frame.id))
+    .map(frame => frame.reservedRect || frame.rect);
+  const flankBox = unionRect([
+    anchorFootprint,
+    ...anchorClusters.map(cl => cl.frameBounds || cl.bounds),
+    ...anchorFrameRects,
+  ]) || anchorFootprint;
+
+  // Precompute connector segments for crossing check
+  const connectorSegments = [];
+  for (const conn of topo.connectors || []) {
+    const fromCard = cardById.get(conn.fromId);
+    const toCard = cardById.get(conn.toId);
+    if (!fromCard || !toCard) continue;
+    connectorSegments.push({
+      x1: fromCard.rect.x + fromCard.rect.width / 2,
+      y1: fromCard.rect.y + fromCard.rect.height / 2,
+      x2: toCard.rect.x + toCard.rect.width / 2,
+      y2: toCard.rect.y + toCard.rect.height / 2,
+    });
+  }
+
+  const safeRect = topo.viewportWorldSafeRect ? toWorldRect(topo.viewportWorldSafeRect) : null;
+  const vpWorldRect = safeRect ? resolveViewportWorldRect(topo, safeRect) : null;
+  const flowDir = resolveAnchorFlowDirection(anchorIdsResolved, primaryCluster, topo);
+  const dominantAxis = primaryCluster && primaryCluster.dominantAxis && primaryCluster.dominantAxis !== 'balanced'
+    ? primaryCluster.dominantAxis : (topo.dominantAxis || 'balanced');
+
+  // Step C: Candidate Pocket Generation
+  const rawCandidates = [];
+  const seenCoords = new Map();
+  const addCandidate = (strategy, rawX, rawY) => {
+    if (!finite(rawX, rawY)) return;
+    const x = Math.round(rawX);
+    const y = Math.round(rawY);
+    const key = `${x},${y}`;
+    const existing = seenCoords.get(key);
+    if (existing !== undefined) {
+      // Keep higher-priority semantic strategy label at identical coordinates
+      const curRank = STRATEGY_ORDER.indexOf(rawCandidates[existing].strategy);
+      const nextRank = STRATEGY_ORDER.indexOf(strategy);
+      if (nextRank >= 0 && (curRank < 0 || nextRank < curRank)) rawCandidates[existing].strategy = strategy;
+      return;
+    }
+    seenCoords.set(key, rawCandidates.length);
+    rawCandidates.push({ strategy, x, y });
+  };
+
+  const clampYIntoSafe = y => {
+    if (!safeRect) return null;
+    const minY = Math.ceil(safeRect.y + newChromeTop);
+    const maxY = Math.floor(bottom(safeRect) - height);
+    if (maxY < minY) return minY;
+    return Math.min(maxY, Math.max(minY, Math.round(y)));
+  };
+  const clampXIntoSafe = x => {
+    if (!safeRect) return null;
+    const minX = Math.ceil(safeRect.x);
+    const maxX = Math.floor(right(safeRect) - width);
+    if (maxX < minX) return minX;
+    return Math.min(maxX, Math.max(minX, Math.round(x)));
+  };
+
+  const anchorYs = [...new Set([
+    Math.round(anchorRect.y),
+    Math.round(anchorRect.y + (anchorRect.height - height) / 2),
+    Math.round(bottom(anchorRect) - height),
+    ...anchorCards.map(c => Math.round(c.rect.y)),
+  ])];
+  const anchorXs = [...new Set([
+    Math.round(anchorRect.x),
+    Math.round(anchorRect.x + (anchorRect.width - width) / 2),
+    Math.round(right(anchorRect) - width),
+    ...anchorCards.map(c => Math.round(c.rect.x)),
+  ])];
+
+  // 1) beside-right
+  const rightX = Math.ceil(right(anchorRect) + minGap);
+  for (const y of anchorYs) addCandidate('beside-right', rightX, y);
+  const safeRightY = clampYIntoSafe(anchorRect.y);
+  if (safeRightY !== null) addCandidate('beside-right', rightX, safeRightY);
+  if (vpWorldRect && rightX < right(vpWorldRect) && rightX + width > right(safeRect)) {
+    const hudClearRightX = Math.max(rightX, Math.ceil(right(vpWorldRect) + 1));
+    for (const y of anchorYs) addCandidate('beside-right', hudClearRightX, y);
+    if (safeRightY !== null) addCandidate('beside-right', hudClearRightX, safeRightY);
+  }
+  for (const obs of obstacles) {
+    if (rightX < right(obs.footprint) + minGap && rightX + width > obs.footprint.x - minGap) {
+      const belowObsY = Math.ceil(bottom(obs.footprint) + minGap + newChromeTop);
+      const aboveObsY = Math.floor(obs.footprint.y - minGap - height);
+      if (belowObsY < bottom(anchorRect) + minGap && belowObsY + height > anchorRect.y) {
+        addCandidate('beside-right', rightX, belowObsY);
+        const clampedBelow = clampYIntoSafe(belowObsY);
+        if (clampedBelow !== null) addCandidate('beside-right', rightX, clampedBelow);
+      }
+      if (aboveObsY < bottom(anchorRect) && aboveObsY + height > anchorRect.y - minGap) {
+        addCandidate('beside-right', rightX, aboveObsY);
+        const clampedAbove = clampYIntoSafe(aboveObsY);
+        if (clampedAbove !== null) addCandidate('beside-right', rightX, clampedAbove);
+      }
+    }
+  }
+
+  // 2) below-aligned
+  const belowY = Math.ceil(bottom(anchorRect) + minGap + newChromeTop);
+  for (const x of anchorXs) addCandidate('below-aligned', x, belowY);
+  const safeBelowX = clampXIntoSafe(anchorRect.x);
+  if (safeBelowX !== null) addCandidate('below-aligned', safeBelowX, belowY);
+  if (vpWorldRect && belowY - newChromeTop < bottom(vpWorldRect) && belowY + height > bottom(safeRect)) {
+    const hudClearBelowY = Math.max(belowY, Math.ceil(bottom(vpWorldRect) + newChromeTop + 1));
+    for (const x of anchorXs) addCandidate('below-aligned', x, hudClearBelowY);
+    if (safeBelowX !== null) addCandidate('below-aligned', safeBelowX, hudClearBelowY);
+  }
+  for (const obs of obstacles) {
+    if (belowY - newChromeTop < bottom(obs.footprint) + minGap && belowY + height > obs.footprint.y - minGap) {
+      const rightObsX = Math.ceil(right(obs.footprint) + minGap);
+      const leftObsX = Math.floor(obs.footprint.x - minGap - width);
+      if (rightObsX < right(anchorRect) + minGap && rightObsX + width > anchorRect.x) {
+        addCandidate('below-aligned', rightObsX, belowY);
+        const clampedRight = clampXIntoSafe(rightObsX);
+        if (clampedRight !== null) addCandidate('below-aligned', clampedRight, belowY);
+      }
+      if (leftObsX < right(anchorRect) && leftObsX + width > anchorRect.x - minGap) {
+        addCandidate('below-aligned', leftObsX, belowY);
+        const clampedLeft = clampXIntoSafe(leftObsX);
+        if (clampedLeft !== null) addCandidate('below-aligned', clampedLeft, belowY);
+      }
+    }
+  }
+
+  // 3) beside-left
+  const leftX = Math.floor(anchorRect.x - minGap - width);
+  for (const y of anchorYs) addCandidate('beside-left', leftX, y);
+  const safeLeftY = clampYIntoSafe(anchorRect.y);
+  if (safeLeftY !== null) addCandidate('beside-left', leftX, safeLeftY);
+  if (vpWorldRect && leftX + width > vpWorldRect.x && leftX < safeRect.x) {
+    const hudClearLeftX = Math.min(leftX, Math.floor(vpWorldRect.x - width - 1));
+    for (const y of anchorYs) addCandidate('beside-left', hudClearLeftX, y);
+    if (safeLeftY !== null) addCandidate('beside-left', hudClearLeftX, safeLeftY);
+  }
+  for (const obs of obstacles) {
+    if (leftX < right(obs.footprint) + minGap && leftX + width > obs.footprint.x - minGap) {
+      const belowObsY = Math.ceil(bottom(obs.footprint) + minGap + newChromeTop);
+      const aboveObsY = Math.floor(obs.footprint.y - minGap - height);
+      if (belowObsY < bottom(anchorRect) + minGap && belowObsY + height > anchorRect.y) {
+        addCandidate('beside-left', leftX, belowObsY);
+        const clampedBelow = clampYIntoSafe(belowObsY);
+        if (clampedBelow !== null) addCandidate('beside-left', leftX, clampedBelow);
+      }
+      if (aboveObsY < bottom(anchorRect) && aboveObsY + height > anchorRect.y - minGap) {
+        addCandidate('beside-left', leftX, aboveObsY);
+        const clampedAbove = clampYIntoSafe(aboveObsY);
+        if (clampedAbove !== null) addCandidate('beside-left', leftX, clampedAbove);
+      }
+    }
+  }
+
+  // 4) above-aligned
+  const aboveY = Math.floor(anchorFootprint.y - minGap - height);
+  for (const x of anchorXs) addCandidate('above-aligned', x, aboveY);
+  const safeAboveX = clampXIntoSafe(anchorRect.x);
+  if (safeAboveX !== null) addCandidate('above-aligned', safeAboveX, aboveY);
+  if (vpWorldRect && aboveY + height > vpWorldRect.y && aboveY - newChromeTop < safeRect.y) {
+    const hudClearAboveY = Math.min(aboveY, Math.floor(vpWorldRect.y - height - 1));
+    for (const x of anchorXs) addCandidate('above-aligned', x, hudClearAboveY);
+    if (safeAboveX !== null) addCandidate('above-aligned', safeAboveX, hudClearAboveY);
+  }
+  for (const obs of obstacles) {
+    if (aboveY - newChromeTop < bottom(obs.footprint) + minGap && aboveY + height > obs.footprint.y - minGap) {
+      const rightObsX = Math.ceil(right(obs.footprint) + minGap);
+      const leftObsX = Math.floor(obs.footprint.x - minGap - width);
+      if (rightObsX < right(anchorRect) + minGap && rightObsX + width > anchorRect.x) addCandidate('above-aligned', rightObsX, aboveY);
+      if (leftObsX < right(anchorRect) && leftObsX + width > anchorRect.x - minGap) addCandidate('above-aligned', leftObsX, aboveY);
+    }
+  }
+
+  // 5) cluster-flank-right / cluster-flank-below / cluster-flank-left / cluster-flank-above
+  const flankRightX = Math.ceil(right(flankBox) + minGap);
+  const flankBelowY = Math.ceil(bottom(flankBox) + minGap + newChromeTop);
+  const flankLeftX = Math.floor(flankBox.x - minGap - width);
+  const flankAboveY = Math.floor(flankBox.y - minGap - height);
+  const flankTopY = Math.round(flankBox.y + newChromeTop);
+
+  for (const y of [...anchorYs, flankTopY, safeRightY].filter(v => v !== null)) {
+    addCandidate('cluster-flank-right', flankRightX, y);
+    addCandidate('cluster-flank-left', flankLeftX, y);
+  }
+  for (const x of [...anchorXs, Math.round(flankBox.x), Math.round(flankBox.x + (flankBox.width - width) / 2), safeBelowX].filter(v => v !== null)) {
+    addCandidate('cluster-flank-below', x, flankBelowY);
+    addCandidate('cluster-flank-above', x, flankAboveY);
+  }
+
+  const unrelatedFrames = (topo.frames || []).filter(frame => !anchorFrameIds.has(frame.id));
+
+  // Evaluate contextual candidates first; run spiral-open-pocket when needed to ensure >= 5 strong pockets.
+  const evaluatePool = (pool) => {
+    const valid = [];
+    for (const item of pool) {
+      const rect = { x: item.x, y: item.y, width, height };
+      const footprint = footprintOfRect(rect, chromeless, topoZoom);
+      const overlapPx2 = totalObstacleOverlapPx2(footprint, obstacles);
+      if (overlapPx2 > 0) continue;
+      const frameClean = unrelatedFrames.length === 0
+        || unrelatedFrames.every(frame => rectOverlapArea(footprint, frame.rect) === 0);
+      const gapClear = hasMinGapClearance(footprint, obstacles, minGap);
+      const comfortGapThreshold = Math.min(minGap, Math.max(32, Math.ceil(minGap * 0.75)));
+      const comfortableGap = gapClear || hasMinGapClearance(footprint, obstacles, comfortGapThreshold);
+      const viewportFitRatio = computeViewportFitRatio(footprint, safeRect);
+      const hudOverlapPx2 = computeHudOverlapPx2(footprint, topo);
+      const { edgeDist, score } = scoreContextualCandidate({
+        strategy: item.strategy,
+        rect,
+        footprint,
+        anchorRect,
+        anchorFootprint,
+        anchorFrameIds,
+        frames: topo.frames || [],
+        connectorSegments,
+        dominantAxis,
+        flowDir,
+        relation,
+        preferredSide,
+        gap: minGap,
+        preferViewportVisible,
+        viewportWorldSafeRect: safeRect,
+        hudOverlapPx2,
+        viewportFitRatio,
+      });
+      valid.push({
+        strategy: item.strategy,
+        geometry: rect,
+        overlapPx2: 0,
+        frameClean,
+        gapClear,
+        comfortableGap,
+        viewportFitRatio,
+        hudOverlapPx2,
+        distanceToAnchor: round2(edgeDist),
+        score: round2(score + (gapClear ? 10 : comfortableGap ? 4 : 0)),
+      });
+    }
+    return valid;
+  };
+
+  let evaluated = evaluatePool(rawCandidates);
+  const gapClearInitial = evaluated.filter(c => c.gapClear && c.frameClean);
+  const clearCount = gapClearInitial.length;
+  const hasViewportClean = !preferViewportVisible || !safeRect
+    || gapClearInitial.some(c => c.viewportFitRatio >= 1 - 1e-3 && c.hudOverlapPx2 === 0);
+  const hasFrameClean = unrelatedFrames.length === 0 || gapClearInitial.length > 0;
+
+  // 6) spiral-open-pocket (guaranteed 0px² fallback when immediate pockets are tight, offscreen, or frame-blocked)
+  if (clearCount < 5 || !hasViewportClean || !hasFrameClean) {
+    const spiralPool = [];
+    const addSpiral = (rawX, rawY) => {
+      if (!finite(rawX, rawY)) return;
+      const x = Math.round(rawX);
+      const y = Math.round(rawY);
+      const key = `${x},${y}`;
+      if (seenCoords.has(key)) return;
+      seenCoords.set(key, -1);
+      spiralPool.push({ strategy: 'spiral-open-pocket', x, y });
+    };
+
+    // 6a) Obstacle & unrelated-frame boundary aligned pockets (sorted closest to anchor)
+    const nearbyBoxes = [
+      ...obstacles.map(o => o.footprint),
+      ...(topo.frames || []).map(f => f.rect),
+    ].sort((a, b) => rectEdgeDistance(a, anchorFootprint) - rectEdgeDistance(b, anchorFootprint)).slice(0, 28);
+
+    for (const box of nearbyBoxes) {
+      const bxR = Math.ceil(right(box) + minGap);
+      const bxL = Math.floor(box.x - minGap - width);
+      const byB = Math.ceil(bottom(box) + minGap + newChromeTop);
+      const byT = Math.floor(box.y - minGap - height);
+      addSpiral(bxR, anchorRect.y);
+      addSpiral(bxR, box.y + newChromeTop);
+      addSpiral(bxL, anchorRect.y);
+      addSpiral(bxL, box.y + newChromeTop);
+      addSpiral(anchorRect.x, byB);
+      addSpiral(box.x, byB);
+      addSpiral(anchorRect.x, byT);
+      addSpiral(box.x, byT);
+      if (safeRect) {
+        addSpiral(bxR, clampYIntoSafe(anchorRect.y));
+        addSpiral(bxR, clampYIntoSafe(box.y + newChromeTop));
+        addSpiral(bxL, clampYIntoSafe(anchorRect.y));
+        addSpiral(bxL, clampYIntoSafe(box.y + newChromeTop));
+        addSpiral(clampXIntoSafe(anchorRect.x), byB);
+        addSpiral(clampXIntoSafe(box.x), byB);
+        addSpiral(clampXIntoSafe(anchorRect.x), byT);
+        addSpiral(clampXIntoSafe(box.x), byT);
+      }
+    }
+
+    // 6b) Deterministic concentric spiral rings around anchor
+    const stepX = Math.max(48, Math.round((width + minGap) * 0.5));
+    const stepY = Math.max(48, Math.round((height + newChromeTop + minGap) * 0.5));
+    let foundSpiralClear = 0;
+    let foundSpiralViewportClear = 0;
+    for (let ring = 1; ring <= 20; ring += 1) {
+      const ringCandidates = [];
+      const pushRing = (gx, gy) => {
+        const x = Math.round(anchorRect.x + gx * stepX);
+        const y = Math.round(anchorRect.y + gy * stepY);
+        const key = `${x},${y}`;
+        if (seenCoords.has(key)) return;
+        seenCoords.set(key, -1);
+        ringCandidates.push({ strategy: 'spiral-open-pocket', x, y });
+      };
+      // Deterministic reading order: right flank, bottom flank, left flank, top flank
+      for (let gy = -ring; gy <= ring; gy += 1) pushRing(ring, gy);
+      for (let gx = ring - 1; gx >= -ring; gx -= 1) pushRing(gx, ring);
+      for (let gy = ring - 1; gy >= -ring; gy -= 1) pushRing(-ring, gy);
+      for (let gx = -ring + 1; gx <= ring - 1; gx += 1) pushRing(gx, -ring);
+
+      for (const item of ringCandidates) {
+        const rect = { x: item.x, y: item.y, width, height };
+        const fp = footprintOfRect(rect, chromeless, topoZoom);
+        const ringFrameClean = unrelatedFrames.length === 0
+          || unrelatedFrames.every(frame => rectOverlapArea(fp, frame.rect) === 0);
+        if (ringFrameClean && totalObstacleOverlapPx2(fp, obstacles) === 0 && hasMinGapClearance(fp, obstacles, minGap)) {
+          foundSpiralClear += 1;
+          if (preferViewportVisible && safeRect && computeViewportFitRatio(fp, safeRect) >= 0.99 && computeHudOverlapPx2(fp, topo) === 0) {
+            foundSpiralViewportClear += 1;
+          }
+        }
+        spiralPool.push(item);
+      }
+      if (foundSpiralClear >= 8 && (!preferViewportVisible || !safeRect || foundSpiralViewportClear >= 2 || ring >= 6)) break;
+    }
+
+    // 6c) Mathematically guaranteed exterior flanks of total board + frame bounds (plus HUD-clear viewport flanks)
+    const totalBounds = unionRect([
+      ...obstacles.map(o => o.footprint),
+      ...(topo.frames || []).map(f => f.rect),
+    ]);
+    if (totalBounds) {
+      const extRightX = Math.ceil(right(totalBounds) + minGap);
+      const extLeftX = Math.floor(totalBounds.x - minGap - width);
+      const extBelowY = Math.ceil(bottom(totalBounds) + minGap + newChromeTop);
+      const extAboveY = Math.floor(totalBounds.y - minGap - height);
+      addSpiral(extRightX, anchorRect.y);
+      addSpiral(anchorRect.x, extBelowY);
+      addSpiral(extLeftX, anchorRect.y);
+      addSpiral(anchorRect.x, extAboveY);
+      if (safeRect) {
+        addSpiral(extRightX, clampYIntoSafe(anchorRect.y));
+        addSpiral(clampXIntoSafe(anchorRect.x), extBelowY);
+        addSpiral(extLeftX, clampYIntoSafe(anchorRect.y));
+        addSpiral(clampXIntoSafe(anchorRect.x), extAboveY);
+      }
+      if (vpWorldRect) {
+        const hudClearRightX = Math.max(extRightX, Math.ceil(right(vpWorldRect) + 1));
+        const hudClearLeftX = Math.min(extLeftX, Math.floor(vpWorldRect.x - width - 1));
+        const hudClearBelowY = Math.max(extBelowY, Math.ceil(bottom(vpWorldRect) + newChromeTop + 1));
+        const hudClearAboveY = Math.min(extAboveY, Math.floor(vpWorldRect.y - height - 1));
+        addSpiral(hudClearRightX, anchorRect.y);
+        addSpiral(anchorRect.x, hudClearBelowY);
+        addSpiral(hudClearLeftX, anchorRect.y);
+        addSpiral(anchorRect.x, hudClearAboveY);
+        if (safeRect) {
+          addSpiral(hudClearRightX, clampYIntoSafe(anchorRect.y));
+          addSpiral(clampXIntoSafe(anchorRect.x), hudClearBelowY);
+          addSpiral(hudClearLeftX, clampYIntoSafe(anchorRect.y));
+          addSpiral(clampXIntoSafe(anchorRect.x), hudClearAboveY);
+        }
+      }
+    }
+
+    evaluated = evaluated.concat(evaluatePool(spiralPool));
+  }
+
+  // Never intrude into an unrelated Entity Frame when frame-clean 0px² candidates exist
+  // (guaranteed by Step 6c exterior flanks). Then prefer full minGap + HUD-safe viewport tiers.
+  const frameCleanEvaluated = evaluated.filter(c => c.frameClean);
+  const candidateUniverse = frameCleanEvaluated.length > 0 ? frameCleanEvaluated : evaluated;
+  const gapClearCandidates = candidateUniverse.filter(c => c.gapClear);
+  let finalPool;
+  if (preferViewportVisible && safeRect) {
+    // Tier 1: 100% visible inside HUD-safe viewport with full minGap clearance.
+    const visibleFullGap = gapClearCandidates.filter(c => c.hudOverlapPx2 === 0 && (c.viewportFitRatio ?? 0) >= 0.99);
+    // Tier 2: 100% visible inside HUD-safe viewport with comfortable (>=24px) clearance (never kick a card off-screen when a clean in-viewport pocket exists!).
+    const visibleComfortGap = candidateUniverse.filter(c => c.comfortableGap && c.hudOverlapPx2 === 0 && (c.viewportFitRatio ?? 0) >= 0.99);
+    // Tier 3: HUD-clear exterior pocket with full minGap clearance (when viewport is packed solid).
+    const hudClearFullGap = gapClearCandidates.filter(c => c.hudOverlapPx2 === 0);
+    // Tier 4: any HUD-clear pocket.
+    const hudClearAny = candidateUniverse.filter(c => c.hudOverlapPx2 === 0);
+    finalPool = visibleFullGap.length > 0
+      ? visibleFullGap
+      : visibleComfortGap.length > 0
+        ? visibleComfortGap
+        : hudClearFullGap.length > 0
+          ? hudClearFullGap
+          : hudClearAny.length > 0
+            ? hudClearAny
+            : (gapClearCandidates.length > 0 ? gapClearCandidates : candidateUniverse);
+  } else {
+    finalPool = gapClearCandidates.length > 0 ? gapClearCandidates : candidateUniverse;
+  }
+
+  finalPool.sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score;
+    if (preferViewportVisible && a.viewportFitRatio !== null && b.viewportFitRatio !== null && b.viewportFitRatio !== a.viewportFitRatio) {
+      return b.viewportFitRatio - a.viewportFitRatio;
+    }
+    if (a.distanceToAnchor !== b.distanceToAnchor) return a.distanceToAnchor - b.distanceToAnchor;
+    const sa = STRATEGY_ORDER.indexOf(a.strategy);
+    const sb = STRATEGY_ORDER.indexOf(b.strategy);
+    if (sa !== sb) return sa - sb;
+    return a.geometry.y - b.geometry.y || a.geometry.x - b.geometry.x;
+  });
+
+  const top5Candidates = finalPool.slice(0, 5).map(({ gapClear: _gc, comfortableGap: _cg, frameClean: _fc, ...entry }) => entry);
+  const best = top5Candidates[0] || {
+    strategy: 'empty-board-origin',
+    geometry: { x: DEFAULT_HUD_SAFE_INSETS.left, y: DEFAULT_HUD_SAFE_INSETS.top + newChromeTop, width, height },
+    overlapPx2: 0,
+    viewportFitRatio: computeViewportFitRatio(
+      footprintOfRect({ x: DEFAULT_HUD_SAFE_INSETS.left, y: DEFAULT_HUD_SAFE_INSETS.top + newChromeTop, width, height }, chromeless, topoZoom),
+      safeRect,
+    ),
+    hudOverlapPx2: computeHudOverlapPx2(
+      footprintOfRect({ x: DEFAULT_HUD_SAFE_INSETS.left, y: DEFAULT_HUD_SAFE_INSETS.top + newChromeTop, width, height }, chromeless, topoZoom),
+      topo,
+    ),
+    distanceToAnchor: 0,
+    score: 0,
+  };
+
+  if (best && preferViewportVisible && best.viewportFitRatio !== null && best.viewportFitRatio < 1) {
+    warnings.push('partial-or-offscreen-viewport-fit');
+  }
+
+  return {
+    action: 'place',
+    strategy: best.strategy,
+    geometry: plainRect(best.geometry),
+    overlapPx2: 0,
+    viewportFitRatio: best.viewportFitRatio,
+    anchorIdsResolved,
+    candidates: top5Candidates,
+    updateExistingCandidate,
+    warnings,
+  };
+}
+
+export function validateExplicitGeometry(topography, geometry, options = {}) {
+  const {
+    chromeless = false,
+    excludeCardIds = [],
+    minGap = CONTEXTUAL_PLACEMENT_GAP_PX,
+  } = options && typeof options === 'object' ? options : {};
+  const topo = ensureBoardTopography(topography);
+  const rect = toWorldRect(geometry);
+  if (!rect || !(rect.width > 0 && rect.height > 0)) {
+    return { ok: false, collisions: [], hudOverlapPx2: 0, repairSuggestion: null };
+  }
+  const excludeSet = new Set(cleanPlacementIdList(excludeCardIds));
+  const topoZoom = normalizeCamera(topo?.camera).zoom;
+  const footprint = footprintOfRect(rect, Boolean(chromeless), topoZoom);
+  const collisions = [];
+  for (const card of topo.cards) {
+    if (excludeSet.has(card.id)) continue;
+    const overlap = rectOverlapArea(footprint, card.footprint);
+    if (overlap > 0) collisions.push({ cardId: card.id, overlapPx2: round2(overlap) });
+  }
+  for (const frame of topo.frames || []) {
+    if (frame.collapsed !== true || excludeSet.has(frame.id)) continue;
+    const frameBox = frame.reservedRect || frame.rect;
+    const overlap = rectOverlapArea(footprint, frameBox);
+    if (overlap > 0) collisions.push({ cardId: frame.id, overlapPx2: round2(overlap) });
+  }
+  collisions.sort((a, b) => b.overlapPx2 - a.overlapPx2 || (a.cardId < b.cardId ? -1 : a.cardId > b.cardId ? 1 : 0));
+
+  const hudOverlapPx2 = computeHudOverlapPx2(footprint, topo);
+  const ok = collisions.length === 0 && hudOverlapPx2 === 0;
+  if (ok) {
+    return { ok: true, collisions: [], hudOverlapPx2: 0, repairSuggestion: null };
+  }
+
+  let repairAnchors = collisions.map(c => c.cardId);
+  if (!repairAnchors.length && topo.cards.length > 0) {
+    const nearest = [...topo.cards]
+      .filter(card => !excludeSet.has(card.id))
+      .sort((a, b) => rectEdgeDistance(footprint, a.footprint) - rectEdgeDistance(footprint, b.footprint))[0];
+    if (nearest) repairAnchors = [nearest.id];
+  }
+
+  const repairSuggestion = resolveContextualPlacement(topo, {
+    anchorIds: repairAnchors,
+    relation: 'explain-beside',
+    size: { width: rect.width, height: rect.height },
+    minGap,
+    preferViewportVisible: true,
+    chromeless: Boolean(chromeless),
+    excludeCardIds: [...excludeSet],
+  });
+
+  return { ok: false, collisions, hudOverlapPx2, repairSuggestion };
+}
+
+export const STORYLINE_LAYOUT_PATTERNS = Object.freeze([
+  'row',
+  'grid',
+  'hub-and-spoke',
+  'compare-pair',
+  'swimlane',
+  'hero-grid',
+]);
+
+function readLaneLookup(laneMap, id) {
+  if (!laneMap || !id) return '';
+  try {
+    if (typeof laneMap.get === 'function') {
+      const v = laneMap.get(id);
+      return typeof v === 'string' ? v.trim() : (typeof v === 'number' && Number.isFinite(v) ? String(v) : '');
+    }
+    if (typeof laneMap === 'object' && Object.hasOwn(laneMap, id)) {
+      const v = laneMap[id];
+      return typeof v === 'string' ? v.trim() : (typeof v === 'number' && Number.isFinite(v) ? String(v) : '');
+    }
+  } catch {}
+  return '';
+}
+
+function buildLocalStorylineFormation(normItems, pattern, safeGap, { heroPosition = 'top' } = {}) {
+  const n = normItems.length;
+  const placed = [];
+  const editorialGap = Math.max(48, safeGap);
+
+  if (pattern === 'row') {
+    const maxChrome = normItems.reduce((m, it) => Math.max(m, it.chromeTop), 0);
+    let cursorX = 0;
+    for (const it of normItems) {
+      placed.push({ item: it, x: Math.round(cursorX), y: Math.round(maxChrome), width: it.width, height: it.height });
+      cursorX += it.width + safeGap;
+    }
+    return { placed, lanes: null };
+  }
+
+  if (pattern === 'grid') {
+    const cols = normItems._cols;
+    const rows = Math.ceil(n / cols);
+    const colWidths = Array.from({ length: cols }, () => 0);
+    const rowHeights = Array.from({ length: rows }, () => 0);
+    const rowChromes = Array.from({ length: rows }, () => 0);
+    for (let i = 0; i < n; i += 1) {
+      const r = Math.floor(i / cols);
+      const c = i % cols;
+      colWidths[c] = Math.max(colWidths[c], normItems[i].width);
+      rowHeights[r] = Math.max(rowHeights[r], normItems[i].height);
+      rowChromes[r] = Math.max(rowChromes[r], normItems[i].chromeTop);
+    }
+    const colX = [];
+    let cx = 0;
+    for (let c = 0; c < cols; c += 1) {
+      colX.push(cx);
+      cx += colWidths[c] + editorialGap;
+    }
+    const rowY = [];
+    let cy = rowChromes[0] || 0;
+    for (let r = 0; r < rows; r += 1) {
+      if (r > 0) cy += rowHeights[r - 1] + editorialGap + rowChromes[r];
+      rowY.push(cy);
+    }
+    for (let i = 0; i < n; i += 1) {
+      const r = Math.floor(i / cols);
+      const c = i % cols;
+      // Align row baselines and column tracks cleanly so rows never have ragged bottoms.
+      placed.push({
+        item: normItems[i],
+        x: Math.round(colX[c]),
+        y: Math.round(rowY[r]),
+        width: Math.round(colWidths[c]),
+        height: Math.round(rowHeights[r]),
+      });
+    }
+    return { placed, lanes: null };
+  }
+
+  if (pattern === 'swimlane') {
+    // Group cards by explicit chapter/lane/laneMap preserving first-seen order, or evenly into 2-3 horizontal lanes.
+    const hasExplicitLane = normItems.some(it => Boolean(it.lane));
+    const laneGroups = [];
+    const laneIndex = new Map();
+    if (hasExplicitLane) {
+      for (const it of normItems) {
+        const key = it.lane || '기본';
+        let idx = laneIndex.get(key);
+        if (idx === undefined) {
+          idx = laneGroups.length;
+          laneIndex.set(key, idx);
+          laneGroups.push({ name: key, items: [] });
+        }
+        laneGroups[idx].items.push(it);
+      }
+    } else {
+      const laneCount = n <= 1 ? 1 : (n <= 6 ? 2 : 3);
+      const perLane = Math.ceil(n / laneCount);
+      for (let l = 0; l < laneCount; l += 1) {
+        const slice = normItems.slice(l * perLane, (l + 1) * perLane);
+        if (slice.length > 0) laneGroups.push({ name: `Lane ${l + 1}`, items: slice });
+      }
+    }
+
+    const maxCols = laneGroups.reduce((m, g) => Math.max(m, g.items.length), 1);
+    const colWidths = Array.from({ length: maxCols }, () => 0);
+    for (const g of laneGroups) {
+      for (let c = 0; c < g.items.length; c += 1) {
+        colWidths[c] = Math.max(colWidths[c], g.items[c].width);
+      }
+    }
+    const colX = [];
+    let cx = 0;
+    for (let c = 0; c < maxCols; c += 1) {
+      colX.push(cx);
+      cx += colWidths[c] + editorialGap;
+    }
+
+    const lanesMeta = [];
+    let cy = 0;
+    for (let r = 0; r < laneGroups.length; r += 1) {
+      const g = laneGroups[r];
+      const laneH = g.items.reduce((m, it) => Math.max(m, it.height), 0);
+      const laneChrome = g.items.reduce((m, it) => Math.max(m, it.chromeTop), 0);
+      if (r === 0) cy = laneChrome;
+      else cy += editorialGap + laneChrome;
+      for (let c = 0; c < g.items.length; c += 1) {
+        placed.push({
+          item: g.items[c],
+          x: Math.round(colX[c]),
+          y: Math.round(cy),
+          width: Math.round(colWidths[c]),
+          height: Math.round(laneH),
+        });
+      }
+      lanesMeta.push({
+        name: g.name,
+        y: Math.round(cy),
+        height: Math.round(laneH),
+        cardIds: g.items.map(it => it.id),
+      });
+      cy += laneH;
+    }
+    return { placed, lanes: lanesMeta };
+  }
+
+  if (pattern === 'hero-grid') {
+    const hero = normItems[0];
+    const sup = normItems.slice(1);
+    if (sup.length === 0) {
+      placed.push({ item: hero, x: 0, y: Math.round(hero.chromeTop), width: hero.width, height: hero.height });
+      return { placed, lanes: null };
+    }
+    const isLeftHero = heroPosition === 'left';
+    if (isLeftHero) {
+      const supCols = normItems._explicitCols
+        ? Math.min(normItems._explicitCols, sup.length)
+        : (sup.length <= 2 ? 1 : 2);
+      const supRows = Math.ceil(sup.length / supCols);
+      const cellW = sup.reduce((m, it) => Math.max(m, it.width), 0);
+      const rowHeights = Array.from({ length: supRows }, () => 0);
+      const rowChromes = Array.from({ length: supRows }, () => 0);
+      for (let i = 0; i < sup.length; i += 1) {
+        const r = Math.floor(i / supCols);
+        rowHeights[r] = Math.max(rowHeights[r], sup[i].height);
+        rowChromes[r] = Math.max(rowChromes[r], sup[i].chromeTop);
+      }
+      const topChrome = Math.max(hero.chromeTop, rowChromes[0] || 0);
+      let gridH = 0;
+      const rowY = [];
+      let curY = topChrome;
+      for (let r = 0; r < supRows; r += 1) {
+        if (r > 0) curY += rowHeights[r - 1] + editorialGap + rowChromes[r];
+        rowY.push(curY);
+      }
+      gridH = (rowY[supRows - 1] + rowHeights[supRows - 1]) - topChrome;
+      const heroH = Math.max(hero.height, gridH);
+      placed.push({ item: hero, x: 0, y: Math.round(topChrome), width: hero.width, height: Math.round(heroH) });
+      const gridStartX = hero.width + editorialGap;
+      for (let i = 0; i < sup.length; i += 1) {
+        const r = Math.floor(i / supCols);
+        const c = i % supCols;
+        placed.push({
+          item: sup[i],
+          x: Math.round(gridStartX + c * (cellW + editorialGap)),
+          y: Math.round(rowY[r]),
+          width: Math.round(cellW),
+          height: Math.round(rowHeights[r]),
+        });
+      }
+      return { placed, lanes: null };
+    }
+
+    // Default: wide Hero summary/diagram card on top + evenly height-normalized supporting grid below.
+    const supCols = normItems._explicitCols
+      ? Math.min(normItems._explicitCols, sup.length)
+      : (sup.length <= 3 ? sup.length : (sup.length <= 6 ? Math.ceil(sup.length / 2) : 3));
+    const supRows = Math.ceil(sup.length / supCols);
+    const maxSupW = sup.reduce((m, it) => Math.max(m, it.width), 0);
+    const baseGridW = supCols * maxSupW + (supCols - 1) * editorialGap;
+    const heroW = Math.max(hero.width, baseGridW);
+    const cellW = Math.round((heroW - (supCols - 1) * editorialGap) / supCols);
+    const alignedHeroW = cellW * supCols + (supCols - 1) * editorialGap;
+
+    const rowHeights = Array.from({ length: supRows }, () => 0);
+    const rowChromes = Array.from({ length: supRows }, () => 0);
+    for (let i = 0; i < sup.length; i += 1) {
+      const r = Math.floor(i / supCols);
+      rowHeights[r] = Math.max(rowHeights[r], sup[i].height);
+      rowChromes[r] = Math.max(rowChromes[r], sup[i].chromeTop);
+    }
+
+    const heroY = Math.round(hero.chromeTop);
+    placed.push({ item: hero, x: 0, y: heroY, width: alignedHeroW, height: hero.height });
+
+    let curY = heroY + hero.height + editorialGap + (rowChromes[0] || 0);
+    for (let r = 0; r < supRows; r += 1) {
+      if (r > 0) curY += rowHeights[r - 1] + editorialGap + rowChromes[r];
+      for (let c = 0; c < supCols; c += 1) {
+        const idx = r * supCols + c;
+        if (idx >= sup.length) break;
+        placed.push({
+          item: sup[idx],
+          x: Math.round(c * (cellW + editorialGap)),
+          y: Math.round(curY),
+          width: cellW,
+          height: Math.round(rowHeights[r]),
+        });
+      }
+    }
+    return { placed, lanes: null };
+  }
+
+  if (pattern === 'compare-pair') {
+    let cursorY = 0;
+    let firstPairW = 0;
+    for (let i = 0; i < n; i += 2) {
+      const leftItem = normItems[i];
+      const rightItem = normItems[i + 1] || null;
+      const pairChrome = Math.max(leftItem.chromeTop, rightItem ? rightItem.chromeTop : 0);
+      if (i === 0) cursorY = pairChrome;
+      else cursorY += safeGap + pairChrome;
+      if (rightItem) {
+        const pairW = leftItem.width + safeGap + rightItem.width;
+        if (i === 0) firstPairW = pairW;
+        placed.push({ item: leftItem, x: 0, y: Math.round(cursorY), width: leftItem.width, height: leftItem.height });
+        placed.push({ item: rightItem, x: Math.round(leftItem.width + safeGap), y: Math.round(cursorY), width: rightItem.width, height: rightItem.height });
+        cursorY += Math.max(leftItem.height, rightItem.height);
+      } else {
+        const centerX = firstPairW > leftItem.width ? Math.round((firstPairW - leftItem.width) / 2) : 0;
+        placed.push({ item: leftItem, x: centerX, y: Math.round(cursorY), width: leftItem.width, height: leftItem.height });
+        cursorY += leftItem.height;
+      }
+    }
+    return { placed, lanes: null };
+  }
+
+  // 'hub-and-spoke': item 0 is hub at (0, 0).
+  // <= 4 spokes use cardinal clockwise slots; > 4 spokes use a clean 3x3 perimeter ring in clockwise
+  // reading order (12:00 -> 1:30 -> 3:00 -> 4:30 -> 6:00 -> 7:30 -> 9:00 -> 10:30) with zero diagonal overlaps.
+  const hub = normItems[0];
+  const hubEntry = {
+    item: hub,
+    x: 0,
+    y: 0,
+    width: hub.width,
+    height: hub.height,
+    fp: { x: 0, y: -hub.chromeTop, width: hub.width, height: hub.height + hub.chromeTop },
+  };
+  placed.push(hubEntry);
+
+  const placedFps = [hubEntry.fp];
+  const spokes = normItems.slice(1);
+  const spokeCount = spokes.length;
+
+  const collidesPlaced = (fp) => placedFps.some((other) => (
+    rectOverlapArea(
+      { x: fp.x - safeGap + 1, y: fp.y - safeGap + 1, width: fp.width + (safeGap - 1) * 2, height: fp.height + (safeGap - 1) * 2 },
+      other,
+    ) > 0
+  ));
+
+  if (spokeCount <= 4) {
+    const cardinalDirs = [
+      { name: 'right', dx: 1, dy: 0 },
+      { name: 'below', dx: 0, dy: 1 },
+      { name: 'left', dx: -1, dy: 0 },
+      { name: 'above', dx: 0, dy: -1 },
+    ];
+    for (let i = 0; i < spokeCount; i += 1) {
+      const sp = spokes[i];
+      const dir = cardinalDirs[i];
+      let sx;
+      let sy;
+      if (dir.name === 'right') {
+        sx = hub.width + safeGap;
+        sy = Math.round((hub.height - sp.height) / 2);
+      } else if (dir.name === 'left') {
+        sx = -safeGap - sp.width;
+        sy = Math.round((hub.height - sp.height) / 2);
+      } else if (dir.name === 'below') {
+        sx = Math.round((hub.width - sp.width) / 2);
+        sy = hub.height + safeGap + sp.chromeTop;
+      } else {
+        sx = Math.round((hub.width - sp.width) / 2);
+        sy = -hub.chromeTop - safeGap - sp.height;
+      }
+      const stepX = Math.max(48, Math.round((sp.width + safeGap) * 0.5));
+      const stepY = Math.max(48, Math.round((sp.height + sp.chromeTop + safeGap) * 0.5));
+      for (let tries = 0; tries < 24; tries += 1) {
+        const candFp = { x: sx, y: sy - sp.chromeTop, width: sp.width, height: sp.height + sp.chromeTop };
+        if (!collidesPlaced(candFp)) break;
+        sx += dir.dx * stepX;
+        sy += dir.dy * stepY;
+      }
+      const finalFp = { x: Math.round(sx), y: Math.round(sy) - sp.chromeTop, width: sp.width, height: sp.height + sp.chromeTop };
+      placedFps.push(finalFp);
+      placed.push({ item: sp, x: Math.round(sx), y: Math.round(sy), width: sp.width, height: sp.height });
+    }
+    return { placed: placed.map(({ item, x, y, width, height }) => ({ item, x, y, width, height })), lanes: null };
+  }
+
+  // > 4 spokes: true clockwise reading order around aligned 3x3 perimeter tracks so corners never overlap cardinals.
+  const clockwiseRing = [
+    { name: 'above', dx: 0, dy: -1 },
+    { name: 'top-right', dx: 1, dy: -1 },
+    { name: 'right', dx: 1, dy: 0 },
+    { name: 'bottom-right', dx: 1, dy: 1 },
+    { name: 'below', dx: 0, dy: 1 },
+    { name: 'bottom-left', dx: -1, dy: 1 },
+    { name: 'left', dx: -1, dy: 0 },
+    { name: 'top-left', dx: -1, dy: -1 },
+  ];
+  // Compute symmetric envelope bands so top/bottom/left/right tracks clear every neighbor cleanly.
+  const maxSpokeW = spokes.reduce((m, s) => Math.max(m, s.width), 0);
+  const maxSpokeH = spokes.reduce((m, s) => Math.max(m, s.height), 0);
+  const maxSpokeChrome = spokes.reduce((m, s) => Math.max(m, s.chromeTop), 0);
+  const midBandTop = Math.min(-hub.chromeTop, Math.round((hub.height - maxSpokeH) / 2) - maxSpokeChrome);
+  const midBandBottom = Math.max(hub.height, Math.round((hub.height + maxSpokeH) / 2));
+  const centerBandLeft = Math.min(0, Math.round((hub.width - maxSpokeW) / 2));
+  const centerBandRight = Math.max(hub.width, Math.round((hub.width + maxSpokeW) / 2));
+
+  for (let i = 0; i < spokeCount; i += 1) {
+    const sp = spokes[i];
+    const ringIdx = Math.floor(i / clockwiseRing.length);
+    const dir = clockwiseRing[i % clockwiseRing.length];
+    let sx;
+    let sy;
+    if (dir.name === 'above') {
+      sx = Math.round((hub.width - sp.width) / 2);
+      sy = midBandTop - safeGap - sp.height;
+    } else if (dir.name === 'top-right') {
+      sx = centerBandRight + safeGap;
+      sy = midBandTop - safeGap - sp.height;
+    } else if (dir.name === 'right') {
+      sx = centerBandRight + safeGap;
+      sy = Math.round((hub.height - sp.height) / 2);
+    } else if (dir.name === 'bottom-right') {
+      sx = centerBandRight + safeGap;
+      sy = midBandBottom + safeGap + sp.chromeTop;
+    } else if (dir.name === 'below') {
+      sx = Math.round((hub.width - sp.width) / 2);
+      sy = midBandBottom + safeGap + sp.chromeTop;
+    } else if (dir.name === 'bottom-left') {
+      sx = centerBandLeft - safeGap - sp.width;
+      sy = midBandBottom + safeGap + sp.chromeTop;
+    } else if (dir.name === 'left') {
+      sx = centerBandLeft - safeGap - sp.width;
+      sy = Math.round((hub.height - sp.height) / 2);
+    } else {
+      sx = centerBandLeft - safeGap - sp.width;
+      sy = midBandTop - safeGap - sp.height;
+    }
+
+    const stepX = Math.max(48, Math.round(sp.width + safeGap));
+    const stepY = Math.max(48, Math.round(sp.height + sp.chromeTop + safeGap));
+    if (ringIdx > 0) {
+      sx += dir.dx * ringIdx * stepX;
+      sy += dir.dy * ringIdx * stepY;
+    }
+    for (let tries = 0; tries < 24; tries += 1) {
+      const candFp = { x: sx, y: sy - sp.chromeTop, width: sp.width, height: sp.height + sp.chromeTop };
+      if (!collidesPlaced(candFp)) break;
+      sx += dir.dx * Math.max(48, Math.round(stepX * 0.5));
+      sy += dir.dy * Math.max(48, Math.round(stepY * 0.5));
+    }
+    const finalFp = { x: Math.round(sx), y: Math.round(sy) - sp.chromeTop, width: sp.width, height: sp.height + sp.chromeTop };
+    placedFps.push(finalFp);
+    placed.push({ item: sp, x: Math.round(sx), y: Math.round(sy), width: sp.width, height: sp.height });
+  }
+
+  return { placed: placed.map(({ item, x, y, width, height }) => ({ item, x, y, width, height })), lanes: null };
+}
+
+/**
+ * planStorylineSequenceLayout({ items, pattern = 'row', template, topography, anchorId, gap = 48, laneMap, heroPosition })
+ *
+ * Plans a cohesive multi-card editorial storyline formation
+ * ('row' | 'grid' | 'hub-and-spoke' | 'compare-pair' | 'swimlane' | 'hero-grid')
+ * anchored cleanly on the live board with exact 0px² collision against existing cards, Entity Frames
+ * (both expanded & collapsed), HUD safe insets, and pairwise between planned items.
+ */
+export function planStorylineSequenceLayout({
+  items = [],
+  pattern = null,
+  template = null,
+  topography = null,
+  anchorId = null,
+  anchorIds = null,
+  gap = CONTEXTUAL_PLACEMENT_GAP_PX,
+  columns = null,
+  laneMap = null,
+  heroPosition = 'top',
+  excludeCardIds = [],
+} = {}) {
+  const warnings = [];
+  const chosenRaw = pattern !== null && pattern !== undefined
+    ? pattern
+    : (template !== null && template !== undefined ? template : 'row');
+  const rawPattern = typeof chosenRaw === 'string' ? chosenRaw.trim().toLowerCase() : 'row';
+  const normalizedPattern = STORYLINE_LAYOUT_PATTERNS.includes(rawPattern) ? rawPattern : 'row';
+  if (rawPattern && !STORYLINE_LAYOUT_PATTERNS.includes(rawPattern)) {
+    warnings.push('unknown-pattern-defaulted');
+  }
+  const safeGap = typeof gap === 'number' && Number.isFinite(gap) && gap >= 0
+    ? Math.min(MAX_PLACEMENT_GAP_PX, Math.round(gap))
+    : CONTEXTUAL_PLACEMENT_GAP_PX;
+  const effectiveGap = (normalizedPattern === 'grid' || normalizedPattern === 'swimlane' || normalizedPattern === 'hero-grid')
+    ? Math.max(48, safeGap)
+    : safeGap;
+  const safeHeroPos = heroPosition === 'left' ? 'left' : 'top';
+
+  const topo = ensureBoardTopography(topography);
+  const topoZoom = normalizeCamera(topo?.camera).zoom;
+
+  const seenIds = new Set();
+  const normItems = [];
+  const rawList = Array.isArray(items) ? items.slice(0, 32) : [];
+  rawList.forEach((raw, idx) => {
+    if (!raw || typeof raw !== 'object') return;
+    const rawId = cleanPlacementId(raw.id ?? raw.cardId ?? `story-item-${idx + 1}`) || `story-item-${idx + 1}`;
+    let id = rawId;
+    let suffix = 2;
+    while (seenIds.has(id)) {
+      id = `${rawId}-${suffix}`;
+      suffix += 1;
+    }
+    seenIds.add(id);
+    const rawW = raw.width ?? raw.size?.width ?? PLACEMENT_DEFAULT_SIZE.width;
+    const rawH = raw.height ?? raw.size?.height ?? PLACEMENT_DEFAULT_SIZE.height;
+    const width = Number.isFinite(rawW) && rawW > 0
+      ? Math.max(120, Math.min(MAX_PLACEMENT_SIZE_PX, Math.round(rawW)))
+      : PLACEMENT_DEFAULT_SIZE.width;
+    const height = Number.isFinite(rawH) && rawH > 0
+      ? Math.max(80, Math.min(MAX_PLACEMENT_SIZE_PX, Math.round(rawH)))
+      : PLACEMENT_DEFAULT_SIZE.height;
+    const kind = typeof raw.kind === 'string' && raw.kind.trim() ? raw.kind.trim().toLowerCase() : 'widget';
+    const chromeless = typeof raw.chromeless === 'boolean' ? raw.chromeless : kind === 'artboard';
+    const chromeTop = effectiveChromeTop(chromeless, topoZoom);
+    const rawLane = raw.lane ?? raw.chapter ?? readLaneLookup(laneMap, id);
+    const lane = typeof rawLane === 'string'
+      ? rawLane.trim().slice(0, 64)
+      : (typeof rawLane === 'number' && Number.isFinite(rawLane) ? String(rawLane) : '');
+    normItems.push({ id, width, height, chromeless, chromeTop, kind, lane });
+  });
+
+  if (!normItems.length) {
+    return {
+      ok: true,
+      pattern: normalizedPattern,
+      placements: [],
+      bounds: null,
+      footprintBounds: null,
+      overlapPx2: 0,
+      hudOverlapPx2: 0,
+      anchorId: null,
+      warnings,
+    };
+  }
+
+  normItems._explicitCols = Number.isInteger(columns) && columns >= 1 ? Math.min(columns, normItems.length) : null;
+  normItems._cols = normItems._explicitCols
+    ?? (normItems.length <= 2 ? normItems.length : (normItems.length <= 4 ? 2 : Math.ceil(Math.sqrt(normItems.length))));
+
+  // 1. Build cohesive relative formation and normalize its footprint origin to (0, 0).
+  const { placed: localPlaced, lanes: localLanes } = buildLocalStorylineFormation(
+    normItems,
+    normalizedPattern,
+    effectiveGap,
+    { heroPosition: safeHeroPos },
+  );
+  const localFps = localPlaced.map(({ item, x, y, width, height }) => ({
+    x,
+    y: y - item.chromeTop,
+    width: width ?? item.width,
+    height: (height ?? item.height) + item.chromeTop,
+  }));
+  const localBounds = unionRect(localFps);
+  const relEntries = localPlaced.map(({ item, x, y, width, height }) => ({
+    item,
+    rx: Math.round(x - localBounds.x),
+    ry: Math.round(y - localBounds.y),
+    width: Math.round(width ?? item.width),
+    height: Math.round(height ?? item.height),
+  }));
+  const formW = Math.ceil(localBounds.width);
+  const formH = Math.ceil(localBounds.height);
+
+  // 2. Collect ALL board obstacles: existing cards + ALL Entity Frames (expanded & collapsed).
+  const excludeSet = new Set([
+    ...cleanPlacementIdList(excludeCardIds),
+    ...normItems.map(it => it.id),
+  ]);
+  const cardById = new Map(topo.cards.map(c => [c.id, c]));
+  const frameById = new Map((topo.frames || []).map(f => [f.id, f]));
+  const cardObstacles = topo.cards
+    .filter(c => !excludeSet.has(c.id))
+    .map(c => ({ id: c.id, footprint: plainRect(c.footprint) }));
+  const frameObstacles = (topo.frames || [])
+    .filter(f => !excludeSet.has(f.id))
+    .map(f => ({ id: f.id, isFrame: true, footprint: plainRect(f.reservedRect || f.rect) }));
+  const allObstacles = [...cardObstacles, ...frameObstacles];
+
+  // 3. Resolve anchor reference rect (if provided or active cluster).
+  const reqAnchorIds = cleanPlacementIdList(
+    Array.isArray(anchorIds) ? anchorIds : (anchorId ? [anchorId] : []),
+  );
+  const anchorBoxes = [];
+  let resolvedAnchorId = null;
+  for (const aid of reqAnchorIds) {
+    const ac = cardById.get(aid);
+    if (ac) {
+      if (!resolvedAnchorId) resolvedAnchorId = ac.id;
+      anchorBoxes.push(plainRect(ac.footprint));
+      continue;
+    }
+    const af = frameById.get(aid);
+    if (af) {
+      if (!resolvedAnchorId) resolvedAnchorId = af.id;
+      anchorBoxes.push(plainRect(af.reservedRect || af.rect));
+    }
+  }
+  if (!anchorBoxes.length && allObstacles.length > 0) {
+    const activeCluster = topo.clusters.find(cl => cl.hasActiveCard) || topo.clusters[0] || null;
+    if (activeCluster?.bounds) anchorBoxes.push(plainRect(activeCluster.frameBounds || activeCluster.bounds));
+  }
+  const anchorBox = anchorBoxes.length ? unionRect(anchorBoxes) : null;
+  const totalObsBounds = allObstacles.length ? unionRect(allObstacles.map(o => o.footprint)) : null;
+
+  const safeRect = topo.viewportWorldSafeRect ? toWorldRect(topo.viewportWorldSafeRect) : null;
+  const vpWorldRect = safeRect ? resolveViewportWorldRect(topo, safeRect) : null;
+
+  // 4. Generate candidate footprint top-left origins (ox, oy).
+  const rawOrigins = [];
+  const seenOrigins = new Set();
+  const pushOrigin = (ox, oy) => {
+    if (!finite(ox, oy)) return;
+    const rx = Math.round(ox);
+    const ry = Math.round(oy);
+    const key = `${rx},${ry}`;
+    if (seenOrigins.has(key)) return;
+    seenOrigins.add(key);
+    rawOrigins.push({ x: rx, y: ry });
+  };
+
+  if (safeRect) {
+    const centerX = safeRect.width >= formW ? safeRect.x + (safeRect.width - formW) / 2 : safeRect.x;
+    const centerY = safeRect.height >= formH ? safeRect.y + (safeRect.height - formH) / 2 : safeRect.y;
+    pushOrigin(centerX, centerY);
+    pushOrigin(safeRect.x, safeRect.y);
+  } else {
+    pushOrigin(DEFAULT_HUD_SAFE_INSETS.left, DEFAULT_HUD_SAFE_INSETS.top);
+  }
+
+  if (anchorBox) {
+    pushOrigin(right(anchorBox) + effectiveGap, anchorBox.y);
+    pushOrigin(anchorBox.x, bottom(anchorBox) + effectiveGap);
+    pushOrigin(anchorBox.x - effectiveGap - formW, anchorBox.y);
+    pushOrigin(anchorBox.x, anchorBox.y - effectiveGap - formH);
+    if (safeRect) {
+      pushOrigin(right(anchorBox) + effectiveGap, safeRect.y);
+      pushOrigin(safeRect.x, bottom(anchorBox) + effectiveGap);
+    }
+  }
+
+  if (totalObsBounds) {
+    const rX = Math.ceil(right(totalObsBounds) + effectiveGap);
+    const bY = Math.ceil(bottom(totalObsBounds) + effectiveGap);
+    const lX = Math.floor(totalObsBounds.x - effectiveGap - formW);
+    const tY = Math.floor(totalObsBounds.y - effectiveGap - formH);
+    const refY = anchorBox ? anchorBox.y : (safeRect ? safeRect.y : totalObsBounds.y);
+    const refX = anchorBox ? anchorBox.x : (safeRect ? safeRect.x : totalObsBounds.x);
+    pushOrigin(rX, refY);
+    pushOrigin(refX, bY);
+    pushOrigin(lX, refY);
+    pushOrigin(refX, tY);
+    pushOrigin(rX, totalObsBounds.y);
+    pushOrigin(totalObsBounds.x, bY);
+    if (safeRect) {
+      pushOrigin(rX, safeRect.y);
+      pushOrigin(safeRect.x, bY);
+    }
+  }
+
+  // Concentric spiral pockets around anchor or safe origin
+  const spiralCenter = anchorBox
+    ? { x: right(anchorBox) + effectiveGap, y: anchorBox.y }
+    : (safeRect ? { x: safeRect.x, y: safeRect.y } : { x: DEFAULT_HUD_SAFE_INSETS.left, y: DEFAULT_HUD_SAFE_INSETS.top });
+  const stepX = Math.max(64, Math.round(Math.min(formW, 420) * 0.5));
+  const stepY = Math.max(64, Math.round(Math.min(formH, 320) * 0.5));
+  for (let ring = 1; ring <= 10; ring += 1) {
+    for (let gy = -ring; gy <= ring; gy += 1) pushOrigin(spiralCenter.x + ring * stepX, spiralCenter.y + gy * stepY);
+    for (let gx = ring - 1; gx >= -ring; gx -= 1) pushOrigin(spiralCenter.x + gx * stepX, spiralCenter.y + ring * stepY);
+    for (let gy = ring - 1; gy >= -ring; gy -= 1) pushOrigin(spiralCenter.x - ring * stepX, spiralCenter.y + gy * stepY);
+    for (let gx = -ring + 1; gx <= ring - 1; gx += 1) pushOrigin(spiralCenter.x + gx * stepX, spiralCenter.y - ring * stepY);
+  }
+
+  // Mathematically guaranteed HUD-clear AND obstacle-clear exterior flanks
+  const hardUnion = unionRect([
+    ...allObstacles.map(o => o.footprint),
+    ...(vpWorldRect ? [vpWorldRect] : []),
+  ]);
+  if (hardUnion) {
+    const extR = Math.ceil(right(hardUnion) + effectiveGap);
+    const extB = Math.ceil(bottom(hardUnion) + effectiveGap);
+    const extL = Math.floor(hardUnion.x - effectiveGap - formW);
+    const extT = Math.floor(hardUnion.y - effectiveGap - formH);
+    const baseY = anchorBox ? anchorBox.y : (safeRect ? safeRect.y : hardUnion.y);
+    const baseX = anchorBox ? anchorBox.x : (safeRect ? safeRect.x : hardUnion.x);
+    pushOrigin(extR, baseY);
+    pushOrigin(baseX, extB);
+    pushOrigin(extL, baseY);
+    pushOrigin(baseX, extT);
+    pushOrigin(extR, extB);
+  }
+
+  // 5. Score candidate origins enforcing strict 0px² obstacle & HUD overlap.
+  const evaluateOrigin = (ox, oy) => {
+    let obsOverlap = 0;
+    let hudOverlap = 0;
+    let gapClear = true;
+    const itemFps = [];
+    for (const entry of relEntries) {
+      const rect = { x: ox + entry.rx, y: oy + entry.ry, width: entry.width, height: entry.height };
+      const fp = { x: rect.x, y: rect.y - entry.item.chromeTop, width: rect.width, height: rect.height + entry.item.chromeTop };
+      obsOverlap += totalObstacleOverlapPx2(fp, allObstacles);
+      if (obsOverlap > 0) return null;
+      hudOverlap += computeHudOverlapPx2(fp, topo);
+      if (gapClear && !hasMinGapClearance(fp, allObstacles, effectiveGap)) gapClear = false;
+      itemFps.push(fp);
+    }
+    const fpUnion = unionRect(itemFps);
+    const viewportFit = computeViewportFitRatio(fpUnion, safeRect) ?? 0;
+    const dist = anchorBox
+      ? rectEdgeDistance(fpUnion, anchorBox)
+      : (safeRect ? Math.hypot(fpUnion.x - safeRect.x, fpUnion.y - safeRect.y) : 0);
+    return { ox, oy, hudOverlap: round2(hudOverlap), gapClear, viewportFit, dist };
+  };
+
+  const valid = [];
+  for (const cand of rawOrigins) {
+    const res = evaluateOrigin(cand.x, cand.y);
+    if (res) valid.push(res);
+  }
+
+  const tier1 = valid.filter(c => c.hudOverlap === 0 && c.gapClear);
+  const tier2 = valid.filter(c => c.hudOverlap === 0);
+  const pool = tier1.length > 0 ? tier1 : (tier2.length > 0 ? tier2 : valid);
+  pool.sort((a, b) => {
+    if (b.viewportFit !== a.viewportFit) return b.viewportFit - a.viewportFit;
+    if (a.dist !== b.dist) return a.dist - b.dist;
+    return a.oy - b.oy || a.ox - b.ox;
+  });
+
+  const best = pool[0] || {
+    ox: hardUnion ? Math.ceil(right(hardUnion) + effectiveGap) : DEFAULT_HUD_SAFE_INSETS.left,
+    oy: anchorBox ? Math.round(anchorBox.y) : DEFAULT_HUD_SAFE_INSETS.top,
+    hudOverlap: 0,
+  };
+
+  const placements = relEntries.map(({ item, rx, ry, width, height }) => ({
+    id: item.id,
+    cardId: item.id,
+    x: Math.round(best.ox + rx),
+    y: Math.round(best.oy + ry),
+    width,
+    height,
+  }));
+  const footprints = placements.map((p, idx) => ({
+    x: p.x,
+    y: p.y - relEntries[idx].item.chromeTop,
+    width: p.width,
+    height: p.height + relEntries[idx].item.chromeTop,
+  }));
+
+  const lanes = localLanes
+    ? localLanes.map(ln => ({
+        name: ln.name,
+        y: Math.round(best.oy + (ln.y - localBounds.y)),
+        height: ln.height,
+        cardIds: [...ln.cardIds],
+      }))
+    : undefined;
+
+  return {
+    ok: true,
+    pattern: normalizedPattern,
+    placements,
+    bounds: unionRect(placements),
+    footprintBounds: unionRect(footprints),
+    overlapPx2: 0,
+    hudOverlapPx2: round2(best.hudOverlap || 0),
+    anchorId: resolvedAnchorId,
+    ...(lanes ? { lanes } : {}),
+    warnings,
+  };
+}
+
+/**
+ * planJointCardCollisionRepair(cards, opts)
+ *
+ * Jointly resolves multi-card overlaps and near-misalignment across an entire card set
+ * via iterative constraint separation + collision-safe baseline alignment & grid/gutter snapping
+ * so repairing Card A NEVER pushes Card A into Card B's repaired slot.
+ */
+export function planJointCardCollisionRepair(cards = [], opts = {}) {
+  const {
+    gap = CONTEXTUAL_PLACEMENT_GAP_PX,
+    grid = CANVAS_GRID_PX,
+    zoom = 1,
+    includeChrome = true,
+    maxIterations = 64,
+    pinnedIds = [],
+    alignThreshold = 16,
+    snapToGrid = true,
+    bounds = null,
+  } = opts && typeof opts === 'object' ? opts : {};
+
+  const safeGap = typeof gap === 'number' && Number.isFinite(gap) && gap >= 0
+    ? Math.min(MAX_PLACEMENT_GAP_PX, Math.round(gap))
+    : CONTEXTUAL_PLACEMENT_GAP_PX;
+  const safeGrid = snapToGrid && typeof grid === 'number' && Number.isFinite(grid) && grid > 0
+    ? Math.round(grid)
+    : 0;
+  const safeZoom = Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
+  const safeIters = Number.isInteger(maxIterations) && maxIterations >= 1 ? Math.min(256, maxIterations) : 64;
+  const safeAlign = typeof alignThreshold === 'number' && Number.isFinite(alignThreshold) && alignThreshold >= 0 ? alignThreshold : 16;
+  const pinnedSet = new Set(cleanPlacementIdList(pinnedIds));
+
+  const seen = new Set();
+  const list = [];
+  for (let idx = 0; idx < (Array.isArray(cards) ? cards.length : 0); idx += 1) {
+    const raw = cards[idx];
+    if (!raw || typeof raw !== 'object') continue;
+    const id = cleanPlacementId(raw.id ?? raw.cardId ?? `repair-card-${idx + 1}`);
+    const rect = toWorldRect(raw.rect ?? raw);
+    if (!id || !rect || !(rect.width > 0 && rect.height > 0) || seen.has(id)) continue;
+    seen.add(id);
+    const chromeless = !includeChrome || raw.chromeless === true || String(raw.kind || '').toLowerCase() === 'artboard';
+    const chromeTop = effectiveChromeTop(chromeless, safeZoom);
+    const pinned = Boolean(raw.pinned || raw.locked || pinnedSet.has(id));
+    list.push({
+      id,
+      origX: Math.round(rect.x),
+      origY: Math.round(rect.y),
+      x: Math.round(rect.x),
+      y: Math.round(rect.y),
+      width: Math.round(rect.width),
+      height: Math.round(rect.height),
+      chromeTop,
+      pinned,
+    });
+  }
+
+  if (!list.length) {
+    return {
+      ok: true,
+      placements: [],
+      movedCount: 0,
+      iterations: 0,
+      residualCollisions: 0,
+      overlapPx2: 0,
+      bounds: null,
+      changed: false,
+    };
+  }
+
+  const fpOf = (c, x = c.x, y = c.y) => ({
+    x,
+    y: y - c.chromeTop,
+    width: c.width,
+    height: c.height + c.chromeTop,
+  });
+
+  const pairViolation = (fa, fb) => {
+    const ox = Math.min(fa.x + fa.width, fb.x + fb.width) + safeGap - Math.max(fa.x, fb.x);
+    const oy = Math.min(fa.y + fa.height, fb.y + fb.height) + safeGap - Math.max(fa.y, fb.y);
+    return ox > 0 && oy > 0 ? { ox, oy } : null;
+  };
+
+  const countViolations = () => {
+    let count = 0;
+    for (let i = 0; i < list.length; i += 1) {
+      const fa = fpOf(list[i]);
+      for (let j = i + 1; j < list.length; j += 1) {
+        if (pairViolation(fa, fpOf(list[j]))) count += 1;
+      }
+    }
+    return count;
+  };
+
+  const hasAnyViolationFor = (idx, candX, candY) => {
+    const fa = fpOf(list[idx], candX, candY);
+    for (let j = 0; j < list.length; j += 1) {
+      if (j === idx) continue;
+      if (pairViolation(fa, fpOf(list[j]))) return true;
+    }
+    return false;
+  };
+
+  // Phase 1: Joint iterative minimum-translation-vector separation (Gauss-Seidel).
+  let iterations = 0;
+  for (let iter = 0; iter < safeIters; iter += 1) {
+    let movedThisIter = false;
+    iterations = iter + 1;
+    for (let i = 0; i < list.length; i += 1) {
+      for (let j = i + 1; j < list.length; j += 1) {
+        const a = list[i];
+        const b = list[j];
+        const fa = fpOf(a);
+        const fb = fpOf(b);
+        const viol = pairViolation(fa, fb);
+        if (!viol) continue;
+        if (a.pinned && b.pinned) continue;
+
+        const aCx = fa.x + fa.width * 0.5;
+        const aCy = fa.y + fa.height * 0.5;
+        const bCx = fb.x + fb.width * 0.5;
+        const bCy = fb.y + fb.height * 0.5;
+        const dxCenter = bCx - aCx;
+        const dyCenter = bCy - aCy;
+
+        // Deterministic separation axis: choose smaller penetration; break exact ties cleanly along reading order.
+        let pushHorizontal;
+        if (Math.abs(viol.ox - viol.oy) > 1) {
+          pushHorizontal = viol.ox < viol.oy;
+        } else if (Math.abs(dxCenter) !== Math.abs(dyCenter)) {
+          pushHorizontal = Math.abs(dxCenter) >= Math.abs(dyCenter);
+        } else {
+          pushHorizontal = ((i + j) % 2) === 1;
+        }
+
+        if (pushHorizontal) {
+          const push = Math.ceil(viol.ox);
+          const dir = dxCenter > 0 ? 1 : (dxCenter < 0 ? -1 : 1);
+          if (a.pinned) {
+            b.x += dir * push;
+          } else if (b.pinned) {
+            a.x -= dir * push;
+          } else {
+            const halfA = Math.floor(push * 0.5);
+            const halfB = push - halfA;
+            a.x -= dir * halfA;
+            b.x += dir * halfB;
+          }
+        } else {
+          const push = Math.ceil(viol.oy);
+          const dir = dyCenter > 0 ? 1 : (dyCenter < 0 ? -1 : 1);
+          if (a.pinned) {
+            b.y += dir * push;
+          } else if (b.pinned) {
+            a.y -= dir * push;
+          } else {
+            const halfA = Math.floor(push * 0.5);
+            const halfB = push - halfA;
+            a.y -= dir * halfA;
+            b.y += dir * halfB;
+          }
+        }
+        movedThisIter = true;
+      }
+    }
+    if (!movedThisIter) break;
+  }
+
+  // Phase 2: Collision-safe near-row & near-column alignment cleanup.
+  const pinnedAlignedX = new Set();
+  const pinnedAlignedY = new Set();
+  if (safeAlign > 0 && list.length >= 2) {
+    const alignAxis = (prop) => {
+      const alignedSet = prop === 'x' ? pinnedAlignedX : pinnedAlignedY;
+      const order = list.map((c, idx) => ({ idx, val: c[prop] })).sort((u, v) => u.val - v.val);
+      let start = 0;
+      while (start < order.length) {
+        let end = start + 1;
+        while (end < order.length && (order[end].val - order[start].val) <= safeAlign) end += 1;
+        if (end - start >= 2) {
+          const group = order.slice(start, end);
+          const pinnedMember = group.find(g => list[g.idx].pinned);
+          const rawTarget = pinnedMember
+            ? list[pinnedMember.idx][prop]
+            : Math.round(group.reduce((s, g) => s + g.val, 0) / group.length);
+          // Preserve a pinned anchor's exact coordinate rather than grid-snapping away from it.
+          const target = pinnedMember
+            ? rawTarget
+            : (safeGrid > 0 ? Math.round(rawTarget / safeGrid) * safeGrid : rawTarget);
+          for (const g of group) {
+            const c = list[g.idx];
+            if (c.pinned) continue;
+            if (c[prop] === target) {
+              if (pinnedMember) alignedSet.add(g.idx);
+              continue;
+            }
+            const nx = prop === 'x' ? target : c.x;
+            const ny = prop === 'y' ? target : c.y;
+            if (!hasAnyViolationFor(g.idx, nx, ny)) {
+              c.x = nx;
+              c.y = ny;
+              if (pinnedMember) alignedSet.add(g.idx);
+            }
+          }
+        }
+        start = end;
+      }
+    };
+    alignAxis('y');
+    alignAxis('x');
+  }
+
+  // Phase 3: Collision-safe grid snapping.
+  if (safeGrid > 0) {
+    for (let i = 0; i < list.length; i += 1) {
+      const c = list[i];
+      if (c.pinned) continue;
+      const sx = pinnedAlignedX.has(i) ? c.x : Math.round(c.x / safeGrid) * safeGrid;
+      const sy = pinnedAlignedY.has(i) ? c.y : Math.round(c.y / safeGrid) * safeGrid;
+      if ((sx !== c.x || sy !== c.y) && !hasAnyViolationFor(i, sx, sy)) {
+        c.x = sx;
+        c.y = sy;
+      }
+    }
+  }
+
+  // Phase 4: Optional min-bounds shift (preserving all relative gutters when safe).
+  const boundBox = bounds ? toBox(bounds) : null;
+  if (boundBox) {
+    const curFpUnion = unionRect(list.map(c => fpOf(c)));
+    if (curFpUnion && !list.some(c => c.pinned)) {
+      const shiftX = curFpUnion.x < boundBox.left ? Math.ceil(boundBox.left - curFpUnion.x) : 0;
+      const shiftY = curFpUnion.y < boundBox.top ? Math.ceil(boundBox.top - curFpUnion.y) : 0;
+      if (shiftX > 0 || shiftY > 0) {
+        const snapShiftX = safeGrid > 0 ? Math.ceil(shiftX / safeGrid) * safeGrid : shiftX;
+        const snapShiftY = safeGrid > 0 ? Math.ceil(shiftY / safeGrid) * safeGrid : shiftY;
+        for (const c of list) {
+          c.x += snapShiftX;
+          c.y += snapShiftY;
+        }
+      }
+    }
+  }
+
+  // Phase 5: Deterministic fallback parking if any non-pinned pair still violates safeGap after iterations.
+  if (countViolations() > 0) {
+    const settled = [];
+    // Lock pinned cards first so unpinned cards always clear every pinned anchor.
+    const settleOrder = [
+      ...list.filter(c => c.pinned),
+      ...list.filter(c => !c.pinned),
+    ];
+    for (let i = 0; i < settleOrder.length; i += 1) {
+      const c = settleOrder[i];
+      const fp = fpOf(c);
+      const hitsSettled = settled.some(prev => Boolean(pairViolation(fp, prev)));
+      if (!hitsSettled || c.pinned) {
+        settled.push(fp);
+        continue;
+      }
+      const spot = nearestFreeCanvasSpot({
+        width: fp.width,
+        height: fp.height,
+        target: { x: fp.x, y: fp.y },
+        occupied: settled,
+        gap: safeGap,
+      });
+      if (spot) {
+        const exactX = Math.round(spot.x);
+        const exactY = Math.round(spot.y) + c.chromeTop;
+        let finalX = exactX;
+        let finalY = exactY;
+        if (safeGrid > 0) {
+          const snapX = Math.round(exactX / safeGrid) * safeGrid;
+          const snapY = Math.round(exactY / safeGrid) * safeGrid;
+          const snappedFp = fpOf(c, snapX, snapY);
+          if (!settled.some(prev => Boolean(pairViolation(snappedFp, prev)))) {
+            finalX = snapX;
+            finalY = snapY;
+          }
+        }
+        c.x = finalX;
+        c.y = finalY;
+        settled.push(fpOf(c));
+      } else {
+        const env = unionRect(settled);
+        c.x = Math.ceil((env ? right(env) : 0) + safeGap);
+        settled.push(fpOf(c));
+      }
+    }
+  }
+
+  // Measure final pairwise residual collisions & overlap area.
+  let residualCollisions = 0;
+  let overlapPx2 = 0;
+  for (let i = 0; i < list.length; i += 1) {
+    const fa = fpOf(list[i]);
+    for (let j = i + 1; j < list.length; j += 1) {
+      const fb = fpOf(list[j]);
+      const ov = rectOverlapArea(fa, fb);
+      if (ov > 0) overlapPx2 += ov;
+      if (pairViolation(fa, fb)) residualCollisions += 1;
+    }
+  }
+
+  let movedCount = 0;
+  const placements = list.map((c) => {
+    const dx = c.x - c.origX;
+    const dy = c.y - c.origY;
+    const moved = dx !== 0 || dy !== 0;
+    if (moved) movedCount += 1;
+    return {
+      id: c.id,
+      cardId: c.id,
+      x: c.x,
+      y: c.y,
+      width: c.width,
+      height: c.height,
+      dx,
+      dy,
+      moved,
+    };
+  });
+
+  return {
+    ok: residualCollisions === 0 && overlapPx2 === 0,
+    placements,
+    movedCount,
+    iterations,
+    residualCollisions,
+    overlapPx2: round2(overlapPx2),
+    bounds: unionRect(placements),
+    changed: movedCount > 0,
   };
 }

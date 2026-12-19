@@ -527,8 +527,15 @@ test('W6-05A [P1]: Default Layer-2 Chrome Bar clamps below visible #egd-desk-rai
     cancelAnimationFrame() {},
   };
   const state = { zoom: 1, pan: { x: 0, y: 0 }, activeEntityId: card.id, cardFullscreen: null, surface: {} };
-  const ctrl = CardChromeLayer.createCardChromeLayerController({
+  const ctrlDefault = CardChromeLayer.createCardChromeLayerController({
     window: win, document: doc, viewport, layer, state, initialEnabled: true,
+  });
+  ctrlDefault.syncNow();
+  assert.equal(ctrlDefault.getItemForCard(card.id).getAttribute('data-egd-hud-top-clamped'), null, 'default off: panning card titlebar stays attached behind #egd-desk-rail');
+  ctrlDefault.destroy();
+
+  const ctrl = CardChromeLayer.createCardChromeLayerController({
+    window: win, document: doc, viewport, layer, state, initialEnabled: true, initialHudTopClamp: true,
   });
 
   // With #egd-desk-rail visible (bottom=52) and card at top=66: bar (32px) would be 34..66 -> must clamp to y=52 (-14px relative to card top 66).

@@ -39,7 +39,7 @@ import { createTerminalSessionFactory } from './terminal-platform.mjs'
 import { createTerminalHttpHandler } from './terminal-http.mjs'
 import { createTerminalOpenUrl } from './egdesk-terminal-open-url.mjs'
 import { chatError, publicText } from './codex-chat-values.mjs'
-import { createHmac, randomBytes } from 'node:crypto'
+import { createHash, createHmac, randomBytes } from 'node:crypto'
 import * as os from 'node:os'
 import path from 'node:path'
 import { ImmutableContextStore, appDataDirectory } from './egdesk-context-store.mjs'
@@ -53,7 +53,7 @@ import { decisionCallLogFromEnv, recordDecisionCalls } from './egdesk-decision-c
 import { createFallbackDecisionClient, decisionFallbackEnabled, stampCalibrationProvider } from './egdesk-decision-provider-fallback.mjs' // round l (L102)
 import { createDecisionTransport } from './egdesk-decision-transport.mjs'
 import { createDecisionActivity, createDecisionWarmup, warmupConfigFromEnv } from './egdesk-decision-warmup.mjs'
-import { createGeminiTierCredentialStore, openDecisionCredentialStore } from './egdesk-decision-credential.mjs'
+import { createGeminiTierCredentialStore, openDecisionCredentialStore, validDecisionApiKey } from './egdesk-decision-credential.mjs'
 import { createDecisionProviderUi, decisionProviderUiEnabled } from './egdesk-decision-provider-ui.mjs'
 import { applyUpperBundle, describeUpperBundle, hudRoutingCapability, modeGatedClient as modeGatedClientBase } from './egdesk-upper-bundle.mjs'
 import { createQaTalkLog, qaTalkLogOn, qaTimedClient } from './egdesk-qa-talk-log.mjs'
@@ -81,8 +81,13 @@ import { createDecisionGeminiTier, createDecisionHttpHandler, decisionGeminiTier
 import { createBoardPresentationHttpHandler } from './egdesk-board-presentation-http.mjs'
 import { createVisualBriefStore } from './egdesk-brief-store.mjs'
 import { createVisualBriefHttpHandler } from './egdesk-brief-http.mjs'
-import { sanitizeCanvasContext } from './egdesk-brief-schema.mjs'
+import { sanitizeCanvasContext } from '../overlay/resources/EGDeskTextSanitizer.sys.mjs'
 import { createDeskToolsHttpHandler } from './egdesk-desk-tools-http.mjs'
+import { OWNER_HOST_ID, openVpcSessionRegistry, VPC_FORBIDDEN_SCOPES } from './egdesk-vpc-session.mjs'
+import { resolveVpcOntologySource } from './egdesk-vpc-ontology-bridge.mjs'
+import { isAuthOpaqueUrl } from './egdesk-auth-opaque.mjs'
+import { createOwnerResourceBroker } from './egdesk-resource-broker.mjs'
+import { createVpcHttpHandler } from './egdesk-vpc-http.mjs'
 import { briefingDeps } from './egdesk-briefing-engine.mjs'
 import { createWorkPlacement, createWorkPlacementHttpHandler } from './egdesk-work-placement.mjs'
 import { createHudRouting, createHudRoutingHttpHandler } from './egdesk-hud-routing.mjs'
@@ -420,6 +425,66 @@ const decisionCallLog = decisionCallLogFromEnv(process.env)
 const decisionClient = recordDecisionCalls(decisionClientBase, decisionCallLog)
 // Round o (fixready): the same two facts modeGatedClient checks; the by-talk flows apply nothing while this is false.
 const decisionUsable = () => { try { const mode = bridgeSettings.decisionContext.mode; return (mode === 'on' || mode === 'advisory') && decisionConfigured() === true } catch { return false } }
+// Wave 46: foreground visual audit (`POST /v1/desk/visual-audit`) decision client resolver.
+// Uses the active configured decision client when configured; otherwise lazily resolves a
+// Gemini Decision 2 (`gemini-decision-2`) client when a Gemini key is present in settings or
+// GEMINI_API_KEY (without flipping global default-off provider flags). Respects explicit user
+// `bridgeSettings.decisionContext === 'off'` unless forced.
+let visualAuditGeminiStore = null
+let visualAuditGeminiClient = null
+function readVisualAuditGeminiKey() {
+  if (decisionGeminiTierOn && geminiTierStore) return geminiTierStore.getApiKey()
+  if (decisionOtherStore && decisionOtherProvider === 'gemini') {
+    const otherKey = decisionOtherStore.getApiKey()
+    if (otherKey) return otherKey
+  }
+  if (!visualAuditGeminiStore || visualAuditGeminiStore.getApiKey() === null) {
+    visualAuditGeminiStore = openDecisionCredentialStore({
+      dataDir: path.join(dataDir, 'settings'),
+      provider: 'gemini',
+      keyFile: geminiKeyFile,
+      keyFileName: 'gemini-decision-key.txt',
+      keyFilePriority: decisionProviderUiOn,
+    })
+  }
+  const storeKey = visualAuditGeminiStore.getApiKey()
+  if (storeKey) return storeKey
+  if (!decisionGeminiTierOn && typeof process.env.GEMINI_API_KEY === 'string') {
+    const envKey = process.env.GEMINI_API_KEY.trim()
+    if (validDecisionApiKey(envKey)) return envKey
+  }
+  return null
+}
+function isVisualAuditDecisionExplicitlyOff() {
+  try {
+    return bridgeSettings.decisionContext?.saved === true && bridgeSettings.decisionContext?.mode === 'off'
+  } catch {
+    return false
+  }
+}
+function resolveVisualAuditDecisionClient({ force = false } = {}) {
+  if (!force && isVisualAuditDecisionExplicitlyOff()) return null
+  if (decisionConfigured()) return decisionClient
+  if (readVisualAuditGeminiKey() === null) return null
+  if (!visualAuditGeminiClient) {
+    const baseGeminiClient = createDecisionClient({
+      provider: 'gemini',
+      getApiKey: () => readVisualAuditGeminiKey(),
+      budget: decisionBudget,
+      recipientForKey: (key, endpoint, model) => decisionTopicRecipient(
+        key,
+        (decisionGeminiTierOn
+          ? geminiTierStore?.savedAt()
+          : (decisionOtherProvider === 'gemini' ? decisionOtherStore?.savedAt() : visualAuditGeminiStore?.savedAt())) ?? 0,
+        endpoint ?? DECISION_PROVIDERS.gemini.endpoint,
+        model,
+      ),
+      fetchImpl: decisionActivity ? decisionActivity.wrap(decisionTransport.fetch) : decisionTransport.fetch,
+    })
+    visualAuditGeminiClient = recordDecisionCalls(baseGeminiClient, decisionCallLog)
+  }
+  return visualAuditGeminiClient
+}
 // Developer-only flag EGDESK_TALK_JUDGMENT_LOG=on (default off, round p lane TALKQA; not a capability): every talk flow below gets a `log` callback that writes one closed stderr line per judgment (helper/egdesk-qa-talk-log.mjs). Off: no callback, no wrapper.
 const qaTalkOpt = qaTalkLogOn() ? { log: createQaTalkLog() } : {}
 const modeGatedClient = (client, gate) => (qaTalkLogOn() ? qaTimedClient(modeGatedClientBase(client, gate)) : modeGatedClientBase(client, gate))
@@ -1173,6 +1238,19 @@ const readLiveOntologyResourceNodes = async () => {
   return buildOntologyResourceNodes({ telemetry, quotas, nowMs }).nodes
 }
 
+const resolveLiveOntologyVpcSource = ({ originHost, resourceHost, transcriptRef } = {}) => {
+  if (!vpcRegistry) return null
+  const resolved = resolveVpcOntologySource({ registry: vpcRegistry, originHost, transcriptRef })
+  const sess = vpcRegistry.getSession(originHost)
+  return {
+    ...resolved,
+    resourceHost: sess?.resourceHost || resourceHost || OWNER_HOST_ID,
+    label: sess?.label || null,
+    archivedAt: sess?.archivedAt ?? null,
+    purgedAt: sess?.transcriptsPurgedAt ?? resolved.purgedAt ?? null,
+  }
+}
+
 const handleOntologyHttp = createOntologyHttpHandler({ binding: () => ontologyBinding, store: ensureOntologyStore, runtime: sqliteRuntime, port: BRIDGE_PORT, membrain: membrainOntology, settingsTalk: chatSettingsTalk, boardBindTalk, runProjectTalk, ...(boardMembershipTalk ? { boardMembershipTalk } : {}), ...(showByTalk ? { showTalk: showByTalk } : {}), ...(boardOpenTalk ? { boardOpenTalk } : {}), ...(memoryShowTalk ? { memoryShowTalk } : {}), ...(memoByTalk ? { memoTalk: memoByTalk } : {}), ...(talkUndoLayout ? { talkUndoLayout } : {}),
   ...(memoryFlowTalk ? { memoryFlowTalk } : {}),
   // Round l (L109, flag EGDESK_ONTOLOGY_WINDOW_LOG, Z-FLAG-W3 default on; opt out with =off/0/false/no/disabled): the window's MemBrain log and its revert path.
@@ -1189,7 +1267,9 @@ const handleOntologyHttp = createOntologyHttpHandler({ binding: () => ontologyBi
   // Flag EGDESK_MEMBRAIN_FACT_SPLIT (default off): marks /ontology/graph for displayFact/quote split rendering.
   factSplit: factSplitOn,
   // Opt-in GET /ontology/graph?includeResources=1: ephemeral projection of live local machine + quota reset timelines (never persisted to SQLite).
-  readResourceNodes: readLiveOntologyResourceNodes })
+  readResourceNodes: readLiveOntologyResourceNodes,
+  // Wave 46: live VPC provenance resolution (`active | archived | purged` + P15 notice) for VPC-originated membrainLog entries.
+  resolveVpcSource: resolveLiveOntologyVpcSource })
 const handleMemoryEvidenceHttp = createMemoryEvidenceHttpHandler({ port: BRIDGE_PORT,
   ensureAuth: hints => ensureChatAuth(hints, { allowIsolated: true, requireClientPair: true }),
   resolveDm: hints => chat.memoryDmAuthority(hints), captures: contextStore, getEvidence: getMemoryEvidence,
@@ -1780,6 +1860,162 @@ const handleVisualBriefHttp = createVisualBriefHttpHandler({
   },
 })
 
+// Virtual PC logical isolation registry, Owner Resource Broker, and HTTP routes (/v1/vpc/*);
+// loopback-guarded and default-on (EGDESK_VPC=off disables). Failure to initialize leaves the bridge running.
+let vpcRegistry = null
+let vpcBroker = null
+try {
+  vpcRegistry = openVpcSessionRegistry({ dataDir })
+  vpcBroker = createOwnerResourceBroker({
+    registry: vpcRegistry,
+    deskInspector: ({ tool, boardId }) => {
+      if (tool === 'board_read' && boardId) {
+        try {
+          const rec = deskStore ? deskStore.board(boardId) : null
+          if (!rec) return {}
+          return {
+            boardId: rec.boardId,
+            title: rec.title,
+            revision: rec.head?.revision ?? null,
+            body: rec.head?.body ?? null,
+          }
+        } catch {
+          return {}
+        }
+      }
+      let screenSnapshot = null
+      let deskCurrent = null
+      try { screenSnapshot = screenSnapshotStore.get() } catch {}
+      try { deskCurrent = deskStore ? deskStore.current() : null } catch {}
+
+      const deskBoardIdRaw = [
+        deskCurrent?.state?.agenda?.id,
+        deskCurrent?.state?.desk?.activeAgendaId,
+        deskCurrent?.agenda?.id,
+      ].find(v => typeof v === 'string' && v.trim())
+      let activeBoardId = deskBoardIdRaw ? deskBoardIdRaw.trim() : null
+      const deskBoardTitle = [
+        deskCurrent?.state?.agenda?.title,
+        deskCurrent?.agenda?.title,
+      ].find(v => typeof v === 'string' && v.trim())?.trim() || ''
+
+      const isPrivateOrOpaqueEntry = entry => {
+        if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return true
+        if (
+          entry.opaque === true
+          || entry.authOpaque === true
+          || entry.privateDm === true
+          || entry.isOwnerPrivateDm === true
+          || entry.ownerPrivateDm === true
+          || entry.sensitive === true
+        ) return true
+        for (const field of [entry.scope, entry.kind, entry.type, entry.visibility]) {
+          if (typeof field === 'string' && VPC_FORBIDDEN_SCOPES.includes(field.trim().toLowerCase())) {
+            return true
+          }
+        }
+        const rs = entry.runtimeState && typeof entry.runtimeState === 'object' ? entry.runtimeState : {}
+        const sr = entry.sourceRef && typeof entry.sourceRef === 'object' ? entry.sourceRef : {}
+        if ([rs.uri, rs.url, rs.href, sr.uri, sr.url, sr.href, entry.uri, entry.url, entry.href].some(u => typeof u === 'string' && isAuthOpaqueUrl(u))) {
+          return true
+        }
+        return false
+      }
+
+      // Defense-in-depth: strip opaque/authOpaque/privateDm/forbidden cards from raw
+      // deskCurrent before extractVisualBriefCanvasContext drops card metadata flags.
+      let safeDeskCurrent = deskCurrent
+      if (deskCurrent?.state && typeof deskCurrent.state === 'object' && Array.isArray(deskCurrent.state.cards)) {
+        const filteredStateCards = deskCurrent.state.cards.filter(card => {
+          if (isPrivateOrOpaqueEntry(card)) return false
+          const cardBoardId = typeof card.boardId === 'string' ? card.boardId.trim() : ''
+          if (cardBoardId && activeBoardId && cardBoardId !== activeBoardId) return false
+          return true
+        })
+        safeDeskCurrent = {
+          ...deskCurrent,
+          state: {
+            ...deskCurrent.state,
+            cards: filteredStateCards,
+          },
+        }
+      }
+
+      // If screenSnapshot has windows, require positive board confirmation before attributing
+      // screenSnapshot windows to deskCurrent's activeBoardId (fail closed), and pre-filter
+      // individual windows for private/opaque markers, auth-opaque URLs, and foreign win.board.
+      const hasScreenWindows = Boolean(
+        screenSnapshot && typeof screenSnapshot === 'object' && Array.isArray(screenSnapshot.windows) && screenSnapshot.windows.length > 0,
+      )
+      let safeScreenSnapshot = screenSnapshot
+      let snapBoardTitle = ''
+      if (hasScreenWindows) {
+        snapBoardTitle = typeof screenSnapshot.activeBoard === 'string' ? screenSnapshot.activeBoard.trim() : ''
+        if (
+          !snapBoardTitle
+          || (!deskBoardTitle && snapBoardTitle !== activeBoardId)
+          || (deskBoardTitle && snapBoardTitle !== deskBoardTitle && snapBoardTitle !== activeBoardId)
+        ) {
+          activeBoardId = null
+        }
+        const filteredWindows = screenSnapshot.windows.filter(win => {
+          if (isPrivateOrOpaqueEntry(win)) return false
+          const winBoard = typeof win.board === 'string' ? win.board.trim() : ''
+          if (winBoard) {
+            const matchesDeskTitle = Boolean(deskBoardTitle) && winBoard === deskBoardTitle
+            const matchesBoardId = Boolean(activeBoardId) && winBoard === activeBoardId
+            if (!matchesDeskTitle && !matchesBoardId) return false
+          }
+          const winBoardId = typeof win.boardId === 'string' ? win.boardId.trim() : ''
+          if (winBoardId && activeBoardId && winBoardId !== activeBoardId) return false
+          return true
+        })
+        safeScreenSnapshot = {
+          ...screenSnapshot,
+          windows: filteredWindows,
+        }
+      }
+
+      const ctx = (hasScreenWindows && safeScreenSnapshot.windows.length === 0)
+        ? sanitizeCanvasContext({
+          board: { id: null, title: snapBoardTitle },
+          cards: [],
+          capturedAt: screenSnapshot.capturedAt ?? null,
+        })
+        : sanitizeCanvasContext(extractVisualBriefCanvasContext({ screenSnapshot: safeScreenSnapshot, deskCurrent: safeDeskCurrent }))
+      if (!activeBoardId && !hasScreenWindows && typeof ctx?.board?.id === 'string' && ctx.board.id.trim()) {
+        activeBoardId = ctx.board.id.trim()
+      }
+
+      const board = ctx.board && typeof ctx.board === 'object'
+        ? { ...ctx.board, id: activeBoardId }
+        : (activeBoardId
+          ? { id: activeBoardId, title: activeBoardId }
+          : (hasScreenWindows ? { id: null, title: snapBoardTitle } : null))
+      const cards = Array.isArray(ctx.cards)
+        ? ctx.cards.map(card => (
+          card && typeof card === 'object'
+            ? { ...card, boardId: card.boardId ?? activeBoardId }
+            : card
+        ))
+        : []
+
+      return {
+        ...ctx,
+        boardId: activeBoardId,
+        board,
+        cards,
+      }
+    },
+    ontologyReader: () => {
+      const store = ensureOntologyStore()
+      return store && typeof store.readGraph === 'function' ? store.readGraph() : { nodes: [], edges: [] }
+    },
+  })
+} catch (error) {
+  console.error('[egdesk-codex-bridge] VPC subsystem unavailable:', publicText(extractErrorText(error), 400) || 'init error')
+}
+
 // Phase 2 Native Desk Canvas Choreography routes (/v1/desk/*): loopback-guarded SSE RPC
 // bound per active chatProtocol=2 surface transportId (prevents multi-window duplication
 // and spoofed /v1/desk/respond), exposing desk_inspect, desk_arrange, desk_connect,
@@ -1830,6 +2066,24 @@ const handleDeskToolsHttp = createDeskToolsHttpHandler({
     try { deskCurrent = deskStore ? deskStore.current() : null } catch {}
     return sanitizeCanvasContext(extractVisualBriefCanvasContext({ screenSnapshot, deskCurrent }))
   },
+  getDecisionClient: opts => resolveVisualAuditDecisionClient(opts),
+  isDecisionConfigured: opts => Boolean(resolveVisualAuditDecisionClient(opts)),
+  isDecisionModeOff: () => isVisualAuditDecisionExplicitlyOff(),
+  vpcBroker,
+  vpcRegistry,
+})
+const ownerChatDbPath = path.join(dataDir, 'chat', `chat-${createHash('sha256').update('local-desktop-v1').digest('hex')}.sqlite`)
+const handleVpcHttp = createVpcHttpHandler({
+  enabled: () => isDefaultOnFlag(process.env.EGDESK_VPC),
+  port: BRIDGE_PORT,
+  guard: guardBridgeRequest,
+  send: sendJson,
+  readBody: readJsonBody,
+  registry: vpcRegistry,
+  broker: vpcBroker,
+  getOntologyStore: () => ensureOntologyStore(),
+  getOwnerChatDbPath: () => (chatStore ? ownerChatDbPath : null),
+  dataDir,
 })
 
 // Phase R3/R4/R5: loopback-authenticated continuous resource-utilization endpoints
@@ -1893,6 +2147,15 @@ const bridgeServer = createServer(async (req, res) => {
     res.writeHead(204, {
       'Access-Control-Allow-Headers': 'Content-Type, X-EGDesk-Overlay-Build, X-EGDesk-Ontology-Profile, X-EGDesk-Ontology-Token, X-EGDesk-Terminal-Owner, X-EGDesk-Terminal-View',
       'Access-Control-Allow-Methods': 'GET,POST,DELETE,OPTIONS',
+    })
+    res.end()
+    return
+  }
+
+  if (req.method === 'OPTIONS' && (route.startsWith('/v1/desk') || route.startsWith('/v1/vpc'))) {
+    res.writeHead(204, {
+      'Access-Control-Allow-Headers': 'Content-Type, X-EGDesk-Overlay-Build, X-EGDesk-Ontology-Profile, X-EGDesk-Ontology-Token, X-EGDesk-Terminal-Owner, X-EGDesk-Terminal-View, X-EGDesk-VPC-Id, X-EGDesk-VPC-Lease-Revision',
+      'Access-Control-Allow-Methods': 'GET,POST,PUT,OPTIONS',
     })
     res.end()
     return
@@ -1972,6 +2235,9 @@ async function dispatchBridgeRoute(req, res, url) {
   // Phase 2 Native Desk Canvas Choreography routes (/v1/desk/*).
   if (await handleDeskToolsHttp(req, res, url)) return
 
+  // Virtual PC logical isolation routes (/v1/vpc/*); loopback-guarded and default-on (EGDESK_VPC=off disables).
+  if (await handleVpcHttp(req, res, url)) return
+
   // Agent Wiki W0-W5 live routes (/v1/agent-wiki/*); loopback-guarded local runtime.
   if (await handleAgentWikiHttp(req, res, url)) return
 
@@ -1998,7 +2264,8 @@ async function dispatchBridgeRoute(req, res, url) {
     const visualBriefEnabled = isDefaultOnFlag(process.env.EGDESK_VISUAL_BRIEF)
     const deskToolsEnabled = isDefaultOnFlag(process.env.EGDESK_DESK_TOOLS)
     const agentWikiEnabled = Boolean(agentWikiRuntime)
-    sendJson(res, 200, { ok: true, port: BRIDGE_PORT, appServerReady, chatStorageReady: Boolean(chatStore && chat.storeHealthy), chatStorageError: chatStoreError, profileStorageReady: Boolean(profileStore), profileStorageError: profileStoreError, deskStorageReady: Boolean(deskStore), deskStorageError: deskStoreError, native: nativeCapabilities, engineConfiguration: nativePreflight, memoryIsolation, node: nodeRuntime, bridge: { buildHash: bridgeBuild.buildHash }, ontology, visualBrief: visualBriefEnabled, briefApi: visualBriefEnabled ? '/v1/brief' : null, deskTools: deskToolsEnabled, deskApi: deskToolsEnabled ? '/v1/desk' : null, agentWiki: { ready: agentWikiEnabled, api: agentWikiEnabled ? '/v1/agent-wiki' : null } })
+    const vpcEnabled = isDefaultOnFlag(process.env.EGDESK_VPC)
+    sendJson(res, 200, { ok: true, port: BRIDGE_PORT, appServerReady, chatStorageReady: Boolean(chatStore && chat.storeHealthy), chatStorageError: chatStoreError, profileStorageReady: Boolean(profileStore), profileStorageError: profileStoreError, deskStorageReady: Boolean(deskStore), deskStorageError: deskStoreError, native: nativeCapabilities, engineConfiguration: nativePreflight, memoryIsolation, node: nodeRuntime, bridge: { buildHash: bridgeBuild.buildHash }, ontology, visualBrief: visualBriefEnabled, briefApi: visualBriefEnabled ? '/v1/brief' : null, deskTools: deskToolsEnabled, deskApi: deskToolsEnabled ? '/v1/desk' : null, agentWiki: { ready: agentWikiEnabled, api: agentWikiEnabled ? '/v1/agent-wiki' : null }, vpc: { ready: Boolean(vpcRegistry) && vpcEnabled, api: vpcEnabled ? '/v1/vpc' : null } })
     return
   }
 

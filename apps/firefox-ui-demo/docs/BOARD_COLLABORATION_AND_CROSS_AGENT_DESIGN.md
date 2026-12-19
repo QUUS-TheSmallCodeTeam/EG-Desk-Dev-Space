@@ -99,3 +99,53 @@ Agent 요청에는 `민재가 요청 → 서윤의 정산 → 민재 ERP 읽기 
 | C13 공동 개설 | 두 사람이 서로 다른 개인 보드에서 같은 공동 개설 제안을 수락하고 한쪽이 재접속해 수락을 반복한다. 별도의 제안은 거절한다. | 수락한 한 건에는 공용 Board가 하나만 생긴다. 거절한 건에서 자료 유출·개인 배치 변경이 없고 최초 제안·호스팅을 근거로 상대 원본이나 운영 권한을 늘리지 않는다. |
 | C14 원본 회수와 멤버 이탈 | 서윤이 ERP 수량 조회 허가만 철회한 뒤 민재가 자기 창을 닫는다. 별도 조건으로 다시 들어오거나 멤버에서 제외해 본다. | 새 조회와 제한된 파생 수치 노출은 차단한다. 독립적 보존이 허용된 공동 메모·발주서 사본은 해당 정책을 따른다. 창 닫기·멤버 제외·카드 제거를 하나로 처리하거나 원본 파일을 지우지 않는다. |
 | C15 새 동료 합류 | 팀 보드에 제3자가 들어온다. 기존 두 사람끼리만 승인한 카드·Agent 요청이 진행 중이다. | 새 참가자에게 원본 제목·화면·답을 자동 공개하지 않는다. 상대 Agent 호출·비용·원본 재공개도 상속하지 않는다. |
+
+---
+
+<a id="vpc-session-resource-broker"></a>
+## Round 2026-12-17 구현: 로컬 가상 PC 세션 (`vpc:<id>`) 5축 분리 및 Owner Resource Broker
+
+> **P7 정직성 고지**: **`논리적 가상 PC 세션(같은 기기 내 데이터·대화·권한 분리; OS VM 격리 아님)`** (`VPC_ISOLATION_NOTICE`). 이 구현은 동일 기기 로컬 브리지 안에서 에이전트 대화 저장소·최소 권한 리스·온톨로지 출처를 논리적으로 분리하는 계층이며, OS/하이퍼바이저 VM 격리나 위 본문의 원격 다중 PC 협업 사례(C01~C15: 원격 화면 공동 시청·입력·동료 PC의 상대 Agent 직접 실행)를 대체하거나 충족한 것이 아니다.
+
+### 1. 5축 분리 모델 (`vpc:<slug>` ↔ `pc:owner`)
+
+가상 PC 세션 하나를 생성할 때 아래 5개 축을 별도 필드로 고정해 소유자 자원과 에이전트 실행·대화·온톨로지 경계를 섞지 않는다.
+
+| 축 | 식별자·경로 | 역할과 경계 |
+| --- | --- | --- |
+| `resourceHost` | 기본 `pc:owner` | 소유자의 실제 파일·보드·브라우저 자원이 존재하는 호스트. 브로커를 거치지 않고 가상 PC에 직접 노출하지 않는다. |
+| `agentHost` | `vpc:<slug>` (`^vpc:[a-z0-9][a-z0-9_-]{1,47}$`) | 논리적 가상 PC 세션 주체 식별자. 세션별 최소 권한 리스와 감사 영수증의 주체가 된다. |
+| `computeAccount` | 세션별 문자열 또는 평면 객체 | 추론 계정·모델/비용 귀속 정보를 세션 단위로 분리 기록한다. |
+| `transcriptSink` | `chat/vpc-<slug>.sqlite` (+ WAL/SHM 사이드카) | 세션 전용 SQLite 대화 저장소. 소유자 메인 대화 DB와 물리 파일을 분리해 보관·정리(`purge`)할 수 있다. |
+| `ontologySink` | 기본 `pc:owner` (`ontology.sqlite`) | 가상 PC 세션에서 검증·살균된 사실만 단방향으로 수렴하는 소유자 온톨로지 저장소. |
+
+### 2. 모듈 구성과 집행 경계
+
+- **세션 레지스트리 및 리스 관리 (`helper/egdesk-vpc-session.mjs`)**: `openVpcSessionRegistry`가 `vpc:<id>` 생성·조회·리스 패치(`allowTools`, `allowPaths`, `allowBoardIds`, `maxBytes <= 128 KiB`, `expiresAt`)·해지(`revoke`)·보관(`archive`)·대화 정리(`purge`, `vpc-<slug>.sqlite` 및 사이드카 삭제)를 관리한다. 4대 금지 스코프(`owner_private_dm`, `browser_cookies`, `credentials`, `external_send`)는 리스로도 부여할 수 없다.
+- **Owner Resource Broker (`helper/egdesk-resource-broker.mjs`)**: `createOwnerResourceBroker`와 로컬 루프백 전송(`createLocalLoopbackBrokerTransport`)이 허용 읽기 도구 5종(`file_read`, `file_list`, `desk_inspect`, `board_read`, `ontology_read`)만 중개한다.
+  - **사전·사후 리스 검증**: 요청 시작 전과 결과 반환 직전에 리스를 재검증해, 처리 도중 리스가 회수되면 `LEASE_REVOKED_MID_FLIGHT`로 즉시 차단하고 본문을 전달하지 않는다.
+  - **경로·심링크·민감파일·금지 스코프 차단**: 허용 경로 밖 탈출 및 심링크 우회를 거부하고, `.env`·`.ssh`·키스토어·Firefox `cookies.sqlite`/`key4.db`/`logins.json`·결정 키 파일 등 민감 경로와 금지 스코프·민감 페이로드 키를 차단한다.
+  - **시크릿·로컬경로 가림**: `EGDeskTextSanitizer`를 통해 시크릿·PII·로컬 절대 경로·`file:///` URI를 마스킹한 뒤 감사 영수증을 남긴다.
+- **단방향 온톨로지 수렴 및 무손실 이관 브리지 (`helper/egdesk-vpc-ontology-bridge.mjs`)**:
+  - `proposeOntologyFactFromVpc`: 사전 커밋 리스 재검증과 살균을 거쳐 가상 PC 발 사실만 소유자 온톨로지로 단방향 수렴한다. 사람이 작성·확정한 기록(`humanDecision === true` 등)은 소유자 확인 없이 가상 PC 에이전트가 덮어쓰거나 대체하지 못하도록 차단한다.
+  - **P15 정리 출처 표기 (`resolveVpcOntologySource`)**: 해당 가상 PC의 대화 기록이 `purge`된 뒤 온톨로지 출처를 조회하면 내용을 꾸며내지 않고 `"출처 가상 PC 기록이 정리됨"` (`VPC_PURGED_SOURCE_NOTICE`)을 반환한다.
+  - **레거시 QA 무손실 이관 및 롤백 (`migrateLegacyQaThreadsToVpc` / `rollbackVpcMigration`)**: `dryRun: false` 실이관 시 소유자 DB(+WAL/SHM)의 SHA-256 검증 백업 생성, SQLite `quick_check`, 복사본 행 수·동등성 검증을 모두 통과한 뒤에만 이관된 행을 소유자 DB에서 정리하며, `rollbackVpcMigration`으로 되돌릴 수 있다.
+- **루프백 HTTP API (`helper/egdesk-vpc-http.mjs`)**: `codex-bridge-server.mjs`에 `/v1/vpc/*`(세션 CRUD·`lease`·`revoke`·`archive`·`purge`·`feed`·`ontology/propose`·`source-resolve`·`source`·`threads`·`migrate-legacy-qa`)를 루프백 가드로 연결한다(기본 켜짐 `EGDESK_VPC`, `EGDESK_VPC=off`로 비활성화 가능; `helper/egdesk-real-engine-check.mjs` `BRIDGE_COMPOSITION` 등록).
+- **오버레이 차분한 상태 (`overlay/JS/eg-desk-surface.uc.js` `state.vpcHost`, `overlay/CSS/eg-desk-surface.uc.css`)**: 기본 활성 호스트는 `pc:owner`(`내 PC`)로 차분한 상태를 유지하며(활성 가상 PC 세션이 `0`개이면 레일 전환 칩을 `0`개 유지), 해지(`revoked`)·정리(`purged`)된 세션은 스위처(`.egd-vpc-host-pill`) 목록에서 제외한다. 출처 칩(`.egd-vpc-provenance-chip` / `.egd-vpc-purged-notice`)은 WCAG 1.4.11 토큰 경계 대비를 따른다.
+
+### 3. Round 2026-12-17 Part II 완성 항목 (Living Virtual PC 제품화)
+
+- **영속 `0600` 감사 영수증 (`<dataDir>/vpc-audit/audit-receipts.jsonl`)**: `helper/egdesk-resource-broker.mjs`가 `0700` 비심링크 디렉터리 아래 `0600` 정규 파일(`O_NOFOLLOW`)로 브로커 감사 영수증을 영속 기록하고, `6000`줄 또는 `2 MiB` 상한 도달 시 목표 크기(`1.5 MiB`)로 바이트 상한 압축(compaction)을 수행한다. `GET /v1/vpc/receipts` 및 `GET /v1/vpc/sessions/:id/receipts`로 최신 감사 영수증을 조회한다.
+- **격리된 스레드 이력 조회 및 활성 전용 채팅 기록 (`helper/egdesk-vpc-http.mjs`)**:
+  - `GET /v1/vpc/sessions/:id/threads/:threadId/history`는 세션 전용 `chat/vpc-<slug>.sqlite`를 읽기 전용으로 열어 최신 `N`건 슬라이딩 윈도우(`DESC LIMIT` 후 오름차순 반환)를 제공하고, `purge`된 세션에는 `readOnly: true`와 P15 안내(`VPC_PURGED_SOURCE_NOTICE`)를 반환한다.
+  - `POST /v1/vpc/sessions/:id/chat/messages`는 활성(`active`) 세션에 한해 해당 세션의 격리 SQLite에만 메시지를 기록하며, 해지(`revoked`)·보관(`archived`)·정리(`purged`) 상태는 `403 VPC_SESSION_NOT_ACTIVE`로 거부한다.
+- **Desk HTTP & MCP Stdio `X-EGDesk-VPC-Id` 브로커 라우팅 (`helper/egdesk-desk-tools-http.mjs`, `helper/egdesk-desk-mcp-core.mjs`, `helper/codex-bridge-server.mjs`)**:
+  - 요청 헤더 `X-EGDesk-VPC-Id`(및 선택적 `X-EGDesk-VPC-Lease-Revision`, MCP 환경변수 `EGDESK_VPC_ID` / `EGDESK_VPC_LEASE_REVISION`)가 지정되면 `/v1/desk/*` 호출을 `Owner Resource Broker` 검증 경로로 라우팅한다.
+  - `allowBoardIds` 밖이거나 보드 소속 확인이 불가능하면 fail-closed(`BOARD_NOT_PERMITTED`)로 차단하고, 처리 중 리스가 해지되면 `LEASE_REVOKED_MID_FLIGHT`로 즉시 결과를 폐기하며, 불투명·인증·비공개 DM 카드(`opaque`/`authOpaque`/`privateDm`)는 컨텍스트 추출 전에 제거(opaque card stripping)한다.
+- **온톨로지 World·Inspector 라이브 `vpcSources` 및 P15 출처 칩 (`helper/egdesk-ontology-http.mjs`, `overlay/resources/EGDeskOntologyMapV2.sys.mjs`, `overlay/resources/surface/EGDeskSurfaceOntology.mjs`)**:
+  - 온톨로지 그래프 응답에 라이브 `vpcSources` 출처 맵을 투영하고, World·Inspector·Fact UI에서 `.egd-vpc-provenance-chip`으로 가상 PC 출처를 표시한다. 대화 기록이 `purge`된 출처에는 P15 `.egd-vpc-purged-notice`를 표시해 사실과 출처 정리 상태를 정직하게 구분한다.
+- **격리 채팅 드로어(`#egd-hud-vpc-body`) 및 차분한 관리 패널(`.egd-vpc-manager-panel`) (`overlay/JS/eg-desk-surface.uc.js`, `overlay/CSS/eg-desk-surface.uc.css`)**:
+  - 가상 PC 채팅 UI는 소유자 채팅 본문과 분리된 형제 컨테이너 `#egd-hud-vpc-body`에 렌더링해 활성 세션 대화와 보관함 읽기 전용 이력을 안전하게 분리한다.
+  - `.egd-vpc-manager-panel`은 `⌘K` 검색(`vpc-manager`)으로 언제든 열 수 있으며 세션 생성·리스 편집·해지·보관·정리(`purge` 확인 안내)·감사 영수증 표를 제공하고, 활성 가상 PC가 `0`개일 때는 레일 스위처 칩 `0`개를 유지한다. 오버레이 브리지 통신은 `VisualBriefHost`에 의존하지 않는 독립 `deskBridgeFetchJson`(`BRIDGE_PORT_MODULE`)을 사용한다.
+- **CLI 파리티 (`scripts/egdesk-desk-cli.mjs`)**: `vpc-status`(`--include-archived` / `--active-only`), `vpc-receipts`(`--vpc <vpc:id>`, `--limit <n>`), 그리고 `inspect`/`arrange`/`connect`/`annotate`/`choreograph`/`audit` 전반의 `--vpc <vpc:id>`(`[--lease-revision <n>]`) 전달을 지원한다.
+- **관련 시험 파일** (개인 대화 저장소를 자동으로 찾던 시험은 공개본에서 제외): `scripts/egdesk-vpc-architecture.test.mjs`, `scripts/egdesk-wave2-spatial-audit-vpc-http.test.mjs`, `scripts/egdesk-wave2-overlay-spatial-audit-vpc.test.mjs`, `scripts/egdesk-wave22-security-endurance-audit.test.mjs`, `scripts/egdesk-wave45-vpc-persistence-chat-and-sanitizer.test.mjs`, `scripts/egdesk-wave46-bridge-vpc-broker-and-gemini-audit.test.mjs`, `scripts/egdesk-wave47-ontology-vpc-provenance-ui.test.mjs`, `scripts/egdesk-wave48-vpc-chat-and-manager-ui.test.mjs`, `scripts/egdesk-wave52-backend-security-hardening.test.mjs`, `scripts/egdesk-wave52-overlay-security-and-polish.test.mjs`, `scripts/egdesk-live-wave51-living-vpc-product-e2e.test.mjs`, `scripts/egdesk-live-wave53-dark-hc-narrow-keyboard-e2e.test.mjs`, `scripts/egdesk-live-wave54-4hop-mcp-stdio-vpc-broker-e2e.test.mjs`.

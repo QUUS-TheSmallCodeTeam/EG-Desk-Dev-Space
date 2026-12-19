@@ -88,11 +88,11 @@ Core principles:
 | Firefox shell strategy | `ideas/confirmed/FIREFOX_SHELL_STRATEGY.md` |
 | Firefox shell roadmap | `ideas/confirmed/FIREFOX_SHELL_ROADMAP.md` |
 | Desk/Board/Card runtime | `apps/firefox-ui-demo/docs/DESK_AGENDA_CARD_RUNTIME_MODEL.md` |
-| Chat/canvas/agent layer | `apps/firefox-ui-demo/docs/CHAT_CANVAS_AGENT_LAYER_MODEL.md` |
-| Chat visual grammar | `apps/firefox-ui-demo/docs/CHAT_DESIGN_GRAMMAR_V1.md` |
+| Chat/canvas/agent layer | [대화와 캔버스의 현행 흐름](./EGDESK_PRODUCT_INTERACTION_TRACE_ATLAS.md#atlas-manual-start) · [이전안](https://github.com/QUUS-TheSmallCodeTeam/EG-Desk-Dev-Space/blob/479f96d34da1695eaae86056415c1e08e4d77c7d/apps/firefox-ui-demo/docs/CHAT_CANVAS_AGENT_LAYER_MODEL.md) |
+| Chat visual grammar | [채팅 카드 기준 §4.1](../../apps/firefox-ui-demo/docs/design/EGDESK_ANTI_SLOP_IA_CONTRACT.md) · [이전안](https://github.com/QUUS-TheSmallCodeTeam/EG-Desk-Dev-Space/blob/479f96d34da1695eaae86056415c1e08e4d77c7d/apps/firefox-ui-demo/docs/CHAT_DESIGN_GRAMMAR_V1.md) |
 | Viewport/HUD interaction | `apps/firefox-ui-demo/docs/VIEWPORT_LAYOUT_INTERACTION_MODEL.md` |
 | Answer Briefing | `ideas/confirmed/EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md` §8 and `ideas/confirmed/EGDESK_PRODUCT_INTERACTION_TRACE_ATLAS.md` `OBJ-038` / `AI-05`; legacy `apps/firefox-ui-demo/docs/CANVAS_RUN_PLAYBACK_MODEL.md` is superseded |
-| AI canvas annotation | `apps/firefox-ui-demo/docs/AI_CANVAS_ANNOTATION_LAYER.md` |
+| AI canvas annotation | [책상 위 설명과 디자인 도구](../../apps/firefox-ui-demo/docs/design/EGDESK_BRIEFING_AS_PRINCIPLE_AND_CANVAS_DESIGN_TOOLS.md) · [이전안](https://github.com/QUUS-TheSmallCodeTeam/EG-Desk-Dev-Space/blob/479f96d34da1695eaae86056415c1e08e4d77c7d/apps/firefox-ui-demo/docs/AI_CANVAS_ANNOTATION_LAYER.md) |
 | Chat agent profiles | `ideas/confirmed/CHAT_AGENT_PROFILE_RUNTIME.md` |
 | Browser agent observation runtime | `apps/firefox-ui-demo/docs/BROWSER_AGENT_OBSERVATION_RUNTIME.md` |
 | Human-in-the-loop workflow await | `apps/firefox-ui-demo/docs/HUMAN_IN_LOOP_WORKFLOW_AWAIT_MODEL.md` |

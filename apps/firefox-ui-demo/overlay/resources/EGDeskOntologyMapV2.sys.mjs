@@ -37,6 +37,15 @@ export const ONTOLOGY_SHARED_COPY = Object.freeze({
   countLabel: (count) => `${count}건`,
 });
 
+export const ONTOLOGY_VPC_PROVENANCE_COPY = Object.freeze({
+  ownerHostId: 'pc:owner',
+  purgedNotice: '출처 가상 PC 기록이 정리됨',
+  isolationNotice: '논리적 격리(앱 계층) · OS 커널 샌드박스 아님',
+  candidateBadge: '검토 후보',
+  sourceChip: (originHost, resourceHost) => `출처 ${originHost} · 리소스 ${resourceHost}`,
+  sourceTitleWithLabel: (label, originHost) => `${label} (${originHost})`,
+});
+
 export const ONTOLOGY_MAP_V2_TEXT = Object.freeze({
   title: '기억 지도 진단 보기',
   roomFilterLabel: '방 필터',
@@ -643,6 +652,181 @@ function extractTurnIds(entry, spans) {
   return ids;
 }
 
+const VPC_ORIGIN_HOST_RE = /^vpc:[a-z0-9][a-z0-9._-]{0,63}$/i;
+const VPC_HOST_ID_RE = /^(?:pc|vpc):[a-z0-9][a-z0-9._-]{0,63}$/i;
+const VPC_RAW_PATH_RE = /(?:file:\/\/\/|[A-Za-z]:\\|\\\\[^\s\\]+\\|(?:^|[\s"'(=])(?:~\/[^\s/]+|\/(?:[^\s/]+\/){1,}[^\s/]+))/;
+const VPC_EM_DASH_RE = new RegExp(String.fromCharCode(0x2014), 'g');
+const VPC_UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function isVpcOriginHost(value) {
+  const s = str(value);
+  return Boolean(s && !s.includes('..') && VPC_ORIGIN_HOST_RE.test(s));
+}
+
+function sanitizeVpcHostId(value) {
+  const s = str(value);
+  if (!s || s.includes('..') || !VPC_HOST_ID_RE.test(s)) return null;
+  return s;
+}
+
+function sanitizeVpcIdToken(value, maxLen = 128) {
+  const s = str(value).replace(ONTOLOGY_UNSAFE_CTRL_RE, '').replace(ONTOLOGY_LONE_SURROGATE_RE, '').trim();
+  if (!s || s.length > maxLen) return null;
+  if (VPC_RAW_PATH_RE.test(s) || /[\\/]/.test(s) || s.includes('..')) return null;
+  return s;
+}
+
+function sanitizeVpcText(value, maxLen = 160) {
+  const raw = str(value);
+  if (!raw || VPC_RAW_PATH_RE.test(raw)) return null;
+  const clean = redactOntologySecrets(raw)
+    .replace(ONTOLOGY_UNSAFE_CTRL_RE, ' ')
+    .replace(ONTOLOGY_LONE_SURROGATE_RE, '')
+    .replace(VPC_EM_DASH_RE, ' · ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!clean || VPC_RAW_PATH_RE.test(clean)) return null;
+  return clean.length > maxLen ? `${sliceOntologyUtf16Safe(clean, Math.max(1, maxLen - 1))}…` : clean;
+}
+
+function sanitizeVpcTranscriptRef(raw) {
+  if (typeof raw === 'string') {
+    const threadId = sanitizeVpcIdToken(raw, 128);
+    if (!threadId) return null;
+    return { threadId, seq: null };
+  }
+  if (!raw || typeof raw !== 'object') return null;
+  const threadId = sanitizeVpcIdToken(raw.threadId ?? raw.clientThreadId, 128);
+  const seq = Number.isInteger(raw.seq) && raw.seq >= 0 ? raw.seq : null;
+  if (!threadId && seq === null) return null;
+  return { threadId: threadId || null, seq };
+}
+
+function extractVpcViewMeta(provenance) {
+  const vp = provenance?.vpcProvenance;
+  if (!vp || typeof vp !== 'object') return {};
+  return {
+    ...(typeof vp.candidateOnly === 'boolean' ? { candidateOnly: vp.candidateOnly } : {}),
+    ...(vp.recordKind ? { recordKind: vp.recordKind } : {}),
+  };
+}
+
+function lookupVpcSource(vpcSources, originHost) {
+  if (!vpcSources || typeof vpcSources !== 'object' || !originHost || VPC_UNSAFE_KEYS.has(originHost)) return null;
+  const direct = own(vpcSources, originHost);
+  if (direct && typeof direct === 'object') return direct;
+  const lower = originHost.toLowerCase();
+  if (lower !== originHost && !VPC_UNSAFE_KEYS.has(lower)) {
+    const folded = own(vpcSources, lower);
+    if (folded && typeof folded === 'object') return folded;
+  }
+  return null;
+}
+
+function formatVpcSourceTitle(vpcProv) {
+  if (!vpcProv || typeof vpcProv !== 'object') return '';
+  if (vpcProv.status === 'purged') return ONTOLOGY_VPC_PROVENANCE_COPY.purgedNotice;
+  if (vpcProv.label && vpcProv.label !== vpcProv.originHost) {
+    return ONTOLOGY_VPC_PROVENANCE_COPY.sourceTitleWithLabel(vpcProv.label, vpcProv.originHost);
+  }
+  return vpcProv.originHost;
+}
+
+function extractRawVpcFields(source) {
+  if (!source || typeof source !== 'object') return null;
+  const p = source.provenance && typeof source.provenance === 'object' ? source.provenance : source;
+  const originHost = sanitizeVpcHostId(p.originHost ?? source.originHost);
+  if (!isVpcOriginHost(originHost)) return null;
+  const resourceHost = sanitizeVpcHostId(p.resourceHost ?? source.resourceHost);
+  const transcriptRef = sanitizeVpcTranscriptRef(p.transcriptRef ?? source.transcriptRef);
+  const recordKind = sanitizeVpcIdToken(p.recordKind ?? source.recordKind, 64);
+  const rawCandidate = p.candidateOnly !== undefined ? p.candidateOnly : source.candidateOnly;
+  const candidateOnly = typeof rawCandidate === 'boolean' ? rawCandidate : null;
+  const isolationNotice = sanitizeVpcText(p.isolationNotice ?? source.isolationNotice, 160);
+  const leaseId = sanitizeVpcIdToken(p.leaseId ?? source.leaseId, 128);
+  const rawRev = p.leaseRevision !== undefined ? p.leaseRevision : source.leaseRevision;
+  const leaseRevision = Number.isInteger(rawRev) && rawRev >= 0 ? rawRev : null;
+  const sourceStatus = str(p.sourceStatus ?? source.sourceStatus).toLowerCase() || null;
+  return {
+    originHost,
+    resourceHost,
+    transcriptRef,
+    recordKind,
+    candidateOnly,
+    isolationNotice,
+    leaseId,
+    leaseRevision,
+    sourceStatus,
+  };
+}
+
+function resolveVpcProvenanceDescriptor(evidence, { vpcSources = null, rawLogs = [] } = {}) {
+  const ev = evidence && typeof evidence === 'object' ? evidence : null;
+  let matched = null;
+
+  if (ev && Array.isArray(ev.logEntries) && ev.logEntries.length > 0) {
+    for (const entry of ev.logEntries) {
+      if (!entry || entry.reverted || entry.revertedAt) continue;
+      const fields = extractRawVpcFields(entry);
+      if (fields) { matched = fields; break; }
+    }
+    if (!matched) return null;
+  } else {
+    if (ev) matched = extractRawVpcFields(ev);
+    if (!matched && Array.isArray(rawLogs) && rawLogs.length > 0) {
+      for (let i = rawLogs.length - 1; i >= 0; i -= 1) {
+        const entry = rawLogs[i];
+        if (!entry || entry.reverted || entry.revertedAt) continue;
+        const fields = extractRawVpcFields(entry);
+        if (fields) { matched = fields; break; }
+      }
+    }
+    if (!matched) return null;
+  }
+
+  const originHost = matched.originHost;
+  const sourceMeta = lookupVpcSource(vpcSources, originHost);
+  const resourceHost = matched.resourceHost
+    || sanitizeVpcHostId(sourceMeta?.resourceHost)
+    || ONTOLOGY_VPC_PROVENANCE_COPY.ownerHostId;
+  const rawSourceStatus = str(sourceMeta?.status).toLowerCase();
+  const rawEvStatus = matched.sourceStatus || str(ev?.sourceStatus).toLowerCase();
+  let status;
+  if (rawSourceStatus === 'purged' || sourceMeta?.purgedAt != null || rawEvStatus === 'purged') {
+    status = 'purged';
+  } else if (rawSourceStatus === 'archived' || sourceMeta?.archivedAt != null || rawEvStatus === 'archived') {
+    status = 'archived';
+  } else if (rawSourceStatus === 'active' || rawSourceStatus === 'unknown') {
+    status = rawSourceStatus;
+  } else {
+    status = 'active';
+  }
+
+  const label = sanitizeVpcText(sourceMeta?.label, 64) || null;
+  const notice = status === 'purged'
+    ? ONTOLOGY_VPC_PROVENANCE_COPY.purgedNotice
+    : ONTOLOGY_VPC_PROVENANCE_COPY.sourceChip(originHost, resourceHost);
+  const canJumpToTranscript = status === 'active' || status === 'archived';
+  const isolationNotice = matched.isolationNotice || ONTOLOGY_VPC_PROVENANCE_COPY.isolationNotice;
+
+  return {
+    originHost,
+    resourceHost,
+    status,
+    label,
+    notice,
+    canJumpToTranscript,
+    transcriptRef: matched.transcriptRef || null,
+    isolationNotice,
+    ...(matched.recordKind ? { recordKind: matched.recordKind } : {}),
+    ...(matched.candidateOnly !== null ? { candidateOnly: matched.candidateOnly } : {}),
+    ...(matched.leaseId ? { leaseId: matched.leaseId } : {}),
+    ...(matched.leaseRevision !== null ? { leaseRevision: matched.leaseRevision } : {}),
+    ...(typeof sourceMeta?.purgedAt === 'number' && Number.isFinite(sourceMeta.purgedAt) ? { purgedAt: sourceMeta.purgedAt } : {}),
+    ...(typeof sourceMeta?.archivedAt === 'number' && Number.isFinite(sourceMeta.archivedAt) ? { archivedAt: sourceMeta.archivedAt } : {}),
+  };
+}
+
 function summarizeLogEntry(entry, index) {
   const spans = extractEvidenceSpans(entry);
   const turnIds = extractTurnIds(entry, spans);
@@ -650,6 +834,14 @@ function summarizeLogEntry(entry, index) {
   const answerId = entryAnswerId(entry);
   const p = entry?.provenance && typeof entry.provenance === 'object' ? entry.provenance : {};
   const kind = str(entry?.kind) || 'unknown';
+  const originHost = sanitizeVpcHostId(p.originHost);
+  const resourceHost = sanitizeVpcHostId(p.resourceHost);
+  const transcriptRef = sanitizeVpcTranscriptRef(p.transcriptRef);
+  const recordKind = sanitizeVpcIdToken(p.recordKind, 64);
+  const candidateOnly = typeof p.candidateOnly === 'boolean' ? p.candidateOnly : null;
+  const isolationNotice = sanitizeVpcText(p.isolationNotice, 160);
+  const leaseId = sanitizeVpcIdToken(p.leaseId, 128);
+  const leaseRevision = Number.isInteger(p.leaseRevision) && p.leaseRevision >= 0 ? p.leaseRevision : null;
   return {
     index,
     changeId: str(entry?.changeId) || `log-${index}`,
@@ -671,6 +863,14 @@ function summarizeLogEntry(entry, index) {
     messageSnippet: str(p.messageSnippet) || null,
     scope: str(p.scope) || null,
     agentProfileId: str(p.agentProfileId) || null,
+    ...(originHost ? { originHost } : {}),
+    ...(resourceHost ? { resourceHost } : {}),
+    ...(transcriptRef ? { transcriptRef } : {}),
+    ...(recordKind ? { recordKind } : {}),
+    ...(candidateOnly !== null ? { candidateOnly } : {}),
+    ...(isolationNotice ? { isolationNotice } : {}),
+    ...(leaseId ? { leaseId } : {}),
+    ...(leaseRevision !== null ? { leaseRevision } : {}),
     addedCount: Array.isArray(entry?.added) ? entry.added.length : 0,
     changesCount: Array.isArray(entry?.changes) ? entry.changes.length : 0,
   };
@@ -689,9 +889,29 @@ function mergeEvidence(logEntries, extra = {}) {
   const messageSnippets = [];
   const snipSeen = new Set();
   let roomName = null;
+  let vpcOriginHost = null;
+  let vpcResourceHost = null;
+  let vpcTranscriptRef = null;
+  let vpcRecordKind = null;
+  let vpcCandidateOnly = null;
+  let vpcIsolationNotice = null;
+  let vpcLeaseId = null;
+  let vpcLeaseRevision = null;
   for (const entry of entries) {
     if (entry.conversationId && !convSeen.has(entry.conversationId)) { convSeen.add(entry.conversationId); conversationIds.push(entry.conversationId); }
     if (!roomName && entry.roomName) roomName = entry.roomName;
+    if (!entry.reverted && !entry.revertedAt) {
+      if (!vpcOriginHost && entry.originHost) vpcOriginHost = entry.originHost;
+      if (!vpcOriginHost || !entry.originHost || entry.originHost === vpcOriginHost) {
+        if (!vpcResourceHost && entry.resourceHost) vpcResourceHost = entry.resourceHost;
+        if (!vpcTranscriptRef && entry.transcriptRef) vpcTranscriptRef = entry.transcriptRef;
+        if (!vpcRecordKind && entry.recordKind) vpcRecordKind = entry.recordKind;
+        if (vpcCandidateOnly === null && typeof entry.candidateOnly === 'boolean') vpcCandidateOnly = entry.candidateOnly;
+        if (!vpcIsolationNotice && entry.isolationNotice) vpcIsolationNotice = entry.isolationNotice;
+        if (!vpcLeaseId && entry.leaseId) vpcLeaseId = entry.leaseId;
+        if (vpcLeaseRevision === null && Number.isInteger(entry.leaseRevision)) vpcLeaseRevision = entry.leaseRevision;
+      }
+    }
     for (const tid of entry.turnIds) if (!turnSeen.has(tid)) { turnSeen.add(tid); turnIds.push(tid); }
     if (entry.answerId && !ansSeen.has(entry.answerId)) { ansSeen.add(entry.answerId); answerIds.push(entry.answerId); }
     if (entry.messageSnippet && !snipSeen.has(entry.messageSnippet)) { snipSeen.add(entry.messageSnippet); messageSnippets.push(entry.messageSnippet); }
@@ -713,6 +933,14 @@ function mergeEvidence(logEntries, extra = {}) {
     messageSnippets,
     logEntries: entries,
     isSeed: entries.length === 0,
+    ...(vpcOriginHost ? { originHost: vpcOriginHost } : {}),
+    ...(vpcResourceHost ? { resourceHost: vpcResourceHost } : {}),
+    ...(vpcTranscriptRef ? { transcriptRef: vpcTranscriptRef } : {}),
+    ...(vpcRecordKind ? { recordKind: vpcRecordKind } : {}),
+    ...(vpcCandidateOnly !== null ? { candidateOnly: vpcCandidateOnly } : {}),
+    ...(vpcIsolationNotice ? { isolationNotice: vpcIsolationNotice } : {}),
+    ...(vpcLeaseId ? { leaseId: vpcLeaseId } : {}),
+    ...(vpcLeaseRevision !== null ? { leaseRevision: vpcLeaseRevision } : {}),
     ...extra,
   };
 }
@@ -1875,7 +2103,7 @@ function resolveHumanRoomLabel(roomName, conversationId, resolveRoomName) {
   return ONTOLOGY_HUMAN_MAP_TEXT.unknownRoom;
 }
 
-export function buildHumanProvenance(evidence, { resolveRoomName = null, nowMs = Date.now() } = {}) {
+export function buildHumanProvenance(evidence, { resolveRoomName = null, nowMs = Date.now(), vpcSources = null } = {}) {
   const T = ONTOLOGY_HUMAN_MAP_TEXT;
   const ev = evidence && typeof evidence === 'object' ? evidence : {};
   const entries = Array.isArray(ev.logEntries) ? ev.logEntries : [];
@@ -1917,6 +2145,26 @@ export function buildHumanProvenance(evidence, { resolveRoomName = null, nowMs =
   const rawRoomName = hasEntries
     ? (str(activeEntries.find((e) => str(e.roomName))?.roomName) || null)
     : ev.roomName;
+  const vpcProvenance = resolveVpcProvenanceDescriptor(ev, { vpcSources });
+  if (vpcProvenance) {
+    const isPurged = vpcProvenance.status === 'purged';
+    const roomLabel = formatVpcSourceTitle(vpcProvenance);
+    const originLine = T.sourceMeta(whenLabel, roomLabel) || roomLabel;
+    return {
+      isSeed: false,
+      whenLabel,
+      roomLabel,
+      originLine,
+      quotes: isPurged ? [] : quotes,
+      conversationId,
+      answerId,
+      canJump: isPurged ? false : Boolean(conversationId && answerId),
+      ...(isPurged ? { sourceDeleted: true } : {}),
+      ...(typeof vpcProvenance.candidateOnly === 'boolean' ? { candidateOnly: vpcProvenance.candidateOnly } : {}),
+      ...(vpcProvenance.recordKind ? { recordKind: vpcProvenance.recordKind } : {}),
+      vpcProvenance,
+    };
+  }
   const isDirectOrigin = (() => {
     for (let i = activeEntries.length - 1; i >= 0; i -= 1) {
       const k = str(activeEntries[i]?.kind);
@@ -2073,6 +2321,7 @@ export function buildOntologyHumanModel(graph, {
   pendingSnapshotId = null,
   pendingChangeId = null,
   resolveRoomName = null,
+  vpcSources = null,
   nowMs = Date.now(),
   layoutWidth = null,
   inSideDock = false,
@@ -2097,7 +2346,10 @@ export function buildOntologyHumanModel(graph, {
       ...(query ? { query } : {}),
       ...(_alreadyFiltered === true ? { _alreadyFiltered: true } : {}),
     });
-  const provOpts = { resolveRoomName, nowMs };
+  const resolvedVpcSources = (vpcSources && typeof vpcSources === 'object')
+    ? vpcSources
+    : (graph?.vpcSources && typeof graph.vpcSources === 'object' ? graph.vpcSources : null);
+  const provOpts = { resolveRoomName, nowMs, ...(resolvedVpcSources ? { vpcSources: resolvedVpcSources } : {}) };
   const canRevertIds = new Set(world.logs.filter((l) => l.canRevert).map((l) => l.changeId));
   const revertIdForEvidence = (ev) => {
     const entries = Array.isArray(ev?.logEntries) ? ev.logEntries : [];
@@ -2232,6 +2484,7 @@ export function buildOntologyHumanModel(graph, {
         const hasSplitFact = Boolean(splitFactActive && provenance.quotes.some((q) => q !== title));
         const revertChangeId = revertIdForEvidence(fact.evidence);
         const editValue = sanitizeHumanLabel(fact.value, '') || title;
+        const vpcMeta = extractVpcViewMeta(provenance);
         const entry = {
           itemKey: fact.itemKey,
           factId: fact.id,
@@ -2248,11 +2501,12 @@ export function buildOntologyHumanModel(graph, {
           humanConfirmed: Boolean(fact.humanDecision),
           parts: [],
           provenance,
+          ...vpcMeta,
           ...(revertChangeId ? { revertChangeId } : {}),
           ...(hasSplitFact ? { hasSplitFact: true } : {}),
         };
         entries.push(entry);
-        register(fact.itemKey, { title, editValue, factId: fact.id, timeSlice: slice, sliceLabel: sliceName, humanConfirmed: Boolean(fact.humanDecision), provenance, ...(revertChangeId ? { revertChangeId } : {}), ...(hasSplitFact ? { hasSplitFact: true } : {}) });
+        register(fact.itemKey, { title, editValue, factId: fact.id, timeSlice: slice, sliceLabel: sliceName, humanConfirmed: Boolean(fact.humanDecision), provenance, ...vpcMeta, ...(revertChangeId ? { revertChangeId } : {}), ...(hasSplitFact ? { hasSplitFact: true } : {}) });
       }
 
       // 2. Snapshots & parts (clean composition without nested boxes)
@@ -2276,15 +2530,18 @@ export function buildOntologyHumanModel(graph, {
         const partsList = [...snap.parts.physical, ...snap.parts.virtual].map((part) => {
           const partLabel = sanitizeHumanLabel(part.label);
           const partProv = buildHumanProvenance(part.evidence, provOpts);
-          register(part.itemKey, { title: partLabel, sliceLabel: sliceName, provenance: partProv });
+          const partVpcMeta = extractVpcViewMeta(partProv);
+          register(part.itemKey, { title: partLabel, sliceLabel: sliceName, provenance: partProv, ...partVpcMeta });
           return {
             itemKey: part.itemKey,
             label: partLabel,
             layer: part.layer,
             provenance: partProv,
+            ...partVpcMeta,
           };
         });
         const snapProv = buildHumanProvenance(snap.evidence, provOpts);
+        const snapVpcMeta = extractVpcViewMeta(snapProv);
         const bodyText = snap.planText ? sanitizeHumanLabel(snap.planText, '') : '';
         const entry = {
           itemKey: snap.itemKey,
@@ -2299,9 +2556,10 @@ export function buildOntologyHumanModel(graph, {
           contradicts: false,
           parts: partsList,
           provenance: snapProv,
+          ...snapVpcMeta,
         };
         entries.push(entry);
-        register(snap.itemKey, { title: heading === T.partsHeading ? `${subjLabel} · ${sliceName}` : heading, sliceLabel: sliceName, provenance: snapProv });
+        register(snap.itemKey, { title: heading === T.partsHeading ? `${subjLabel} · ${sliceName}` : heading, sliceLabel: sliceName, provenance: snapProv, ...snapVpcMeta });
       }
 
       // 3. World parts for subjects without snapshots (attached to present)
@@ -2309,12 +2567,14 @@ export function buildOntologyHumanModel(graph, {
         const partsList = [...subj.parts.physical, ...subj.parts.virtual].map((part) => {
           const partLabel = sanitizeHumanLabel(part.label);
           const partProv = buildHumanProvenance(part.evidence, provOpts);
-          register(part.itemKey, { title: partLabel, sliceLabel: sliceName, provenance: partProv });
+          const partVpcMeta = extractVpcViewMeta(partProv);
+          register(part.itemKey, { title: partLabel, sliceLabel: sliceName, provenance: partProv, ...partVpcMeta });
           return {
             itemKey: part.itemKey,
             label: partLabel,
             layer: part.layer,
             provenance: partProv,
+            ...partVpcMeta,
           };
         });
         entries.push({
@@ -2336,6 +2596,7 @@ export function buildOntologyHumanModel(graph, {
         if (thought.kindLabel && !looksLikeInternalKey(thought.kindLabel)) notes.push(thought.kindLabel);
         if (thought.supersededBy) notes.push(T.supersededMark);
         const provenance = buildHumanProvenance(thought.evidence, provOpts);
+        const thoughtVpcMeta = extractVpcViewMeta(provenance);
         entries.push({
           itemKey: thought.itemKey,
           kind: 'thought',
@@ -2345,8 +2606,9 @@ export function buildOntologyHumanModel(graph, {
           contradicts: false,
           parts: [],
           provenance,
+          ...thoughtVpcMeta,
         });
-        register(thought.itemKey, { title, sliceLabel: sliceName, provenance });
+        register(thought.itemKey, { title, sliceLabel: sliceName, provenance, ...thoughtVpcMeta });
       }
 
       return {
@@ -2362,6 +2624,7 @@ export function buildOntologyHumanModel(graph, {
     for (const thought of subj.timeColumns.possible.thoughts) {
       const title = sanitizeHumanLabel(thought.statement || thought.topic);
       const provenance = buildHumanProvenance(thought.evidence, provOpts);
+      const extraVpcMeta = extractVpcViewMeta(provenance);
       extras.push({
         itemKey: thought.itemKey,
         kind: 'thought',
@@ -2369,14 +2632,16 @@ export function buildOntologyHumanModel(graph, {
         note: thought.kindLabel || T.slices.possible,
         superseded: Boolean(thought.supersededBy),
         provenance,
+        ...extraVpcMeta,
       });
-      register(thought.itemKey, { title, sliceLabel: T.slices.possible, provenance });
+      register(thought.itemKey, { title, sliceLabel: T.slices.possible, provenance, ...extraVpcMeta });
     }
     for (const st of subj.sourceStatements) {
       const title = sanitizeHumanLabel(st.statement);
       const who = sanitizeHumanLabel(st.source, '');
       const note = who ? T.quotedBy(who) : '';
       const provenance = buildHumanProvenance(st.evidence, provOpts);
+      const stVpcMeta = extractVpcViewMeta(provenance);
       extras.push({
         itemKey: st.itemKey,
         kind: 'source_statement',
@@ -2384,8 +2649,9 @@ export function buildOntologyHumanModel(graph, {
         note,
         superseded: false,
         provenance,
+        ...stVpcMeta,
       });
-      register(st.itemKey, { title, sliceLabel: note, provenance });
+      register(st.itemKey, { title, sliceLabel: note, provenance, ...stVpcMeta });
     }
 
     for (const sl of slices) {
@@ -2952,16 +3218,20 @@ function collectDeletedSourceIds(graph) {
   return deleted;
 }
 
-function isSourceDeletedFor({ rawNode = null, evidence = null, rawLogs = [], deletedSources = new Set(), sourceExists = null } = {}) {
+function isSourceDeletedFor({ rawNode = null, evidence = null, rawLogs = [], deletedSources = new Set(), sourceExists = null, vpcSources = null } = {}) {
   if (rawNode && typeof rawNode === 'object') {
-    if (rawNode.sourceDeleted === true || str(rawNode.sourceStatus).toLowerCase() === 'deleted' || Boolean(str(rawNode.sourceDeletedAt))) return true;
+    const rawStatus = str(rawNode.sourceStatus).toLowerCase();
+    if (rawNode.sourceDeleted === true || rawStatus === 'deleted' || rawStatus === 'purged' || Boolean(str(rawNode.sourceDeletedAt))) return true;
   }
   if (evidence?.sourceDeleted === true) return true;
+  const vpcProv = evidence?.vpcProvenance || resolveVpcProvenanceDescriptor(evidence, { vpcSources, rawLogs });
+  if (vpcProv?.status === 'purged') return true;
   for (const entry of Array.isArray(rawLogs) ? rawLogs : []) {
     if (!entry || typeof entry !== 'object') continue;
     if (entry.sourceDeleted === true) return true;
     const p = entry.provenance && typeof entry.provenance === 'object' ? entry.provenance : null;
-    if (p?.sourceDeleted === true || str(p?.sourceStatus).toLowerCase() === 'deleted' || Boolean(str(p?.deletedAt))) return true;
+    const pStatus = str(p?.sourceStatus).toLowerCase();
+    if (p?.sourceDeleted === true || pStatus === 'deleted' || pStatus === 'purged' || Boolean(str(p?.deletedAt))) return true;
   }
   const convId = str(evidence?.conversationId);
   const ansId = str(evidence?.answerId);
@@ -3462,6 +3732,7 @@ export function buildOntologyWorldLoopModel(graph, {
   pendingUsedItems = null,
   resolveRoomName = null,
   sourceExists = null,
+  vpcSources = null,
   nowMs = Date.now(),
   layoutWidth = null,
   inSideDock = false,
@@ -3479,6 +3750,9 @@ export function buildOntologyWorldLoopModel(graph, {
     : graph;
   const factSplitOn = factSplit === undefined ? safeGraph?.factSplit === true : factSplit === true;
   const deletedSources = collectDeletedSourceIds(safeGraph);
+  const resolvedVpcSources = (vpcSources && typeof vpcSources === 'object')
+    ? vpcSources
+    : (safeGraph?.vpcSources && typeof safeGraph.vpcSources === 'object' ? safeGraph.vpcSources : null);
 
   const rawNodesById = new Map((Array.isArray(safeGraph?.nodes) ? safeGraph.nodes : []).map((n) => [n.id, n]));
   const rawLogsByNode = new Map();
@@ -3524,6 +3798,7 @@ export function buildOntologyWorldLoopModel(graph, {
     pendingSnapshotId,
     pendingChangeId,
     resolveRoomName,
+    ...(resolvedVpcSources ? { vpcSources: resolvedVpcSources } : {}),
     nowMs,
     layoutWidth,
     inSideDock,
@@ -3545,7 +3820,31 @@ export function buildOntologyWorldLoopModel(graph, {
   const decorateProvenance = (prov, { rawNode = null, evidence = null, rawLogs = [], explicitTime = '' } = {}) => {
     const baseProv = prov && typeof prov === 'object' ? { ...prov } : {};
     const safeTime = explicitTime && !looksLikeInternalKey(explicitTime) ? explicitTime : (baseProv.whenLabel || '');
-    const deleted = isSourceDeletedFor({ rawNode, evidence, rawLogs, deletedSources, sourceExists });
+    const vpcProv = baseProv.vpcProvenance || resolveVpcProvenanceDescriptor(evidence, { vpcSources: resolvedVpcSources, rawLogs });
+    const deleted = isSourceDeletedFor({ rawNode, evidence, rawLogs, deletedSources, sourceExists, vpcSources: resolvedVpcSources });
+    if (vpcProv && (deleted || vpcProv.status === 'purged')) {
+      const purgedNotice = ONTOLOGY_VPC_PROVENANCE_COPY.purgedNotice;
+      const asOfLine = C.asOfSource(safeTime, purgedNotice) || purgedNotice;
+      return {
+        ...baseProv,
+        isSeed: false,
+        whenLabel: safeTime,
+        roomLabel: purgedNotice,
+        originLine: asOfLine,
+        asOfLine,
+        sourceDeleted: true,
+        canJump: false,
+        quotes: [],
+        ...(typeof vpcProv.candidateOnly === 'boolean' ? { candidateOnly: vpcProv.candidateOnly } : {}),
+        ...(vpcProv.recordKind ? { recordKind: vpcProv.recordKind } : {}),
+        vpcProvenance: {
+          ...vpcProv,
+          status: 'purged',
+          notice: purgedNotice,
+          canJumpToTranscript: false,
+        },
+      };
+    }
     if (deleted) {
       const asOfLine = C.asOfSource(safeTime, C.sourceDeleted) || C.sourceDeleted;
       const originLine = safeTime ? C.asOfSource(safeTime, '') : '';
@@ -3558,6 +3857,22 @@ export function buildOntologyWorldLoopModel(graph, {
         sourceDeleted: true,
         canJump: false,
         quotes: [],
+      };
+    }
+    if (vpcProv) {
+      const vpcTitle = formatVpcSourceTitle(vpcProv);
+      const asOfLine = C.asOfSource(safeTime, vpcTitle) || vpcTitle;
+      return {
+        ...baseProv,
+        isSeed: false,
+        roomLabel: vpcTitle,
+        whenLabel: safeTime,
+        originLine: asOfLine,
+        asOfLine,
+        sourceDeleted: false,
+        ...(typeof vpcProv.candidateOnly === 'boolean' ? { candidateOnly: vpcProv.candidateOnly } : {}),
+        ...(vpcProv.recordKind ? { recordKind: vpcProv.recordKind } : {}),
+        vpcProvenance: vpcProv,
       };
     }
     const directOrigin = (() => {
@@ -3637,7 +3952,7 @@ export function buildOntologyWorldLoopModel(graph, {
       if (decoratedProvByFactId.has(fid)) return decoratedProvByFactId.get(fid);
       const targetFact = factsById.get(fid);
       if (!targetFact) return null;
-      const prov = decorateProvenance(buildHumanProvenance(targetFact.evidence, { resolveRoomName, nowMs }), {
+      const prov = decorateProvenance(buildHumanProvenance(targetFact.evidence, { resolveRoomName, nowMs, ...(resolvedVpcSources ? { vpcSources: resolvedVpcSources } : {}) }), {
         rawNode: rawNodesById.get(fid) || null,
         evidence: targetFact.evidence,
         rawLogs: rawLogsByNode.get(fid) || [],
@@ -3776,12 +4091,16 @@ export function buildOntologyWorldLoopModel(graph, {
           entry.sourceDeleted = provenance.sourceDeleted;
           entry.highlighted = highlightedSet.has(entry.itemKey);
           entry.provenance = provenance;
+          if (typeof provenance.vpcProvenance?.candidateOnly === 'boolean') entry.candidateOnly = provenance.vpcProvenance.candidateOnly;
+          if (provenance.vpcProvenance?.recordKind) entry.recordKind = provenance.vpcProvenance.recordKind;
           entry.talkActions = talkActions;
           const reg = base.itemsByKey.get(entry.itemKey);
           if (reg) {
             reg.factId = entry.factId;
             reg.superseded = effectiveSuperseded;
             reg.provenance = provenance;
+            if (typeof provenance.vpcProvenance?.candidateOnly === 'boolean') reg.candidateOnly = provenance.vpcProvenance.candidateOnly;
+            if (provenance.vpcProvenance?.recordKind) reg.recordKind = provenance.vpcProvenance.recordKind;
             reg.humanProtected = humanProtected;
             reg.humanConfirmed = humanProtected;
             reg.protectedLabel = entry.protectedLabel;
@@ -3811,10 +4130,14 @@ export function buildOntologyWorldLoopModel(graph, {
           entry.sourceDeleted = provenance.sourceDeleted;
           entry.highlighted = highlightedSet.has(entry.itemKey);
           entry.provenance = provenance;
+          if (typeof provenance.vpcProvenance?.candidateOnly === 'boolean') entry.candidateOnly = provenance.vpcProvenance.candidateOnly;
+          if (provenance.vpcProvenance?.recordKind) entry.recordKind = provenance.vpcProvenance.recordKind;
           entry.talkActions = talkActions;
           const reg = base.itemsByKey.get(entry.itemKey);
           if (reg) {
             reg.provenance = provenance;
+            if (typeof provenance.vpcProvenance?.candidateOnly === 'boolean') reg.candidateOnly = provenance.vpcProvenance.candidateOnly;
+            if (provenance.vpcProvenance?.recordKind) reg.recordKind = provenance.vpcProvenance.recordKind;
             reg.asOfLine = provenance.asOfLine;
             reg.sourceDeleted = provenance.sourceDeleted;
             reg.talkActions = talkActions;
@@ -3833,10 +4156,14 @@ export function buildOntologyWorldLoopModel(graph, {
               part.sourceDeleted = partProv.sourceDeleted;
               part.highlighted = highlightedSet.has(part.itemKey);
               part.provenance = partProv;
+              if (typeof partProv.vpcProvenance?.candidateOnly === 'boolean') part.candidateOnly = partProv.vpcProvenance.candidateOnly;
+              if (partProv.vpcProvenance?.recordKind) part.recordKind = partProv.vpcProvenance.recordKind;
               part.talkActions = partTalk;
               const pReg = base.itemsByKey.get(part.itemKey);
               if (pReg) {
                 pReg.provenance = partProv;
+                if (typeof partProv.vpcProvenance?.candidateOnly === 'boolean') pReg.candidateOnly = partProv.vpcProvenance.candidateOnly;
+                if (partProv.vpcProvenance?.recordKind) pReg.recordKind = partProv.vpcProvenance.recordKind;
                 pReg.asOfLine = partProv.asOfLine;
                 pReg.sourceDeleted = partProv.sourceDeleted;
                 pReg.talkActions = partTalk;
@@ -3868,10 +4195,14 @@ export function buildOntologyWorldLoopModel(graph, {
       item.sourceDeleted = provenance.sourceDeleted;
       item.highlighted = highlightedSet.has(item.itemKey);
       item.provenance = provenance;
+      if (typeof provenance.vpcProvenance?.candidateOnly === 'boolean') item.candidateOnly = provenance.vpcProvenance.candidateOnly;
+      if (provenance.vpcProvenance?.recordKind) item.recordKind = provenance.vpcProvenance.recordKind;
       item.talkActions = talkActions;
       const reg = base.itemsByKey.get(item.itemKey);
       if (reg) {
         reg.provenance = provenance;
+        if (typeof provenance.vpcProvenance?.candidateOnly === 'boolean') reg.candidateOnly = provenance.vpcProvenance.candidateOnly;
+        if (provenance.vpcProvenance?.recordKind) reg.recordKind = provenance.vpcProvenance.recordKind;
         reg.asOfLine = provenance.asOfLine;
         reg.sourceDeleted = provenance.sourceDeleted;
         reg.talkActions = talkActions;
@@ -5149,7 +5480,11 @@ export function formatAllMemoriesMarkdown(graphOrModel, options = {}) {
       if (item?.collection === 'nodes' && item.key) pushMapList(rawLogsByNode, item.key, entry);
     }
   }
-  const provOpts = { resolveRoomName, nowMs };
+  const provOpts = {
+    resolveRoomName,
+    nowMs,
+    ...(safeGraph?.vpcSources && typeof safeGraph.vpcSources === 'object' ? { vpcSources: safeGraph.vpcSources } : {}),
+  };
   const subjectKindRank = { snapshot: 0, world: 1, concept: 2 };
   const orderedSubjects = (Array.isArray(world.subjects) ? world.subjects : [])
     .map((s, idx) => ({
@@ -7016,6 +7351,24 @@ function visualGraphInputStamp(g) {
   h = fnv1aHashStep(h, logs.length);
   if (g.factSplit === true) h = fnv1aHashStep(h, 'fs1');
   if (g.updatedAt) h = fnv1aHashStep(h, g.updatedAt);
+  // #W67-1: Include vpcSources status/notice/timestamps so P15 VPC purge/archive flips invalidate cached view models.
+  const vpcSources = g.vpcSources && typeof g.vpcSources === 'object' ? g.vpcSources : null;
+  if (vpcSources) {
+    const vpcKeys = Object.keys(vpcSources).sort();
+    h = fnv1aHashStep(h, vpcKeys.length);
+    for (let i = 0; i < vpcKeys.length; i += 1) {
+      const vid = vpcKeys[i];
+      const src = vpcSources[vid];
+      h = fnv1aHashStep(h, vid);
+      if (src && typeof src === 'object') {
+        h = fnv1aHashStep(h, src.status || '');
+        h = fnv1aHashStep(h, src.notice || '');
+        h = fnv1aHashStep(h, src.label || '');
+        if (src.purgedAt !== undefined && src.purgedAt !== null) h = fnv1aHashStep(h, src.purgedAt);
+        if (src.archivedAt !== undefined && src.archivedAt !== null) h = fnv1aHashStep(h, src.archivedAt);
+      }
+    }
+  }
   for (let i = 0; i < nodes.length; i += 1) {
     const n = nodes[i];
     if (!n || typeof n !== 'object') continue;

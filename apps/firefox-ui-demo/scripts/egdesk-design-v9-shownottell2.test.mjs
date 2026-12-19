@@ -121,5 +121,5 @@ test('off identity: outside the marked ranges and hook lines the files equal the
 });
 
 test('hygiene: no em dash, no personal path in added lines', () => {
-  for (const text of [block, section(js), section(onto)]) assert.doesNotMatch(text, /\u2014|\/Users\/minsoocha/);
+  for (const text of [block, section(js), section(onto)]) assert.doesNotMatch(text, /\u2014|\/Users\/[A-Za-z0-9._-]+/);
 });

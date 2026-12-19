@@ -279,7 +279,7 @@ export function createDragSnapPreview(doc, options = {}) {
         pillEl.appendChild(pillLabelEl);
       }
 
-      const mountRoot = safeOptions.mountRoot || doc.body || doc.documentElement;
+      const mountRoot = safeOptions.mountRoot || doc.documentElement || doc.body;
       if (mountRoot && root.parentNode !== mountRoot && typeof mountRoot.appendChild === 'function') {
         mountRoot.appendChild(root);
       }

@@ -284,7 +284,7 @@ print('MRUN_OK')
 
 test('scripts/dev.mjs derives rootDir dynamically and registers error/PID-safe shutdown handlers', () => {
   const devSrc = fs.readFileSync(path.join(REPO_ROOT, 'scripts', 'dev.mjs'), 'utf8');
-  assert.doesNotMatch(devSrc, /\/Users\/minsoocha\//, 'dev.mjs must not hardcode developer home path');
+  assert.doesNotMatch(devSrc, /\/Users\/[A-Za-z0-9._-]+\//, 'dev.mjs must not hardcode developer home path');
   assert.match(devSrc, /fileURLToPath\(import\.meta\.url\)/);
   assert.match(devSrc, /viteProcess\.on\('error'/);
   assert.match(devSrc, /tscProcess\.on\('error'/);

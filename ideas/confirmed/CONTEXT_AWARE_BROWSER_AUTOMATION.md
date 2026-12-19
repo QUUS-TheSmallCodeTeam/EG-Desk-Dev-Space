@@ -24,7 +24,7 @@
 **Status**: Approved (Phase 1 POC) — **구현 경로 update 2026-04-17 (ADR-007)**
 **Author**: egdesk-pm-agent
 **Related PRD**: ~~`UNIFIED_BROWSER_AUTOMATION_API.md`~~ (Superseded) → `FIREFOX_SHELL_STRATEGY.md`
-**Consultation Report**: `subagent_reports/20260123_context-aware-chrome-automation-pm-consultation.md`
+**Consultation Report**: Historical consultation (2026-01-23); not included in the current tree.
 
 ---
 
@@ -744,7 +744,7 @@ Some sites may have ToS against automated analysis:
 - Current public-facing whitepaper: [Production v8](../../docs/production/EG-DESK%20백서%20-%20Production_v8_한글.md)
 
 ### Consultation Report
-- `subagent_reports/20260123_context-aware-chrome-automation-pm-consultation.md` - Full strategic analysis
+- Historical consultation (2026-01-23), not a current file. See [Firefox Shell strategy](./FIREFOX_SHELL_STRATEGY.md).
 
 ---
 

@@ -14,6 +14,8 @@
 [기술 계약](../../../ideas/confirmed/EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md#tech-contract-top)을 따른다.
 제품 정책의 선택은 [사용자 확인 원장](../../codex/egdesk-product-interaction-trace-atlas-editorial-ledger.md#gap-owner-queue)에 남아 있다.
 
+이후에 무엇을 바꾸고 왜 보류했는지는 [설계가 바뀐 이유와 미결안](./egdesk-design-history.md)에서 원안과 함께 비교한다.
+
 ## 1. 흐름의 출발점
 
 Desk는 하나의 Canvas를 제공하고 여러 Board가 그 위에 열린다. Board는 여러 폴더·

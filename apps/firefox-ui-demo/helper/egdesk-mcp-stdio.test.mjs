@@ -367,11 +367,12 @@ test('P5 stdio round-trip (fake bridge, dynamic port): initialize -> 1 tool -> p
     assert.ok(guideBody.rules.sections.some(s => s.title === '3-Question Self-Gate'))
     assert.ok(guideBody.rules.sections.some(s => s.title === '브리핑 원리 5계명'))
 
-    // Available actions catalog (6 desk + 2 card + 8 brief = 16) with argsSchema
-    assert.equal(guideBody.actions.length, 16)
+    // Available actions catalog (7 desk + 2 card + 8 brief = 17) with argsSchema
+    assert.equal(guideBody.actions.length, 17)
     const actionNames = guideBody.actions.map(a => a.action)
     assert.ok(actionNames.includes('desk_inspect'))
     assert.ok(actionNames.includes('desk_annotate'))
+    assert.ok(actionNames.includes('desk_audit_visual'))
     assert.ok(actionNames.includes('egdesk_present_brief'))
     assert.ok(actionNames.includes('egdesk_list_cards'))
     assert.ok(actionNames.includes('egdesk_read_card'))

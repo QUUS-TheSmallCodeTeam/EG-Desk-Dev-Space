@@ -244,7 +244,7 @@ test('3.1 terminal-judge: secrets straddling lineChars boundary are masked befor
   assert.equal(blocks.length, 1)
   assert.doesNotMatch(blocks[0].text, /eyJhbGciOiJIUzI1Ni/)
 
-  const longSshPrompt = "Loading...\rEnter passphrase for key '/Users/minsoocha/Projects/infra/prod_id_ed25519': "
+  const longSshPrompt = "Loading...\rEnter passphrase for key '/Users/exampleuser/Projects/infra/prod_id_ed25519': "
   let called = 0
   const judged = await judgeTerminalState({
     tail: longSshPrompt,

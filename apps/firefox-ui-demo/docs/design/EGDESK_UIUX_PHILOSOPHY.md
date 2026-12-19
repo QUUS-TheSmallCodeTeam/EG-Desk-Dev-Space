@@ -52,7 +52,7 @@ P1~P9는 기본, P10~P14는 시각적 상호작용, P15~P16은 기억과 온톨�
 
 근거 표기: 내부 문서는 아래 약어와 줄 번호, 사용자 말은 "사용자 12-01", 외부 출처는 날짜와 URL. 외부 출처 중 벤더 주장과 2차 자료는 "(2차)" 또는 "(벤더)"로 표시했다.
 
-내부 약어: V=`ideas/confirmed/EGDESK_PRODUCT_VISION_AND_DEV_TODO.md`, W=`docs/production/` 아래 백서 v8 한글판, G=`apps/firefox-ui-demo/docs/CHAT_DESIGN_GRAMMAR_V1.md`, VD=`apps/firefox-ui-demo/docs/design/VIRTUAL_DESIGN.md`, C=`ideas/confirmed/CONTEXT_AWARE_BROWSER_AUTOMATION.md`, VP=`apps/firefox-ui-demo/docs/VIEWPORT_LAYOUT_INTERACTION_MODEL.md`, MB=`apps/firefox-ui-demo/docs/AGENT_LLM_WIKI_DESIGN.md`.
+내부 약어: V=`ideas/confirmed/EGDESK_PRODUCT_VISION_AND_DEV_TODO.md`, W=`docs/production/` 아래 백서 v8 한글판, G=[당시 채팅 설계안](https://github.com/QUUS-TheSmallCodeTeam/EG-Desk-Dev-Space/blob/479f96d34da1695eaae86056415c1e08e4d77c7d/apps/firefox-ui-demo/docs/CHAT_DESIGN_GRAMMAR_V1.md) (현재 [채팅 카드 기준 §4.1](./EGDESK_ANTI_SLOP_IA_CONTRACT.md)), VD=`apps/firefox-ui-demo/docs/design/VIRTUAL_DESIGN.md`, C=`ideas/confirmed/CONTEXT_AWARE_BROWSER_AUTOMATION.md`, VP=`apps/firefox-ui-demo/docs/VIEWPORT_LAYOUT_INTERACTION_MODEL.md`, MB=`apps/firefox-ui-demo/docs/AGENT_LLM_WIKI_DESIGN.md`.
 
 ### P1. 대화로 품질을 말하고, 직접 설정하지 않는다
 - 화면에서 뜻하는 것: 사용자가 모델, 추론 강도, 소속, 프로젝트, 자료 취향을 칸과 드롭다운으로 고르지 않는다. "더 꼼꼼하게", "이건 저쪽 건이야", "그 자료는 빼" 같은 말 한마디가 설정이다. 빈 값 칸(예: 소속 없음)은 "사용자가 채우라"는 신호라 두지 않는다. 파워유저용 고급 층은 숨겨서 남길 수 있다.

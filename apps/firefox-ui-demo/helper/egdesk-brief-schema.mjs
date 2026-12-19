@@ -2,8 +2,10 @@
 // and Firefox overlay resources always share one single source of truth,
 // with Node-side surrogate, getter-trap, and extended secret-gap hardening.
 import * as BaseSchema from '../overlay/resources/EGDeskBriefSchema.sys.mjs'
+import { sanitizeCanvasContext } from '../overlay/resources/EGDeskTextSanitizer.sys.mjs'
 
 export * from '../overlay/resources/EGDeskBriefSchema.sys.mjs'
+export { sanitizeCanvasContext }
 
 const KO_SECRET_LABELS = ['비밀번호', '패스워드', '비번', '암호', '인증번호', '토큰', '인증키', '인증 키', 'API키', 'API 키', 'api키', 'api 키']
 const KO_COUNT_UNIT = ['만', '천', '백', '억'].flatMap(u => [u, u.normalize('NFD')]).join('|')
@@ -93,14 +95,5 @@ export function normalizeBriefUserNotes(raw) {
     return wellFormedDeep(BaseSchema.normalizeBriefUserNotes(raw), false)
   } catch {
     return []
-  }
-}
-
-export function sanitizeCanvasContext(raw) {
-  try {
-    const res = BaseSchema.sanitizeCanvasContext(raw)
-    return wellFormedDeep(res, true)
-  } catch {
-    return { ok: false, available: false, board: null, cards: [], capturedAt: null }
   }
 }

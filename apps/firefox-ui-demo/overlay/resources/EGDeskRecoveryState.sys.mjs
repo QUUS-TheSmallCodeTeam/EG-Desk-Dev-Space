@@ -311,7 +311,13 @@ export function storeSafeCopy(value) {
 
 /** Only what the Desk drawing depends on: panning, the Board label and Chat text are left out. */
 export function deskLayoutKey(state) {
-  return JSON.stringify([state?.cards || [], state?.shapes || [], state?.boardProjections?.projections || {}]);
+  return JSON.stringify([
+    state?.cards || [],
+    state?.shapes || [],
+    state?.boardProjections?.projections || {},
+    state?.entityFrames || null,
+    state?.canvasConnectors || null,
+  ]);
 }
 
 /**

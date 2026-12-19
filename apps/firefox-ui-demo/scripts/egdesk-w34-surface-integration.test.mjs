@@ -600,7 +600,7 @@ for (const zoom of [0.52, 0.58]) {
     const store = EntityFrames.createEntityFrameStore();
     const { frame } = store.promoteSubjectToFrame({ subjectId: 'minutes', label: '회의록 정리', factCount: 1,
       cardIds: [card.id], cardRects: { [card.id]: world } });
-    const controller = EntityFrames.createEntityFrameController(doc, { store, container: host,
+    const controller = EntityFrames.createEntityFrameController(doc, { store, container: host, autoMacroFold: true,
       onCardVisibilityChange: (id, hidden) => { if (id === card.id) card.hidden = hidden; },
       onInspectSubject: f => actions.push(f.subjectId),
     });

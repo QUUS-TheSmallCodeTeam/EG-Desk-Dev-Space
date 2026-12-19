@@ -1042,3 +1042,69 @@ test('unbindCardFromFrame(null, cardId) removes card from any bound frame and co
   assert.equal(store.getFrame('frm-audit-unbind').collapsed, true);
   ctrl.destroy();
 });
+
+test('Wave 38 Defect #2: computeEntityFrameHeaderZoomOffset & syncZoomLod lift expanded Entity Frame header cleanly above member Layer-2 chrome bars at low zoom', () => {
+  // Pure math verification across zoom levels
+  assert.equal(
+    EntityFrames.computeEntityFrameHeaderZoomOffset({ frameTop: 424, minMemberY: 520, zoom: 1.0 }),
+    0,
+    'At 100% zoom, 96px top pad leaves ample space above 32px chrome bar (0px shift)',
+  );
+  assert.equal(
+    EntityFrames.computeEntityFrameHeaderZoomOffset({ frameTop: 424, minMemberY: 520, zoom: 0.75 }),
+    0,
+    'At 75% zoom, 32/0.75 = 42.7px chrome bar still clears header bottom (0px shift)',
+  );
+  const shift44 = EntityFrames.computeEntityFrameHeaderZoomOffset({ frameTop: 424, minMemberY: 520, zoom: 0.443 });
+  assert.ok(shift44 >= 30 && shift44 <= 50, `At 44.3% zoom, header must shift up cleanly above 72.2px world chrome bar (got ${shift44}px)`);
+  // Verify exact clearance: shifted header bottom <= member chrome bar top - 6px screen clearance
+  const headerBottomWorld = 44 - shift44;
+  const chromeBarTopWorld = (520 - 424) - (32 / 0.443);
+  assert.ok(headerBottomWorld <= chromeBarTopWorld - (6 / 0.443) + 0.01, 'Shifted header clears member chrome bar by >= 6px screen');
+
+  // Controller DOM verification: pinned-open expanded frame shifts header at 0.443x and resets at 1.0x or collapsed
+  const doc = createFakeDocument();
+  const store = EntityFrames.createEntityFrameStore();
+  store.hydrate({
+    frames: [{
+      frameId: 'frm-zoom-header',
+      label: '핵심 개발 진행',
+      bounds: { x: 96, y: 424, width: 696, height: 336 },
+      cardIds: ['card-h2', 'card-h3'],
+    }],
+  });
+  const cardRects = {
+    'card-h2': { x: 120, y: 520, width: 268, height: 212 },
+    'card-h3': { x: 424, y: 520, width: 344, height: 212 },
+  };
+  const ctrl = EntityFrames.createEntityFrameController(doc, {
+    store,
+    container: doc.body,
+    getCardRect: (cid) => cardRects[cid] || null,
+  });
+  ctrl.syncAll();
+  const frameEl = ctrl.getElement('frm-zoom-header');
+  const headerEl = frameEl.querySelector('[data-testid="entity-frame-header"]');
+  assert.ok(headerEl, 'header element must exist');
+
+  // At 1.0x zoom -> no transform
+  ctrl.syncZoomLod(1.0);
+  assert.equal(headerEl.style.transform || '', '');
+
+  // Pin open so it remains expanded at 0.443x zoom -> shifts upward!
+  const pinBtn = frameEl.querySelector('[data-testid="entity-frame-pin-open"]');
+  pinBtn.dispatchEvent({ type: 'click', bubbles: true });
+  ctrl.syncZoomLod(0.443);
+  assert.match(headerEl.style.transform || '', /^translateY\(-\d+px\)$/, 'Expanded pinned-open frame must lift header at 0.443x');
+
+  // Collapse frame -> resets header transform cleanly
+  store.toggleFrameCollapsed('frm-zoom-header', true);
+  ctrl.syncZoomLod(0.443, { force: true });
+  assert.equal(headerEl.style.transform || '', '', 'Collapsed frame must clear header zoom offset');
+
+  // Uncollapse & restore 1.0x zoom -> remains 0 offset
+  store.toggleFrameCollapsed('frm-zoom-header', false);
+  ctrl.syncZoomLod(1.0, { force: true });
+  assert.equal(headerEl.style.transform || '', '', '1.0x zoom must clear header zoom offset');
+  ctrl.destroy();
+});

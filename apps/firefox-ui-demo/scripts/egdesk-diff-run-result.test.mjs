@@ -1,5 +1,5 @@
 // 1-D: '바뀐 줄 보기'(EGDeskDiffView) and '테스트·빌드 결과 카드'(EGDeskRunResult).
-// Run: cd /Users/minsoocha/Projects/EG-Desk-Dev-Space && node --test apps/firefox-ui-demo/scripts/egdesk-diff-run-result.test.mjs
+// Run: node --test apps/firefox-ui-demo/scripts/egdesk-diff-run-result.test.mjs
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'

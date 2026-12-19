@@ -313,6 +313,81 @@ function tokenMatches(actual, expected) {
 
 const windowLogOn = flag => { try { return (typeof flag === 'function' ? flag() : flag) === true } catch { return false } }
 
+const VPC_SOURCE_ID_RE = /^vpc:[a-z0-9][a-z0-9_-]{1,47}$/
+const MAX_VPC_SOURCES = 200
+const VPC_SOURCE_CTRL_RE = /[\u0000-\u001f\u007f-\u009f]/g
+const VPC_SOURCE_PATH_RE = /(?:file:\/\/\/[^\s"'`<>|),;]+|(?<![A-Za-z0-9._:/-])\/(?:private\/(?:tmp|var)|Users|home|tmp|var|etc|opt|Library)\/[^\s"'`<>|),;]+|(?<![A-Za-z0-9._:/-])[A-Za-z]:\\[^\s"'`<>|),;]+)/gi
+
+function sanitizeVpcSourceText(raw, maxLen) {
+  if (typeof raw !== 'string') return null
+  const clean = raw
+    .toWellFormed()
+    .replace(VPC_SOURCE_PATH_RE, '[local-path]')
+    .replace(VPC_SOURCE_CTRL_RE, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (!clean) return null
+  return clean.length <= maxLen ? clean : clean.slice(0, maxLen)
+}
+
+async function resolveGraphVpcSources(graph, resolveVpcSource) {
+  if (typeof resolveVpcSource !== 'function' || !Array.isArray(graph?.membrainLog) || graph.membrainLog.length === 0) {
+    return null
+  }
+  const unique = new Map()
+  for (const entry of graph.membrainLog) {
+    const prov = entry?.provenance
+    const originHost = typeof prov?.originHost === 'string' ? prov.originHost.trim() : ''
+    if (!originHost || !originHost.startsWith('vpc:') || !VPC_SOURCE_ID_RE.test(originHost)) continue
+    const resourceHost = typeof prov.resourceHost === 'string' && prov.resourceHost.trim() ? prov.resourceHost.trim() : null
+    const transcriptRef = prov.transcriptRef !== undefined ? prov.transcriptRef : null
+    if (!unique.has(originHost)) {
+      if (unique.size >= MAX_VPC_SOURCES) continue
+      unique.set(originHost, { originHost, resourceHost, transcriptRef })
+    } else {
+      const prev = unique.get(originHost)
+      if (!prev.resourceHost && resourceHost) prev.resourceHost = resourceHost
+      if (prev.transcriptRef === null && transcriptRef !== null) prev.transcriptRef = transcriptRef
+    }
+  }
+  if (unique.size === 0) return null
+
+  const vpcSources = {}
+  let count = 0
+  for (const { originHost, resourceHost, transcriptRef } of unique.values()) {
+    let resolved
+    try {
+      resolved = await resolveVpcSource({ originHost, resourceHost, transcriptRef })
+    } catch {
+      continue
+    }
+    if (!resolved || typeof resolved !== 'object' || Array.isArray(resolved)) continue
+    const status = sanitizeVpcSourceText(resolved.status, 48)
+      || (resolved.available === false ? 'purged' : 'active')
+    const projected = {
+      originHost,
+      resourceHost: sanitizeVpcSourceText(resolved.resourceHost, 96) || sanitizeVpcSourceText(resourceHost, 96),
+      status,
+      notice: sanitizeVpcSourceText(resolved.notice, 240),
+      label: sanitizeVpcSourceText(resolved.label, 120),
+      purgedAt: Number.isSafeInteger(resolved.purgedAt) && resolved.purgedAt >= 0
+        ? resolved.purgedAt
+        : (Number.isSafeInteger(resolved.transcriptsPurgedAt) && resolved.transcriptsPurgedAt >= 0 ? resolved.transcriptsPurgedAt : null),
+      archivedAt: Number.isSafeInteger(resolved.archivedAt) && resolved.archivedAt >= 0
+        ? resolved.archivedAt
+        : null,
+    }
+    Object.defineProperty(vpcSources, originHost, {
+      value: projected,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    })
+    count += 1
+  }
+  return count > 0 ? vpcSources : null
+}
+
 async function handleMembrainRoute(req, url, membrain, send) {
   try {
     const route = url.pathname.slice('/ontology/transitions/'.length)
@@ -340,7 +415,7 @@ async function handleMembrainRoute(req, url, membrain, send) {
   } catch { return send(400, { code: 'ONTOLOGY_REQUEST_INVALID', error: 'The request could not be read' }) }
 }
 
-export async function handleOntologyHttp(req, url, { binding, store, runtime, send, port = 39218, membrain = null, windowLog = null, settingsTalk = null, boardBindTalk = null, runProjectTalk = null, boardMembershipTalk = null, lint = null, logLink = null, mapV2 = null, factSplit = null, showTalk = null, boardOpenTalk = null, memoTalk = null, memoryShowTalk = null, memoryFlowTalk = null, talkUndoLayout = null, readResourceNodes = null } = {}) {
+export async function handleOntologyHttp(req, url, { binding, store, runtime, send, port = 39218, membrain = null, windowLog = null, settingsTalk = null, boardBindTalk = null, runProjectTalk = null, boardMembershipTalk = null, lint = null, logLink = null, mapV2 = null, factSplit = null, showTalk = null, boardOpenTalk = null, memoTalk = null, memoryShowTalk = null, memoryFlowTalk = null, talkUndoLayout = null, readResourceNodes = null, resolveVpcSource = null } = {}) {
   if (url.pathname !== '/ontology' && !url.pathname.startsWith('/ontology/')) return false
   if (typeof send !== 'function') throw new TypeError('send is required')
   if (!guardBridgeRequest(req, port)) {
@@ -623,6 +698,10 @@ export async function handleOntologyHttp(req, url, { binding, store, runtime, se
           try { resourceNodes = await readResourceNodes() } catch { resourceNodes = null }
           if (resourceNodes) responseBody = projectResourceNodesIntoOntologyGraph(baseBody, resourceNodes)
         }
+        if (typeof resolveVpcSource === 'function') {
+          const vpcSources = await resolveGraphVpcSources(graph, resolveVpcSource)
+          if (vpcSources) responseBody = { ...responseBody, vpcSources }
+        }
         send(200, responseBody, { 'X-EGDesk-Ontology-Profile': activeBinding.profileId })
       }
     } catch { send(503, { code: 'ONTOLOGY_STORE_UNAVAILABLE', error: 'Ontology storage is unavailable' }) }
@@ -630,8 +709,8 @@ export async function handleOntologyHttp(req, url, { binding, store, runtime, se
   return true
 }
 
-export function createOntologyHttpHandler({ binding, store, runtime, port = 39218, membrain = null, windowLog = null, settingsTalk = null, boardBindTalk = null, runProjectTalk = null, boardMembershipTalk = null, lint = null, logLink = null, mapV2 = null, factSplit = null, showTalk = null, boardOpenTalk = null, memoTalk = null, memoryShowTalk = null, memoryFlowTalk = null, talkUndoLayout = null, readResourceNodes = null } = {}) {
-  return (req, res, url) => handleOntologyHttp(req, url, { binding, store, runtime, port, membrain, windowLog, settingsTalk, boardBindTalk, runProjectTalk, boardMembershipTalk, lint, showTalk, boardOpenTalk, memoTalk, memoryShowTalk, memoryFlowTalk, talkUndoLayout, logLink, mapV2, factSplit, readResourceNodes, send: (status, data, headers) => {
+export function createOntologyHttpHandler({ binding, store, runtime, port = 39218, membrain = null, windowLog = null, settingsTalk = null, boardBindTalk = null, runProjectTalk = null, boardMembershipTalk = null, lint = null, logLink = null, mapV2 = null, factSplit = null, showTalk = null, boardOpenTalk = null, memoTalk = null, memoryShowTalk = null, memoryFlowTalk = null, talkUndoLayout = null, readResourceNodes = null, resolveVpcSource = null } = {}) {
+  return (req, res, url) => handleOntologyHttp(req, url, { binding, store, runtime, port, membrain, windowLog, settingsTalk, boardBindTalk, runProjectTalk, boardMembershipTalk, lint, showTalk, boardOpenTalk, memoTalk, memoryShowTalk, memoryFlowTalk, talkUndoLayout, logLink, mapV2, factSplit, readResourceNodes, resolveVpcSource, send: (status, data, headers) => {
     if (!res || res.destroyed === true || res.writableEnded === true || res.headersSent === true) return
     if (headers) {
       for (const [name, value] of Object.entries(headers)) res.setHeader(name, value)

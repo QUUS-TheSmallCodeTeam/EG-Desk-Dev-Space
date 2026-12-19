@@ -502,6 +502,7 @@ test('Audit #7: EGDeskEntityFrames delegates conceptLinks to store, unhides Macr
   const controller = createEntityFrameController(doc, {
     store,
     container,
+    autoMacroFold: true,
     onCardVisibilityChange: (cid, hidden) => {
       visibilityEvents.push({ cid, hidden });
     },

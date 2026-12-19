@@ -904,7 +904,7 @@ test('W10-09c [P2]: Top-clamped Layer-2 chrome bar projects --egd-hud-chrome-ins
   };
   const state = { zoom: 1, pan: { x: 0, y: 0 }, activeEntityId: card.id, cardFullscreen: null, surface: {} };
   const ctrl = CardChromeLayer.createCardChromeLayerController({
-    window: win, document: doc, viewport, layer, state, initialEnabled: true,
+    window: win, document: doc, viewport, layer, state, initialEnabled: true, initialHudTopClamp: true,
   });
 
   // Card at top=72 below rail bottom=52 -> bar clamps to 52..84 -> overlap=12px -> inset=12px

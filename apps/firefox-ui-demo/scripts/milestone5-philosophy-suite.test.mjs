@@ -134,7 +134,7 @@ test('Philosophy #3 Concept-to-Card Flow Zoom: hysteresis LOD, Pin-Open override
     cardIds: ['c1', 'c2'],
     cardRects: { c1: { x: 120, y: 120, width: 300, height: 200 }, c2: { x: 460, y: 120, width: 300, height: 200 } },
   });
-  const ctrl = createEntityFrameController(doc, { store, container });
+  const ctrl = createEntityFrameController(doc, { store, container, autoMacroFold: true });
   ctrl.syncAll();
   ctrl.syncZoomLod(0.45, { resolveMemberCards: () => [{ id: 'c1', kind: 'browser' }, { id: 'c2', kind: 'file' }] });
   assert.equal(ctrl.getZoomLod(created.frame.frameId), 'macro');

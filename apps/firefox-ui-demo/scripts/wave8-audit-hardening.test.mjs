@@ -380,6 +380,7 @@ test('Audit #9, #11, #12, #14, #16: Ontology save re-enable, EntityFrames unstra
   const ctrl = createEntityFrameController(doc, {
     store,
     container: doc.documentElement,
+    autoMacroFold: true,
     onCardVisibilityChange: (cid, hidden) => { vis.set(cid, Boolean(hidden)); },
   });
   const f1 = store.promoteSubjectToFrame({ subjectId: 's1', label: 'F1', cardIds: ['c1'], bounds: { x: 0, y: 0, width: 300, height: 200 } }).frame;

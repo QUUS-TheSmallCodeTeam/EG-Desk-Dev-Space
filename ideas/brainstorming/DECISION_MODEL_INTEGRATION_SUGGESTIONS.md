@@ -10,9 +10,9 @@
 - [`docs/vision/ontology-bridge.md`](../../docs/vision/ontology-bridge.md) (온톨로지 브릿지: 객체와 장소의 평탄화 극복, 서재-선반-책상-서랍 메타포)
 - [`apps/firefox-ui-demo/docs/design/EGDESK_SPATIAL_ONTOLOGY_FRAMES.md`](../../apps/firefox-ui-demo/docs/design/EGDESK_SPATIAL_ONTOLOGY_FRAMES.md) (현행 비주얼 온톨로지 그래프 및 공간 엔티티 프레임)
 - [`ontology/schema.md`](../../ontology/schema.md) (온톨로지 스키마, 스냅샷, 시간축 전이 관계 엣지)
-- [`apps/firefox-ui-demo/docs/BROWSER_AGENT_OBSERVATION_RUNTIME.md`](file:///Users/minsoocha/Projects/EG-Desk-Dev-Space/apps/firefox-ui-demo/docs/BROWSER_AGENT_OBSERVATION_RUNTIME.md) (브라우저 에이전트 관측 런타임)
-- [`apps/firefox-ui-demo/docs/HUMAN_IN_LOOP_WORKFLOW_AWAIT_MODEL.md`](file:///Users/minsoocha/Projects/EG-Desk-Dev-Space/apps/firefox-ui-demo/docs/HUMAN_IN_LOOP_WORKFLOW_AWAIT_MODEL.md) (Await 모델)
-- [`apps/firefox-ui-demo/docs/CHAT_CANVAS_AGENT_LAYER_MODEL.md`](file:///Users/minsoocha/Projects/EG-Desk-Dev-Space/apps/firefox-ui-demo/docs/CHAT_CANVAS_AGENT_LAYER_MODEL.md) (챗-캔버스 레이어 모델)
+- [`apps/firefox-ui-demo/docs/BROWSER_AGENT_OBSERVATION_RUNTIME.md`](../../apps/firefox-ui-demo/docs/BROWSER_AGENT_OBSERVATION_RUNTIME.md) (브라우저 에이전트 관측 런타임)
+- [`apps/firefox-ui-demo/docs/HUMAN_IN_LOOP_WORKFLOW_AWAIT_MODEL.md`](../../apps/firefox-ui-demo/docs/HUMAN_IN_LOOP_WORKFLOW_AWAIT_MODEL.md) (Await 모델)
+- [`apps/firefox-ui-demo/docs/CHAT_CANVAS_AGENT_LAYER_MODEL.md`](https://github.com/QUUS-TheSmallCodeTeam/EG-Desk-Dev-Space/blob/479f96d34da1695eaae86056415c1e08e4d77c7d/apps/firefox-ui-demo/docs/CHAT_CANVAS_AGENT_LAYER_MODEL.md) (챗-캔버스 레이어 모델)
 
 ---
 
@@ -105,7 +105,7 @@ EG-Desk는 브라우저(Firefox Shell), 터미널, 온톨로지, 코덱스 챗(C
 - **입력 데이터**:
   ```json
   {
-    "working_directory": "/Users/minsoocha/Projects/EG-Desk-Dev-Space/apps/firefox-ui-demo",
+    "working_directory": "apps/firefox-ui-demo",
     "command": "rm -rf node_modules",
     "agent_intent": "Clean re-install dependencies",
     "git_tracked_status": "untracked / gitignored"
@@ -359,7 +359,7 @@ Apple Silicon(Mac) 기반의 로컬 데스크 환경인 EG-Desk에서는 **"단�
 
 ## 5. 해마(Hippocampus)와 파일·메모리 시스템의 결정 모델 전면 전환 구상
 
-> **참조**: [`ideas/brainstorming/COGNITIVE_ARCHITECTURE_ANALOGY.md`](file:///Users/minsoocha/Projects/EG-Desk-Dev-Space/ideas/brainstorming/COGNITIVE_ARCHITECTURE_ANALOGY.md) (해마, 4-type 인지 태깅, 기저핵, 작업기억 스코프)
+> **참조**: [`ideas/brainstorming/COGNITIVE_ARCHITECTURE_ANALOGY.md`](../../ideas/brainstorming/COGNITIVE_ARCHITECTURE_ANALOGY.md) (해마, 4-type 인지 태깅, 기저핵, 작업기억 스코프)
 
 > **2026-11-25 주석 (owner 확인)**: 이 절의 해마·4-Type·GC·공고화 구상은 기억을 *관리하는 방식*에 대한 아이디어이며, 기억의 주인이나 경계를 정하지 않는다. 기억·대화 내역의 주인은 Agent(인격체)이고 Board·대화는 출처이며, 조직/개인 소유는 Agent별 설정이다. 정본은 [Contract Memory 소유](../confirmed/EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md#tech-memory-agent-owner)다. 이 절의 4-Type은 현재 코드에 채택되어 있지 않다.
 
@@ -434,10 +434,10 @@ Apple Silicon(Mac) 기반의 로컬 데스크 환경인 EG-Desk에서는 **"단�
 ## 6. 시간축 온톨로지·스마트 폴더 체계에서 챗 에이전트의 결정 모델 판단 보완 설계
 
 > **참조**:  
-> - [`docs/vision/ontology-bridge.md`](file:///Users/minsoocha/Projects/EG-Desk-Dev-Space/docs/vision/ontology-bridge.md) (온톨로지 브릿지: 객체와 장소의 평탄화 극복)  
-> - [`apps/firefox-ui-demo/docs/ONTOLOGY_VISUAL_DESIGN_SPEC.md`](file:///Users/minsoocha/Projects/EG-Desk-Dev-Space/apps/firefox-ui-demo/docs/ONTOLOGY_VISUAL_DESIGN_SPEC.md) (과거·현재·미래 / 가상·물리 시공간 체계)  
-> - [`ontology/schema.md`](file:///Users/minsoocha/Projects/EG-Desk-Dev-Space/ontology/schema.md) (온톨로지 복합 스냅샷 및 전이 엣지 모델)  
-> - [`ideas/brainstorming/COGNITIVE_ARCHITECTURE_ANALOGY.md`](file:///Users/minsoocha/Projects/EG-Desk-Dev-Space/ideas/brainstorming/COGNITIVE_ARCHITECTURE_ANALOGY.md) (시제 감각 결함 및 정보 출처 인식)
+> - [`docs/vision/ontology-bridge.md`](../../docs/vision/ontology-bridge.md) (온톨로지 브릿지: 객체와 장소의 평탄화 극복)
+> - [`apps/firefox-ui-demo/docs/ONTOLOGY_VISUAL_DESIGN_SPEC.md`](https://github.com/QUUS-TheSmallCodeTeam/EG-Desk-Dev-Space/blob/479f96d34da1695eaae86056415c1e08e4d77c7d/apps/firefox-ui-demo/docs/ONTOLOGY_VISUAL_DESIGN_SPEC.md) (과거·현재·미래 / 가상·물리 시공간 체계)
+> - [`ontology/schema.md`](../../ontology/schema.md) (온톨로지 복합 스냅샷 및 전이 엣지 모델)
+> - [`ideas/brainstorming/COGNITIVE_ARCHITECTURE_ANALOGY.md`](../../ideas/brainstorming/COGNITIVE_ARCHITECTURE_ANALOGY.md) (시제 감각 결함 및 정보 출처 인식)
 
 ### 6.1 문제 정의: 챗 에이전트의 "시제 맹시(Tense Blindness)"와 "폴더 탐색 부채"
 EG-Desk 작업 공간에는 **과거(완료 로그, 이전 스냅샷)**, **현재(라이브 소스코드, 런타임 설정)**, **미래(기획서, PRD, what-if 아이디어)**가 물리 파일시스템 상에 공존한다.
@@ -601,7 +601,7 @@ EG-Desk 작업 공간에는 **과거(완료 로그, 이전 스냅샷)**, **현�
 | 같은 문서도 보드별 사용 부분이 다름 | 출처 문서 identity, 각 보드의 read intent·부분 anchor, 해당 보드가 이미 읽은 원문·관측 시각을 별도로 연결한다. | 문서 단위 변경 신호만으로 모든 보드에 업무 영향 경고를 만들지 않는다. 부분 대응이 불명확하면 재연결·검토 상태를 남긴다. [Context][c-context]·[Snapshot][c-storage] |
 | 전 기능 적용 검토와 전체 문서 업데이트 준비 | 기술적으로 도움이 되는 의미 판단을 찾고 정본별 변경 이유·검증 조건을 제시한다. | 모든 사용자 수동 조작에 결정 모델 호출을 넣는 요구가 아니다. 정확 검색·의미 검색·규칙·상위 Agent의 비용과 품질을 비교해 호출 위치를 정한다. |
 
-최신 원본을 기본 추종할지 과거 참조를 고정할지, Board 저장 범위, 추가 오프라인 원문·form 보관, 권한 철회 뒤 과거 사본, 삭제·가림 연동의 기존 질문은 이번 방향으로 답변된 것으로 처리하지 않는다. [HUM-AGENDA-001][h-board]·[HUM-SNAPSHOT-001][h-snapshot]·[HUM-EXPORT-001][h-export]를 따른다. 확인한 Owner 원장은 **OPEN 15개**를 유지한다. `HUM-READ-001`은 이미 `RESOLVED-BY-DESIGN`인 읽기 설계 참조이며 새 승인 질문으로 다시 열지 않는다.
+최신 원본을 기본 추종할지 과거 참조를 고정할지, Board 저장 범위, 추가 오프라인 원문·form 보관, 권한 철회 뒤 과거 사본, 삭제·가림 연동의 기존 질문은 이번 방향으로 답변된 것으로 처리하지 않는다. [HUM-AGENDA-001][h-board]·[HUM-SNAPSHOT-001][h-snapshot]·[HUM-EXPORT-001][h-export]를 따른다. 당시 원장의 미결 수는 15개였다. [현재 원장](../../docs/codex/egdesk-product-interaction-trace-atlas-editorial-ledger.md#gap-owner-queue)은 후속 브리핑 결정을 구분한다. `HUM-READ-001`은 이미 `RESOLVED-BY-DESIGN`인 읽기 설계 참조이며 새 승인 질문으로 다시 열지 않는다.
 
 <a id="jev-prep-boundaries"></a>
 ### 9.2 공통 입력·판단·실행 책임
@@ -1059,10 +1059,10 @@ B/C에서도 실제 설명문은 같은 담당 모델이 작성하며 설명 생
 [docs-start]: ../../docs/README.md#docs-start
 [project-context]: ../../docs/codex/project-context.md#product-source-precedence
 [whitepaper]: <../../docs/production/EG-DESK 백서 - Production_v8_한글.md#wp-evidence>
-[app-readme]: ../../apps/firefox-ui-demo/README.md#데모에서-실제로-보는-것
+[app-readme]: ../../apps/firefox-ui-demo/README.md
 [browser-runtime]: ../../apps/firefox-ui-demo/docs/BROWSER_AGENT_OBSERVATION_RUNTIME.md#runtime-contract
 [await-model]: ../../apps/firefox-ui-demo/docs/HUMAN_IN_LOOP_WORKFLOW_AWAIT_MODEL.md#await-conditions
-[layer-model]: ../../apps/firefox-ui-demo/docs/CHAT_CANVAS_AGENT_LAYER_MODEL.md#canvas-outcome
+[layer-model]: https://github.com/QUUS-TheSmallCodeTeam/EG-Desk-Dev-Space/blob/479f96d34da1695eaae86056415c1e08e4d77c7d/apps/firefox-ui-demo/docs/CHAT_CANVAS_AGENT_LAYER_MODEL.md#canvas-outcome
 [board-runtime]: ../../apps/firefox-ui-demo/docs/DESK_AGENDA_CARD_RUNTIME_MODEL.md#saved-agenda-automatic-desk-session-and-live-runtime
 [runtime-source]: ../../apps/firefox-ui-demo/docs/DESK_AGENDA_CARD_RUNTIME_MODEL.md#sourceref-primitive
 [schema-context]: ../../ontology/schema.md#context-loading-rule

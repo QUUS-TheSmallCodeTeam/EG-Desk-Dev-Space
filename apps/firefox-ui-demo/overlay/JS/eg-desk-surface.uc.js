@@ -121,6 +121,8 @@
   try { CanvasConnectors = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskCanvasConnectors.sys.mjs'); } catch (error) { console.warn(TAG, 'phase1.canvasConnectors', error); }
   let VisualWidgets = null;
   try { VisualWidgets = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskVisualWidgets.sys.mjs'); } catch (error) { console.warn(TAG, 'phase1.visualWidgets', error); }
+  let VisualAudit = null;
+  try { VisualAudit = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskVisualAudit.sys.mjs'); } catch (error) { console.warn(TAG, 'round1217.visualAudit', error); }
   // Input Keycast HUD (EGDESK_INPUT_KEYCAST_HUD.md): hoisted to top module block to eliminate boot/forward-ref TDZ; default OFF with zero listener overhead until enabled.
   let InputKeycast = null;
   try { InputKeycast = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskInputKeycast.sys.mjs'); } catch { InputKeycast = null; }
@@ -1443,6 +1445,8 @@
     panTarget: { x: 0, y: 0 },
     zoom: 1,
     zoomTarget: 1,
+    pureZoom: true,
+    expandedByActionFrameIds: [],
     // Transient user-camera history only; never part of the saved Desk pose.
     canvasUserCameraRevision: 0,
     panCanvasByWheel: null,
@@ -5615,7 +5619,8 @@
     if (!VisualWidgets?.validateVisualWidgetSpec || !VisualWidgets?.renderVisualWidget) return null;
     const rawSpec = options.record || options.spec
       || (options.widgetType ? VisualWidgets.buildStarterVisualWidget(options.widgetType) : null);
-    const validated = VisualWidgets.validateVisualWidgetSpec(rawSpec);
+    const validateOpts = options.restore && Number.isFinite(rawSpec?.updatedAt) ? { now: rawSpec.updatedAt } : undefined;
+    const validated = VisualWidgets.validateVisualWidgetSpec(rawSpec, validateOpts);
     if (!validated.ok) {
       if (!options.silent && validated.error) boardNotice(validated.error);
       return null;
@@ -5690,6 +5695,9 @@
       const finish = (commit, { restoreFocus = false } = {}) => {
         if (settled) return;
         settled = true;
+        delete input._egdImeComposing;
+        delete shell.root._egdImeComposing;
+        delete shell.root._egdInlineEditing;
         const canCommit = commit && shell.root.isConnected;
         const nextTitle = canCommit ? String(input.value || '').replace(/[\r\n\t]+/g, ' ').trim().slice(0, 80) : '';
         const hostBar = input.closest?.('.egd-card-chrome-bar') || null;
@@ -5719,8 +5727,8 @@
       };
       input.addEventListener('mousedown', (e) => e.stopPropagation());
       input.addEventListener('pointerdown', (e) => e.stopPropagation());
-      input.addEventListener('compositionstart', () => { composing = true; });
-      input.addEventListener('compositionend', () => { composing = false; imeEndedAt = Date.now(); });
+      input.addEventListener('compositionstart', () => { composing = true; input._egdImeComposing = true; shell.root._egdImeComposing = true; });
+      input.addEventListener('compositionend', () => { composing = false; delete input._egdImeComposing; delete shell.root._egdImeComposing; imeEndedAt = Date.now(); });
       input.addEventListener('keydown', (e) => {
         e.stopPropagation();
         if (composing || e.isComposing || e.keyCode === 229 || e.which === 229 || e.key === 'Process') return;
@@ -5738,6 +5746,7 @@
       });
       input.addEventListener('blur', () => finish(true));
       titleEditInput = input;
+      shell.root._egdInlineEditing = true;
       titleEl.hidden = true;
       shell.slots.identity.appendChild(input);
       try { input.focus(); input.select(); } catch {}
@@ -5746,13 +5755,27 @@
     shell.slots.identity.appendChild(badgeEl);
     shell.slots.identity.appendChild(titleEl);
 
-    const renderIntoShell = (nextSpec) => {
-      const checked = VisualWidgets.validateVisualWidgetSpec(nextSpec);
+    const renderIntoShell = (nextSpec, renderOpts = null) => {
+      const checkOpts = renderOpts?.preserveUpdatedAt && Number.isFinite(nextSpec?.updatedAt) ? { now: nextSpec.updatedAt } : undefined;
+      const checked = VisualWidgets.validateVisualWidgetSpec(nextSpec, checkOpts);
       if (!checked.ok) return false;
+      const prevWidgetType = shell.root.dataset.widgetType || '';
+      const nextWidgetType = checked.widget.widgetType;
       shell.root._widgetRecord = cloneJson(checked.widget);
-      shell.root.dataset.widgetType = checked.widget.widgetType;
+      shell.root.dataset.widgetType = nextWidgetType;
       shell.root.dataset.widgetVariant = checked.widget.variant || '';
       shell.root.dataset.widgetId = checked.widget.id;
+      const knownWidgetTypes = Array.isArray(VisualWidgets.VISUAL_WIDGET_TYPES)
+        ? VisualWidgets.VISUAL_WIDGET_TYPES
+        : [];
+      for (const oldType of new Set([...knownWidgetTypes, prevWidgetType])) {
+        if (oldType && oldType !== nextWidgetType) {
+          shell.root.classList?.remove?.(`egd-widget-card-${oldType}`);
+        }
+      }
+      shell.root.classList?.add?.(`egd-widget-card-${nextWidgetType}`);
+      shell.root.classList?.toggle?.('egd-widget-card-artboard', checked.widget.variant === 'artboard');
+      badgeEl.textContent = VisualWidgets.VISUAL_WIDGET_LABELS?.[nextWidgetType] || '위젯';
       titleEl.textContent = checked.widget.title;
       titleEl.setAttribute('title', `${checked.widget.title} (더블클릭하여 제목 변경)`);
       const rendered = VisualWidgets.renderVisualWidget(document, checked.widget, {
@@ -5762,13 +5785,18 @@
           // Sync attached semantic connectors so settled receipts never show contradictory '승인 대기' pills.
           try {
             const attached = state.canvasConnectors?.list?.({ targetId: shell.root.id }) || [];
+            const defaultStatusLabelRe = /^(?:승인\s*대기|대기|대기\s*중|진행\s*중|실행\s*대기|보류|차단|승인\s*필요|검토\s*대기|승인\s*완료|발송\s*취소|실행\s*취소|pending|waiting|blocked|active|idle|approval\s*pending)$/i;
             for (const conn of attached) {
-              if (conn.state === 'blocked' || conn.state === 'active') {
+              if (conn.state === 'blocked' || conn.state === 'active' || conn.state === 'idle') {
                 const nextState = decision.status === 'approved' ? 'done' : 'cancelled';
                 const nextLabel = decision.status === 'approved'
                   ? '승인 완료'
                   : (decision.actionType === 'send-email' ? '발송 취소' : '실행 취소');
-                state.canvasConnectors.update(conn.id, { state: nextState, label: nextLabel });
+                const curLabel = typeof conn.label === 'string' ? conn.label.trim() : '';
+                const patch = (!curLabel || defaultStatusLabelRe.test(curLabel))
+                  ? { state: nextState, label: nextLabel }
+                  : { state: nextState };
+                state.canvasConnectors.update(conn.id, patch);
               }
             }
           } catch {}
@@ -5793,7 +5821,7 @@
     };
 
     shell.root._renderWidgetRecord = renderIntoShell;
-    renderIntoShell(widget);
+    renderIntoShell(widget, { preserveUpdatedAt: true });
     if (!options.restore && typeof progressiveDisclosureOnSignal === 'function') {
       if (!document.documentElement?.classList?.contains?.('egd-initial-browser-focus')) {
         progressiveDisclosureOnSignal('desk_entered');
@@ -7068,7 +7096,7 @@
           token.style.setProperty('--egd-fly-x', plan.x + 'px'); token.style.setProperty('--egd-fly-y', plan.y + 'px');
           token.style.setProperty('--egd-fly-dx', plan.dx + 'px'); token.style.setProperty('--egd-fly-dy', plan.dy + 'px');
           token.style.setProperty('--egd-fly-ms', plan.ms + 'ms');
-          (document.body || document.documentElement).appendChild(token);
+          (document.documentElement || document.body).appendChild(token);
           return token;
         },
         setTimer: (fn, ms) => window.setTimeout(fn, ms), clearTimer: id => window.clearTimeout(id),
@@ -10393,13 +10421,14 @@
         bounds: safeBounds,
         factCount: Number.isFinite(raw.factCount) && raw.factCount >= 0 ? Math.trunc(raw.factCount) : 0,
         factSummary: typeof raw.factSummary === 'string' ? raw.factSummary : '',
+        layerDescription: typeof raw.layerDescription === 'string' ? raw.layerDescription : '',
         colorTone: typeof raw.colorTone === 'string' && raw.colorTone ? raw.colorTone : null,
         allowDuplicateSubject: true,
       });
       restored += 1;
       const fid = created?.frame?.frameId || created?.frameId || null;
       if (fid && raw.collapsed === true) {
-        try { state.entityFrames.toggleCollapse?.(fid, true); } catch {}
+        try { state.entityFrames.toggleCollapse?.(fid, true, { reason: 'restore' }); } catch {}
       }
     }
     state.entityFrames.syncAll?.();
@@ -10738,6 +10767,9 @@
     const prevProjection = boardChanged ? state.boards.projections[state.boards.activeProjectionId] : null;
     if (boardChanged) {
       state.boardSelectionRevision = (state.boardSelectionRevision || 0) + 1;
+      if (Array.isArray(state.expandedByActionFrameIds)) {
+        state.expandedByActionFrameIds.length = 0;
+      }
       // Keyboard activation has no pointerdown. Opening children and restoring their parent are not focus requests.
       if (focus) state.agentCameraFollow?.onUserInput?.('focus');
       invalidateReviewContext();
@@ -12392,13 +12424,23 @@
       if (projection.jointAccess && options.offset && [options.offset.x,options.offset.y].every(Number.isFinite)) projection.offset={...options.offset};
       state.boards.projections[projection.id] = projection;
       state.agenda.suppressDirty = true;
+      const prevBoardBatch = Boolean(state._boardSwitchBatching);
+      state._boardSwitchBatching = true;
       try {
         for (const member of projection.members) (typeof mountBoardMemberOrWidget === 'function' ? mountBoardMemberOrWidget : mountBoardMember)(projection, member);
         restoreBoardGroups(projection);
         if (typeof restoreBoardEntityFrames === 'function') restoreBoardEntityFrames(projection);
         if (typeof restoreBoardConnectors === 'function') restoreBoardConnectors(projection);
       }
-      finally { state.agenda.suppressDirty = false; }
+      finally {
+        if (prevBoardBatch) state._boardSwitchBatching = true;
+        else delete state._boardSwitchBatching;
+        state.agenda.suppressDirty = false;
+        if (!prevBoardBatch) {
+          try { state._syncPlacementObserversAfterBatch?.(); } catch {}
+          try { state._syncSemanticEntriesAfterBatch?.(); } catch {}
+        }
+      }
     } else {
       const missing = SurfaceState.missingProjectionMembers(projection, projection.members.map(member => document.getElementById(member.viewId)?.id).filter(Boolean));
       const unsafe = missing.some(member => Object.values(state.boards.projections).some(current =>
@@ -12406,6 +12448,8 @@
         && !canRemapRestoredBoardMember(projection, member));
       if (unsafe) { boardNotice('보드 구성원 ID가 충돌하여 안전하게 복원할 수 없습니다.'); return false; }
       state.agenda.suppressDirty = true;
+      const prevBoardBatch = Boolean(state._boardSwitchBatching);
+      state._boardSwitchBatching = true;
       try {
         for (const member of missing) (typeof mountBoardMemberOrWidget === 'function' ? mountBoardMemberOrWidget : mountBoardMember)(projection, member);
         if (missing.length > 0) {
@@ -12413,7 +12457,15 @@
           if (typeof restoreBoardConnectors === 'function') restoreBoardConnectors(projection);
         }
       }
-      finally { state.agenda.suppressDirty = false; }
+      finally {
+        if (prevBoardBatch) state._boardSwitchBatching = true;
+        else delete state._boardSwitchBatching;
+        state.agenda.suppressDirty = false;
+        if (!prevBoardBatch && missing.length > 0) {
+          try { state._syncPlacementObserversAfterBatch?.(); } catch {}
+          try { state._syncSemanticEntriesAfterBatch?.(); } catch {}
+        }
+      }
     }
     // A memo may have mounted before its target; refresh only this Board once
     // every member has its final live ID and ownership metadata.
@@ -12431,7 +12483,12 @@
       // choice of room. Rebind the replacement without a thread transition.
       if (options.rebind && !state.boards.activeProjectionId) bindActiveBoardProjection(projection);
       syncViewportAgendaRail();
-    } else selectBoardProjection(projection.id, { focus });
+    } else {
+      if (!options.boardDrawChild && Array.isArray(state.expandedByActionFrameIds)) {
+        state.expandedByActionFrameIds.length = 0;
+      }
+      selectBoardProjection(projection.id, { focus });
+    }
     if (focus) {
       // A region already in view keeps the camera; otherwise the camera moves just enough.
       const settleBoardZoom = state.agentCameraFollow?.isFollowing?.() !== true;
@@ -14323,7 +14380,22 @@
 
   function buildRailSearchQuickActionResults(query) {
     if (!RailSearchView || typeof RailSearchView.matchQuickActions !== 'function') return [];
+    const actions = [
+      ...(Array.isArray(RailSearchView.RAIL_SEARCH_QUICK_ACTIONS) ? RailSearchView.RAIL_SEARCH_QUICK_ACTIONS : []),
+      {
+        id: 'vpc-manager',
+        key: 'action:vpc-manager',
+        type: 'action',
+        section: '빠른 실행',
+        typeLabel: '실행',
+        title: '가상 PC 관리',
+        subtitle: '논리적 격리 가상 PC 세션 · 임대 권한 · 감사 영수증을 관리합니다',
+        hint: 'Enter',
+        keywords: ['가상', '가상 pc', 'vpc', '격리', '관리', '브로커', '영수증'],
+      },
+    ];
     return RailSearchView.matchQuickActions(query, {
+      actions,
       handlers: {
         'resource-utilization-brief': () => {
           if (typeof openResourceUtilizationBrief !== 'function') return false;
@@ -14338,6 +14410,12 @@
             return Boolean(spawnOntologyMapCard({ openResourceTimeline: true }));
           }
           return false;
+        },
+        'vpc-manager': () => {
+          if (typeof state.vpcHost?.openManager !== 'function') return false;
+          const prevFocus = state.railSearch?.previousFocus;
+          const triggerEl = prevFocus && !prevFocus.classList?.contains?.('egd-rail-search-input') ? prevFocus : null;
+          return Boolean(state.vpcHost.openManager({ triggerEl }));
         },
       },
     });
@@ -15830,7 +15908,7 @@
     if (!validEntity) {
       state.activeEntityId = null;
       syncViewportAgendaRail();
-      try { state.cardScrollRail?.sync?.(); state.cardChromeLayer?.syncSelectionAttrs?.(); state.cardChromeLayer?.scheduleSync?.(); state.cardChromeOverlays?.scheduleSync?.(); state.canvasConnectors?.syncPillOcclusion?.(); } catch {}
+      try { state.cardScrollRail?.sync?.(); state.cardChromeLayer?.syncSelectionAttrs?.(); state.cardChromeLayer?.scheduleSync?.(); state.cardChromeOverlays?.scheduleSync?.(); state.canvasConnectors?.syncPillOcclusion?.(); state.edgeContextBar?.sync?.(); } catch {}
       if (typeof deskPhysicsOnSelectionChange === 'function') deskPhysicsOnSelectionChange(); // EGDESK_DESK_OBJECT_PHYSICS (default off)
       if (typeof ambientChromeOnSelectionChange === 'function') ambientChromeOnSelectionChange(); // EGDESK_AMBIENT_DESK_CHROME (default off)
       if (typeof placeOntologyScheduleRefLines === 'function') placeOntologyScheduleRefLines(); // EGDESK_PLACE_OBJECT_ONTOLOGY (default off)
@@ -15840,7 +15918,7 @@
     state.activeEntityId = entity.id || null;
     syncViewportAgendaRail();
     try { syncBrowserCardWheelLock(entity); } catch {}
-    try { state.cardScrollRail?.sync?.(); state.cardChromeLayer?.syncSelectionAttrs?.(); state.cardChromeLayer?.scheduleSync?.(); state.cardChromeOverlays?.scheduleSync?.(); state.canvasConnectors?.syncPillOcclusion?.(); } catch {}
+    try { state.cardScrollRail?.sync?.(); state.cardChromeLayer?.syncSelectionAttrs?.(); state.cardChromeLayer?.scheduleSync?.(); state.cardChromeOverlays?.scheduleSync?.(); state.canvasConnectors?.syncPillOcclusion?.(); state.edgeContextBar?.sync?.(); } catch {}
     if (typeof deskPhysicsOnSelectionChange === 'function') deskPhysicsOnSelectionChange(); // EGDESK_DESK_OBJECT_PHYSICS (default off)
     if (typeof ambientChromeOnSelectionChange === 'function') ambientChromeOnSelectionChange(); // EGDESK_AMBIENT_DESK_CHROME (default off)
     if (typeof placeOntologyScheduleRefLines === 'function') placeOntologyScheduleRefLines(); // EGDESK_PLACE_OBJECT_ONTOLOGY (default off)
@@ -15871,7 +15949,7 @@
     if (!active) {
       state.activeEntityId = null;
       syncViewportAgendaRail();
-      try { state.cardScrollRail?.sync?.(); state.cardChromeLayer?.syncSelectionAttrs?.(); state.cardChromeLayer?.scheduleSync?.(); state.cardChromeOverlays?.scheduleSync?.(); state.canvasConnectors?.syncPillOcclusion?.(); } catch {}
+      try { state.cardScrollRail?.sync?.(); state.cardChromeLayer?.syncSelectionAttrs?.(); state.cardChromeLayer?.scheduleSync?.(); state.cardChromeOverlays?.scheduleSync?.(); state.canvasConnectors?.syncPillOcclusion?.(); state.edgeContextBar?.sync?.(); } catch {}
       if (typeof deskPhysicsOnSelectionChange === 'function') deskPhysicsOnSelectionChange(); // EGDESK_DESK_OBJECT_PHYSICS (default off)
       if (typeof ambientChromeOnSelectionChange === 'function') ambientChromeOnSelectionChange(); // EGDESK_AMBIENT_DESK_CHROME (default off)
       if (typeof placeOntologyScheduleRefLines === 'function') placeOntologyScheduleRefLines(); // EGDESK_PLACE_OBJECT_ONTOLOGY (default off)
@@ -15881,7 +15959,7 @@
     state.activeEntityId = active.id || null;
     syncViewportAgendaRail();
     try { syncBrowserCardWheelLock(active); } catch {}
-    try { state.cardScrollRail?.sync?.(); state.cardChromeLayer?.syncSelectionAttrs?.(); state.cardChromeLayer?.scheduleSync?.(); state.cardChromeOverlays?.scheduleSync?.(); state.canvasConnectors?.syncPillOcclusion?.(); } catch {}
+    try { state.cardScrollRail?.sync?.(); state.cardChromeLayer?.syncSelectionAttrs?.(); state.cardChromeLayer?.scheduleSync?.(); state.cardChromeOverlays?.scheduleSync?.(); state.canvasConnectors?.syncPillOcclusion?.(); state.edgeContextBar?.sync?.(); } catch {}
     if (typeof deskPhysicsOnSelectionChange === 'function') deskPhysicsOnSelectionChange(); // EGDESK_DESK_OBJECT_PHYSICS (default off)
     if (typeof ambientChromeOnSelectionChange === 'function') ambientChromeOnSelectionChange(); // EGDESK_AMBIENT_DESK_CHROME (default off)
     if (typeof placeOntologyScheduleRefLines === 'function') placeOntologyScheduleRefLines(); // EGDESK_PLACE_OBJECT_ONTOLOGY (default off)
@@ -15952,6 +16030,13 @@
       if (options.avoidHud !== false && hud && !hud.classList.contains('egd-hud-hidden')) {
         right = Math.min(right, hud.getBoundingClientRect().left - margin);
       }
+      const firstEntryNotice = document.getElementById('egd-first-entry-notice');
+      if (options.avoidFirstEntryNotice === true && firstEntryNotice && !firstEntryNotice.hidden) {
+        const feRect = firstEntryNotice.getBoundingClientRect?.();
+        if (feRect?.height > 0 && feRect.bottom > 0 && feRect.top < (window.innerHeight || 0) * 0.5) {
+          top = Math.max(top, feRect.bottom + Math.min(margin, 12));
+        }
+      }
     }
     if (!designVirtualOn) {
       const storylineHud = document.getElementById('egd-storyline-hud');
@@ -15968,7 +16053,24 @@
       const designBar = document.getElementById('egd-canvas-design-bar');
       if (options.avoidDesignBar !== false && designBar && !designBar.hidden) {
         const dbRect = designBar.getBoundingClientRect?.();
-        if (dbRect?.width > 0) right = Math.min(right, dbRect.left - margin);
+        if (dbRect?.width > 0) {
+          const avoidMode = String(designBar.dataset?.egdAvoid || '').trim();
+          const isHorizontal = avoidMode === 'top-row'
+            || avoidMode === 'bottom-row'
+            || designBar.getAttribute?.('aria-orientation') === 'horizontal'
+            || (Number(dbRect.height) > 0 && dbRect.width > dbRect.height * 1.4);
+          if (avoidMode === 'left-edge') {
+            if (Number.isFinite(dbRect.right)) left = Math.max(left, dbRect.right + margin);
+          } else if (isHorizontal && Number(dbRect.height) > 0) {
+            if (avoidMode === 'bottom-row' || dbRect.top > (window.innerHeight || 0) * 0.5) {
+              bottom = Math.min(bottom, dbRect.top - margin);
+            } else {
+              top = Math.max(top, dbRect.bottom + margin);
+            }
+          } else {
+            right = Math.min(right, dbRect.left - margin);
+          }
+        }
       }
     }
     if (options.avoidSideDock !== false && typeof sideDockReservedInsetsNow === 'function') {
@@ -16771,8 +16873,173 @@
     return screenLabelsModule;
   }
   function screenLabelsBoardScale(zoom) {
+    const root = document.documentElement;
+    if (root && root.getAttribute?.('data-egd-world-fixed-canvas') === '1') {
+      return { far: false, scale: 1 };
+    }
     const mod = screenLabelsMod();
-    return mod?.screenLabelsActive?.(document.documentElement) ? mod.fixedBoardLabelScale(zoom) : null;
+    return mod?.screenLabelsActive?.(root) ? mod.fixedBoardLabelScale(zoom) : null;
+  }
+
+  // Option 1 ("1안"): 100% world-size fixed canvas + pure top-center edge contextual bar
+  var edgeContextBarModule = null;
+  function edgeContextBarMod() {
+    if (!edgeContextBarModule) {
+      try { edgeContextBarModule = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskEdgeContextBar.sys.mjs'); } catch {}
+    }
+    return edgeContextBarModule;
+  }
+  function findCardElById(cardId) {
+    if (!cardId) return null;
+    const byId = document.getElementById(cardId);
+    if (byId) return byId;
+    try {
+      return document.querySelector?.(`[data-card-id="${CSS.escape(String(cardId))}"]`) || null;
+    } catch {
+      return null;
+    }
+  }
+  function ensureOption1EdgeContextBar() {
+    try {
+      const root = document.documentElement;
+      if (!root) return null;
+      if (!root.hasAttribute('data-egd-world-fixed-canvas')) {
+        root.setAttribute('data-egd-world-fixed-canvas', '1');
+      }
+      if (!root.hasAttribute('data-egd-edge-context-bar')) {
+        root.setAttribute('data-egd-edge-context-bar', '1');
+      }
+      const mod = edgeContextBarMod();
+      if (!mod?.createEdgeContextBar) return null;
+      if (!state.edgeContextBar) {
+        const escCardId = (id) => {
+          try { return CSS.escape(String(id || '')); } catch { return ''; }
+        };
+        const findCardUrlInput = (card) => {
+          if (!card) return null;
+          return card.querySelector?.('.egd-card-url')
+            || card._deskWindowShell?.slots?.toolbar?.querySelector?.('.egd-card-url')
+            || card.querySelector?.('input.egd-browser-url-input, input[type="url"], input[data-testid*="url"]')
+            || null;
+        };
+        const triggerCardBtn = (cardId, selectors) => {
+          const card = findCardElById(cardId);
+          if (!card) return false;
+          const esc = escCardId(cardId);
+          for (const sel of selectors) {
+            let btn = null;
+            try {
+              btn = card.querySelector?.(sel)
+                || (esc ? document.querySelector?.(`#egd-card-chrome-layer .egd-card-chrome-item[data-card-id="${esc}"] ${sel}`) : null);
+            } catch {}
+            if (btn && typeof btn.click === 'function') { btn.click(); return true; }
+          }
+          return false;
+        };
+        state.edgeContextBar = mod.createEdgeContextBar({
+          document,
+          getHostParent: () => document.getElementById('egd-desk-rail')?.parentNode || document.body || document.documentElement,
+          getSelectedCards: () => {
+            const nodes = Array.from(document.querySelectorAll?.('#egd-canvas-layer .egd-entity-selected') || []);
+            if (nodes.length > 0) return nodes;
+            if (state.activeEntityId) {
+              const el = findCardElById(state.activeEntityId);
+              if (el) return [el];
+            }
+            return [];
+          },
+          getTitle: (card) => {
+            const t = card?.querySelector?.('.egd-card-title, .egd-desk-window-title, .egd-widget-title, .egd-chat-card-title');
+            return String(t?.textContent || card?.getAttribute?.('aria-label') || card?.dataset?.cardTitle || card?.id || '').trim();
+          },
+          getUrl: (card) => {
+            const inp = findCardUrlInput(card);
+            if (inp?.value) return String(inp.value).trim();
+            const br = card?.querySelector?.('browser');
+            try { return String(br?.currentURI?.spec || '').trim(); } catch { return ''; }
+          },
+          getBrowserState: (card) => {
+            const br = card?.querySelector?.('browser');
+            if (!br) return {};
+            let canBack = false;
+            let canForward = false;
+            let url = '';
+            try { canBack = Boolean(br.canGoBack); } catch {}
+            try { canForward = Boolean(br.canGoForward); } catch {}
+            try { url = String(br.currentURI?.spec || ''); } catch {}
+            return { canBack, canForward, url };
+          },
+          canSideDock: (card) => {
+            if (!card) return false;
+            if (card.querySelector?.('.egd-desk-window-pin-side, [data-testid="window-pin-side-dock"], [data-testid="chat-move-to-panel"]')) return true;
+            const esc = escCardId(card.id || card.getAttribute?.('data-card-id'));
+            if (!esc) return false;
+            try {
+              return Boolean(document.querySelector?.(`#egd-card-chrome-layer .egd-card-chrome-item[data-card-id="${esc}"] .egd-card-chrome-btn-sidepanel`));
+            } catch {
+              return false;
+            }
+          },
+          isFocused: (card) => Boolean(card?.classList?.contains?.('egd-card-fullscreen') || card?.classList?.contains?.('egd-card-maximized')),
+          actions: {
+            onDeselectAll: () => { try { setSelectedEntities([]); } catch {} },
+            onFocusToggle: (cardId) => {
+              if (!triggerCardBtn(cardId, ['.egd-card-chrome-btn-max', '.egd-card-dot-max', '[data-testid="card-maximize"]'])) {
+                const card = findCardElById(cardId);
+                try { card?.dispatchEvent?.(new MouseEvent('dblclick', { bubbles: true, cancelable: true })); } catch {}
+              }
+              try { state.edgeContextBar?.sync?.(); } catch {}
+            },
+            onMinimize: (cardId) => {
+              triggerCardBtn(cardId, ['.egd-card-chrome-btn-min', '.egd-card-dot-min', '[data-testid="card-minimize"]']);
+              try { state.edgeContextBar?.sync?.(); } catch {}
+            },
+            onSideDock: (cardId) => {
+              triggerCardBtn(cardId, ['.egd-card-chrome-btn-sidepanel', '.egd-desk-window-pin-side', '[data-testid="window-pin-side-dock"]', '[data-testid="chat-move-to-panel"]']);
+              try { state.edgeContextBar?.sync?.(); } catch {}
+            },
+            onClose: (cardId) => {
+              triggerCardBtn(cardId, ['.egd-card-chrome-btn-close', '.egd-card-dot-close', '[data-testid="card-close"]']);
+              try { state.edgeContextBar?.sync?.(); } catch {}
+            },
+            onBack: (cardId) => {
+              const card = findCardElById(cardId);
+              const br = card?.querySelector?.('browser');
+              try { if (br?.canGoBack) br.goBack(); } catch {}
+            },
+            onForward: (cardId) => {
+              const card = findCardElById(cardId);
+              const br = card?.querySelector?.('browser');
+              try { if (br?.canGoForward) br.goForward(); } catch {}
+            },
+            onReload: (cardId) => {
+              const card = findCardElById(cardId);
+              const br = card?.querySelector?.('browser');
+              try { br?.reload?.(); } catch {}
+            },
+            onNavigate: (cardId, nextUrl) => {
+              const card = findCardElById(cardId);
+              const inp = findCardUrlInput(card);
+              if (inp) {
+                inp.value = nextUrl;
+                try { inp.dispatchEvent(new Event('input', { bubbles: true })); } catch {}
+                try { inp.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); } catch {}
+                return;
+              }
+              const br = card?.querySelector?.('browser');
+              if (br) {
+                const target = /^[a-z]+:/i.test(nextUrl) ? nextUrl : `https://${nextUrl}`;
+                try { br.loadURI?.(Services.io.newURI(target), { triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal() }); } catch {}
+              }
+            },
+          },
+        });
+      }
+      state.edgeContextBar.sync();
+      return state.edgeContextBar;
+    } catch {
+      return null;
+    }
   }
   function screenLabelsGadgetSync(gadget, toolbar) {
     const mod = screenLabelsMod();
@@ -17254,6 +17521,33 @@
       isOpen: () => !!memoRelink, contains: target => !!memoRelink?.root?.contains?.(target),
       dismiss: () => { const root = memoRelink?.root; memoRelink?.stop(); root?._memoMissing?.relink?.focus?.(); },
     });
+    // Wave 66 A2: Action-only Entity Frame expansion unwind (LIFO, post-fullscreen tier).
+    // Strictly below menu -> confirm -> panel -> peek -> fullscreen and never steals fields/IME/content.
+    const peekExpandedActionFrameId = () => {
+      const list = state.expandedByActionFrameIds;
+      if (!Array.isArray(list) || !list.length || !state.entityFrames?.getFrame) return null;
+      for (let i = list.length - 1; i >= 0; i -= 1) {
+        const fid = list[i];
+        const live = typeof fid === 'string' && fid ? state.entityFrames.getFrame(fid) : null;
+        if (live && live.collapsed !== true) return fid;
+        list.splice(i, 1);
+      }
+      return null;
+    };
+    escapeLayers.push({
+      id: 'entity-frame-expand',
+      kind: 'entity-frame-expand',
+      isOpen: () => Boolean(peekExpandedActionFrameId()),
+      dismiss: () => {
+        const topId = peekExpandedActionFrameId();
+        if (!topId || typeof state.entityFrames?.toggleCollapse !== 'function') return false;
+        const list = state.expandedByActionFrameIds;
+        const idx = Array.isArray(list) ? list.lastIndexOf(topId) : -1;
+        if (idx >= 0) list.splice(idx, 1);
+        state.entityFrames.toggleCollapse(topId, true, { reason: 'escape' });
+        return peekExpandedActionFrameId() ? 'step' : true;
+      },
+    });
     // 임시 이름: canvas-selection (기본 꺼짐 플래그 egdesk.escClearSelection 뒤의 최하위 Esc 층).
     escapeLayers.push({
       id: 'canvas-selection',
@@ -17284,7 +17578,7 @@
       if (phase === 'capture' && escapeLayers.top()?.id === 'attention-notice' && target?.closest?.('#egd-codex-activity-panel')) return;
       const zone = zoneOf(target);
       const topKind = escapeLayers.top()?.kind ?? null;
-      const routeZone = (topKind === 'selection' && typeof canvasEscSelectionZone === 'function')
+      const routeZone = ((topKind === 'selection' || topKind === 'entity-frame-expand') && typeof canvasEscSelectionZone === 'function')
         ? canvasEscSelectionZone(target, zone)
         : zone;
       const route = EscapeLayerStack.escapeRoute({
@@ -17950,11 +18244,23 @@
       return model;
     }
     const entityTitles = model.entities.map(({ entity }) => entity._minimapTitle || minimapEntityTitle(entity));
-    const worldSignature = JSON.stringify([model.bounds, model.mapWidth, model.mapHeight,
-      state.boards.activeProjectionId, state.activeEntityId, state.cardFullscreen?.cardId || null,
-      model.regions, model.entities.map(({ entity, rect }, idx) => [entity.id, rect, entity.style.zIndex,
-        entity.dataset.projectionId, entityTitles[idx]])]);
-    const signature = JSON.stringify([worldSignature, model.viewport, state.zoomTarget || state.zoom || 1]);
+    const b = model.bounds || {};
+    let worldSignature = `${b.left ?? 0},${b.top ?? 0},${b.width ?? 0},${b.height ?? 0}|${model.mapWidth}x${model.mapHeight}|${state.boards.activeProjectionId || ''}|${state.activeEntityId || ''}|${state.cardFullscreen?.cardId || ''}|R${model.regions.length}`;
+    for (let i = 0; i < model.regions.length; i += 1) {
+      const reg = model.regions[i];
+      const rr = reg?.rect || reg || {};
+      worldSignature += `;${reg?.id || ''},${rr.left ?? rr.x ?? 0},${rr.top ?? rr.y ?? 0},${rr.width ?? 0},${rr.height ?? 0},${reg?.title || ''}`;
+    }
+    worldSignature += `|E${model.entities.length}`;
+    for (let i = 0; i < model.entities.length; i += 1) {
+      const item = model.entities[i];
+      const r = item.rect || {};
+      const ent = item.entity;
+      worldSignature += `;${ent.id || ''},${r.left ?? r.x ?? 0},${r.top ?? r.y ?? 0},${r.width ?? 0},${r.height ?? 0},${ent.style?.zIndex || ''},${ent.dataset?.projectionId || ''},${entityTitles[i] || ''}`;
+    }
+    const vp = model.viewport || {};
+    const zoomKey = state.zoomTarget || state.zoom || 1;
+    const signature = `${worldSignature}|V${vp.left ?? vp.x ?? 0},${vp.top ?? vp.y ?? 0},${vp.width ?? 0},${vp.height ?? 0}|Z${zoomKey}`;
     map._egdeskMinimapModel = model;
     if (map._egdeskMinimapSignature === signature) return model;
     map._egdeskMinimapSignature = signature;
@@ -18742,13 +19048,108 @@
 
   function handleWindowControl(action) {
     if (action === 'close') {
+      state._egdFitActionSeq = (state._egdFitActionSeq || 0) + 1;
+      if (state._egdFitFallbackTimer && typeof window.clearTimeout === 'function') {
+        try { window.clearTimeout(state._egdFitFallbackTimer); } catch {}
+        state._egdFitFallbackTimer = 0;
+      }
       window.close();
       return;
     }
+    const clearPendingFitFallback = () => {
+      state._egdFitActionSeq = (state._egdFitActionSeq || 0) + 1;
+      if (state._egdFitFallbackTimer && typeof window.clearTimeout === 'function') {
+        try { window.clearTimeout(state._egdFitFallbackTimer); } catch {}
+        state._egdFitFallbackTimer = 0;
+      }
+    };
     if (action === 'minimize') {
+      clearPendingFitFallback();
       if (typeof window.minimize === 'function') window.minimize();
       return;
     }
+    if (action === 'fit' || action === 'maximize') {
+      const hasAsyncTimers = typeof window.setTimeout === 'function' || typeof window.requestAnimationFrame === 'function';
+      const nowMs = typeof window.performance?.now === 'function'
+        ? window.performance.now()
+        : (typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : Date.now());
+      if (hasAsyncTimers && typeof state._egdFitActionAt === 'number' && (nowMs - state._egdFitActionAt) >= 0 && (nowMs - state._egdFitActionAt) < 120) {
+        return;
+      }
+      state._egdFitActionAt = nowMs;
+      clearPendingFitFallback();
+      if (window.fullScreen === true) {
+        window.fullScreen = false;
+        return;
+      }
+      const availW = Number(window.screen?.availWidth) || 0;
+      const availH = Number(window.screen?.availHeight) || 0;
+      const availL = Number(window.screen?.availLeft) || 0;
+      const availT = Number(window.screen?.availTop) || 0;
+      const nearFit = availW > 0 && availH > 0
+        && Math.abs((window.outerWidth || 0) - availW) <= 12
+        && Math.abs((window.outerHeight || 0) - availH) <= 12;
+      if (window.windowState === window.STATE_MAXIMIZED || nearFit) {
+        if (state._egdFitRestoreBounds && typeof window.moveTo === 'function' && typeof window.resizeTo === 'function') {
+          const b = state._egdFitRestoreBounds;
+          state._egdFitRestoreBounds = null;
+          if (window.windowState === window.STATE_MAXIMIZED && typeof window.restore === 'function') window.restore();
+          window.moveTo(b.x, b.y);
+          window.resizeTo(b.w, b.h);
+          return;
+        }
+        if (window.windowState === window.STATE_MAXIMIZED && typeof window.restore === 'function') {
+          window.restore();
+          return;
+        }
+        if (availW > 0 && availH > 0 && typeof window.moveTo === 'function' && typeof window.resizeTo === 'function') {
+          const targetW = Math.min(availW, Math.max(960, Math.round(availW * 0.84)));
+          const targetH = Math.min(availH, Math.max(640, Math.round(availH * 0.84)));
+          const targetX = availL + Math.round((availW - targetW) / 2);
+          const targetY = availT + Math.round((availH - targetH) / 2);
+          window.moveTo(targetX, targetY);
+          window.resizeTo(targetW, targetH);
+          return;
+        }
+        if (typeof window.restore === 'function') {
+          window.restore();
+          return;
+        }
+      }
+      if (availW > 0 && availH > 0) {
+        state._egdFitRestoreBounds = {
+          x: window.screenX,
+          y: window.screenY,
+          w: window.outerWidth,
+          h: window.outerHeight,
+        };
+      }
+      if (typeof window.maximize === 'function') {
+        window.maximize();
+        if (availW > 0 && availH > 0 && typeof window.setTimeout === 'function'
+            && typeof window.moveTo === 'function' && typeof window.resizeTo === 'function') {
+          const fitToken = state._egdFitActionSeq;
+          state._egdFitFallbackTimer = window.setTimeout(() => {
+            state._egdFitFallbackTimer = 0;
+            if (state._egdFitActionSeq !== fitToken || window.fullScreen === true) return;
+            if (window.windowState === window.STATE_MAXIMIZED) return;
+            const curW = Number(window.outerWidth) || 0;
+            const curH = Number(window.outerHeight) || 0;
+            if (Math.abs(curW - availW) > 24 || Math.abs(curH - availH) > 24) {
+              window.moveTo(availL, availT);
+              window.resizeTo(availW, availH);
+            }
+          }, 80);
+        }
+        return;
+      }
+      if (availW > 0 && availH > 0 && typeof window.moveTo === 'function' && typeof window.resizeTo === 'function') {
+        window.moveTo(availL, availT);
+        window.resizeTo(availW, availH);
+      }
+      return;
+    }
+    clearPendingFitFallback();
     if (typeof window.fullScreen === 'boolean') {
       window.fullScreen = !window.fullScreen;
       return;
@@ -18760,15 +19161,35 @@
     }
   }
 
+  function isNativeMacOSTrafficLightsEnabled() {
+    try {
+      return String(globalThis.Services?.env?.get?.('EGDESK_NATIVE_MACOS_TRAFFIC_LIGHTS') || '').trim().toLowerCase() === 'on';
+    } catch {
+      return false;
+    }
+  }
+
+  function syncNativeMacOSTrafficLightsFlag() {
+    const enabled = isNativeMacOSTrafficLightsEnabled();
+    try {
+      if (document?.documentElement?.dataset) {
+        if (enabled) document.documentElement.dataset.egdNativeTrafficLights = '1';
+        else delete document.documentElement.dataset.egdNativeTrafficLights;
+      }
+    } catch {}
+    return enabled;
+  }
+
   function buildWindowControls() {
     document.getElementById('egd-window-controls')?.remove();
+    syncNativeMacOSTrafficLightsFlag();
     const button = (action, label) => el('button', {
       class: `egd-window-control egd-window-control-${action}`,
       title: label,
       'aria-label': label,
       onclick: (ev) => {
         ev.stopPropagation();
-        handleWindowControl(action);
+        handleWindowControl(action === 'zoom' && ev.altKey ? 'fit' : action);
       },
     });
     return el('div', { id: 'egd-window-controls', role: 'toolbar', 'aria-label': '창 제어' },
@@ -19233,12 +19654,15 @@
   // ============ Top: Viewport Agenda Rail ============
   function buildDeskRail() {
     const rail = el('div', { id: 'egd-desk-rail', class: 'egd-edge egd-frosted' });
+    const RAIL_DBLCLICK_EXCLUDE = 'button, input, textarea, a, select, #egd-window-controls, .egd-rail-search, #egd-resource-detail, .egd-resource-gadget, .egd-vpc-host-pill, .egd-rail-record-status, .egd-rail-presentation, [role="dialog"], [role="menu"]';
     rail.addEventListener('dblclick', (ev) => {
-      const target = ev.target;
-      if (target instanceof Element && target.closest('button, input, textarea, a, select, #egd-window-controls, .egd-rail-search')) return;
+      if (ev.button) return;
+      const t = ev.target?.closest ? ev.target : ev.target?.parentElement;
+      if (t?.closest?.(RAIL_DBLCLICK_EXCLUDE)) return;
       ev.preventDefault();
       ev.stopPropagation();
-      handleWindowControl('zoom');
+      ev.stopImmediatePropagation?.();
+      handleWindowControl('fit');
     });
 
     const left = el('div', { class: 'egd-rail-section egd-rail-left' },
@@ -19625,6 +20049,13 @@
                 if (typeof progressiveDisclosureOnSignal === 'function') progressiveDisclosureOnSignal('ontology_opened'); // EGDESK_PROGRESSIVE_DISCLOSURE (default off)
               } else if (item.id === 'chat') {
                 dismissChatReturnCue();
+                if (state.vpcHost?.getActiveHost?.() && state.vpcHost.getActiveHost() !== state.vpcHost.OWNER_HOST_ID) {
+                  const hudEl = document.getElementById('egd-hud');
+                  const alreadyOpen = Boolean(state.hudOpen && state.hudApp === 'chat' && !hudEl?.classList?.contains?.('egd-hud-hidden'));
+                  if (!alreadyOpen) toggleHUD('chat', '대화', { preserveConversation: true });
+                  try { void state.vpcHost.chatView?.syncDrawer?.(); } catch {}
+                  return;
+                }
                 state.codex.hudView = 'conversation';
                 const chatCard = spawnCodexChatCard();
                 state.codexBridge?.selectThread(state.codex.activeThreadId, { openConversation: true });
@@ -20097,10 +20528,13 @@
         const iy = Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
         return ix * iy;
       };
+      const chromeHeadroom = document.documentElement?.getAttribute?.('data-egd-card-chrome-layer') === '1'
+        ? Math.round(32 * Math.min(1, Number(state.zoom) || 1))
+        : 0;
       const obstacles = [];
       for (const card of document.querySelectorAll?.('#egd-canvas-layer > .egd-canvas-card:not(.egd-card-collapsed, .egd-side-dock-card)') || []) {
         const r = isBoxVis(card);
-        if (r) obstacles.push(r);
+        if (r) obstacles.push(chromeHeadroom > 0 ? { ...r, top: Math.max(0, r.top - chromeHeadroom) } : r);
       }
       for (const cb of document.querySelectorAll?.('#egd-card-chrome-layer .egd-card-chrome-bar') || []) {
         const r = isBoxVis(cb);
@@ -20114,21 +20548,29 @@
       const noticeRect = isBoxVis(document.getElementById('egd-board-notice'));
       const hudObstacles = [dockRect, minimapRect, bagRect, zoomRect, railRect, noticeRect].filter(Boolean);
       const bottomRowOffset = minimapRect ? 86 : 14;
-      const vertW = 60;
-      const vertH = 196;
-      const rowW = 264;
-      const rowH = 40;
+      const sideDockRect = !document.documentElement?.classList?.contains?.('egd-side-dock-left')
+        ? isBoxVis(document.getElementById('egd-side-dock'))
+        : null;
+      const hudEl = document.getElementById('egd-hud');
+      const hudRect = hudEl && !hudEl.classList?.contains?.('egd-hud-hidden') ? isBoxVis(hudEl) : null;
+      let rightAnchorEdge = vw;
+      if (sideDockRect && sideDockRect.left > vw * 0.4) rightAnchorEdge = Math.min(rightAnchorEdge, Math.floor(sideDockRect.left));
+      if (hudRect && hudRect.left > vw * 0.4) rightAnchorEdge = Math.min(rightAnchorEdge, Math.floor(hudRect.left));
+      const vertW = 68;
+      const vertH = 204;
+      const rowW = 316;
+      const rowH = 46;
       const rightPad = 14;
       const defaultBox = minimapRect
         ? {
-          left: vw - rightPad - vertW,
-          right: vw - rightPad,
+          left: rightAnchorEdge - rightPad - vertW,
+          right: rightAnchorEdge - rightPad,
           top: vh - 86 - vertH,
           bottom: vh - 86,
         }
         : {
-          left: vw - rightPad - vertW,
-          right: vw - rightPad,
+          left: rightAnchorEdge - rightPad - vertW,
+          right: rightAnchorEdge - rightPad,
           top: Math.round((vh - vertH) / 2),
           bottom: Math.round((vh + vertH) / 2),
         };
@@ -20141,15 +20583,16 @@
         delete bar.dataset.egdAvoid;
         bar.style?.removeProperty?.('--egd-design-bar-avoid-top');
         bar.style?.removeProperty?.('--egd-design-bar-avoid-bottom');
+        bar.style?.removeProperty?.('--egd-design-bar-avoid-right');
         bar.setAttribute('aria-orientation', 'vertical');
         return;
       }
       const leftEdgeTop = Math.max(60, Math.ceil((bagRect ? bagRect.bottom : 52) + 12));
       const candidates = [
-        { mode: 'top-row', orient: 'horizontal', box: { left: vw - rightPad - rowW, right: vw - rightPad, top: 60, bottom: 60 + rowH } },
-        { mode: 'bottom-row', orient: 'horizontal', bottomOffset: bottomRowOffset, box: { left: vw - rightPad - rowW, right: vw - rightPad, top: vh - bottomRowOffset - rowH, bottom: vh - bottomRowOffset } },
-        { mode: 'top-right', orient: 'vertical', box: { left: vw - rightPad - vertW, right: vw - rightPad, top: 60, bottom: 60 + vertH } },
-        { mode: 'bottom-right', orient: 'vertical', box: { left: vw - rightPad - vertW, right: vw - rightPad, top: vh - 86 - vertH, bottom: vh - 86 } },
+        { mode: 'top-row', orient: 'horizontal', box: { left: rightAnchorEdge - rightPad - rowW, right: rightAnchorEdge - rightPad, top: 60, bottom: 60 + rowH } },
+        { mode: 'bottom-row', orient: 'horizontal', bottomOffset: bottomRowOffset, box: { left: rightAnchorEdge - rightPad - rowW, right: rightAnchorEdge - rightPad, top: vh - bottomRowOffset - rowH, bottom: vh - bottomRowOffset } },
+        { mode: 'top-right', orient: 'vertical', box: { left: rightAnchorEdge - rightPad - vertW, right: rightAnchorEdge - rightPad, top: 60, bottom: 60 + vertH } },
+        { mode: 'bottom-right', orient: 'vertical', box: { left: rightAnchorEdge - rightPad - vertW, right: rightAnchorEdge - rightPad, top: vh - 86 - vertH, bottom: vh - 86 } },
       ];
       if (leftEdgeTop + vertH <= vh - 14) {
         candidates.push({
@@ -20169,17 +20612,26 @@
           if (score === 0) break;
         }
       }
-      if (best) {
+      // Only relocate the floating design bar away from its anchored edge when a genuinely clear slot (score === 0) exists,
+      // preventing chaotic mid-pan teleportation across all 4 viewport edges on dense boards.
+      if (best && bestScore === 0) {
         bar.dataset.egdAvoid = best.mode;
         if (Number.isFinite(best.avoidTop)) bar.style?.setProperty?.('--egd-design-bar-avoid-top', `${best.avoidTop}px`);
         else bar.style?.removeProperty?.('--egd-design-bar-avoid-top');
         if (Number.isFinite(best.bottomOffset)) bar.style?.setProperty?.('--egd-design-bar-avoid-bottom', `${best.bottomOffset}px`);
         else bar.style?.removeProperty?.('--egd-design-bar-avoid-bottom');
+        if (best.mode !== 'left-edge') {
+          const avoidRightPx = Math.max(rightPad, Math.round(vw - rightAnchorEdge + rightPad));
+          bar.style?.setProperty?.('--egd-design-bar-avoid-right', `${avoidRightPx}px`);
+        } else {
+          bar.style?.removeProperty?.('--egd-design-bar-avoid-right');
+        }
         bar.setAttribute('aria-orientation', best.orient);
       } else {
         delete bar.dataset.egdAvoid;
         bar.style?.removeProperty?.('--egd-design-bar-avoid-top');
         bar.style?.removeProperty?.('--egd-design-bar-avoid-bottom');
+        bar.style?.removeProperty?.('--egd-design-bar-avoid-right');
         bar.setAttribute('aria-orientation', 'vertical');
       }
     };
@@ -20207,10 +20659,12 @@
         const n = document.getElementById(id);
         return n && n.isConnected && !n.hidden ? '1' : '0';
       };
+      const sideDockW = typeof state.sideDock?.reservedWidth === 'function' ? Math.round(state.sideDock.reservedWidth() || 0) : 0;
+      const hudOpenFlag = state.hudOpen ? '1' : '0';
       const parts = [
         `${vw}x${vh}@${px},${py},${zm}`,
         rootCls,
-        `${hudFlag('egd-dock')}${hudFlag('egd-desk-minimap')}${hudFlag('egd-preset-bag')}${hudFlag('egd-zoom-indicator')}${hudFlag('egd-desk-rail')}`,
+        `${hudFlag('egd-dock')}${hudFlag('egd-desk-minimap')}${hudFlag('egd-preset-bag')}${hudFlag('egd-zoom-indicator')}${hudFlag('egd-desk-rail')}:${sideDockW}:${hudOpenFlag}`,
       ];
       const layerEl = document.getElementById('egd-canvas-layer');
       const cards = layerEl ? layerEl.children : [];
@@ -23592,8 +24046,14 @@
         if (rightObstacleId === 'egd-side-dock' && sideDockOnLeft) continue;
         const obsEl = document.getElementById(rightObstacleId);
         if (!obsEl || obsEl.hidden) continue;
+        if (rightObstacleId === 'egd-canvas-design-bar') {
+          const avoidMode = String(obsEl.dataset?.egdAvoid || '').trim();
+          if (avoidMode === 'top-row' || avoidMode === 'bottom-row' || avoidMode === 'left-edge'
+            || obsEl.getAttribute?.('aria-orientation') === 'horizontal') continue;
+        }
         const obsRect = obsEl.getBoundingClientRect?.();
         if (obsRect && obsRect.width > 0 && obsRect.height > 0 && obsRect.left > 0) {
+          if (rightObstacleId === 'egd-canvas-design-bar' && obsRect.width > obsRect.height * 1.4) continue;
           effectiveViewportWidth = Math.min(effectiveViewportWidth, obsRect.left);
         }
       }
@@ -24566,6 +25026,10 @@
   }
   function zoomLandmarksDetailTick(entry) {
     if (!zoomContentLandmarksOn()) {
+      if (entry?.proxy?.dataset?.egdLandmark === 'true') zoomLandmarksDetachProxy(entry);
+      return;
+    }
+    if (typeof state !== 'undefined' && state?.pureZoom === true) {
       if (entry?.proxy?.dataset?.egdLandmark === 'true') zoomLandmarksDetachProxy(entry);
       return;
     }
@@ -32691,6 +33155,7 @@
   }
   const cameraBatchHiddenClusters = new Set();
   function cameraBatchLevel(entry, rect, zoom, semanticFont, detailWidth, detailHeight) {
+    if (typeof state !== 'undefined' && state?.pureZoom !== false) return 'detail';
     const previous = cameraBatchLevels.get(entry) ?? entry.level;
     const level = SurfaceState.surfaceSemanticLevel({ width: rect.width, height: rect.height, fontPx: semanticFont, previous, detailWidth, detailHeight });
     return typeof zoomLandmarksLevelFor === 'function'
@@ -34893,6 +35358,11 @@
       taskAnswerReveal.beforeRender();
       membrainLastCodex = codex; // after the pinned prologue (composition defer, reveal), so a deferred render records its own codex
       if (typeof drawerPaused !== 'undefined' && drawerPaused) { drawerDirty = true; return; } // DRAWER-REUSE
+      if (body.id === 'egd-hud-body' && state.vpcHost?.getActiveHost?.() && state.vpcHost.getActiveHost() !== state.vpcHost.OWNER_HOST_ID && body.querySelector?.('.egd-vpc-chat-overlay')) {
+        body._egdVpcOwnerRenderDeferred = true;
+        body._egdVpcFlushOwnerRender = () => { body._egdVpcOwnerRenderDeferred = false; render(state.codex); };
+        return;
+      }
       // Fast-path incremental streaming patch for coalesced message.delta frames:
       // updates ONLY the live streaming bubble's content in-place (preserving DOM, composer,
       // ResizeObserver, and bottom scroll pin) and falls back to full render on any structural change.
@@ -38814,11 +39284,20 @@
       markThreadRead(threadId);
       return true;
     };
+    let preserveThreadUpdatedAt = false;
+    let historyQuietEmitDepth = 0;
     const updateThreadById = (threadId, updater) => {
       const index = findThreadIndexById(threadId);
       if (index < 0) return null;
       const current = state.codex.threads[index];
-      const next = { ...updater(current), updatedAt: Date.now() };
+      const updated = updater(current);
+      const keepUpdatedAt = typeof preserveThreadUpdatedAt !== 'undefined' && preserveThreadUpdatedAt === true;
+      const next = {
+        ...updated,
+        updatedAt: keepUpdatedAt
+          ? (Number.isFinite(updated?.updatedAt) ? updated.updatedAt : current.updatedAt)
+          : Date.now(),
+      };
       state.codex.threads = [
         ...state.codex.threads.slice(0, index),
         next,
@@ -39324,7 +39803,8 @@
         engineId: detail.engineId || summary.engineId || 'codex',
         engineProfileId: detail.engineProfileId || summary.engineProfileId || null,
         clientBindingId: detail.clientBindingId || null,
-        createdAt: summary.createdAt || base.createdAt, updatedAt: summary.updatedAt || base.updatedAt,
+        createdAt: Number.isFinite(summary.createdAt) ? summary.createdAt : base.createdAt,
+        updatedAt: Number.isFinite(summary.updatedAt) ? summary.updatedAt : base.updatedAt,
         conversationId: detail.conversationId || summary.conversationId || null,
         localConversationId: summary.localConversationId,
         bindingAccountKey: originalAccountKey,
@@ -39337,7 +39817,7 @@
         state.codex.threads = [restored];
         if (state.codex.activeThreadId === placeholder.id) state.codex.activeThreadId = restored.id;
       } else state.codex.threads = [...state.codex.threads, restored];
-      emit();
+      if (typeof historyQuietEmitDepth === 'undefined' || historyQuietEmitDepth === 0) emit();
     }
 
     // CHAT-10: a Board member's own conversation (board-member:…) is not a room of
@@ -39381,11 +39861,16 @@
         }
       } catch { return member.roomId; } // The room keeps what it shows; the next load reads again.
       if (boardMemberRooms.get(summary.clientThreadId) !== member) return member.roomId;
-      updateThreadById(member.roomId, room => ({ ...room,
-        messages: BoardThread.foldBoardMemberAnswers(room, messages, member, { profiles: codexProfileCatalog.profiles }),
-        localRuns: BoardThread.foldBoardMemberWork(room, messages, [...runs.values()], member, summary),
-      }));
-      emit();
+      if (typeof preserveThreadUpdatedAt !== 'undefined') preserveThreadUpdatedAt = true;
+      try {
+        updateThreadById(member.roomId, room => ({ ...room,
+          messages: BoardThread.foldBoardMemberAnswers(room, messages, member, { profiles: codexProfileCatalog.profiles }),
+          localRuns: BoardThread.foldBoardMemberWork(room, messages, [...runs.values()], member, summary),
+        }));
+      } finally {
+        if (typeof preserveThreadUpdatedAt !== 'undefined') preserveThreadUpdatedAt = false;
+      }
+      if (typeof historyQuietEmitDepth === 'undefined' || historyQuietEmitDepth === 0) emit();
       return complete ? null : member.roomId;
     }
     // A list page can precede its detail, and hydrating an existing room may
@@ -39456,13 +39941,18 @@
         observeHistoryBinding(loading, clientThreadId, normalized.threadSnapshot);
         observeHistoryRowCids(loading, clientThreadId, normalized.localConversationId, normalized.messages);
         for (const run of normalized.runs) observeHistoryCid(loading, clientThreadId, run.conversationId);
-        updateThreadById(clientThreadId, () => {
-          const next = ChatState.hydrateLocalChatThread(current, normalized, { liveFenceRevision });
-          const bounded = next.type === 'group' && next.conversationId && normalized.events.some(event =>
-            ['native.thread.bound', 'native.executionPolicy.bound'].includes(event.event) && event.details?.conversationId === next.conversationId
-              && ['browserBounded', 'readOnlyQa', 'fixtureBrowserQa'].includes(event.details.executionPolicy));
-          return { ...next, ...(bounded && { executionBounded: true }), routing: ThreadRouting.routingWithEvents(current?.routing, normalized.events) };
-        });
+        if (typeof preserveThreadUpdatedAt !== 'undefined') preserveThreadUpdatedAt = true;
+        try {
+          updateThreadById(clientThreadId, () => {
+            const next = ChatState.hydrateLocalChatThread(current, normalized, { liveFenceRevision });
+            const bounded = next.type === 'group' && next.conversationId && normalized.events.some(event =>
+              ['native.thread.bound', 'native.executionPolicy.bound'].includes(event.event) && event.details?.conversationId === next.conversationId
+                && ['browserBounded', 'readOnlyQa', 'fixtureBrowserQa'].includes(event.details.executionPolicy));
+            return { ...next, ...(bounded && { executionBounded: true }), routing: ThreadRouting.routingWithEvents(current?.routing, normalized.events) };
+          });
+        } finally {
+          if (typeof preserveThreadUpdatedAt !== 'undefined') preserveThreadUpdatedAt = false;
+        }
         for (const [memberThreadId, member] of BoardThread.boardRoutedMembers(normalized.events)) boardMemberRooms.set(memberThreadId, { ...member, roomId: clientThreadId });
         // A recipient can start after the list was read. Attribute a started
         // route to its own wire ID, never a member's CID to the lead room.
@@ -39477,7 +39967,7 @@
             }
           }
         }
-        emit();
+        if (typeof historyQuietEmitDepth === 'undefined' || historyQuietEmitDepth === 0) emit();
         if (!normalized.hasMore) return;
         const nextSeq = Number(normalized.nextCursor);
         if (!Number.isSafeInteger(nextSeq) || nextSeq <= Number(afterSeq) || seenCursors.has(String(nextSeq))) throw new Error('로컬 기록 페이지 연결을 확인하지 못했습니다.');
@@ -39555,11 +40045,16 @@
             for (const importId of acknowledged.values()) confirmedLegacyImports.add(importId);
           }
           stage = 'history';
-          for (const summary of summaries) if (!BoardThread.isBoardMemberThreadId(summary.clientThreadId)) await loadLocalHistoryThread(summary);
           const partialRooms = new Set();
-          for (const summary of summaries) if (BoardThread.isBoardMemberThreadId(summary.clientThreadId)) {
-            const partialRoom = await restoreBoardMemberAnswers(summary);
-            if (partialRoom) partialRooms.add(partialRoom);
+          if (typeof historyQuietEmitDepth !== 'undefined') historyQuietEmitDepth++;
+          try {
+            for (const summary of summaries) if (!BoardThread.isBoardMemberThreadId(summary.clientThreadId)) await loadLocalHistoryThread(summary);
+            for (const summary of summaries) if (BoardThread.isBoardMemberThreadId(summary.clientThreadId)) {
+              const partialRoom = await restoreBoardMemberAnswers(summary);
+              if (partialRoom) partialRooms.add(partialRoom);
+            }
+          } finally {
+            if (typeof historyQuietEmitDepth !== 'undefined') historyQuietEmitDepth = Math.max(0, historyQuietEmitDepth - 1);
           }
           state.codex.boardMemberHistoryPartialRooms = partialRooms;
           const backupFailed = state.codex.legacyChatBackupRequired && !state.codex.legacyChatBackupKey;
@@ -40258,6 +40753,11 @@
           }
         } else void loadLocalHistory();
         if (typeof syncVisualBriefFromBridge === 'function') void syncVisualBriefFromBridge({ skipCamera: true, isHydrate: true });
+        if (typeof state.vpcHost?.syncFromBridge === 'function') void state.vpcHost.syncFromBridge();
+        if (state.trackpadThreeFinger && typeof syncTrackpadThreeFingerCap === 'function') {
+          trackpadThreeFingerPostedAt = 0;
+          syncTrackpadThreeFingerCap(true);
+        }
       });
 
       const fileEventStreamCurrent = () => epochScope.valid(streamEpoch) && source === connectionSource && streamReady &&
@@ -43942,10 +44442,11 @@
     if (revealPresentationHiddenHud(hud, appId)) return;
     options = options && typeof options === 'object' ? options : {};
     const body = document.getElementById('egd-hud-body');
+    const isVpcChatActive = appId === 'chat' && Boolean(state.vpcHost?.getActiveHost?.() && state.vpcHost.getActiveHost() !== state.vpcHost.OWNER_HOST_ID);
     const cached = typeof drawerReuseOn === 'function' && drawerReuseOn() && body?._drawerBridge && body._drawerBridge === state.codexBridge && (!appId || appId === 'chat'); // DRAWER-REUSE
     if (!cached) // DRAWER-REUSE
     body?._codexCleanup?.();
-    if (appId === 'chat' && state.codex?.chatDockMode === 'canvas') {
+    if (appId === 'chat' && !isVpcChatActive && state.codex?.chatDockMode === 'canvas') {
       const chatCard = state.codex.chatCardEntityId ? document.getElementById(state.codex.chatCardEntityId) : null;
       if (chatCard && chatCard.isConnected !== false) {
         chatCard.style.zIndex = String(++cardZ);
@@ -43976,6 +44477,10 @@
     if (titleEl) titleEl.textContent = appId === 'chat' ? '대화' : appLabel;
     syncHudViewportFit();
     syncMaximizeHudAfterToggle(options);
+    if (isVpcChatActive && state.codex?.chatDockMode === 'canvas') {
+      try { state.vpcHost?.chatView?.syncDrawer?.(); } catch {}
+      return;
+    }
     if (!cached) // DRAWER-REUSE
     body.textContent = '';
     if (appId === 'chat' && state.codexBridge) {
@@ -43991,7 +44496,9 @@
         } else if (state.codex.hudView !== 'list' || ['threadMenu', 'memberMenu', 'engineMenu', 'messageMenu', 'agentPeek'].some(key => state.codex[key])) {
           state.codexBridge.openHudHome?.();
         }
-        body._drawerResume?.(); return;
+        body._drawerResume?.();
+        try { state.vpcHost?.chatView?.syncDrawer?.(); } catch {}
+        return;
       }
   // DRAWER-REUSE-END
       if (options.preserveConversation && getCodexThreadById(state.codex, state.codex.activeThreadId)) {
@@ -44003,6 +44510,7 @@
         mode: 'hud',
         onMoveToCanvas: () => detachCodexChatFromHud(),
       });
+      try { state.vpcHost?.chatView?.syncDrawer?.(); } catch {}
       return;
     }
     // Only Chat lives in this panel. Until its connection exists the panel
@@ -44011,6 +44519,13 @@
       el('div', { class: 'egd-hud-ph-title' }, appLabel || '패널'),
       el('div', { class: 'egd-hud-ph-sub' }, '아직 준비 중입니다. 잠시 뒤 다시 열어 주세요.'),
     ));
+    if (appId === 'chat') {
+      try { state.vpcHost?.chatView?.syncDrawer?.(); } catch {}
+    } else {
+      const vpcBody = document.getElementById('egd-hud-vpc-body');
+      if (vpcBody) vpcBody.hidden = true;
+      body.hidden = false;
+    }
   }
 
   function detachCodexChatFromHud(clientX = Math.round(window.innerWidth * 0.64), clientY = Math.round(window.innerHeight * 0.53)) {
@@ -44211,6 +44726,7 @@
       // Folding a maximized window first returns it to its own size.
       if (next && isCardFullscreen(card)) toggleCardFullscreen(card);
       card.classList.toggle('egd-card-collapsed', next);
+      card._egdRectSizeDirty = true;
       if (!next || wasFullscreen) syncTile();
       syncWindowControls();
       try { state.entityFrames?.syncAll?.(); } catch {}
@@ -44603,6 +45119,7 @@
     }
     if (secondCard.classList?.contains?.('egd-card-collapsed')) {
       secondCard.classList.remove('egd-card-collapsed');
+      secondCard._egdRectSizeDirty = true;
       if (typeof syncCardMinimizedTile === 'function') syncCardMinimizedTile(secondCard, false);
     }
     const wasPinnedInSideDock = Boolean(typeof sideDockInstance !== 'undefined' && sideDockInstance?.isPinned?.(secondCard));
@@ -45345,6 +45862,7 @@
         }
         try { refreshDeskMinimap?.(); } catch {}
         try { syncViewportAgendaRail?.(); } catch {}
+        try { state.canvasDesignBar?.scheduleClearance?.({ force: true }); } catch {}
         const reason = info?.reason || '';
         if (
           info?.visible
@@ -46742,7 +47260,9 @@
     }
   }
 
-  async function briefFetchJson(path, options = {}) {
+  async function deskBridgeFetchJson(path, options = {}) {
+    let timer = null;
+    let timedOut = false;
     try {
       const method = options.method || 'GET';
       const init = {
@@ -46752,12 +47272,50 @@
       if (options.body !== undefined && method !== 'GET' && method !== 'HEAD') {
         init.body = typeof options.body === 'string' ? options.body : JSON.stringify(options.body);
       }
-      const origin = typeof VisualBriefHost !== 'undefined' && VisualBriefHost.VISUAL_BRIEF_BRIDGE_ORIGIN
-        ? VisualBriefHost.VISUAL_BRIEF_BRIDGE_ORIGIN
-        : `http://127.0.0.1:${Number.isInteger(bridgePortOverride) ? bridgePortOverride : 39218}`;
-      const response = await fetch(bridgeUrl(`${origin}${path}`), init);
-      if (!response?.ok) return { ok: false, status: response?.status || 0 };
+      if (options.signal) {
+        init.signal = options.signal;
+      } else if (typeof AbortController === 'function' && typeof setTimeout === 'function' && typeof clearTimeout === 'function') {
+        const timeoutMs = Number.isFinite(options.timeoutMs) && options.timeoutMs > 0 ? options.timeoutMs : 15000;
+        const controller = new AbortController();
+        init.signal = controller.signal;
+        timer = setTimeout(() => {
+          timedOut = true;
+          try { controller.abort(); } catch {}
+        }, timeoutMs);
+      }
+      const origin = typeof BRIDGE_PORT_MODULE?.bridgeOrigin === 'function'
+        ? BRIDGE_PORT_MODULE.bridgeOrigin(bridgePortOverride ?? BRIDGE_PORT_MODULE.DEFAULT_BRIDGE_PORT)
+        : (typeof bridgePortOverride === 'number' && Number.isInteger(bridgePortOverride)
+          ? `http://127.0.0.1:${bridgePortOverride}`
+          : (typeof CODEX_BRIDGE_URL === 'string' && CODEX_BRIDGE_URL ? CODEX_BRIDGE_URL : ''));
+      const target = origin ? `${origin}${path}` : String(path || '');
+      const resolvedUrl = typeof bridgeUrl === 'function' ? bridgeUrl(target) : target;
+      const response = await fetch(resolvedUrl, init);
+      if (!response?.ok) {
+        let payload = null;
+        try { payload = await response.json(); } catch {}
+        return {
+          ok: false,
+          status: response?.status || 0,
+          ...(payload && typeof payload === 'object' ? { code: payload.code || null, error: payload.error || null } : {}),
+        };
+      }
       return await response.json();
+    } catch (err) {
+      if (timedOut || err?.name === 'AbortError') {
+        return { ok: false, status: 0, timedOut: true, code: 'BRIDGE_TIMEOUT', error: '브리지 응답 시간이 초과되었습니다.' };
+      }
+      return { ok: false, status: 0, code: 'BRIDGE_UNREACHABLE', error: '브리지에 연결할 수 없습니다.' };
+    } finally {
+      if (timer !== null && typeof clearTimeout === 'function') {
+        try { clearTimeout(timer); } catch {}
+      }
+    }
+  }
+
+  async function briefFetchJson(path, options = {}) {
+    try {
+      return await deskBridgeFetchJson(path, options);
     } catch {
       return { ok: false, status: 0 };
     }
@@ -47333,6 +47891,7 @@
       try { if (CanvasConnectors?.syncChromeLayerPillAttr?.(document, CanvasConnectors.isChromeLayerPillCapEnabled?.(bridgeState) === true)) state.canvasConnectors?.syncAll?.(); } catch {} // 임시 이름 (Lane P7CHROME-E): EGDESK_CHROME_LAYER_PILL (default off)
       try { state.cardScrollRail?.syncGeometry?.(); state.cardScrollRail?.sync?.(); } catch {}
       try { if (typeof syncTrackpadThreeFingerCap === 'function') syncTrackpadThreeFingerCap(bridgeState.capabilities.trackpadThreeFingerScroll === true); } catch {} // 임시 이름 (Lane WHEEL3F)
+      try { state.cardScrollRail?.sync?.(); } catch {}
     }
     return {};
   }
@@ -47402,8 +47961,9 @@
       .replace(/(?:\/Users\/|\/home\/|\/private\/(?:var|tmp)\/|[A-Za-z]:[\\/]Users[\\/])[^\s"'<>|]+/g, '[local-path]');
   }
 
-  function buildLiveDeskInspectSnapshot() {
+  function collectLiveDeskTopographyState() {
     const cards = [];
+    const topoCards = [];
     let maxRight = 140;
     for (const card of document.querySelectorAll('#egd-canvas-layer > .egd-canvas-card')) {
       if (!card.id || card.hidden || card.classList?.contains?.('egd-side-dock-card')) continue;
@@ -47415,26 +47975,53 @@
       const kind = cardKindForPersistence(card);
       const rawTitle = card.querySelector('.egd-card-title, .egd-widget-card-title, .egd-result-card-title, .egd-file-card-title, .egd-chat-card-title')?.textContent
         || card.getAttribute('aria-label') || kind;
-      cards.push({
+      const title = sanitizeInspectText(String(rawTitle || '').trim(), { kind }).slice(0, 96);
+      const collapsed = card.classList.contains('egd-card-collapsed');
+      const widgetType = card._widgetRecord?.widgetType || null;
+      const widgetVariant = card._widgetRecord?.variant || card.dataset?.widgetVariant || null;
+      const cardEntry = {
         id: card.id,
         kind,
-        title: sanitizeInspectText(String(rawTitle || '').trim(), { kind }).slice(0, 96),
+        title,
         geometry: { x: gx, y: gy, width: gw, height: gh },
-        collapsed: card.classList.contains('egd-card-collapsed'),
-        widgetType: card._widgetRecord?.widgetType || null,
+        collapsed,
+        widgetType,
+      };
+      cards.push(cardEntry);
+      topoCards.push({
+        ...cardEntry,
+        variant: widgetVariant,
+        chromeless: widgetVariant === 'artboard' || card.classList?.contains?.('egd-widget-card-artboard') === true,
+        active: state.activeEntityId === card.id,
+        topic: typeof card._placementMeta?.topic === 'string' && card._placementMeta.topic ? card._placementMeta.topic : null,
+        anchorIds: Array.isArray(card._placementMeta?.anchorIds) ? [...card._placementMeta.anchorIds] : [],
       });
       if (Number.isFinite(gx + gw)) maxRight = Math.max(maxRight, gx + gw);
     }
-    const frames = (state.entityFrames?.listFrames?.() || []).map(f => ({
-      id: f.frameId || f.id,
-      subjectId: f.subjectId ? sanitizeInspectText(String(f.subjectId)).slice(0, 96) : null,
-      label: sanitizeInspectText(f.label || ''),
-      cardIds: Array.isArray(f.cardIds) ? [...f.cardIds] : [],
-      collapsed: Boolean(f.collapsed),
-      bounds: f.bounds && [f.bounds.x, f.bounds.y, f.bounds.width, f.bounds.height].every(Number.isFinite)
+    const frames = (state.entityFrames?.listFrames?.() || []).map(f => {
+      const bounds = f.bounds && [f.bounds.x, f.bounds.y, f.bounds.width, f.bounds.height].every(Number.isFinite)
         ? { x: Math.round(f.bounds.x), y: Math.round(f.bounds.y), width: Math.round(f.bounds.width), height: Math.round(f.bounds.height) }
-        : null,
-    }));
+        : null;
+      const collapsed = Boolean(f.collapsed);
+      const collapsedSize = f.collapsedSize && Number.isFinite(f.collapsedSize.width) && Number.isFinite(f.collapsedSize.height)
+        ? { width: Math.max(120, Math.round(f.collapsedSize.width)), height: Math.max(48, Math.round(f.collapsedSize.height)) }
+        : null;
+      const displayRect = bounds
+        ? (collapsed && collapsedSize
+          ? { x: bounds.x, y: bounds.y, width: collapsedSize.width, height: collapsedSize.height }
+          : { ...bounds })
+        : null;
+      return {
+        id: f.frameId || f.id,
+        subjectId: f.subjectId ? sanitizeInspectText(String(f.subjectId)).slice(0, 96) : null,
+        label: sanitizeInspectText(f.label || ''),
+        ...(f.layerDescription ? { layerDescription: sanitizeInspectText(f.layerDescription).slice(0, 280) } : {}),
+        cardIds: Array.isArray(f.cardIds) ? [...f.cardIds] : [],
+        collapsed,
+        bounds,
+        ...(displayRect ? { displayRect } : {}),
+      };
+    });
     const connectors = (state.canvasConnectors?.list?.() || []).map(c => ({
       id: c.id,
       from: c.from,
@@ -47444,11 +48031,92 @@
       direction: c.direction,
     }));
     const safe = typeof safeViewportRect === 'function' ? safeViewportRect() : { left: 0, top: 44, width: window.innerWidth || 1280, height: (window.innerHeight || 810) - 44 };
+    const safeLeft = Number.isFinite(safe?.left) ? safe.left : 0;
+    const safeTop = Number.isFinite(safe?.top) ? safe.top : 0;
+    const safeWidth = Number.isFinite(safe?.width) && safe.width > 0 ? safe.width : (window.innerWidth || 1280);
+    const safeHeight = Number.isFinite(safe?.height) && safe.height > 0 ? safe.height : (window.innerHeight || 810);
+    const safeRight = Number.isFinite(safe?.right) ? safe.right : (safeLeft + safeWidth);
+    const safeBottom = Number.isFinite(safe?.bottom) ? safe.bottom : (safeTop + safeHeight);
+    const fullViewportWidth = Math.max(safeRight, Number.isFinite(window.innerWidth) && window.innerWidth > 0 ? window.innerWidth : safeRight);
+    const fullViewportHeight = Math.max(safeBottom, Number.isFinite(window.innerHeight) && window.innerHeight > 0 ? window.innerHeight : safeBottom);
+    const measuredHudInsets = {
+      left: Math.max(0, Math.round(safeLeft)),
+      top: Math.max(0, Math.round(safeTop)),
+      right: Math.max(0, Math.round(fullViewportWidth - safeRight)),
+      bottom: Math.max(0, Math.round(fullViewportHeight - safeBottom)),
+    };
+    const camera = {
+      pan: { x: Math.round(state.pan?.x || 0), y: Math.round(state.pan?.y || 0) },
+      zoom: Number.isFinite(state.zoom) ? Math.round(state.zoom * 1000) / 1000 : 1,
+    };
+    const layoutMod = typeof CanvasLayout !== 'undefined' ? CanvasLayout : null;
+    let rawTopography = null;
+    try {
+      if (typeof layoutMod?.computeBoardTopography === 'function') {
+        rawTopography = layoutMod.computeBoardTopography({
+          cards: topoCards,
+          frames: frames.map(f => (f.bounds ? { ...f, rect: f.bounds } : f)),
+          connectors,
+          viewport: { left: 0, top: 0, width: fullViewportWidth, height: fullViewportHeight },
+          hudInsets: measuredHudInsets,
+          camera,
+        });
+      }
+    } catch {
+      rawTopography = null;
+    }
+    return { cards, frames, connectors, safe, camera, maxRight, rawTopography, layoutMod };
+  }
+
+  function compactTopographySnapshot(rawTopography) {
+    if (!rawTopography || typeof rawTopography !== 'object') return null;
     return {
-      camera: {
-        pan: { x: Math.round(state.pan?.x || 0), y: Math.round(state.pan?.y || 0) },
-        zoom: Number.isFinite(state.zoom) ? Math.round(state.zoom * 1000) / 1000 : 1,
-      },
+      dominantAxis: rawTopography.dominantAxis || 'balanced',
+      boardBounds: rawTopography.boardBounds || null,
+      clusters: Array.isArray(rawTopography.clusters)
+        ? rawTopography.clusters.map(cl => ({
+            id: cl.id,
+            cardIds: Array.isArray(cl.cardIds) ? [...cl.cardIds] : [],
+            frameIds: Array.isArray(cl.frameIds) ? [...cl.frameIds] : [],
+            bounds: cl.bounds || null,
+            dominantAxis: cl.dominantAxis || 'balanced',
+            hasActiveCard: Boolean(cl.hasActiveCard),
+          }))
+        : [],
+      existingArtifacts: Array.isArray(rawTopography.existingArtifacts)
+        ? rawTopography.existingArtifacts.map(art => ({
+            cardId: art.cardId || art.id,
+            kind: art.kind,
+            title: sanitizeInspectText(art.title || '').slice(0, 96),
+            topic: art.topic ? sanitizeInspectText(art.topic).slice(0, 96) : null,
+            anchorIds: Array.isArray(art.anchorIds) ? [...art.anchorIds] : [],
+            rect: art.rect || null,
+            chromeless: Boolean(art.chromeless),
+          }))
+        : [],
+      viewportWorldSafeRect: rawTopography.viewportWorldSafeRect || null,
+    };
+  }
+
+  function buildLiveDeskInspectSnapshot() {
+    const { cards, frames, connectors, safe, camera, maxRight, rawTopography, layoutMod } = collectLiveDeskTopographyState();
+    const topography = compactTopographySnapshot(rawTopography);
+    let suggestedFreeAnchor = { x: Math.round(maxRight + 48), y: 120 };
+    try {
+      if (rawTopography && typeof layoutMod?.resolveContextualPlacement === 'function') {
+        const pocketDecision = layoutMod.resolveContextualPlacement(rawTopography, {
+          relation: 'auto',
+          size: { width: 460, height: 320 },
+          preferViewportVisible: true,
+        });
+        const pocket = pocketDecision?.geometry;
+        if (pocket && Number.isFinite(pocket.x) && Number.isFinite(pocket.y) && (pocketDecision.overlapPx2 ?? 0) === 0) {
+          suggestedFreeAnchor = { x: Math.round(pocket.x), y: Math.round(pocket.y) };
+        }
+      }
+    } catch {}
+    return {
+      camera,
       viewport: safe,
       cards,
       frames,
@@ -47456,7 +48124,8 @@
       storyline: state.spatialStoryline?.isRegistered?.()
         ? { id: state.spatialStoryline.getStoryline()?.id || null, playing: state.spatialStoryline.isPlaying?.() === true }
         : null,
-      suggestedFreeAnchor: { x: Math.round(maxRight + 48), y: 120 },
+      suggestedFreeAnchor,
+      ...(topography ? { topography } : {}),
     };
   }
 
@@ -47541,9 +48210,82 @@
 
     payload = payload && typeof payload === 'object' && !Array.isArray(payload) ? payload : {};
     const safePayload = payload;
+    const activeBoardId = typeof state.agenda?.activeAgendaId === 'string' && state.agenda.activeAgendaId.trim()
+      ? state.agenda.activeAgendaId.trim()
+      : 'agenda-default';
+    const enforceVpcBoardScope = () => {
+      if (!Array.isArray(safePayload.vpcAllowedBoardIds)) return null;
+      if (!safePayload.vpcAllowedBoardIds.includes(activeBoardId)) {
+        return {
+          ok: false,
+          status: 403,
+          code: 'BOARD_NOT_PERMITTED',
+          boardId: activeBoardId,
+          error: 'Active board is outside Virtual PC lease scope',
+        };
+      }
+      return null;
+    };
     const safeUndoGroupId = () => sanitizeDeskSafeId(safePayload.undoGroupId, 96) || `ugrp-${Date.now().toString(36)}`;
+    const isEditableControl = (node) => {
+      if (!node || typeof node !== 'object') return false;
+      const tag = String(node.tagName || '').toUpperCase();
+      if (tag === 'TEXTAREA') return !node.readOnly && !node.disabled;
+      if (tag === 'INPUT') {
+        const type = String(node.type || 'text').toLowerCase();
+        if (['button', 'submit', 'reset', 'checkbox', 'radio', 'range', 'color', 'file', 'hidden', 'image'].includes(type)) return false;
+        return !node.readOnly && !node.disabled;
+      }
+      return node.isContentEditable === true;
+    };
+    const resolveOwningCardId = (node) => {
+      if (!node || typeof node !== 'object') return null;
+      try {
+        if (typeof node.closest === 'function') {
+          const directCard = node.closest('.egd-canvas-card[id]');
+          if (directCard?.id) return directCard.id;
+          const chromeItem = node.closest('.egd-card-chrome-item[data-card-id]');
+          const chromeCardId = chromeItem?.dataset?.cardId || chromeItem?.getAttribute?.('data-card-id') || '';
+          if (chromeCardId) return chromeCardId;
+        }
+      } catch {}
+      let cur = node;
+      let hops = 0;
+      while (cur && hops < 24) {
+        if (cur.id && cur.classList?.contains?.('egd-canvas-card')) return cur.id;
+        if (cur.dataset?.cardId && cur.classList?.contains?.('egd-card-chrome-item')) return cur.dataset.cardId;
+        cur = cur.parentNode || cur.parentElement || null;
+        hops += 1;
+      }
+      return null;
+    };
+    // Same-card human interaction mutex (Philosophy #5): protects cards under explicit agent-follow
+    // yield, live human drag, active IME composition, or active focused text/inline editing.
+    const isCardHumanLocked = (card) => {
+      if (!card || !card.id) return false;
+      if (state.agentCameraFollow?.canAgentWriteCard?.(card.id) === false) return true;
+      if (
+        card.classList?.contains?.('egd-card-dragging')
+        || (state.cardChromeLayer?.isPointerOpActive?.() === true && state.activeEntityId === card.id)
+        || card._memoDragging === true
+        || state.dragSnap?.getActiveDragCardId?.() === card.id
+        || state.canvasPlacementDragCardId?.() === card.id
+      ) {
+        return true;
+      }
+      if (card._egdImeComposing === true || card._egdInlineEditing === true) return true;
+      const activeEl = document?.activeElement || null;
+      if (activeEl && activeEl.isConnected !== false) {
+        if ((activeEl._egdImeComposing === true || isEditableControl(activeEl)) && resolveOwningCardId(activeEl) === card.id) {
+          return true;
+        }
+      }
+      return false;
+    };
 
     if (op === 'arrange') {
+      const boardDeny = enforceVpcBoardScope();
+      if (boardDeny) return boardDeny;
       const undoGroupId = safeUndoGroupId();
       const beforeFrames = state.entityFrames?.serialize?.() || null;
       const beforeConnectors = state.canvasConnectors?.serialize?.() || null;
@@ -47578,13 +48320,263 @@
       }
 
       const beforeRectById = new Map();
-      const placementsList = Array.isArray(safePayload.placements) ? safePayload.placements.slice(0, 128) : [];
+      const rawExplicitPlacements = Array.isArray(safePayload.placements) ? safePayload.placements.slice(0, 128) : [];
+      const arrangeMode = safePayload.mode === 'storyline' ? 'storyline' : 'manual';
+      let storylineMeta = null;
+      let placementsList = rawExplicitPlacements;
+
+      if (arrangeMode === 'storyline') {
+        const ALLOWED_STORYLINE_PATTERNS = new Set(['row', 'grid', 'hub-and-spoke', 'compare-pair', 'swimlane', 'hero-grid']);
+        const rawTpl = typeof safePayload.template === 'string'
+          ? safePayload.template.trim().toLowerCase()
+          : (typeof safePayload.pattern === 'string' ? safePayload.pattern.trim().toLowerCase() : 'row');
+        if (rawTpl && !ALLOWED_STORYLINE_PATTERNS.has(rawTpl)) {
+          return {
+            ok: false,
+            status: 400,
+            reason: 'invalid-storyline-template',
+            error: `허용되지 않은 storyline template입니다: "${rawTpl.slice(0, 40)}"`,
+          };
+        }
+        const storylineTemplate = rawTpl || 'row';
+        const layoutMod = typeof CanvasLayout !== 'undefined' ? CanvasLayout : null;
+        if (typeof layoutMod?.planStorylineSequenceLayout !== 'function') {
+          return { ok: false, status: 503, error: 'Storyline layout planner unavailable' };
+        }
+
+        const safeLaneMap = Object.create(null);
+        if (safePayload.laneMap && typeof safePayload.laneMap === 'object' && !Array.isArray(safePayload.laneMap)) {
+          for (const [rawK, rawV] of Object.entries(safePayload.laneMap).slice(0, 32)) {
+            if (BLOCKED_KEYS.has(rawK)) continue;
+            const ck = sanitizeDeskSafeId(rawK, 96);
+            if (!ck) continue;
+            if (typeof rawV === 'string' && rawV.trim()) safeLaneMap[ck] = rawV.trim().slice(0, 64);
+            else if (typeof rawV === 'number' && Number.isFinite(rawV)) safeLaneMap[ck] = String(rawV);
+          }
+        }
+
+        const storyItems = [];
+        const seenStoryIds = new Set();
+        const pushStoryCard = (cid, override = null) => {
+          if (!cid || seenStoryIds.has(cid)) return;
+          const card = document.getElementById(cid);
+          if (!isDeskCanvasCard(card) || isCardFullscreen(card)) return;
+          if (isCardHumanLocked(card)) {
+            if (!skippedMutex.includes(card.id)) skippedMutex.push(card.id);
+            return;
+          }
+          seenStoryIds.add(card.id);
+          const geom = persistentEntityGeometry(card);
+          const kind = typeof override?.kind === 'string' && override.kind.trim()
+            ? override.kind.trim()
+            : cardKindForPersistence(card);
+          const chromeless = typeof override?.chromeless === 'boolean'
+            ? override.chromeless
+            : (card._widgetRecord?.variant === 'artboard' || card.classList?.contains?.('egd-widget-card-artboard') === true);
+          const width = clampNum(override?.width, 240, 2400) ?? (Number.isFinite(geom?.width) && geom.width > 0 ? Math.max(240, Math.min(2400, Math.round(geom.width))) : 360);
+          const height = clampNum(override?.height, 150, 2000) ?? (Number.isFinite(geom?.height) && geom.height > 0 ? Math.max(150, Math.min(2000, Math.round(geom.height))) : 240);
+          const lane = override?.lane ?? override?.chapter ?? safeLaneMap[card.id];
+          storyItems.push({
+            id: card.id,
+            width,
+            height,
+            kind,
+            chromeless,
+            ...(lane !== undefined && lane !== '' ? { lane: String(lane).slice(0, 64) } : {}),
+          });
+        };
+
+        if (Array.isArray(safePayload.items) && safePayload.items.length > 0) {
+          for (const rawIt of safePayload.items.slice(0, 32)) {
+            if (!rawIt || typeof rawIt !== 'object') continue;
+            const cid = sanitizeDeskSafeId(rawIt.id ?? rawIt.cardId ?? '', 96);
+            if (cid) pushStoryCard(cid, rawIt);
+          }
+        } else if (Array.isArray(safePayload.cardIds) && safePayload.cardIds.length > 0) {
+          for (const rawId of safePayload.cardIds.slice(0, 32)) {
+            const cid = sanitizeDeskSafeId(rawId, 96);
+            if (cid) pushStoryCard(cid);
+          }
+        } else if (rawExplicitPlacements.length > 0) {
+          for (const pl of rawExplicitPlacements.slice(0, 32)) {
+            const cid = sanitizeDeskSafeId(pl?.cardId ?? '', 96);
+            if (cid) pushStoryCard(cid, pl);
+          }
+        } else {
+          for (const card of document.querySelectorAll?.('#egd-canvas-layer > .egd-canvas-card') || []) {
+            if (card?.id && !card.hidden && !card.classList?.contains?.('egd-side-dock-card')) {
+              pushStoryCard(card.id);
+              if (storyItems.length >= 32) break;
+            }
+          }
+        }
+
+        const safeGap = clampNum(safePayload.gap, 16, 240);
+        const safeCols = clampNum(safePayload.columns, 1, 12);
+        const safeHeroPos = safePayload.heroPosition === 'left' ? 'left' : 'top';
+        const anchorStr = typeof safePayload.anchor === 'string'
+          ? sanitizeDeskSafeId(safePayload.anchor, 96)
+          : (typeof safePayload.anchorId === 'string' ? sanitizeDeskSafeId(safePayload.anchorId, 96) : null);
+        const anchorPt = safePayload.anchor && typeof safePayload.anchor === 'object' && !Array.isArray(safePayload.anchor)
+          && Number.isFinite(safePayload.anchor.x) && Number.isFinite(safePayload.anchor.y)
+          ? { x: clampNum(safePayload.anchor.x, -20000, 20000), y: clampNum(safePayload.anchor.y, -20000, 20000) }
+          : null;
+
+        const liveTopo = collectLiveDeskTopographyState().rawTopography;
+        const plan = layoutMod.planStorylineSequenceLayout({
+          items: storyItems,
+          pattern: storylineTemplate,
+          topography: liveTopo,
+          anchorId: anchorStr || null,
+          ...(safeGap !== null ? { gap: safeGap } : {}),
+          ...(safeCols !== null ? { columns: safeCols } : {}),
+          laneMap: safeLaneMap,
+          heroPosition: safeHeroPos,
+          excludeCardIds: storyItems.map(it => it.id),
+        });
+
+        let planned = Array.isArray(plan?.placements)
+          ? plan.placements.map(p => ({
+              cardId: p.cardId || p.id,
+              x: Math.round(p.x),
+              y: Math.round(p.y),
+              width: Math.max(240, Math.min(2400, Math.round(p.width))),
+              height: Math.max(150, Math.min(2000, Math.round(p.height))),
+            }))
+          : [];
+
+        if (anchorPt && anchorPt.x !== null && anchorPt.y !== null && planned.length > 0) {
+          let minX = Infinity;
+          let minY = Infinity;
+          for (const p of planned) {
+            if (p.x < minX) minX = p.x;
+            if (p.y < minY) minY = p.y;
+          }
+          if (Number.isFinite(minX) && Number.isFinite(minY)) {
+            const dx = anchorPt.x - minX;
+            const dy = anchorPt.y - minY;
+            planned = planned.map(p => ({ ...p, x: Math.round(p.x + dx), y: Math.round(p.y + dy) }));
+          }
+        }
+
+        if (safePayload.repairOverlaps !== false && planned.length > 0 && typeof layoutMod.planJointCardCollisionRepair === 'function') {
+          const plannedById = new Map(planned.map(p => [p.cardId, p]));
+          const jointCards = [];
+          const pinnedIds = [];
+          for (const card of document.querySelectorAll?.('#egd-canvas-layer > .egd-canvas-card') || []) {
+            if (!card?.id || card.hidden || card.classList?.contains?.('egd-side-dock-card') || isCardFullscreen(card)) continue;
+            if (plannedById.has(card.id)) continue;
+            const g = persistentEntityGeometry(card);
+            if (!g || !(g.width > 0 && g.height > 0)) continue;
+            pinnedIds.push(card.id);
+            jointCards.push({
+              id: card.id,
+              x: g.x,
+              y: g.y,
+              width: g.width,
+              height: g.height,
+              chromeless: card._widgetRecord?.variant === 'artboard' || card.classList?.contains?.('egd-widget-card-artboard') === true,
+              pinned: true,
+            });
+          }
+          const storyItemById = new Map(storyItems.map(it => [it.id, it]));
+          for (const p of planned) {
+            const it = storyItemById.get(p.cardId);
+            jointCards.push({
+              id: p.cardId,
+              x: p.x,
+              y: p.y,
+              width: Math.max(240, Math.min(2400, Math.round(p.width))),
+              height: Math.max(150, Math.min(2000, Math.round(p.height))),
+              chromeless: Boolean(it?.chromeless),
+              pinned: false,
+            });
+          }
+          const repaired = layoutMod.planJointCardCollisionRepair(jointCards, {
+            gap: safeGap ?? 48,
+            zoom: Number.isFinite(state.zoom) && state.zoom > 0 ? state.zoom : 1,
+            pinnedIds,
+          });
+          if (repaired?.ok && Array.isArray(repaired.placements)) {
+            const repById = new Map(repaired.placements.map(rp => [rp.cardId || rp.id, rp]));
+            planned = planned.map(p => {
+              const rp = repById.get(p.cardId);
+              return rp ? { ...p, x: Math.round(rp.x), y: Math.round(rp.y) } : p;
+            });
+          }
+        }
+
+        const computeRectsUnion = (rects) => {
+          let minX = Infinity;
+          let minY = Infinity;
+          let maxX = -Infinity;
+          let maxY = -Infinity;
+          let count = 0;
+          for (const r of rects) {
+            if (!r || !Number.isFinite(r.x) || !Number.isFinite(r.y) || !Number.isFinite(r.width) || !Number.isFinite(r.height)) continue;
+            if (r.x < minX) minX = r.x;
+            if (r.y < minY) minY = r.y;
+            if (r.x + r.width > maxX) maxX = r.x + r.width;
+            if (r.y + r.height > maxY) maxY = r.y + r.height;
+            count += 1;
+          }
+          return count > 0
+            ? { x: Math.round(minX), y: Math.round(minY), width: Math.round(maxX - minX), height: Math.round(maxY - minY) }
+            : null;
+        };
+        const finalBounds = computeRectsUnion(planned) || plan?.bounds || null;
+        const plannedByIdFinal = new Map(planned.map(p => [p.cardId, p]));
+        const finalLanes = Array.isArray(plan?.lanes)
+          ? plan.lanes.map(ln => {
+              const laneIds = Array.isArray(ln?.cardIds) ? ln.cardIds : [];
+              const laneRects = laneIds.map(id => plannedByIdFinal.get(id)).filter(Boolean);
+              const laneUnion = computeRectsUnion(laneRects);
+              return laneUnion
+                ? {
+                    ...ln,
+                    x: laneUnion.x,
+                    y: laneUnion.y,
+                    width: laneUnion.width,
+                    height: laneUnion.height,
+                    bounds: laneUnion,
+                    cardIds: [...laneIds],
+                  }
+                : { ...ln, cardIds: [...laneIds] };
+            })
+          : null;
+
+        storylineMeta = {
+          mode: 'storyline',
+          template: plan?.pattern || storylineTemplate,
+          placements: planned,
+          ...(finalBounds ? { bounds: finalBounds } : {}),
+          ...(finalLanes ? { lanes: finalLanes } : {}),
+        };
+
+        if (safePayload.dryRun === true) {
+          return {
+            ok: true,
+            result: {
+              boardId: activeBoardId,
+              ...storylineMeta,
+              dryRun: true,
+              movedCount: 0,
+              createdCardIds: createdCards.map(c => c.id),
+              frameIds: [],
+              skippedMutex,
+            },
+          };
+        }
+
+        placementsList = planned;
+      }
+
       for (const place of placementsList) {
         if (!place || typeof place !== 'object' || typeof place.cardId !== 'string' || !place.cardId.trim()) continue;
         const card = document.getElementById(place.cardId);
         if (!isDeskCanvasCard(card) || isCardFullscreen(card)) continue;
         // Same-card human interaction mutex (Philosophy #5): never overwrite a card a human is actively dragging/editing.
-        if (state.agentCameraFollow?.canAgentWriteCard?.(card.id) === false) {
+        if (isCardHumanLocked(card)) {
           skippedMutex.push(card.id);
           continue;
         }
@@ -47610,6 +48602,9 @@
         if (!fOp || typeof fOp !== 'object' || Array.isArray(fOp) || !state.entityFrames) continue;
         const action = typeof fOp.action === 'string' ? fOp.action : 'create';
         const safeOpFrameId = sanitizeDeskSafeId(fOp.frameId, 96);
+        const safeLayerDescription = typeof fOp.layerDescription === 'string' && fOp.layerDescription.trim()
+          ? (typeof fOp.layerDescription.toWellFormed === 'function' ? fOp.layerDescription.toWellFormed() : fOp.layerDescription).replace(/\r/g, '').trim().slice(0, 280)
+          : undefined;
         if (action === 'create') {
           frameCreateSeq += 1;
           const validCardIds = [];
@@ -47628,6 +48623,7 @@
             frameId: safeFrameId,
             subjectId: safeSubjectId,
             label: safeLabel,
+            ...(safeLayerDescription !== undefined ? { layerDescription: safeLayerDescription } : {}),
             cardIds: validCardIds,
             skipLeftNudge: validCardIds.length > 0,
             skipCameraGlide: true,
@@ -47645,15 +48641,24 @@
                 beforeRectById.set(memberId, persistentEntityGeometry(memberCard));
               }
             }
+            if (safeLayerDescription !== undefined) {
+              state.entityFrames.updateFrameMetadata?.(safeOpFrameId, { layerDescription: safeLayerDescription });
+            }
             state.entityFrames.bindCard?.(safeOpFrameId, fOp.cardId);
             touchedFrames.push(safeOpFrameId);
           }
         } else if (action === 'unbind' && typeof fOp.cardId === 'string' && fOp.cardId) {
           state.entityFrames.unbindCard?.(fOp.cardId, safeOpFrameId || null);
         } else if (action === 'collapse' && safeOpFrameId) {
+          if (safeLayerDescription !== undefined) {
+            state.entityFrames.updateFrameMetadata?.(safeOpFrameId, { layerDescription: safeLayerDescription });
+          }
           state.entityFrames.toggleCollapse?.(safeOpFrameId, true);
           touchedFrames.push(safeOpFrameId);
         } else if (action === 'expand' && safeOpFrameId) {
+          if (safeLayerDescription !== undefined) {
+            state.entityFrames.updateFrameMetadata?.(safeOpFrameId, { layerDescription: safeLayerDescription });
+          }
           state.entityFrames.toggleCollapse?.(safeOpFrameId, false);
           touchedFrames.push(safeOpFrameId);
         } else if (action === 'remove' && safeOpFrameId) {
@@ -47681,16 +48686,20 @@
       return {
         ok: true,
         result: {
+          boardId: activeBoardId,
           undoGroupId: undoRes?.undoGroupId || undoGroupId,
           movedCount: movedItems.length,
           createdCardIds: createdCards.map(c => c.id),
           frameIds: touchedFrames,
           skippedMutex,
+          ...(storylineMeta || {}),
         },
       };
     }
 
     if (op === 'connect') {
+      const boardDeny = enforceVpcBoardScope();
+      if (boardDeny) return boardDeny;
       if (!state.canvasConnectors) return { ok: false, status: 503, error: 'Canvas connectors unavailable' };
       const undoGroupId = safeUndoGroupId();
       const beforeFrames = state.entityFrames?.serialize?.() || null;
@@ -47728,10 +48737,12 @@
         after: { frames: beforeFrames, connectors: afterConnectors, createdCards: [], createdShapes: [] },
         movedItems: [],
       });
-      return { ok: true, result: { undoGroupId: undoRes?.undoGroupId || undoGroupId, ...outcome } };
+      return { ok: true, result: { boardId: activeBoardId, undoGroupId: undoRes?.undoGroupId || undoGroupId, ...outcome } };
     }
 
     if (op === 'annotate') {
+      const boardDeny = enforceVpcBoardScope();
+      if (boardDeny) return boardDeny;
       const undoGroupId = safeUndoGroupId();
       const beforeFrames = state.entityFrames?.serialize?.() || null;
       const beforeConnectors = state.canvasConnectors?.serialize?.() || null;
@@ -47739,7 +48750,76 @@
       const createdShapes = [];
       let createdId = null;
       let widgetWarnings = []; // 임시 이름: 거부한 아트보드 색·참조 목록(없으면 응답 형식 그대로)
+      let placementDecision = null;
+      let placementValidation = null;
+      let widgetSelfAudit = undefined;
+      let widgetAutoRepaired = false;
       const safeRequestedId = sanitizeDeskEntityId(safePayload.id) || undefined;
+      const layoutMod = typeof CanvasLayout !== 'undefined' ? CanvasLayout : null;
+      const PLACEMENT_RELATION_MAP = Object.freeze({
+        auto: 'auto',
+        'update-existing': 'update-existing',
+        'explain-beside': 'explain-beside',
+        'extend-flow': 'extend-flow',
+        'annotate-near': 'annotate-near',
+        'explain-anchor': 'explain-beside',
+        'compare-with': 'explain-beside',
+        standalone: 'auto',
+      });
+      const ALLOWED_PREFERRED_SIDES = new Set(['auto', 'right', 'below', 'left', 'above']);
+      const sanitizePlacementIntent = (raw, defaultTitle = '') => {
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+        const clean = stripProtoKeys(raw);
+        const anchorIds = [];
+        const rawAnchors = Array.isArray(clean.anchorIds)
+          ? clean.anchorIds
+          : (typeof clean.anchorId === 'string' ? [clean.anchorId] : []);
+        for (const aid of rawAnchors.slice(0, 16)) {
+          const safeAid = sanitizeDeskSafeId(aid, 96);
+          if (safeAid && !anchorIds.includes(safeAid)) anchorIds.push(safeAid);
+        }
+        const excludeCardIds = [];
+        if (Array.isArray(clean.excludeCardIds)) {
+          for (const eid of clean.excludeCardIds.slice(0, 32)) {
+            const safeEid = sanitizeDeskSafeId(eid, 96);
+            if (safeEid && !excludeCardIds.includes(safeEid)) excludeCardIds.push(safeEid);
+          }
+        }
+        const rawRelation = typeof clean.relation === 'string' ? clean.relation.trim().toLowerCase() : '';
+        const relation = Object.hasOwn(PLACEMENT_RELATION_MAP, rawRelation)
+          ? PLACEMENT_RELATION_MAP[rawRelation]
+          : 'auto';
+        const rawPreferredSide = typeof clean.preferredSide === 'string' ? clean.preferredSide.trim().toLowerCase() : '';
+        const preferredSide = ALLOWED_PREFERRED_SIDES.has(rawPreferredSide) ? rawPreferredSide : undefined;
+        const updateExistingCandidate = typeof clean.updateExistingCandidate === 'string'
+          ? sanitizeDeskSafeId(clean.updateExistingCandidate, 96)
+          : '';
+        const topic = typeof clean.topic === 'string' && clean.topic.trim()
+          ? clean.topic.trim().slice(0, 120)
+          : undefined;
+        const rawTitle = typeof clean.title === 'string' && clean.title.trim()
+          ? clean.title.trim()
+          : (typeof clean.targetTitle === 'string' && clean.targetTitle.trim() ? clean.targetTitle.trim() : defaultTitle);
+        const title = rawTitle ? String(rawTitle).trim().slice(0, 120) : undefined;
+        const minGap = clampNum(clean.minGap, 0, 240);
+        const rawSize = clean.size && typeof clean.size === 'object'
+          ? clean.size
+          : (clean.targetSize && typeof clean.targetSize === 'object' ? clean.targetSize : null);
+        const sizeW = clampNum(rawSize?.width, 160, 2400);
+        const sizeH = clampNum(rawSize?.height, 100, 2000);
+        return {
+          anchorIds,
+          relation,
+          ...(preferredSide ? { preferredSide } : {}),
+          ...(updateExistingCandidate ? { updateExistingCandidate } : {}),
+          ...(topic ? { topic } : {}),
+          ...(title ? { title } : {}),
+          ...(minGap !== null ? { minGap } : {}),
+          ...(typeof clean.preferViewportVisible === 'boolean' ? { preferViewportVisible: clean.preferViewportVisible } : {}),
+          ...(excludeCardIds.length ? { excludeCardIds } : {}),
+          ...(sizeW !== null && sizeH !== null ? { size: { width: sizeW, height: sizeH } } : {}),
+        };
+      };
 
       if (safePayload.kind === 'widget') {
         const cleanSpec = stripProtoKeys(safePayload.spec);
@@ -47748,27 +48828,452 @@
           return { ok: false, status: 400, reason: validated?.reason || 'invalid-widget', error: validated?.error || '유효하지 않은 위젯 사양입니다.' };
         }
         if (Array.isArray(validated.warnings)) widgetWarnings = validated.warnings;
+        const recommendedSize = typeof VisualWidgets?.computeWidgetRecommendedSize === 'function'
+          ? VisualWidgets.computeWidgetRecommendedSize(validated.widget)
+          : null;
+        const innerAudit = typeof VisualWidgets?.auditWidgetInnerSpecGeometry === 'function'
+          ? VisualWidgets.auditWidgetInnerSpecGeometry(validated.widget)
+          : null;
+        const innerIssues = Array.isArray(innerAudit?.warnings)
+          ? innerAudit.warnings
+          : (Array.isArray(innerAudit?.defects) ? innerAudit.defects : []);
+        if (innerIssues.length > 0) {
+          widgetWarnings = [...widgetWarnings, ...innerIssues];
+        }
         const safeGeom = sanitizeDeskGeometry(safePayload.geometry, { minWidth: 320, minHeight: 150 });
+        const cleanIntent = sanitizePlacementIntent(safePayload.placementIntent, validated.widget.title || '');
+        const autoAvoidOverlap = safePayload.autoAvoidOverlap === true;
+        const chromeless = validated.widget.variant === 'artboard';
+        const liveTopography = collectLiveDeskTopographyState().rawTopography;
+        let resolvedGeom = safeGeom;
+
+        const skipAutoAudit = safePayload.skipAutoAudit === true || safePayload.autoSelfAudit === false;
+        const runWidgetPostPlacementSelfAudit = (targetCard, isChromeless) => {
+          if (typeof isCardFullscreen === 'function' && isCardFullscreen(targetCard)) {
+            return { selfAudit: null, autoRepaired: false };
+          }
+          if (skipAutoAudit) return { selfAudit: undefined, autoRepaired: false };
+          const visualAuditMod = typeof VisualAudit !== 'undefined' ? VisualAudit : null;
+          if (
+            !targetCard
+            || targetCard.isConnected === false
+            || typeof visualAuditMod?.extractVisualElementInventory !== 'function'
+            || typeof visualAuditMod?.auditVisualRegionGeometry !== 'function'
+          ) {
+            return { selfAudit: undefined, autoRepaired: false };
+          }
+          const isNodeVis = (el) => {
+            if (!el || el.hidden === true || el.isConnected === false) return false;
+            try {
+              const cs = typeof window?.getComputedStyle === 'function' ? window.getComputedStyle(el) : null;
+              if (cs && (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse' || Number(cs.opacity) === 0)) {
+                return false;
+              }
+            } catch {}
+            return true;
+          };
+          const readRect = (el) => {
+            try {
+              const r = el?.getBoundingClientRect?.();
+              if (!r || ![r.left, r.top, r.width, r.height].every(Number.isFinite) || r.width <= 0 || r.height <= 0) return null;
+              const right = Number.isFinite(r.right) ? r.right : r.left + r.width;
+              const bottom = Number.isFinite(r.bottom) ? r.bottom : r.top + r.height;
+              return { left: r.left, top: r.top, right, bottom, width: r.width, height: r.height };
+            } catch {
+              return null;
+            }
+          };
+          const camZoom = Number.isFinite(state.zoom) && state.zoom > 0 ? state.zoom : 1;
+          const chromeLayerEl = document.getElementById?.('egd-card-chrome-layer') || null;
+          const chromeActive = Boolean(
+            document?.documentElement?.getAttribute?.('data-egd-card-chrome-layer') === '1'
+            || document?.documentElement?.dataset?.egdCardChromeLayer === '1'
+            || (chromeLayerEl && !chromeLayerEl.hidden)
+          );
+          const measureOuter = (c) => {
+            const r = readRect(c);
+            if (!r) return null;
+            const cArt = c.classList?.contains?.('egd-widget-card-artboard') === true
+              || c._widgetRecord?.variant === 'artboard'
+              || c.dataset?.widgetVariant === 'artboard';
+            if (chromeActive && !cArt) {
+              const chromeH = Math.round(32 * Math.min(1, camZoom));
+              return { left: r.left, top: r.top - chromeH, right: r.right, bottom: r.bottom, width: r.width, height: r.height + chromeH };
+            }
+            return r;
+          };
+          const SELF_HUD_IDS = ['egd-desk-rail', 'egd-dock', 'egd-side-dock', 'egd-canvas-design-bar', 'egd-storyline-hud', 'egd-desk-minimap', 'egd-preset-bag', 'egd-zoom-indicator'];
+          const measureHudRects = () => {
+            const out = [];
+            for (const hid of SELF_HUD_IDS) {
+              const hel = document.getElementById?.(hid) || null;
+              if (!hel || !isNodeVis(hel)) continue;
+              const hr = readRect(hel);
+              if (hr) out.push({ id: hid, rect: hr });
+            }
+            return out;
+          };
+          const measureOtherCards = () => {
+            const out = [];
+            for (const c of document.querySelectorAll?.('#egd-canvas-layer > .egd-canvas-card') || []) {
+              if (!c?.id || c.id === targetCard.id || c.hidden || c.classList?.contains?.('egd-side-dock-card') || !isNodeVis(c)) continue;
+              const cr = measureOuter(c);
+              if (cr) out.push({ id: c.id, rect: cr });
+            }
+            return out;
+          };
+          const runAuditOnce = () => {
+            const ownRect = measureOuter(targetCard);
+            const otherCards = measureOtherCards();
+            const hRects = measureHudRects();
+            const rawInv = visualAuditMod.extractVisualElementInventory(targetCard, {
+              cardId: targetCard.id,
+              cardRect: ownRect,
+              zoom: 1,
+              rectScale: camZoom,
+            });
+            const filtered = Array.isArray(rawInv?.elements)
+              ? rawInv.elements.filter(elItem => elItem?.tag !== 'col' && elItem?.role !== 'table-col')
+              : [];
+            const inv = { ...rawInv, elements: filtered, elementCount: filtered.length };
+            const audit = visualAuditMod.auditVisualRegionGeometry(inv, {
+              neighborCardRects: otherCards,
+              hudRects: hRects,
+              cardWorldRect: persistentEntityGeometry(targetCard),
+              rectScale: camZoom,
+            });
+            return { audit, ownRect, hRects };
+          };
+
+          const first = runAuditOnce();
+          let finalAudit = first.audit;
+          let autoRepaired = false;
+
+          const canMutate = !(typeof isCardFullscreen === 'function' && isCardFullscreen(targetCard))
+            && !(typeof isCardHumanLocked === 'function' && isCardHumanLocked(targetCard));
+          if (canMutate && first.audit) {
+            const curGeom = persistentEntityGeometry(targetCard);
+            const bodyEl = targetCard.querySelector?.('.egd-widget-card-body') || targetCard.querySelector?.('.egd-widget-body') || null;
+            const bodyOverflowH = bodyEl && bodyEl.clientHeight > 0 && bodyEl.scrollHeight > bodyEl.clientHeight + 2
+              ? Math.ceil(bodyEl.scrollHeight - bodyEl.clientHeight)
+              : 0;
+            const resizeSug = (first.audit.repairSuggestions || []).find(s => s.action === 'resize_card' && s.cardId === targetCard.id) || null;
+            const hasHudGraze = (first.audit.defects || []).some(d => d.code === 'hud_occlusion');
+            const hudMoveSug = hasHudGraze
+              ? (first.audit.repairSuggestions || []).find(s => s.action === 'move_card' && s.cardId === targetCard.id) || null
+              : null;
+
+            const rawDeltaW = resizeSug ? (resizeSug.deltaWidth || 0) : 0;
+            const rawDeltaH = Math.max(resizeSug ? (resizeSug.deltaHeight || 0) : 0, bodyOverflowH > 0 ? bodyOverflowH + 8 : 0);
+            const shouldResize = (rawDeltaW > 0 || rawDeltaH > 0) && rawDeltaW <= 240 && rawDeltaH <= 240;
+            const shouldNudgeHud = Boolean(hasHudGraze && hudMoveSug?.suggestedGeometry);
+
+            if (shouldResize || shouldNudgeHud) {
+              const baseW = Math.round(curGeom.width);
+              const baseH = Math.round(curGeom.height);
+              const candGeom = {
+                x: shouldNudgeHud ? Math.round(hudMoveSug.suggestedGeometry.x) : Math.round(curGeom.x),
+                y: shouldNudgeHud ? Math.round(hudMoveSug.suggestedGeometry.y) : Math.round(curGeom.y),
+                width: shouldResize && rawDeltaW > 0
+                  ? Math.max(baseW, Math.min(1180, Math.round(curGeom.width + rawDeltaW)))
+                  : baseW,
+                height: shouldResize && rawDeltaH > 0
+                  ? Math.max(baseH, Math.min(960, Math.round(curGeom.height + rawDeltaH)))
+                  : baseH,
+              };
+              const changed = candGeom.x !== Math.round(curGeom.x)
+                || candGeom.y !== Math.round(curGeom.y)
+                || candGeom.width !== Math.round(curGeom.width)
+                || candGeom.height !== Math.round(curGeom.height);
+              if (changed) {
+                const freshTopo = collectLiveDeskTopographyState().rawTopography;
+                let safeToApply = true;
+                if (freshTopo && typeof layoutMod?.validateExplicitGeometry === 'function') {
+                  const val = layoutMod.validateExplicitGeometry(freshTopo, candGeom, {
+                    chromeless: isChromeless,
+                    excludeCardIds: [targetCard.id],
+                  });
+                  if (!val || val.ok !== true) safeToApply = false;
+                }
+                if (safeToApply && freshTopo && Array.isArray(freshTopo.frames)) {
+                  const chromeTop = isChromeless ? 0 : Math.max(32, Math.ceil(32 / Math.max(0.1, camZoom)));
+                  const fp = { x: candGeom.x, y: candGeom.y - chromeTop, width: candGeom.width, height: candGeom.height + chromeTop };
+                  for (const frame of freshTopo.frames) {
+                    if (!frame || frame.visible === false || frame.hidden === true) continue;
+                    const members = Array.isArray(frame.cardIds) ? frame.cardIds : (Array.isArray(frame.memberIds) ? frame.memberIds : []);
+                    if (members.includes(targetCard.id)) continue;
+                    const fr = frame.rect || frame.bounds;
+                    if (!fr || !Number.isFinite(fr.x) || !Number.isFinite(fr.y) || !(fr.width > 0) || !(fr.height > 0)) continue;
+                    const ox = Math.min(fp.x + fp.width, fr.x + fr.width) - Math.max(fp.x, fr.x);
+                    const oy = Math.min(fp.y + fp.height, fr.y + fr.height) - Math.max(fp.y, fr.y);
+                    if (ox > 0 && oy > 0) { safeToApply = false; break; }
+                  }
+                }
+                if (safeToApply) {
+                  applyPersistentEntityGeometry(targetCard, candGeom);
+                  try { state.cardChromeLayer?.syncNow?.(); } catch {}
+                  autoRepaired = true;
+                  finalAudit = runAuditOnce().audit;
+                }
+              }
+            }
+          }
+
+          return {
+            selfAudit: {
+              ok: Boolean(finalAudit?.ok),
+              defectCount: Number.isFinite(finalAudit?.defectCount) ? finalAudit.defectCount : 0,
+              repairSuggestions: Array.isArray(finalAudit?.repairSuggestions) ? finalAudit.repairSuggestions : [],
+            },
+            autoRepaired,
+          };
+        };
+
+        if (cleanIntent || !safeGeom) {
+          const targetSize = {
+            width: safeGeom?.width || cleanIntent?.size?.width || recommendedSize?.width || 460,
+            height: safeGeom?.height || cleanIntent?.size?.height || recommendedSize?.height || 320,
+          };
+          const solverIntent = {
+            ...(cleanIntent || {}),
+            title: cleanIntent?.title || validated.widget.title || '',
+            size: targetSize,
+            chromeless,
+            kind: chromeless ? 'artboard' : 'widget',
+          };
+          if (liveTopography && typeof layoutMod?.resolveContextualPlacement === 'function') {
+            placementDecision = layoutMod.resolveContextualPlacement(liveTopography, solverIntent);
+          }
+          const updateCardId = placementDecision?.action === 'update-existing'
+            ? (placementDecision.updateCardId || placementDecision.updateExistingCandidate?.cardId || null)
+            : null;
+          if (updateCardId) {
+            const existingCard = document.getElementById(updateCardId);
+            if (
+              isDeskCanvasCard(existingCard)
+              && typeof existingCard._renderWidgetRecord === 'function'
+              && !isCardHumanLocked(existingCard)
+            ) {
+              const beforeWidget = cloneJson(existingCard._widgetRecord);
+              const beforeGeom = persistentEntityGeometry(existingCard);
+              const beforePlacementMeta = existingCard._placementMeta ? cloneJson(existingCard._placementMeta) : null;
+              const renderedOk = existingCard._renderWidgetRecord(validated.widget);
+              if (renderedOk !== false) {
+                existingCard.classList?.toggle?.('egd-widget-card-artboard', chromeless);
+                let afterGeom = beforeGeom;
+                if (
+                  !(typeof isCardFullscreen === 'function' && isCardFullscreen(existingCard))
+                  && recommendedSize
+                  && Number.isFinite(beforeGeom?.width)
+                  && Number.isFinite(beforeGeom?.height)
+                  && (recommendedSize.width > beforeGeom.width || recommendedSize.height > beforeGeom.height)
+                ) {
+                  const expandedGeom = {
+                    x: beforeGeom.x,
+                    y: beforeGeom.y,
+                    width: Math.max(beforeGeom.width, recommendedSize.width),
+                    height: Math.max(beforeGeom.height, recommendedSize.height),
+                  };
+                  const canExpand = !liveTopography || typeof layoutMod?.validateExplicitGeometry !== 'function'
+                    ? true
+                    : layoutMod.validateExplicitGeometry(liveTopography, expandedGeom, {
+                        chromeless,
+                        excludeCardIds: [existingCard.id],
+                      })?.ok === true;
+                  if (canExpand) {
+                    applyPersistentEntityGeometry(existingCard, expandedGeom);
+                    afterGeom = persistentEntityGeometry(existingCard);
+                  }
+                }
+                const selfAuditRes = runWidgetPostPlacementSelfAudit(existingCard, chromeless);
+                if (selfAuditRes.autoRepaired) {
+                  afterGeom = persistentEntityGeometry(existingCard);
+                }
+                const nextPlacementMeta = {
+                  topic: cleanIntent?.topic || beforePlacementMeta?.topic || null,
+                  anchorIds: cleanIntent?.anchorIds?.length
+                    ? [...cleanIntent.anchorIds]
+                    : (beforePlacementMeta?.anchorIds ? [...beforePlacementMeta.anchorIds] : []),
+                };
+                existingCard._placementMeta = nextPlacementMeta;
+                markAgendaDirty('widget-update', existingCard);
+                state.canvasConnectors?.syncAll?.();
+                try { state.cardChromeLayer?.syncNow?.(); } catch {}
+                refreshDeskMinimap?.();
+                if (typeof scheduleDeskSessionSave === 'function') scheduleDeskSessionSave();
+                const geomChanged = Boolean(
+                  beforeGeom && afterGeom
+                  && (beforeGeom.x !== afterGeom.x || beforeGeom.y !== afterGeom.y
+                    || beforeGeom.width !== afterGeom.width || beforeGeom.height !== afterGeom.height)
+                );
+                const undoRes = state.recordAtomicUndoGroup?.(undoGroupId, {
+                  before: {
+                    frames: beforeFrames,
+                    connectors: beforeConnectors,
+                    updatedWidgets: [{ id: existingCard.id, widget: beforeWidget, placementMeta: beforePlacementMeta }],
+                  },
+                  after: {
+                    frames: beforeFrames,
+                    connectors: beforeConnectors,
+                    createdCards: [],
+                    createdShapes: [],
+                    updatedWidgets: [{ id: existingCard.id, widget: cloneJson(existingCard._widgetRecord), placementMeta: nextPlacementMeta }],
+                  },
+                  movedItems: geomChanged ? [{ id: existingCard.id, before: beforeGeom, after: afterGeom }] : [],
+                });
+                const decisionWithId = { ...placementDecision, updateCardId: existingCard.id };
+                return {
+                  ok: true,
+                  result: {
+                    boardId: activeBoardId,
+                    undoGroupId: undoRes?.undoGroupId || undoGroupId,
+                    kind: 'widget',
+                    createdId: existingCard.id,
+                    updatedExisting: true,
+                    placementDecision: decisionWithId,
+                    ...(selfAuditRes.selfAudit ? { selfAudit: selfAuditRes.selfAudit } : {}),
+                    autoRepaired: selfAuditRes.autoRepaired,
+                    ...(widgetWarnings.length ? { warnings: widgetWarnings } : {}),
+                  },
+                };
+              }
+            }
+            // Existing card could not be updated in place (e.g. human drag mutex): place cleanly beside it instead.
+            if (liveTopography && typeof layoutMod?.resolveContextualPlacement === 'function') {
+              placementDecision = layoutMod.resolveContextualPlacement(liveTopography, {
+                ...solverIntent,
+                relation: 'extend-flow',
+                updateExistingCandidate: undefined,
+                topic: undefined,
+                title: undefined,
+                anchorIds: solverIntent.anchorIds?.length ? solverIntent.anchorIds : [updateCardId],
+              });
+            }
+          }
+          if (placementDecision?.geometry) {
+            resolvedGeom = {
+              x: Math.round(placementDecision.geometry.x),
+              y: Math.round(placementDecision.geometry.y),
+              width: Math.round(placementDecision.geometry.width),
+              height: Math.round(placementDecision.geometry.height),
+            };
+          } else if (safeGeom) {
+            resolvedGeom = {
+              x: safeGeom.x ?? 180,
+              y: safeGeom.y ?? 140,
+              width: safeGeom.width ?? targetSize.width,
+              height: safeGeom.height ?? targetSize.height,
+            };
+          } else {
+            resolvedGeom = { x: 180, y: 140, width: targetSize.width, height: targetSize.height };
+          }
+        } else if (liveTopography && typeof layoutMod?.validateExplicitGeometry === 'function') {
+          const checkGeom = {
+            x: safeGeom.x ?? 180,
+            y: safeGeom.y ?? 140,
+            width: safeGeom.width ?? recommendedSize?.width ?? 460,
+            height: safeGeom.height ?? recommendedSize?.height ?? 320,
+          };
+          const val = layoutMod.validateExplicitGeometry(liveTopography, checkGeom, { chromeless });
+          if (val && !val.ok) {
+            if (autoAvoidOverlap && val.repairSuggestion?.geometry) {
+              placementDecision = val.repairSuggestion;
+              resolvedGeom = {
+                x: Math.round(val.repairSuggestion.geometry.x),
+                y: Math.round(val.repairSuggestion.geometry.y),
+                width: Math.round(val.repairSuggestion.geometry.width),
+                height: Math.round(val.repairSuggestion.geometry.height),
+              };
+            } else {
+              placementValidation = {
+                ok: false,
+                collisions: val.collisions,
+                hudOverlapPx2: val.hudOverlapPx2,
+                repairSuggestion: val.repairSuggestion,
+              };
+            }
+          }
+        }
+
         const card = spawnVisualWidgetCard({
           id: safeRequestedId,
           spec: validated.widget,
-          geometry: safeGeom,
+          geometry: resolvedGeom,
           quietReveal: true,
           activate: false,
         });
         if (!card) return { ok: false, status: 500, error: '시각 위젯 카드 생성에 실패했습니다.' };
+        if (cleanIntent?.topic || cleanIntent?.anchorIds?.length) {
+          card._placementMeta = {
+            topic: cleanIntent.topic || null,
+            anchorIds: cleanIntent.anchorIds ? [...cleanIntent.anchorIds] : [],
+          };
+        }
+        const selfAuditRes = runWidgetPostPlacementSelfAudit(card, chromeless);
+        widgetSelfAudit = selfAuditRes.selfAudit;
+        widgetAutoRepaired = selfAuditRes.autoRepaired;
         createdId = card.id;
         createdCards.push({ id: card.id, kind: 'widget', widget: cloneJson(card._widgetRecord), geometry: persistentEntityGeometry(card) });
       } else if (safePayload.kind === 'memo') {
         const text = String(safePayload.text || '').slice(0, 420);
         const safeGeom = sanitizeDeskGeometry(safePayload.geometry, { minWidth: 160, minHeight: 100 });
-        const point = safeGeom && Number.isFinite(safeGeom.x) && Number.isFinite(safeGeom.y)
-          ? { x: safeGeom.x, y: safeGeom.y }
+        const cleanIntent = sanitizePlacementIntent(safePayload.placementIntent, text.slice(0, 64));
+        const autoAvoidOverlap = safePayload.autoAvoidOverlap === true;
+        let resolvedGeom = safeGeom;
+        if (cleanIntent || autoAvoidOverlap) {
+          const liveTopography = collectLiveDeskTopographyState().rawTopography;
+          if (cleanIntent && liveTopography && typeof layoutMod?.resolveContextualPlacement === 'function') {
+            const targetSize = {
+              width: safeGeom?.width || cleanIntent.size?.width || 280,
+              height: safeGeom?.height || cleanIntent.size?.height || 180,
+            };
+            placementDecision = layoutMod.resolveContextualPlacement(liveTopography, {
+              ...cleanIntent,
+              relation: cleanIntent.relation === 'update-existing' ? 'annotate-near' : cleanIntent.relation,
+              size: targetSize,
+              chromeless: false,
+              kind: 'memo',
+            });
+            if (placementDecision?.geometry) {
+              resolvedGeom = {
+                x: Math.round(placementDecision.geometry.x),
+                y: Math.round(placementDecision.geometry.y),
+                width: Math.round(placementDecision.geometry.width),
+                height: Math.round(placementDecision.geometry.height),
+              };
+            }
+          } else if (autoAvoidOverlap && safeGeom && liveTopography && typeof layoutMod?.validateExplicitGeometry === 'function') {
+            const checkGeom = {
+              x: safeGeom.x ?? 180,
+              y: safeGeom.y ?? 140,
+              width: safeGeom.width ?? 280,
+              height: safeGeom.height ?? 180,
+            };
+            const val = layoutMod.validateExplicitGeometry(liveTopography, checkGeom, { chromeless: false });
+            if (val && !val.ok && val.repairSuggestion?.geometry) {
+              placementDecision = val.repairSuggestion;
+              resolvedGeom = {
+                x: Math.round(val.repairSuggestion.geometry.x),
+                y: Math.round(val.repairSuggestion.geometry.y),
+                width: Math.round(val.repairSuggestion.geometry.width),
+                height: Math.round(val.repairSuggestion.geometry.height),
+              };
+            }
+          }
+        }
+        const point = resolvedGeom && Number.isFinite(resolvedGeom.x) && Number.isFinite(resolvedGeom.y)
+          ? { x: resolvedGeom.x, y: resolvedGeom.y }
           : undefined;
         const memo = spawnMemoCard({ restore: true, text, point });
         if (!memo) return { ok: false, status: 500, error: '메모 카드 생성에 실패했습니다.' };
         if (safeRequestedId && typeof retargetRestoredEntityId === 'function') retargetRestoredEntityId(memo, safeRequestedId);
-        if (safeGeom) applyPersistentEntityGeometry(memo, safeGeom);
+        if (resolvedGeom) applyPersistentEntityGeometry(memo, resolvedGeom);
+        if (cleanIntent?.topic || cleanIntent?.anchorIds?.length) {
+          memo._placementMeta = {
+            topic: cleanIntent.topic || null,
+            anchorIds: cleanIntent.anchorIds ? [...cleanIntent.anchorIds] : [],
+          };
+        }
         createdId = memo.id;
         createdCards.push({ id: memo.id, kind: 'memo', text, geometry: persistentEntityGeometry(memo) });
       } else if (safePayload.kind === 'highlight' || safePayload.kind === 'arrow') {
@@ -47811,16 +49316,1041 @@
         after: { frames: beforeFrames, connectors: beforeConnectors, createdCards, createdShapes },
         movedItems: [],
       });
-      return { ok: true, result: { undoGroupId: undoRes?.undoGroupId || undoGroupId, kind: payload.kind, createdId, ...(widgetWarnings.length ? { warnings: widgetWarnings } : {}) } };
+      return {
+        ok: true,
+        result: {
+          boardId: activeBoardId,
+          undoGroupId: undoRes?.undoGroupId || undoGroupId,
+          kind: payload.kind, createdId, ...(widgetWarnings.length ? { warnings: widgetWarnings } : {}),
+          ...(placementDecision ? { placementDecision } : {}),
+          ...(placementValidation ? { placementValidation } : {}),
+          ...(widgetSelfAudit ? { selfAudit: widgetSelfAudit } : {}),
+          ...(safePayload.kind === 'widget' ? { autoRepaired: widgetAutoRepaired } : {}),
+        },
+      };
+    }
+
+    if (op === 'audit_visual') {
+      const boardDeny = enforceVpcBoardScope();
+      if (boardDeny) return boardDeny;
+      try { state.canvasDesignBar?.syncClearance?.({ immediate: true }); } catch {}
+      const vpcMode = safePayload.vpcMode === true;
+      const VPC_AUTH_OPAQUE_HOSTS = ['claude.ai', 'claude.com', 'anthropic.com', 'auth.openai.com', 'auth0.openai.com', 'platform.openai.com', 'chatgpt.com'];
+      const VPC_FORBIDDEN_CARD_SCOPES = new Set(['owner_private_dm', 'private_dm', 'browser_cookies', 'credentials', 'auth', 'auth_opaque', 'private']);
+      const VPC_SENSITIVE_HOST_RE = /(?:^|\.)(?:accounts?|login|signin|sign-in|auth\d*|oauth\d*|sso|id|appleid)\./i;
+      const VPC_SENSITIVE_PATH_RE = /(?:^|\/)(?:login|signin|sign-in|oauth\d*|sso|auth|authorize|accounts?|password|passwd|2fa|mfa|session)(?:\/|$)/i;
+      const isVpcSensitiveAuthUrl = (rawUrl, depth = 0) => {
+        if (typeof rawUrl !== 'string' || !rawUrl.trim()) return false;
+        if (depth > 4) return true;
+        const trimmed = rawUrl.trim();
+        if (typeof ScreenshotMask !== 'undefined' && typeof ScreenshotMask?.isSensitivePreviewUrl === 'function') {
+          try { if (ScreenshotMask.isSensitivePreviewUrl(trimmed) === true) return true; } catch {}
+        }
+        if (/^(?:view-source|blob|jar):/i.test(trimmed)) {
+          return isVpcSensitiveAuthUrl(trimmed.replace(/^(?:view-source|blob|jar):/i, ''), depth + 1);
+        }
+        let parsed;
+        try { parsed = new URL(trimmed); } catch { return false; }
+        if (parsed.protocol === 'about:') {
+          const page = String(parsed.pathname || '').toLowerCase().replace(/^\/+/, '').split(/[?#]/)[0];
+          if (/^(?:neterror|certerror|blocked)$/.test(page)) {
+            const orig = parsed.searchParams.get('u');
+            return typeof orig === 'string' && orig ? isVpcSensitiveAuthUrl(orig, depth + 1) : false;
+          }
+          return /^(?:logins|passwords|preferences|profiles|accounts|sync|debugging)$/.test(page);
+        }
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+        if (parsed.username || parsed.password) return true;
+        const rawHost = parsed.hostname.toLowerCase();
+        if (!rawHost) return true;
+        if (!rawHost.startsWith('[')) {
+          const stripped = rawHost.replace(/\.$/, '');
+          if (!stripped || stripped.split('.').some((lbl) => !lbl)) return true;
+        }
+        const host = rawHost.replace(/\.$/, '');
+        if (VPC_AUTH_OPAQUE_HOSTS.some((h) => host === h || host.endsWith(`.${h}`))) return true;
+        if (VPC_SENSITIVE_HOST_RE.test(host)) return true;
+        if (VPC_SENSITIVE_PATH_RE.test(parsed.pathname || '/')) return true;
+        return false;
+      };
+      const isVpcOpaqueOrPrivateCard = (card) => {
+        if (!card || typeof card !== 'object') return false;
+        if (
+          card.dataset?.egdOpaque === '1' || card.dataset?.egdOpaque === 'true'
+          || card.getAttribute?.('data-egd-opaque') === '1' || card.getAttribute?.('data-egd-opaque') === 'true'
+          || card.dataset?.egdPrivate === '1' || card.dataset?.egdPrivate === 'true'
+          || card.getAttribute?.('data-egd-private') === '1' || card.getAttribute?.('data-egd-private') === 'true'
+          || card.dataset?.egdAuthOpaque === '1' || card.dataset?.egdAuthOpaque === 'true'
+          || card.getAttribute?.('data-egd-auth-opaque') === '1' || card.getAttribute?.('data-egd-auth-opaque') === 'true'
+          || card.dataset?.egdPrivateDm === '1' || card.dataset?.egdPrivateDm === 'true'
+          || card.getAttribute?.('data-egd-private-dm') === '1' || card.getAttribute?.('data-egd-private-dm') === 'true'
+          || card.dataset?.codexRole === 'auth' || card.getAttribute?.('data-codex-role') === 'auth'
+          || card.classList?.contains?.('egd-chat-card') === true
+          || Boolean(card.id && state?.codex?.authCardEntityId && card.id === state.codex.authCardEntityId)
+        ) {
+          return true;
+        }
+        const flagKeys = [
+          'opaque', 'authOpaque', 'privateDm', 'isOwnerPrivateDm', 'ownerPrivateDm',
+          'private', 'isPrivate', 'dataPrivate', 'sensitive', 'dataSensitive',
+          'privateBrowsing', 'usePrivateBrowsing', 'authRole', 'loginOnly',
+        ];
+        for (const obj of [card, card._sourceRef, card._browserState, card._browserIdentity, card._widgetRecord]) {
+          if (!obj || typeof obj !== 'object') continue;
+          if (flagKeys.some((k) => obj[k] === true)) return true;
+          if (typeof obj.privateBrowsingId === 'number' && obj.privateBrowsingId > 0) return true;
+          if (typeof obj.originAttributes?.privateBrowsingId === 'number' && obj.originAttributes.privateBrowsingId > 0) return true;
+          if (typeof obj.browserIdentity?.privateBrowsingId === 'number' && obj.browserIdentity.privateBrowsingId > 0) return true;
+          for (const field of [obj.scope, obj.kind, obj.type, obj.visibility]) {
+            if (typeof field === 'string' && VPC_FORBIDDEN_CARD_SCOPES.has(field.trim().toLowerCase())) return true;
+          }
+        }
+        let cardUrlField = '';
+        try { cardUrlField = card.querySelector?.('.egd-card-url')?.value || ''; } catch {}
+        const candidateUrls = [
+          card._xulBrowser?.currentURI?.spec,
+          card._xulBrowser?.documentURI?.spec,
+          card._xulBrowser?.browsingContext?.currentWindowGlobal?.documentURI?.spec,
+          card._browserState?.uri,
+          card._browserState?.url,
+          card._sourceRef?.uri,
+          card._sourceRef?.url,
+          card.dataset?.url,
+          card.dataset?.uri,
+          card.getAttribute?.('data-url'),
+          card.getAttribute?.('data-uri'),
+          card.url,
+          card.uri,
+          cardUrlField,
+        ];
+        for (const u of candidateUrls) {
+          if (isVpcSensitiveAuthUrl(u)) return true;
+        }
+        return false;
+      };
+      const excludedOpaqueCardIds = new Set();
+      if (vpcMode) {
+        for (const c of document.querySelectorAll?.('#egd-canvas-layer > .egd-canvas-card') || []) {
+          if (c?.id && isVpcOpaqueOrPrivateCard(c)) excludedOpaqueCardIds.add(c.id);
+        }
+      }
+      const visualAuditMod = typeof VisualAudit !== 'undefined' ? VisualAudit : null;
+      if (
+        typeof visualAuditMod?.extractVisualElementInventory !== 'function'
+        || typeof visualAuditMod?.auditVisualRegionGeometry !== 'function'
+      ) {
+        return { ok: false, status: 503, error: 'VisualAudit engine unavailable' };
+      }
+      const isNodeVisible = (el) => {
+        if (!el || el.hidden === true || el.isConnected === false) return false;
+        try {
+          const cs = typeof window?.getComputedStyle === 'function' ? window.getComputedStyle(el) : null;
+          if (cs && (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse' || Number(cs.opacity) === 0)) {
+            return false;
+          }
+        } catch {}
+        return true;
+      };
+      const readClientRect = (el) => {
+        try {
+          const r = el?.getBoundingClientRect?.();
+          if (!r || ![r.left, r.top, r.width, r.height].every(Number.isFinite) || r.width <= 0 || r.height <= 0) return null;
+          const right = Number.isFinite(r.right) ? r.right : r.left + r.width;
+          const bottom = Number.isFinite(r.bottom) ? r.bottom : r.top + r.height;
+          return { left: r.left, top: r.top, right, bottom, width: r.width, height: r.height };
+        } catch {
+          return null;
+        }
+      };
+      const chromeLayerEl = document.getElementById?.('egd-card-chrome-layer') || null;
+      const chromeLayerActive = Boolean(
+        document?.documentElement?.getAttribute?.('data-egd-card-chrome-layer') === '1'
+        || document?.documentElement?.dataset?.egdCardChromeLayer === '1'
+        || (chromeLayerEl && !chromeLayerEl.hidden)
+      );
+      const cameraZoom = Number.isFinite(state.zoom) && state.zoom > 0 ? state.zoom : 1;
+      const measureCardOuterRect = (card) => {
+        const rect = readClientRect(card);
+        if (!rect) return null;
+        const isArtboard = card.classList?.contains?.('egd-widget-card-artboard') === true
+          || card._widgetRecord?.variant === 'artboard'
+          || card.dataset?.widgetVariant === 'artboard';
+        if (chromeLayerActive && !isArtboard) {
+          let chromeBarHeight = Math.round(32 * Math.min(1, cameraZoom));
+          if (chromeLayerEl && card.id && typeof chromeLayerEl.querySelector === 'function') {
+            try {
+              const escId = typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(card.id) : card.id;
+              const barEl = chromeLayerEl.querySelector(`.egd-card-chrome-item[data-card-id="${escId}"] > .egd-card-chrome-bar`);
+              if (barEl && isNodeVisible(barEl)) {
+                const barRect = readClientRect(barEl);
+                if (barRect && barRect.height > 0 && barRect.top < rect.top) {
+                  chromeBarHeight = Math.max(0, Math.min(48, rect.top - barRect.top));
+                }
+              }
+            } catch {}
+          }
+          const top = rect.top - chromeBarHeight;
+          return {
+            left: rect.left,
+            top,
+            right: rect.right,
+            bottom: rect.bottom,
+            width: rect.width,
+            height: rect.height + chromeBarHeight,
+          };
+        }
+        return rect;
+      };
+
+      const targetCards = [];
+      let directRegionEl = null;
+      const rawCardId = typeof safePayload.cardId === 'string' && safePayload.cardId.trim()
+        ? sanitizeDeskSafeId(safePayload.cardId, 96)
+        : '';
+      const rawCardIds = Array.isArray(safePayload.cardIds) ? safePayload.cardIds : null;
+      const rawRegionSelector = typeof safePayload.regionSelector === 'string' && safePayload.regionSelector.trim()
+        ? safePayload.regionSelector.trim().slice(0, 120)
+        : '';
+
+      if (rawCardId) {
+        const el = document.getElementById?.(rawCardId) || null;
+        if (!isDeskCanvasCard(el)) {
+          return { ok: false, status: 404, error: '감사 대상 카드를 찾을 수 없습니다.' };
+        }
+        if (vpcMode && isVpcOpaqueOrPrivateCard(el)) {
+          return { ok: false, status: 403, code: 'OPAQUE_CARD_DENIED', boardId: activeBoardId, error: 'Target card is opaque or private in Virtual PC mode' };
+        }
+        targetCards.push(el);
+      } else if (rawCardIds && rawCardIds.length > 0) {
+        const seen = new Set();
+        let sawOpaqueRequested = false;
+        for (const rawId of rawCardIds.slice(0, 24)) {
+          const cid = sanitizeDeskSafeId(rawId, 96);
+          if (!cid || seen.has(cid)) continue;
+          seen.add(cid);
+          const el = document.getElementById?.(cid) || null;
+          if (isDeskCanvasCard(el) && el.isConnected !== false && !el.hidden) {
+            if (vpcMode && isVpcOpaqueOrPrivateCard(el)) {
+              sawOpaqueRequested = true;
+              continue;
+            }
+            targetCards.push(el);
+          }
+        }
+        if (!targetCards.length) {
+          if (sawOpaqueRequested) {
+            return { ok: false, status: 403, code: 'OPAQUE_CARD_DENIED', boardId: activeBoardId, error: 'Requested cards are opaque or private in Virtual PC mode' };
+          }
+          return { ok: false, status: 404, error: '감사 대상 카드를 찾을 수 없습니다.' };
+        }
+      } else if (rawRegionSelector) {
+        const canvasLayer = document.getElementById?.('egd-canvas-layer') || null;
+        if (!canvasLayer) {
+          return { ok: false, status: 404, error: '감사 대상 영역을 찾을 수 없습니다.' };
+        }
+        const isInsideCanvasLayer = (node) => {
+          if (!node) return false;
+          if (node === canvasLayer) return true;
+          if (typeof canvasLayer.contains === 'function') {
+            try { return Boolean(canvasLayer.contains(node)); } catch {}
+          }
+          let cur = node.parentNode || null;
+          let hops = 0;
+          while (cur && hops < 128) {
+            if (cur === canvasLayer) return true;
+            cur = cur.parentNode || null;
+            hops += 1;
+          }
+          return false;
+        };
+        try {
+          const matched = rawRegionSelector === '#egd-canvas-layer'
+            ? canvasLayer
+            : (canvasLayer.querySelector?.(rawRegionSelector) || null);
+          directRegionEl = isInsideCanvasLayer(matched) ? matched : null;
+        } catch {
+          return { ok: false, status: 400, error: '유효하지 않은 regionSelector입니다.' };
+        }
+        if (!directRegionEl) {
+          return { ok: false, status: 404, error: '감사 대상 영역을 찾을 수 없습니다.' };
+        }
+        if (vpcMode) {
+          const enclosingCard = isDeskCanvasCard(directRegionEl)
+            ? directRegionEl
+            : (directRegionEl.closest?.('.egd-canvas-card') || null);
+          if (enclosingCard && isVpcOpaqueOrPrivateCard(enclosingCard)) {
+            return { ok: false, status: 403, code: 'OPAQUE_CARD_DENIED', boardId: activeBoardId, error: 'Target region is opaque or private in Virtual PC mode' };
+          }
+          if (directRegionEl === canvasLayer) {
+            const safeCards = Array.from(canvasLayer.querySelectorAll?.('#egd-canvas-layer > .egd-canvas-card') || canvasLayer.children || [])
+              .filter(c => isDeskCanvasCard(c) && c?.id && !c.hidden && isNodeVisible(c) && !isVpcOpaqueOrPrivateCard(c));
+            targetCards.push(...safeCards);
+            directRegionEl = null;
+          }
+        }
+        if (directRegionEl && isDeskCanvasCard(directRegionEl)) {
+          targetCards.push(directRegionEl);
+          directRegionEl = null;
+        }
+      } else {
+        // Mixed-board visual audit v2: audit ALL visible cards & shapes on the active board
+        // (widgets, memos, browsers, files, chats, results, ontology cards, shapes), never restricted to widgets only.
+        const allBoardNodes = Array.from(document.querySelectorAll?.('#egd-canvas-layer > .egd-canvas-card, #egd-canvas-layer > .egd-canvas-shape') || [])
+          .filter(c => c?.id && !c.hidden && !c.classList?.contains?.('egd-side-dock-card') && isNodeVisible(c) && (!vpcMode || !isVpcOpaqueOrPrivateCard(c)));
+        targetCards.push(...allBoardNodes);
+      }
+
+      const maxElementsCap = Number.isInteger(visualAuditMod.VISUAL_AUDIT_MAX_ELEMENTS_CAP) && visualAuditMod.VISUAL_AUDIT_MAX_ELEMENTS_CAP > 0
+        ? visualAuditMod.VISUAL_AUDIT_MAX_ELEMENTS_CAP
+        : 240;
+      const defaultMaxElements = Number.isInteger(visualAuditMod.VISUAL_AUDIT_MAX_ELEMENTS) && visualAuditMod.VISUAL_AUDIT_MAX_ELEMENTS > 0
+        ? visualAuditMod.VISUAL_AUDIT_MAX_ELEMENTS
+        : 120;
+      const requestedMaxElements = Number.isInteger(safePayload.maxElements) && safePayload.maxElements > 0
+        ? Math.min(maxElementsCap, safePayload.maxElements)
+        : defaultMaxElements;
+
+      const visibleCards = [];
+      const cardWorldRects = new Map();
+      for (const card of document.querySelectorAll?.('#egd-canvas-layer > .egd-canvas-card, #egd-canvas-layer > .egd-canvas-shape') || []) {
+        if (!card?.id || card.hidden || card.classList?.contains?.('egd-side-dock-card') || !isNodeVisible(card)) continue;
+        if (vpcMode && (excludedOpaqueCardIds.has(card.id) || isVpcOpaqueOrPrivateCard(card))) continue;
+        const rect = measureCardOuterRect(card);
+        if (rect) {
+          visibleCards.push({ id: card.id, rect });
+          try {
+            const wg = persistentEntityGeometry(card);
+            if (wg && Number.isFinite(wg.x) && Number.isFinite(wg.y) && wg.width > 0 && wg.height > 0) {
+              cardWorldRects.set(card.id, wg);
+            }
+          } catch {}
+        }
+      }
+      const visibleRectById = new Map(visibleCards.map(entry => [entry.id, entry.rect]));
+
+      const HUD_IDS = ['egd-desk-rail', 'egd-dock', 'egd-side-dock', 'egd-canvas-design-bar', 'egd-storyline-hud', 'egd-desk-minimap', 'egd-preset-bag', 'egd-zoom-indicator'];
+      const hudRects = [];
+      for (const hudId of HUD_IDS) {
+        const hudEl = document.getElementById?.(hudId) || null;
+        if (!hudEl || !isNodeVisible(hudEl)) continue;
+        const rect = readClientRect(hudEl);
+        if (rect) hudRects.push({ id: hudId, rect });
+      }
+
+      try { state.canvasConnectors?.syncAll?.(); } catch {}
+      const connectorById = new Map();
+      try {
+        for (const conn of state.canvasConnectors?.list?.() || []) {
+          if (conn?.id) connectorById.set(conn.id, conn);
+        }
+      } catch {}
+      const occludedConnectorIds = new Set();
+      const connectorPills = [];
+      for (const pillEl of document.querySelectorAll?.('.egd-desk-connector-pill') || []) {
+        const cid = pillEl.getAttribute?.('data-connector-id') || pillEl.id || `connector_pill_${connectorPills.length + 1}`;
+        const isPillOccluded = pillEl.getAttribute?.('data-pill-occluded') === '1'
+          || pillEl.getAttribute?.('data-connector-occluded') === 'true';
+        if (isPillOccluded) {
+          occludedConnectorIds.add(cid);
+          continue;
+        }
+        if (!isNodeVisible(pillEl)) continue;
+        const rect = readClientRect(pillEl);
+        if (!rect) continue;
+        const conn = connectorById.get(cid) || null;
+        const fromId = conn?.from?.id || conn?.fromId || pillEl.getAttribute?.('data-from-id') || '';
+        const toId = conn?.to?.id || conn?.toId || pillEl.getAttribute?.('data-to-id') || '';
+        if (vpcMode && (excludedOpaqueCardIds.has(fromId) || excludedOpaqueCardIds.has(toId))) continue;
+        connectorPills.push({ id: cid, rect, ...(fromId ? { fromId } : {}), ...(toId ? { toId } : {}) });
+      }
+
+      const canvasLayerOrigin = readClientRect(document.getElementById?.('egd-canvas-layer'));
+      const worldToAuditScreenPoint = (wx, wy, svgOrigin = null) => {
+        if (!Number.isFinite(wx) || !Number.isFinite(wy)) return null;
+        if (svgOrigin && svgOrigin.ctm) {
+          const m = svgOrigin.ctm;
+          return {
+            x: Math.round((m.a * wx + m.c * wy + m.e) * 100) / 100,
+            y: Math.round((m.b * wx + m.d * wy + m.f) * 100) / 100,
+          };
+        }
+        if (svgOrigin && Number.isFinite(svgOrigin.scaleX) && Number.isFinite(svgOrigin.scaleY)) {
+          return {
+            x: Math.round((svgOrigin.rectLeft + (wx - svgOrigin.vbX) * svgOrigin.scaleX) * 100) / 100,
+            y: Math.round((svgOrigin.rectTop + (wy - svgOrigin.vbY) * svgOrigin.scaleY) * 100) / 100,
+          };
+        }
+        if (canvasLayerOrigin && Number.isFinite(canvasLayerOrigin.left) && Number.isFinite(canvasLayerOrigin.top)) {
+          return {
+            x: Math.round((canvasLayerOrigin.left + wx * cameraZoom) * 100) / 100,
+            y: Math.round((canvasLayerOrigin.top + wy * cameraZoom) * 100) / 100,
+          };
+        }
+        const panX = Number.isFinite(state.pan?.x) ? state.pan.x : 0;
+        const panY = Number.isFinite(state.pan?.y) ? state.pan.y : 0;
+        return {
+          x: Math.round((wx * cameraZoom + panX) * 100) / 100,
+          y: Math.round((wy * cameraZoom + panY) * 100) / 100,
+        };
+      };
+      const sampleConnectorSvgPoints = (pathEl, svgEl = null) => {
+        if (!pathEl) return [];
+        let svgOrigin = null;
+        try {
+          if (typeof pathEl.getScreenCTM === 'function') {
+            const ctm = pathEl.getScreenCTM();
+            if (ctm && Number.isFinite(ctm.a) && Number.isFinite(ctm.d) && Math.abs(ctm.a) > 0.001 && Math.abs(ctm.d) > 0.001) {
+              svgOrigin = { ctm };
+            }
+          }
+        } catch {}
+        const ownerSvg = svgEl || pathEl.closest?.('svg') || null;
+        if (!svgOrigin && ownerSvg) {
+          const vbAttr = String(ownerSvg.getAttribute?.('viewBox') || '').trim();
+          const vbParts = vbAttr ? vbAttr.split(/[\s,]+/).map(Number) : [];
+          const svgRect = readClientRect(ownerSvg);
+          if (svgRect && vbParts.length === 4 && vbParts.every(Number.isFinite) && vbParts[2] > 0 && vbParts[3] > 0) {
+            svgOrigin = {
+              vbX: vbParts[0],
+              vbY: vbParts[1],
+              rectLeft: svgRect.left,
+              rectTop: svgRect.top,
+              scaleX: svgRect.width / vbParts[2],
+              scaleY: svgRect.height / vbParts[3],
+            };
+          }
+        }
+        const dAttr = String(pathEl.getAttribute?.('d') || '').trim();
+        if (dAttr && /^[MLQCZ\s,\d.eE+-]+$/.test(dAttr)) {
+          const tokens = dAttr.match(/[MLQC]|-?\d*\.?\d+(?:e[-+]?\d+)?/gi);
+          if (tokens && tokens.length >= 3) {
+            const rawWorldPts = [];
+            let idx = 0;
+            let cmd = '';
+            let curX = 0;
+            let curY = 0;
+            const readNum = () => (idx < tokens.length ? Number(tokens[idx++]) : NaN);
+            while (idx < tokens.length) {
+              if (/^[MLQCmlqc]$/.test(tokens[idx])) {
+                cmd = tokens[idx++];
+                continue;
+              }
+              if (cmd === 'M' || cmd === 'L') {
+                const nx = readNum();
+                const ny = readNum();
+                if (!Number.isFinite(nx) || !Number.isFinite(ny)) break;
+                if (cmd === 'L' && rawWorldPts.length > 0) {
+                  for (let s = 1; s <= 4; s += 1) {
+                    const t = s / 4;
+                    rawWorldPts.push({ x: curX + (nx - curX) * t, y: curY + (ny - curY) * t });
+                  }
+                } else {
+                  rawWorldPts.push({ x: nx, y: ny });
+                }
+                curX = nx;
+                curY = ny;
+                if (cmd === 'M') cmd = 'L';
+              } else if (cmd === 'Q') {
+                const cx = readNum();
+                const cy = readNum();
+                const nx = readNum();
+                const ny = readNum();
+                if (![cx, cy, nx, ny].every(Number.isFinite)) break;
+                for (let s = 1; s <= 8; s += 1) {
+                  const t = s / 8;
+                  const mt = 1 - t;
+                  rawWorldPts.push({
+                    x: mt * mt * curX + 2 * mt * t * cx + t * t * nx,
+                    y: mt * mt * curY + 2 * mt * t * cy + t * t * ny,
+                  });
+                }
+                curX = nx;
+                curY = ny;
+              } else if (cmd === 'C') {
+                const c1x = readNum();
+                const c1y = readNum();
+                const c2x = readNum();
+                const c2y = readNum();
+                const nx = readNum();
+                const ny = readNum();
+                if (![c1x, c1y, c2x, c2y, nx, ny].every(Number.isFinite)) break;
+                for (let s = 1; s <= 12; s += 1) {
+                  const t = s / 12;
+                  const mt = 1 - t;
+                  rawWorldPts.push({
+                    x: mt * mt * mt * curX + 3 * mt * mt * t * c1x + 3 * mt * t * t * c2x + t * t * t * nx,
+                    y: mt * mt * mt * curY + 3 * mt * mt * t * c1y + 3 * mt * t * t * c2y + t * t * t * ny,
+                  });
+                }
+                curX = nx;
+                curY = ny;
+              } else {
+                idx += 1;
+              }
+            }
+            const parsedPts = rawWorldPts
+              .map(pt => worldToAuditScreenPoint(pt.x, pt.y, svgOrigin))
+              .filter(Boolean);
+            if (parsedPts.length >= 2) return parsedPts;
+          }
+        }
+        try {
+          if (typeof pathEl.getTotalLength === 'function' && typeof pathEl.getPointAtLength === 'function') {
+            const total = Number(pathEl.getTotalLength());
+            if (Number.isFinite(total) && total > 0) {
+              const pts = [];
+              const steps = 48;
+              for (let i = 0; i <= steps; i += 1) {
+                const pt = pathEl.getPointAtLength((total * i) / steps);
+                const mapped = worldToAuditScreenPoint(pt?.x, pt?.y, svgOrigin);
+                if (mapped) pts.push(mapped);
+              }
+              if (pts.length >= 2) return pts;
+            }
+          }
+        } catch {}
+        return [];
+      };
+
+      const auditedConnectors = [];
+      const connectorPathById = new Map();
+      try {
+        for (const node of document.querySelectorAll?.('[data-connector-id]') || []) {
+          const cid = node.getAttribute?.('data-connector-id');
+          if (!cid) continue;
+          if (node.getAttribute?.('data-connector-occluded') === 'true' || node.getAttribute?.('data-pill-occluded') === '1') {
+            occludedConnectorIds.add(cid);
+          }
+          const tag = String(node.tagName || '').toLowerCase();
+          if (tag === 'path' && !connectorPathById.has(cid)) {
+            connectorPathById.set(cid, node);
+          } else if (!connectorPathById.has(cid)) {
+            const innerPath = node.querySelector?.('path');
+            if (innerPath) connectorPathById.set(cid, innerPath);
+          }
+        }
+      } catch {}
+      for (const [cid, conn] of connectorById.entries()) {
+        const fromId = typeof conn?.from === 'string' ? conn.from : (conn?.from?.id || conn?.fromId || '');
+        const toId = typeof conn?.to === 'string' ? conn.to : (conn?.to?.id || conn?.toId || '');
+        if (vpcMode && (excludedOpaqueCardIds.has(fromId) || excludedOpaqueCardIds.has(toId))) continue;
+        const pathEl = connectorPathById.get(cid) || null;
+        const occluded = occludedConnectorIds.has(cid)
+          || pathEl?.getAttribute?.('data-connector-occluded') === 'true';
+        const sampledDomPts = pathEl ? sampleConnectorSvgPoints(pathEl) : [];
+        const fallbackModelPts = !sampledDomPts.length && Array.isArray(conn?.pathPoints) && conn.pathPoints.length >= 2
+          ? conn.pathPoints.map(pt => worldToAuditScreenPoint(pt?.x, pt?.y)).filter(Boolean)
+          : [];
+        const pathPoints = sampledDomPts.length >= 2 ? sampledDomPts : fallbackModelPts;
+        auditedConnectors.push({
+          id: cid,
+          ...(fromId ? { fromId } : {}),
+          ...(toId ? { toId } : {}),
+          ...(conn?.direction ? { direction: conn.direction } : {}),
+          ...(conn?.kind ? { kind: conn.kind } : {}),
+          ...(conn?.state ? { state: conn.state } : {}),
+          ...(occluded ? { occluded: true } : {}),
+          ...(pathPoints.length >= 2 ? { pathPoints } : {}),
+        });
+      }
+
+      const frameById = new Map();
+      try {
+        for (const frame of state.entityFrames?.listFrames?.() || []) {
+          const fid = frame?.frameId || frame?.id;
+          if (fid) frameById.set(fid, frame);
+        }
+      } catch {}
+      const frameHeaders = [];
+      const auditableFrameNodes = [];
+      for (const headerEl of document.querySelectorAll?.('.egd-entity-frame-header') || []) {
+        if (!isNodeVisible(headerEl)) continue;
+        const rect = readClientRect(headerEl);
+        if (!rect) continue;
+        const frameEl = headerEl.closest?.('.egd-entity-frame') || headerEl.parentNode || null;
+        const frameId = frameEl?.getAttribute?.('data-frame-id') || headerEl.getAttribute?.('data-frame-id') || `frame_${frameHeaders.length + 1}`;
+        const frameRec = frameById.get(frameId) || null;
+        const rawMemberIds = Array.isArray(frameRec?.cardIds)
+          ? frameRec.cardIds
+          : (Array.isArray(frameRec?.memberIds) ? frameRec.memberIds : []);
+        const memberIds = vpcMode && excludedOpaqueCardIds.size > 0
+          ? rawMemberIds.filter((mid) => !excludedOpaqueCardIds.has(mid))
+          : rawMemberIds;
+        if (vpcMode && rawMemberIds.length > 0 && memberIds.length === 0) continue;
+        frameHeaders.push({ id: `frame-header:${frameId}`, frameId, rect, memberIds });
+        if (!rawCardId && !rawCardIds && !rawRegionSelector) {
+          auditableFrameNodes.push({ id: `frame:${frameId}`, node: headerEl, rect });
+          const summaryEl = frameEl?.querySelector?.('.egd-entity-frame-summary') || null;
+          if (summaryEl && isNodeVisible(summaryEl)) {
+            const sRect = readClientRect(summaryEl);
+            if (sRect) auditableFrameNodes.push({ id: `frame-summary:${frameId}`, node: summaryEl, rect: sRect });
+          }
+        }
+      }
+      const strictAlignment = safePayload.strictAlignment === true;
+
+      const collectCardWidgetBodies = (card) => {
+        const bodies = [];
+        if (!card?.querySelectorAll) return bodies;
+        let idx = 0;
+        for (const bodyEl of card.querySelectorAll('.egd-widget-card-body') || []) {
+          idx += 1;
+          if (!isNodeVisible(bodyEl)) continue;
+          const bRect = readClientRect(bodyEl);
+          const sh = Number(bodyEl.scrollHeight);
+          const ch = Number(bodyEl.clientHeight);
+          const sw = Number(bodyEl.scrollWidth);
+          const cw = Number(bodyEl.clientWidth);
+          bodies.push({
+            id: bodyEl.id || `${card.id || 'widget'}:body-${idx}`,
+            kind: 'widget-body',
+            isWidgetCardBody: true,
+            className: String(bodyEl.className || 'egd-widget-card-body'),
+            cardId: card.id || null,
+            rect: bRect,
+            scrollHeight: Number.isFinite(sh) && sh >= 0 ? sh : 0,
+            clientHeight: Number.isFinite(ch) && ch >= 0 ? ch : 0,
+            scrollWidth: Number.isFinite(sw) && sw >= 0 ? sw : 0,
+            clientWidth: Number.isFinite(cw) && cw >= 0 ? cw : 0,
+            isRealDom: typeof bodyEl.getClientRects === 'function' || (Number.isFinite(ch) && ch > 0),
+          });
+        }
+        return bodies;
+      };
+
+      // Audit cards at their intrinsic 1.0x authored typography/layout scale while normalizing
+      // viewport-scaled inner `getBoundingClientRect()` rects by `1 / cameraZoom`. This eliminates
+      // false-positive `unreadable_font` when zoomed out (0.50x/0.75x) AND false-positive
+      // `text_overflow_parent`/`inner_element_overlap` (or missed tiny fonts) when zoomed in (1.35x/Focus).
+      const filterNonVisualInventory = (inv) => {
+        if (!inv || !Array.isArray(inv.elements)) return inv;
+        // HTML <col> elements inside <colgroup> report full column boxes in Gecko without being DOM ancestors of <th>/<td>.
+        const filtered = inv.elements.filter(elItem => elItem?.tag !== 'col' && elItem?.role !== 'table-col');
+        return { ...inv, elements: filtered, elementCount: filtered.length };
+      };
+      const auditedCardIds = targetCards.map(c => c.id);
+      let geometryAudit;
+
+      if (directRegionEl) {
+        const regionRect = readClientRect(directRegionEl);
+        const inv = filterNonVisualInventory(visualAuditMod.extractVisualElementInventory(directRegionEl, {
+          cardId: directRegionEl.id || 'region',
+          cardRect: regionRect,
+          zoom: 1,
+          rectScale: cameraZoom,
+          maxElements: requestedMaxElements,
+        }));
+        const audit = visualAuditMod.auditVisualRegionGeometry(inv, {
+          neighborCardRects: [],
+          hudRects,
+          connectorPills,
+          connectors: auditedConnectors,
+          widgetBodies: collectCardWidgetBodies(directRegionEl),
+          checkWidgetBodyScrollOverflow: true,
+          frameHeaders,
+          cardRects: visibleCards,
+          cardWorldRects,
+          strictAlignment,
+          rectScale: cameraZoom,
+        });
+        geometryAudit = { ...audit, issues: audit.defects };
+      } else if (targetCards.length === 0) {
+        geometryAudit = {
+          ok: true,
+          defectCount: 0,
+          defects: [],
+          warnings: [],
+          warningCount: 0,
+          repairSuggestions: [],
+          issues: [],
+          elements: [],
+          cardRect: null,
+          summary: {
+            cardId: null,
+            cardIds: [],
+            elementCount: 0,
+            defectCount: 0,
+            warningCount: 0,
+            byCode: {},
+            warningsByCode: {},
+            truncated: false,
+            totalCandidates: 0,
+          },
+        };
+      } else if (targetCards.length === 1 && auditableFrameNodes.length === 0) {
+        const card = targetCards[0];
+        const ownCardRect = visibleRectById.get(card.id) || measureCardOuterRect(card);
+        const otherCardRects = visibleCards.filter(entry => entry.id !== card.id);
+        const inv = filterNonVisualInventory(visualAuditMod.extractVisualElementInventory(card, {
+          cardId: card.id,
+          cardRect: ownCardRect,
+          zoom: 1,
+          rectScale: cameraZoom,
+          maxElements: requestedMaxElements,
+        }));
+        const audit = visualAuditMod.auditVisualRegionGeometry(inv, {
+          neighborCardRects: otherCardRects,
+          hudRects,
+          connectorPills,
+          connectors: auditedConnectors,
+          widgetBodies: collectCardWidgetBodies(card),
+          checkWidgetBodyScrollOverflow: true,
+          frameHeaders,
+          cardRects: visibleCards,
+          cardWorldRect: cardWorldRects.get(card.id) || null,
+          cardWorldRects,
+          strictAlignment,
+          rectScale: cameraZoom,
+        });
+        geometryAudit = { ...audit, issues: audit.defects };
+      } else {
+        const perCardEntries = [];
+        const mergedDefects = [];
+        const mergedWarnings = [];
+        const mergedRepairSuggestions = [];
+        const mergedByCode = Object.create(null);
+        const mergedWarningsByCode = Object.create(null);
+        const seenBoardFindingKeys = new Set();
+        const seenSuggestionKeys = new Set();
+        let mergedTruncated = false;
+        let mergedTotalCandidates = 0;
+        let unionLeft = Infinity;
+        let unionTop = Infinity;
+        let unionRight = -Infinity;
+        let unionBottom = -Infinity;
+
+        for (let cardIdx = 0; cardIdx < targetCards.length; cardIdx += 1) {
+          const card = targetCards[cardIdx];
+          const ownCardRect = visibleRectById.get(card.id) || measureCardOuterRect(card);
+          const otherCardRects = visibleCards.filter(entry => entry.id !== card.id);
+          const inv = filterNonVisualInventory(visualAuditMod.extractVisualElementInventory(card, {
+            cardId: card.id,
+            cardRect: ownCardRect,
+            zoom: 1,
+            rectScale: cameraZoom,
+            maxElements: requestedMaxElements,
+          }));
+          const audit = visualAuditMod.auditVisualRegionGeometry(inv, {
+            neighborCardRects: otherCardRects,
+            hudRects,
+            connectorPills: cardIdx === 0 ? connectorPills : [],
+            connectors: cardIdx === 0 ? auditedConnectors : [],
+            widgetBodies: collectCardWidgetBodies(card),
+            checkWidgetBodyScrollOverflow: true,
+            frameHeaders: cardIdx === 0 ? frameHeaders : [],
+            cardRects: visibleCards,
+            cardWorldRect: cardWorldRects.get(card.id) || null,
+            cardWorldRects,
+            strictAlignment,
+            rectScale: cameraZoom,
+          });
+          const cardEls = (Array.isArray(audit.elements) ? audit.elements : []).map(elItem => ({
+            ...elItem,
+            cardId: elItem.cardId || card.id,
+            _origCardId: card.id,
+            _origId: elItem.id,
+          }));
+          perCardEntries.push({ cardId: card.id, elements: cardEls, audit });
+          if (audit.summary?.truncated) mergedTruncated = true;
+          mergedTotalCandidates += Number.isFinite(audit.summary?.totalCandidates) ? audit.summary.totalCandidates : cardEls.length;
+          if (audit.cardRect && audit.cardRect.width > 0 && audit.cardRect.height > 0) {
+            if (audit.cardRect.left < unionLeft) unionLeft = audit.cardRect.left;
+            if (audit.cardRect.top < unionTop) unionTop = audit.cardRect.top;
+            if (audit.cardRect.right > unionRight) unionRight = audit.cardRect.right;
+            if (audit.cardRect.bottom > unionBottom) unionBottom = audit.cardRect.bottom;
+          }
+        }
+
+        // Also include visible non-opaque Entity Frame headers & summaries in mixed-board visual audit.
+        for (const fEntry of auditableFrameNodes) {
+          const fInv = filterNonVisualInventory(visualAuditMod.extractVisualElementInventory(fEntry.node, {
+            cardId: fEntry.id,
+            cardRect: fEntry.rect,
+            zoom: 1,
+            rectScale: cameraZoom,
+            includeRoot: true,
+            maxElements: 16,
+          }));
+          if (Array.isArray(fInv?.elements) && fInv.elements.length > 0) {
+            const fAudit = visualAuditMod.auditVisualRegionGeometry(fInv, {
+              neighborCardRects: [],
+              hudRects: [],
+              connectorPills: [],
+              frameHeaders: [],
+              cardRects: [],
+              strictAlignment: false,
+              rectScale: cameraZoom,
+            });
+            const fEls = (Array.isArray(fAudit.elements) ? fAudit.elements : []).map(elItem => ({
+              ...elItem,
+              cardId: fEntry.id,
+              _origCardId: fEntry.id,
+              _origId: elItem.id,
+            }));
+            perCardEntries.push({ cardId: fEntry.id, elements: fEls, audit: fAudit });
+            mergedTotalCandidates += Number.isFinite(fAudit.summary?.totalCandidates) ? fAudit.summary.totalCandidates : fEls.length;
+          }
+        }
+
+        let mergedElements = [];
+        const idMapByCard = new Map();
+        if (typeof visualAuditMod.selectBalancedVisualElements === 'function') {
+          const balanced = visualAuditMod.selectBalancedVisualElements(
+            perCardEntries.map(pe => ({ cardId: pe.cardId, elements: pe.elements })),
+            { maxElements: requestedMaxElements, renumber: true },
+          );
+          if (balanced.truncated) mergedTruncated = true;
+          mergedElements = balanced.elements.map((item) => {
+            const origCard = item._origCardId || item.cardId;
+            const origId = item._origId;
+            if (origCard && origId) {
+              let cm = idMapByCard.get(origCard);
+              if (!cm) { cm = new Map(); idMapByCard.set(origCard, cm); }
+              cm.set(origId, item.id);
+            }
+            const clean = { ...item };
+            delete clean._origCardId;
+            delete clean._origId;
+            return clean;
+          });
+        } else {
+          let elemSeq = 1;
+          for (const pe of perCardEntries) {
+            const cm = new Map();
+            idMapByCard.set(pe.cardId, cm);
+            for (const elItem of pe.elements) {
+              if (mergedElements.length < requestedMaxElements) {
+                const nextId = `E${elemSeq++}`;
+                cm.set(elItem._origId || elItem.id, nextId);
+                const clean = {
+                  ...elItem,
+                  id: nextId,
+                  parentId: elItem.parentId ? (cm.get(elItem.parentId) || null) : null,
+                  ancestors: Array.isArray(elItem.ancestors)
+                    ? elItem.ancestors.map(aid => cm.get(aid)).filter(Boolean)
+                    : [],
+                };
+                delete clean._origCardId;
+                delete clean._origId;
+                mergedElements.push(clean);
+              } else {
+                mergedTruncated = true;
+              }
+            }
+          }
+        }
+
+        for (const pe of perCardEntries) {
+          const idMap = idMapByCard.get(pe.cardId) || new Map();
+          const mapMergedDefectRef = (refId) => {
+            if (typeof refId !== 'string' || !refId) return refId;
+            if (idMap.has(refId)) return idMap.get(refId);
+            return /^E\d+$/.test(refId) ? `${pe.cardId}:${refId}` : refId;
+          };
+          for (const defect of pe.audit.defects || []) {
+            if (defect.code === 'card_misalignment') {
+              const pairKey = `d:${defect.code}:${(defect.cardIds || []).join('|')}:${defect.axis || ''}`;
+              if (seenBoardFindingKeys.has(pairKey)) continue;
+              seenBoardFindingKeys.add(pairKey);
+            }
+            const mappedEl = mapMergedDefectRef(defect.elementId);
+            const mappedOther = defect.otherElementId ? mapMergedDefectRef(defect.otherElementId) : undefined;
+            const entry = {
+              ...defect,
+              elementId: mappedEl,
+              ...(mappedOther !== undefined ? { otherElementId: mappedOther } : {}),
+              cardId: defect.cardId || pe.cardId,
+            };
+            mergedDefects.push(entry);
+            mergedByCode[entry.code] = (mergedByCode[entry.code] || 0) + 1;
+          }
+          for (const warn of pe.audit.warnings || []) {
+            const wKey = `w:${warn.code}:${(warn.cardIds || [warn.elementId, warn.otherElementId]).join('|')}:${warn.axis || ''}`;
+            if (seenBoardFindingKeys.has(wKey)) continue;
+            seenBoardFindingKeys.add(wKey);
+            mergedWarnings.push(warn);
+            mergedWarningsByCode[warn.code] = (mergedWarningsByCode[warn.code] || 0) + 1;
+          }
+          for (const sug of pe.audit.repairSuggestions || []) {
+            const sKey = `${sug.action}:${sug.cardId || (sug.cardIds || []).join('|')}:${sug.axis || ''}`;
+            if (seenSuggestionKeys.has(sKey)) continue;
+            seenSuggestionKeys.add(sKey);
+            mergedRepairSuggestions.push(sug);
+          }
+        }
+
+        const mergedCardRect = Number.isFinite(unionLeft) && Number.isFinite(unionRight)
+          ? {
+              left: Math.round(unionLeft * 100) / 100,
+              top: Math.round(unionTop * 100) / 100,
+              right: Math.round(unionRight * 100) / 100,
+              bottom: Math.round(unionBottom * 100) / 100,
+              width: Math.round((unionRight - unionLeft) * 100) / 100,
+              height: Math.round((unionBottom - unionTop) * 100) / 100,
+            }
+          : null;
+
+        geometryAudit = {
+          ok: mergedDefects.length === 0,
+          defectCount: mergedDefects.length,
+          defects: mergedDefects,
+          warnings: mergedWarnings,
+          warningCount: mergedWarnings.length,
+          repairSuggestions: mergedRepairSuggestions,
+          issues: mergedDefects,
+          elements: mergedElements,
+          cardRect: mergedCardRect,
+          summary: {
+            cardId: null,
+            cardIds: auditedCardIds,
+            elementCount: mergedElements.length,
+            defectCount: mergedDefects.length,
+            warningCount: mergedWarnings.length,
+            byCode: { ...mergedByCode },
+            warningsByCode: { ...mergedWarningsByCode },
+            truncated: mergedTruncated,
+            totalCandidates: mergedTotalCandidates,
+          },
+        };
+      }
+
+      const liveSnap = buildLiveDeskInspectSnapshot();
+      const topo = liveSnap?.topography || null;
+      const safeSnapCards = Array.isArray(liveSnap?.cards)
+        ? (vpcMode && excludedOpaqueCardIds.size > 0
+          ? liveSnap.cards.filter((c) => c?.id && !excludedOpaqueCardIds.has(c.id))
+          : liveSnap.cards)
+        : [];
+      const safeSnapConnectors = Array.isArray(liveSnap?.connectors)
+        ? (vpcMode && excludedOpaqueCardIds.size > 0
+          ? liveSnap.connectors.filter((cn) => {
+              const fid = typeof cn?.from === 'string' ? cn.from : (cn?.from?.id || cn?.fromId || '');
+              const tid = typeof cn?.to === 'string' ? cn.to : (cn?.to?.id || cn?.toId || '');
+              return !excludedOpaqueCardIds.has(fid) && !excludedOpaqueCardIds.has(tid);
+            })
+          : liveSnap.connectors)
+        : [];
+      const computeFilteredBoardBounds = (cardsList) => {
+        if (!Array.isArray(cardsList) || cardsList.length === 0) return null;
+        let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+        for (const c of cardsList) {
+          const g = c?.geometry;
+          if (!g || ![g.x, g.y, g.width, g.height].every(Number.isFinite)) continue;
+          if (g.x < minX) minX = g.x;
+          if (g.y < minY) minY = g.y;
+          if (g.x + g.width > maxX) maxX = g.x + g.width;
+          if (g.y + g.height > maxY) maxY = g.y + g.height;
+        }
+        return Number.isFinite(minX) && Number.isFinite(maxX)
+          ? { x: minX, y: minY, width: Math.max(0, maxX - minX), height: Math.max(0, maxY - minY) }
+          : null;
+      };
+      const excludedOpaqueFrameIds = new Set();
+      const safeSnapFrames = Array.isArray(liveSnap?.frames)
+        ? (vpcMode && excludedOpaqueCardIds.size > 0
+          ? liveSnap.frames.filter((f) => {
+              const rawMembers = Array.isArray(f?.cardIds)
+                ? f.cardIds
+                : (Array.isArray(f?.memberIds) ? f.memberIds : []);
+              const visibleMembers = rawMembers.filter((mid) => !excludedOpaqueCardIds.has(mid));
+              const isOpaqueOnly = rawMembers.length > 0 && visibleMembers.length === 0;
+              if (isOpaqueOnly && (f?.id || f?.frameId)) excludedOpaqueFrameIds.add(f.id || f.frameId);
+              return !isOpaqueOnly;
+            })
+          : liveSnap.frames)
+        : [];
+      const safeSnapClusters = topo && Array.isArray(topo.clusters)
+        ? (vpcMode && excludedOpaqueCardIds.size > 0
+          ? topo.clusters.filter((cl) => {
+              const rawCardIds = Array.isArray(cl?.cardIds) ? cl.cardIds : [];
+              const visibleCardIds = rawCardIds.filter((cid) => !excludedOpaqueCardIds.has(cid));
+              const rawFrameIds = Array.isArray(cl?.frameIds) ? cl.frameIds : [];
+              const visibleFrameIds = rawFrameIds.filter((fid) => !excludedOpaqueFrameIds.has(fid));
+              if (rawCardIds.length > 0 && visibleCardIds.length === 0 && visibleFrameIds.length === 0) return false;
+              if (rawCardIds.length === 0 && rawFrameIds.length > 0 && visibleFrameIds.length === 0) return false;
+              return true;
+            })
+          : topo.clusters)
+        : [];
+      const filteredArtifacts = topo && Array.isArray(topo.existingArtifacts)
+        ? topo.existingArtifacts
+            .filter((a) => !(vpcMode && excludedOpaqueCardIds.has(a?.cardId)))
+            .slice(0, 12)
+            .map((a) => ({
+              cardId: a.cardId,
+              kind: a.kind,
+              title: a.title,
+              anchorIds: vpcMode && excludedOpaqueCardIds.size > 0 && Array.isArray(a.anchorIds)
+                ? a.anchorIds.filter((aid) => !excludedOpaqueCardIds.has(aid))
+                : a.anchorIds,
+            }))
+        : [];
+      const compactTopoCards = safeSnapCards.slice(0, 64).map((c) => ({
+        id: c.id,
+        kind: c.kind || 'card',
+        title: c.title || '',
+        rect: c.geometry && [c.geometry.x, c.geometry.y, c.geometry.width, c.geometry.height].every(Number.isFinite)
+          ? { x: c.geometry.x, y: c.geometry.y, width: c.geometry.width, height: c.geometry.height }
+          : null,
+      }));
+      const compactTopoConnectors = safeSnapConnectors.slice(0, 64).map((cn) => ({
+        id: cn.id,
+        from: typeof cn.from === 'string' ? cn.from : (cn.from?.id || cn.fromId || ''),
+        to: typeof cn.to === 'string' ? cn.to : (cn.to?.id || cn.toId || ''),
+        label: cn.label || '',
+        ...(cn.state ? { state: cn.state } : {}),
+        ...(occludedConnectorIds.has(cn.id) ? { occluded: true } : {}),
+      }));
+      const topographySummary = topo
+        ? {
+            dominantAxis: topo.dominantAxis,
+            boardBounds: vpcMode && excludedOpaqueCardIds.size > 0
+              ? computeFilteredBoardBounds(safeSnapCards)
+              : topo.boardBounds,
+            cardCount: safeSnapCards.length,
+            frameCount: safeSnapFrames.length,
+            connectorCount: safeSnapConnectors.length,
+            clusterCount: safeSnapClusters.length,
+            cards: compactTopoCards,
+            connectors: compactTopoConnectors,
+            existingArtifacts: filteredArtifacts,
+            viewportWorldSafeRect: topo.viewportWorldSafeRect,
+          }
+        : {
+            dominantAxis: 'balanced',
+            boardBounds: computeFilteredBoardBounds(safeSnapCards),
+            cardCount: safeSnapCards.length,
+            frameCount: safeSnapFrames.length,
+            connectorCount: safeSnapConnectors.length,
+            clusterCount: safeSnapClusters.length,
+            cards: compactTopoCards,
+            connectors: compactTopoConnectors,
+            existingArtifacts: filteredArtifacts,
+            viewportWorldSafeRect: null,
+          };
+
+      return {
+        ok: true,
+        result: {
+          boardId: activeBoardId,
+          auditedCardIds,
+          geometryAudit,
+          repairSuggestions: Array.isArray(geometryAudit?.repairSuggestions) ? geometryAudit.repairSuggestions : [],
+          topographySummary,
+        },
+      };
     }
 
     if (op === 'choreograph') {
+      const boardDeny = enforceVpcBoardScope();
+      if (boardDeny) return boardDeny;
       if (!state.spatialStoryline?.register) return { ok: false, status: 503, error: 'Storyline controller unavailable' };
       const reg = state.spatialStoryline.register(stripProtoKeys(safePayload));
       if (!reg?.ok) return { ok: false, status: 400, error: reg?.error || 'Storyline 등록 실패' };
       return {
         ok: true,
         result: {
+          boardId: activeBoardId,
           storyline: reg.storyline,
           cameraMoved: false,
           entryChipLabel: reg.entryChipLabel,
@@ -47844,6 +50374,8 @@
       ...(typeof event.transportId === 'string' && event.transportId ? { transportId: event.transportId } : {}),
       ok: outcome?.ok !== false,
       status: outcome?.status || (outcome?.ok === false ? 400 : 200),
+      ...(typeof outcome?.code === 'string' && outcome.code ? { code: outcome.code } : {}),
+      ...(typeof outcome?.boardId === 'string' && outcome.boardId ? { boardId: outcome.boardId } : {}),
       result: outcome?.result ?? null,
       error: outcome?.error || null,
       reason: outcome?.reason || null,
@@ -47852,7 +50384,7 @@
       if (typeof fetchFn === 'function') {
         await fetchFn('/v1/desk/respond', { method: 'POST', body });
       } else {
-        await briefFetchJson('/v1/desk/respond', { method: 'POST', body });
+        await deskBridgeFetchJson('/v1/desk/respond', { method: 'POST', body });
       }
     } catch {}
     return outcome?.ok !== false;
@@ -47862,6 +50394,3859 @@
     execute: executeDeskToolCommand,
     inspect: buildLiveDeskInspectSnapshot,
   };
+
+  // Calm Virtual PC host state & P15 provenance helper (default pc:owner; zero visual clutter on default owner desk).
+  (() => {
+    const OWNER_HOST_ID = 'pc:owner';
+    const VPC_HOST_ID_RE = /^vpc:[a-z0-9][a-z0-9_-]{1,47}$/;
+    const ISOLATION_NOTICE = '논리적 가상 PC 세션(같은 기기 내 데이터·대화·권한 분리; OS VM 격리 아님)';
+    const P7_HONESTY_SUBTITLE = '논리적 격리(앱 계층) · OS 커널 샌드박스 아님';
+    const PURGED_SOURCE_NOTICE = '출처 가상 PC 기록이 정리됨';
+    const PURGED_SOURCE_OPEN_NOTICE = '출처 가상 PC 기록이 정리되어 원문 대화를 열 수 없습니다.';
+    const PURGE_CONFIRM_COPY = "가상 PC 대화만 삭제되며 내 PC 온톨로지 사실은 '출처 가상 PC 기록이 정리됨'으로 유지됩니다.";
+    const VPC_LEASE_TOOL_OPTIONS = Object.freeze([
+      { id: 'file_read', label: '파일 읽기 (file_read)' },
+      { id: 'file_list', label: '파일 목록 (file_list)' },
+      { id: 'desk_inspect', label: '데스크 검사 (desk_inspect)' },
+      { id: 'board_read', label: '보드 읽기 (board_read)' },
+      { id: 'ontology_read', label: '온톨로지 읽기 (ontology_read)' },
+      { id: 'ontology_propose', label: '온톨로지 제안 (ontology_propose)' },
+    ]);
+    const KNOWN_LEASE_TOOL_IDS = new Set(VPC_LEASE_TOOL_OPTIONS.map((o) => o.id));
+    const RECEIPT_DENIAL_HINTS = Object.assign(Object.create(null), {
+      PATH_NOT_PERMITTED: '허용 경로 밖 파일 접근 차단',
+      SENSITIVE_PATH_BLOCKED: '민감 시스템·인증 경로 차단',
+      SYMLINK_ESCAPE_BLOCKED: '심볼릭 링크 경로 탈출 차단',
+      LEASE_REVOKED: '임대가 회수되어 접근 차단',
+      LEASE_EXPIRED: '임대 만료로 접근 차단',
+      HUMAN_FACT_OVERWRITE_BLOCKED: '소유자 확정 사실 덮어쓰기 차단',
+      TOOL_NOT_PERMITTED: '허용 도구 목록 외 호출 차단',
+      BOARD_NOT_PERMITTED: '허용 보드 범위 외 접근 차단',
+      VPC_PURGED: '기록이 정리된 가상 PC 차단',
+      LEASE_REVISION_MISMATCH: '임대 개정 번호 불일치 차단',
+      MAX_BYTES_EXCEEDED: '최대 전달 용량 초과 차단',
+      OPAQUE_CARD_DENIED: '비공개·인증 카드 접근 차단',
+    });
+    const FEED_TURN_TOOL_OPTIONS = Object.freeze([
+      { id: 'ontology_read', label: '온톨로지 읽기 (ontology_read)' },
+      { id: 'desk_inspect', label: '데스크 검사 (desk_inspect)' },
+      { id: 'board_read', label: '보드 읽기 (board_read)' },
+      { id: 'file_read', label: '파일 읽기 (file_read)' },
+    ]);
+    let activeHost = OWNER_HOST_ID;
+    let activeRevokedViewHostId = null;
+    let lastSessions = [];
+    const sessionsById = new Map();
+    let hostChangeListenerBound = false;
+    let suppressHostChangeSync = false;
+    let openSourceSeq = 0;
+    let sessionsSyncSeq = 0;
+    let chatContextSeq = 0;
+    let chatSearchDebounceTimer = null;
+    const clearChatSearchDebounce = () => {
+      if (chatSearchDebounceTimer !== null && typeof clearTimeout === 'function') {
+        try { clearTimeout(chatSearchDebounceTimer); } catch {}
+      }
+      chatSearchDebounceTimer = null;
+    };
+
+    const safeText = (raw, maxLen = 256) => {
+      const str = String(raw ?? '');
+      const clean = typeof sanitizeInspectText === 'function' ? sanitizeInspectText(str) : str.trim();
+      return clean.length > maxLen ? clean.slice(0, maxLen) : clean;
+    };
+
+    const formatVpcBridgeError = (res, fallbackMsg) => {
+      if (!res || typeof res !== 'object') return fallbackMsg;
+      if (res.timedOut === true || res.code === 'BRIDGE_TIMEOUT') {
+        return '브리지 응답 시간이 초과되었습니다. 연결 상태를 확인한 뒤 다시 시도해 주세요.';
+      }
+      const rawErr = typeof res.error === 'string' ? res.error.trim() : '';
+      if (
+        rawErr
+        && !/^http-\d+$/i.test(rawErr)
+        && rawErr !== 'vpc-bridge-unavailable'
+        && rawErr !== 'vpc-bridge-error'
+        && rawErr !== 'vpc-sessions-unavailable'
+      ) {
+        return safeText(rawErr, 220) || fallbackMsg;
+      }
+      if (res.status === 0 || res.code === 'BRIDGE_UNREACHABLE' || rawErr === 'http-0' || rawErr === 'vpc-bridge-unavailable') {
+        return '브리지에 연결할 수 없습니다. 연결 후 다시 시도해 주세요.';
+      }
+      return fallbackMsg;
+    };
+
+    const clearNode = (node) => {
+      if (!node) return;
+      if (typeof node.replaceChildren === 'function') {
+        node.replaceChildren();
+        return;
+      }
+      while (node.firstChild && typeof node.removeChild === 'function') {
+        node.removeChild(node.firstChild);
+      }
+      if (Array.isArray(node.children) && node.children.length > 0) {
+        for (const ch of [...node.children]) {
+          if (typeof ch?.remove === 'function') ch.remove();
+        }
+        if (node.children.length > 0) node.children.length = 0;
+      }
+      node.textContent = '';
+    };
+
+    const isImeComposingKey = (ev) => Boolean(
+      ev && (ev.isComposing === true || ev.keyCode === 229 || ev.which === 229 || ev.key === 'Process'),
+    );
+
+    const statusLabelFor = (status) => {
+      if (status === 'active') return '활성';
+      if (status === 'expired') return '만료';
+      if (status === 'archived') return '읽기 전용 아카이브';
+      if (status === 'revoked') return '임대 회수됨';
+      if (status === 'purged') return '정리됨';
+      return '알 수 없음';
+    };
+
+    const formatLeaseBytes = (rawBytes) => {
+      const n = Number(rawBytes);
+      if (!Number.isFinite(n) || n < 0) return '0 B';
+      if (n >= 1024 * 1024) return `${Math.round((n / (1024 * 1024)) * 10) / 10} MB (${Math.round(n).toLocaleString('en-US')} B)`;
+      if (n >= 1024) return `${Math.round((n / 1024) * 10) / 10} KB (${Math.round(n).toLocaleString('en-US')} B)`;
+      return `${Math.round(n)} B`;
+    };
+
+    const formatLeaseExpiry = (expiresAt) => {
+      if (expiresAt === null || expiresAt === undefined || expiresAt === '') return '무기한';
+      const n = Number(expiresAt);
+      if (!Number.isFinite(n) || n <= 0) return '무기한';
+      const formatted = formatVpcTime(n);
+      return n <= Date.now() ? `${formatted} (만료)` : formatted;
+    };
+
+    const parseLeaseListInput = (raw, { maxItems = 32, maxLen = 256, boardIdsOnly = false } = {}) => {
+      const str = String(raw ?? '');
+      if (!str.trim()) return [];
+      const out = [];
+      for (const part of str.split(/[\r\n,]+/)) {
+        const s = part.trim();
+        if (!s || s.length > maxLen) continue;
+        if (boardIdsOnly) {
+          if (/[\s/\\]/.test(s) || /^(?:private|owner_private|owner-private|auth|oauth|cookies|keychain|credentials|secrets?|\*)$/i.test(s)) continue;
+        }
+        if (!out.includes(s)) out.push(s);
+        if (out.length >= maxItems) break;
+      }
+      return out;
+    };
+
+    const parseLeaseMaxBytesInput = (raw) => {
+      const str = String(raw ?? '').trim();
+      if (!str) return { empty: true, valid: true, value: null };
+      const m = str.match(/^(\d+(?:\.\d+)?)\s*(b|bytes?|kb|k|mb|m)?$/i);
+      if (!m) return { empty: false, valid: false, value: null };
+      const num = Number(m[1]);
+      if (!Number.isFinite(num) || num <= 0) return { empty: false, valid: false, value: null };
+      const unit = String(m[2] || 'b').toLowerCase();
+      const mult = (unit === 'mb' || unit === 'm')
+        ? 1024 * 1024
+        : ((unit === 'kb' || unit === 'k') ? 1024 : 1);
+      const bytes = Math.round(num * mult);
+      if (!Number.isSafeInteger(bytes) || bytes <= 0 || bytes > 100 * 1024 * 1024) {
+        return { empty: false, valid: false, value: null };
+      }
+      return { empty: false, valid: true, value: bytes };
+    };
+
+    const refreshOpenOntologyCards = () => {
+      try {
+        for (const card of document?.querySelectorAll?.('.egd-ontology-card') || []) {
+          if (card && card.isConnected !== false && typeof card._ontologyReload === 'function') {
+            try { void card._ontologyReload(); } catch {}
+          }
+        }
+      } catch {}
+    };
+
+    let sourceToastTimer = 0;
+    const showVpcSourceToast = (message) => {
+      const text = safeText(message, 220);
+      if (!text) return;
+      try {
+        if (typeof boardNotice === 'function') boardNotice(text);
+      } catch {}
+      try {
+        if (isManagerOpen()) setManagerStatus(text, true);
+      } catch {}
+      try {
+        // #W69-1: Mount on documentElement (matching boardNotice & boot()) so Gecko's
+        // <html:body> `contain: paint` stacking context never traps the toast behind #egd-canvas-viewport.
+        const host = document?.documentElement || document?.body || null;
+        if (!host || typeof document?.createElement !== 'function') return;
+        let toast = document.querySelector?.('.egd-vpc-source-toast') || null;
+        if (!toast) {
+          toast = document.createElement('div');
+          toast.className = 'egd-vpc-source-toast';
+          toast.setAttribute('role', 'status');
+          toast.setAttribute('aria-live', 'polite');
+          host.appendChild(toast);
+        } else if (toast.parentNode !== host) {
+          host.appendChild(toast);
+        }
+        toast.textContent = text;
+        toast.hidden = false;
+        if (sourceToastTimer && typeof clearTimeout === 'function') {
+          try { clearTimeout(sourceToastTimer); } catch {}
+          sourceToastTimer = 0;
+        }
+        if (typeof setTimeout === 'function') {
+          sourceToastTimer = setTimeout(() => {
+            sourceToastTimer = 0;
+            try { if (toast) toast.hidden = true; } catch {}
+          }, 4200);
+          try { sourceToastTimer?.unref?.(); } catch {}
+        }
+      } catch {}
+    };
+
+    const formatVpcTime = (ts) => {
+      const num = Number(ts);
+      if (!Number.isFinite(num) || num <= 0) return '-';
+      try {
+        const d = new Date(num);
+        if (Number.isNaN(d.getTime())) return '-';
+        const pad = (n) => String(n).padStart(2, '0');
+        return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+      } catch {
+        return '-';
+      }
+    };
+
+    const formatComputeAccount = (account) => {
+      if (!account) return '미지정';
+      if (typeof account === 'string') return safeText(account, 80) || '미지정';
+      if (typeof account === 'object') {
+        const parts = [];
+        if (typeof account.provider === 'string' && account.provider.trim()) parts.push(safeText(account.provider, 48));
+        if (typeof account.account === 'string' && account.account.trim()) parts.push(safeText(account.account, 48));
+        if (typeof account.model === 'string' && account.model.trim()) parts.push(safeText(account.model, 48));
+        if (parts.length > 0) return parts.join(' · ');
+        const keys = Object.keys(account).slice(0, 3);
+        if (keys.length > 0) return safeText(keys.map((k) => `${k}:${account[k]}`).join(', '), 80) || '미지정';
+      }
+      return '미지정';
+    };
+
+    const normalizeSessionItem = (item) => {
+      if (!item || typeof item !== 'object') return null;
+      const vpcId = typeof item.vpcId === 'string' ? item.vpcId.trim() : '';
+      if (!VPC_HOST_ID_RE.test(vpcId)) return null;
+      const archivedAt = item.archivedAt ?? null;
+      const revokedAt = item.revokedAt ?? item.lease?.revokedAt ?? null;
+      const transcriptsPurgedAt = item.transcriptsPurgedAt ?? item.purgedAt ?? null;
+      const rawStatus = typeof item.status === 'string' ? item.status : 'active';
+      const normalizedStatus = (transcriptsPurgedAt != null || rawStatus === 'purged')
+        ? 'purged'
+        : ((rawStatus === 'archived' || archivedAt != null)
+          ? 'archived'
+          : ((revokedAt != null || rawStatus === 'revoked') ? 'revoked' : rawStatus));
+      const leaseObj = item.lease && typeof item.lease === 'object' ? item.lease : null;
+      const allowTools = Array.isArray(leaseObj?.allowTools)
+        ? leaseObj.allowTools.filter((t) => typeof t === 'string' && t.trim()).map((t) => safeText(t, 64))
+        : [];
+      const allowPaths = Array.isArray(leaseObj?.allowPaths)
+        ? leaseObj.allowPaths.filter((p) => typeof p === 'string' && p.trim()).map((p) => p.trim().slice(0, 256))
+        : [];
+      const allowPathLabels = Array.isArray(leaseObj?.allowPathLabels)
+        ? leaseObj.allowPathLabels.filter((p) => typeof p === 'string' && p.trim()).map((p) => safeText(p, 128))
+        : [];
+      const rawAllowPathCount = Number(leaseObj?.allowPathCount);
+      const allowPathCount = Number.isInteger(rawAllowPathCount) && rawAllowPathCount >= 0
+        ? rawAllowPathCount
+        : Math.max(allowPaths.length, allowPathLabels.length);
+      const allowBoardIds = Array.isArray(leaseObj?.allowBoardIds)
+        ? leaseObj.allowBoardIds.filter((b) => typeof b === 'string' && b.trim()).map((b) => safeText(b, 96))
+        : [];
+      const rawMaxBytes = leaseObj?.maxBytes;
+      const maxBytesNum = rawMaxBytes !== null && rawMaxBytes !== undefined && rawMaxBytes !== '' ? Number(rawMaxBytes) : null;
+      const maxBytes = maxBytesNum !== null && Number.isFinite(maxBytesNum) && maxBytesNum > 0 ? Math.round(maxBytesNum) : null;
+      const rawExpiresAt = leaseObj?.expiresAt ?? item.expiresAt ?? null;
+      const expiresAtNum = rawExpiresAt !== null && rawExpiresAt !== undefined && rawExpiresAt !== '' ? Number(rawExpiresAt) : null;
+      const expiresAt = expiresAtNum !== null && Number.isFinite(expiresAtNum) && expiresAtNum > 0 ? expiresAtNum : null;
+      const leaseExpired = Boolean(
+        normalizedStatus === 'active'
+        && (item.leaseExpired === true || (expiresAt !== null && expiresAt <= Date.now())),
+      );
+      const effectiveStatus = leaseExpired ? 'expired' : normalizedStatus;
+      return {
+        vpcId,
+        label: safeText(String(item.label || vpcId), 64) || vpcId,
+        status: normalizedStatus,
+        effectiveStatus,
+        leaseExpired,
+        resourceHost: typeof item.resourceHost === 'string' && item.resourceHost.trim()
+          ? (safeText(item.resourceHost, 64) || OWNER_HOST_ID)
+          : OWNER_HOST_ID,
+        agentHost: typeof item.agentHost === 'string' && item.agentHost.trim()
+          ? (safeText(item.agentHost, 64) || vpcId)
+          : vpcId,
+        agentProfileId: typeof item.agentProfileId === 'string' && item.agentProfileId.trim()
+          ? safeText(item.agentProfileId, 64)
+          : null,
+        computeAccount: item.computeAccount ?? null,
+        lease: {
+          ...(leaseObj || {}),
+          allowTools,
+          allowPaths,
+          allowPathLabels,
+          allowPathCount,
+          allowBoardIds,
+          ...(maxBytes !== null ? { maxBytes } : {}),
+          expiresAt,
+        },
+        leaseRevision: Number.isSafeInteger(item.leaseRevision) ? item.leaseRevision : 0,
+        archivedAt,
+        revokedAt,
+        transcriptsPurgedAt,
+        createdAt: item.createdAt ?? null,
+        updatedAt: item.updatedAt ?? null,
+        isolationNotice: ISOLATION_NOTICE,
+      };
+    };
+
+    const sessionStatusRank = (s) => {
+      if (!s) return 9;
+      if (s.status === 'purged' || s.transcriptsPurgedAt != null) return 3;
+      if (s.status === 'revoked' || s.revokedAt != null) return 2;
+      if (s.status === 'archived' || s.archivedAt != null) return 1;
+      return 0;
+    };
+
+    const cacheSessions = (sessions, replaceAll = false) => {
+      if (replaceAll) {
+        sessionsById.clear();
+        lastSessions = [];
+      }
+      for (const s of Array.isArray(sessions) ? sessions : []) {
+        const norm = normalizeSessionItem(s);
+        if (!norm) continue;
+        sessionsById.set(norm.vpcId, norm);
+      }
+      lastSessions = Array.from(sessionsById.values());
+    };
+
+    const vpcBridgeFetch = async (path, options = {}, fetchImplOverride = null) => {
+      const opts = options && typeof options === 'object' ? options : {};
+      const method = opts.method || 'GET';
+      try {
+        if (typeof fetchImplOverride === 'function') {
+          const res = await fetchImplOverride(path, opts);
+          if (res && typeof res.ok === 'boolean' && !res.ok) {
+            let payload = null;
+            try { payload = typeof res.json === 'function' ? await res.json() : null; } catch {}
+            return {
+              ok: false,
+              status: res.status || 0,
+              code: payload?.code || null,
+              error: payload?.error || `http-${res.status || 0}`,
+            };
+          }
+          return typeof res?.json === 'function' ? await res.json() : res;
+        }
+        if (typeof deskBridgeFetchJson === 'function') {
+          return await deskBridgeFetchJson(path, opts);
+        }
+        if (typeof briefFetchJson === 'function') {
+          return await briefFetchJson(path, opts);
+        }
+        if (typeof fetch === 'function' && typeof CODEX_BRIDGE_URL === 'string' && CODEX_BRIDGE_URL) {
+          let fbTimer = null;
+          let fbTimedOut = false;
+          try {
+            const init = {
+              method,
+              headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) },
+            };
+            if (opts.body !== undefined && method !== 'GET' && method !== 'HEAD') {
+              init.body = typeof opts.body === 'string' ? opts.body : JSON.stringify(opts.body);
+            }
+            if (opts.signal) {
+              init.signal = opts.signal;
+            } else if (typeof AbortController === 'function' && typeof setTimeout === 'function' && typeof clearTimeout === 'function') {
+              const timeoutMs = Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0 ? opts.timeoutMs : 15000;
+              const controller = new AbortController();
+              init.signal = controller.signal;
+              fbTimer = setTimeout(() => {
+                fbTimedOut = true;
+                try { controller.abort(); } catch {}
+              }, timeoutMs);
+            }
+            const res = await fetch(`${CODEX_BRIDGE_URL}${path}`, init);
+            if (!res?.ok) {
+              let payload = null;
+              try { payload = await res.json(); } catch {}
+              return {
+                ok: false,
+                status: res?.status || 0,
+                code: payload?.code || null,
+                error: payload?.error || `http-${res?.status || 0}`,
+              };
+            }
+            return await res.json();
+          } catch (fbErr) {
+            if (fbTimedOut || fbErr?.name === 'AbortError') {
+              return { ok: false, status: 0, timedOut: true, code: 'BRIDGE_TIMEOUT', error: '브리지 응답 시간이 초과되었습니다.' };
+            }
+            throw fbErr;
+          } finally {
+            if (fbTimer !== null && typeof clearTimeout === 'function') {
+              try { clearTimeout(fbTimer); } catch {}
+            }
+          }
+        }
+        return { ok: false, status: 0, error: 'vpc-bridge-unavailable' };
+      } catch (err) {
+        return { ok: false, status: 0, error: err?.message || 'vpc-bridge-error' };
+      }
+    };
+
+    const isValidVpcHostId = (hostId) => hostId === OWNER_HOST_ID
+      || (typeof hostId === 'string' && VPC_HOST_ID_RE.test(hostId));
+
+    const getActiveHost = () => activeHost;
+
+    const setActiveHost = (hostId, opts = null) => {
+      if (!isValidVpcHostId(hostId)) {
+        return { ok: false, hostId: activeHost, error: '유효하지 않은 가상 PC 호스트 ID입니다.' };
+      }
+      if (!suppressHostChangeSync) {
+        openSourceSeq += 1;
+      }
+      if (hostId !== activeHost) {
+        clearChatSearchDebounce();
+        chatContextSeq += 1;
+        clearChatSendError();
+      }
+      activeHost = hostId;
+      if (hostId === OWNER_HOST_ID) {
+        activeRevokedViewHostId = null;
+      } else {
+        const known = sessionsById.get(hostId) || null;
+        const explicitlyRevoked = Boolean(
+          opts?.readOnlyRevoked === true
+          || (known && (known.status === 'revoked' || known.revokedAt != null)),
+        );
+        activeRevokedViewHostId = explicitlyRevoked ? hostId : null;
+      }
+      try {
+        if (document?.documentElement?.dataset) {
+          document.documentElement.dataset.egdVpcHost = hostId;
+        }
+      } catch {}
+      try {
+        const pillBtns = document?.querySelectorAll?.('.egd-vpc-host-pill-btn') || [];
+        for (const btn of pillBtns) {
+          const btnHostId = btn?.getAttribute?.('data-vpc-host-id');
+          if (btnHostId) {
+            const pressed = btnHostId === activeHost;
+            btn.setAttribute?.('aria-pressed', pressed ? 'true' : 'false');
+            if (pressed && btn.parentElement && btn.parentElement.scrollWidth > btn.parentElement.clientWidth && typeof btn.scrollIntoView === 'function') {
+              try { btn.scrollIntoView({ inline: 'nearest', block: 'nearest' }); } catch {}
+            }
+          }
+        }
+      } catch {}
+      try {
+        if (typeof window?.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+          window.dispatchEvent(new CustomEvent('egd-vpc-host-change', {
+            detail: { hostId, isOwner: hostId === OWNER_HOST_ID, isolationNotice: ISOLATION_NOTICE },
+          }));
+        }
+      } catch {}
+      try {
+        if (!hostChangeListenerBound && !suppressHostChangeSync && (chatView?.isMounted?.() || document?.getElementById?.('egd-hud-body'))) {
+          void chatView.syncDrawer();
+        }
+      } catch {}
+      return { ok: true, hostId };
+    };
+
+    const fetchSessions = async (fetchImplOrOpts, maybeOpts) => {
+      const seq = ++sessionsSyncSeq;
+      try {
+        const fetchImpl = typeof fetchImplOrOpts === 'function'
+          ? fetchImplOrOpts
+          : (typeof fetchImplOrOpts?.fetchImpl === 'function' ? fetchImplOrOpts.fetchImpl : null);
+        const opts = typeof fetchImplOrOpts === 'function'
+          ? (maybeOpts && typeof maybeOpts === 'object' ? maybeOpts : {})
+          : (fetchImplOrOpts && typeof fetchImplOrOpts === 'object' ? fetchImplOrOpts : {});
+        const endpoint = opts.includeArchived === true
+          ? '/v1/vpc/sessions?includeArchived=1'
+          : '/v1/vpc/sessions';
+        let data = null;
+        if (typeof fetchImpl === 'function') {
+          const res = await fetchImpl(endpoint, { method: 'GET' });
+          if (res && typeof res.ok === 'boolean' && !res.ok) {
+            return { ok: false, status: res.status || 0, sessions: [], isolationNotice: ISOLATION_NOTICE, error: `http-${res.status || 0}` };
+          }
+          data = typeof res?.json === 'function' ? await res.json() : res;
+        } else {
+          data = await vpcBridgeFetch(endpoint, { method: 'GET' });
+        }
+        if (data && !Array.isArray(data) && data.ok === false) {
+          return {
+            ok: false,
+            status: data.status || 0,
+            ...(data.code ? { code: data.code } : {}),
+            ...(data.timedOut ? { timedOut: true } : {}),
+            sessions: [],
+            isolationNotice: ISOLATION_NOTICE,
+            error: data.error || `http-${data.status || 0}`,
+          };
+        }
+        const rawList = Array.isArray(data?.sessions) ? data.sessions : (Array.isArray(data) ? data : []);
+        const normalizedAll = [];
+        for (const item of rawList) {
+          const normalized = normalizeSessionItem(item);
+          if (normalized) normalizedAll.push(normalized);
+        }
+        normalizedAll.sort((a, b) => sessionStatusRank(a) - sessionStatusRank(b));
+        const sessions = normalizedAll.slice(0, 200);
+        if (seq !== sessionsSyncSeq) {
+          return { ok: true, stale: true, sessions, isolationNotice: ISOLATION_NOTICE };
+        }
+        cacheSessions(sessions, opts.includeArchived === true);
+        return { ok: true, sessions, isolationNotice: ISOLATION_NOTICE };
+      } catch (err) {
+        return { ok: false, status: 0, sessions: [], isolationNotice: ISOLATION_NOTICE, error: err?.message || 'vpc-sessions-unavailable' };
+      }
+    };
+
+    const formatProvenanceBadge = (provenance) => {
+      const chip = document.createElement('span');
+      const prov = provenance && typeof provenance === 'object' ? provenance : {};
+      const isPurged = prov.status === 'purged' || prov.purged === true || prov.sourceStatus === 'purged';
+      if (isPurged) {
+        chip.className = 'egd-vpc-provenance-chip egd-vpc-purged-notice';
+        chip.setAttribute('data-vpc-provenance-status', 'purged');
+        chip.setAttribute('title', ISOLATION_NOTICE);
+        chip.textContent = PURGED_SOURCE_NOTICE;
+        return chip;
+      }
+      const rawOrigin = typeof prov.originHost === 'string' && prov.originHost.trim() ? prov.originHost.trim() : OWNER_HOST_ID;
+      const rawResource = typeof prov.resourceHost === 'string' && prov.resourceHost.trim() ? prov.resourceHost.trim() : OWNER_HOST_ID;
+      const originHost = isValidVpcHostId(rawOrigin) ? rawOrigin : (safeText(rawOrigin, 48) || OWNER_HOST_ID);
+      const resourceHost = isValidVpcHostId(rawResource) ? rawResource : (safeText(rawResource, 48) || OWNER_HOST_ID);
+      const provStatus = (prov.status === 'archived' || prov.sourceStatus === 'archived') ? 'archived' : 'active';
+      chip.className = 'egd-vpc-provenance-chip';
+      chip.setAttribute('data-vpc-provenance-status', provStatus);
+      chip.setAttribute('data-origin-host', originHost);
+      chip.setAttribute('data-resource-host', resourceHost);
+      chip.setAttribute('title', ISOLATION_NOTICE);
+      const originSpan = document.createElement('span');
+      originSpan.className = 'egd-vpc-provenance-origin';
+      originSpan.textContent = `출처 ${originHost}`;
+      const sepSpan = document.createElement('span');
+      sepSpan.className = 'egd-vpc-provenance-sep';
+      sepSpan.textContent = '·';
+      const resourceSpan = document.createElement('span');
+      resourceSpan.className = 'egd-vpc-provenance-resource';
+      resourceSpan.textContent = `리소스 ${resourceHost}`;
+      chip.appendChild(originSpan);
+      chip.appendChild(sepSpan);
+      chip.appendChild(resourceSpan);
+      return chip;
+    };
+
+    const renderHostSwitchPill = (container, sessions = [], options = {}) => {
+      if (!container || typeof container.appendChild !== 'function') return null;
+      const preserveActiveHost = Boolean(options?.preserveActiveHost);
+      cacheSessions(sessions, false);
+      const existing = container.querySelector?.('.egd-vpc-host-pill') || null;
+      const allowActiveRevoked = Boolean(options?.allowActiveRevoked || activeRevokedViewHostId === activeHost);
+      const allValidSessions = (Array.isArray(sessions) ? sessions : [])
+        .filter(s => {
+          if (!s || typeof s !== 'object') return false;
+          if (!VPC_HOST_ID_RE.test(String(s.vpcId || ''))) return false;
+          if (s.status === 'purged' || s.transcriptsPurgedAt != null) return false;
+          const isArchived = s.status === 'archived' || s.archivedAt != null;
+          if (isArchived) return true;
+          const isRevoked = s.status === 'revoked' || s.revokedAt != null;
+          if (isRevoked) return allowActiveRevoked && s.vpcId === activeHost;
+          return true;
+        });
+      if (!preserveActiveHost && activeHost !== OWNER_HOST_ID && !allValidSessions.some((s) => s.vpcId === activeHost)) {
+        setActiveHost(OWNER_HOST_ID);
+      }
+      let validSessions = allValidSessions.slice(0, 12);
+      if (activeHost !== OWNER_HOST_ID && !validSessions.some((s) => s.vpcId === activeHost)) {
+        const activeEntry = allValidSessions.find((s) => s.vpcId === activeHost);
+        if (activeEntry) {
+          validSessions = [...allValidSessions.slice(0, 11), activeEntry];
+        }
+      }
+      if (validSessions.length === 0 && activeHost === OWNER_HOST_ID) {
+        if (existing && typeof existing.remove === 'function') existing.remove();
+        return null;
+      }
+      const pill = document.createElement('div');
+      pill.className = 'egd-vpc-host-pill';
+      pill.setAttribute('role', 'group');
+      pill.setAttribute('aria-label', '가상 PC 세션 전환');
+      pill.setAttribute('title', ISOLATION_NOTICE);
+
+      const entries = [
+        { id: OWNER_HOST_ID, label: '내 PC', status: 'owner', title: '내 PC (소유자 호스트)' },
+        ...validSessions.map(s => {
+          const isArchived = s.status === 'archived' || s.archivedAt != null;
+          const isRevoked = !isArchived && (s.status === 'revoked' || s.revokedAt != null);
+          const isExpired = s.effectiveStatus === 'expired' || s.leaseExpired === true;
+          const fullLabel = safeText(String(s.label || s.vpcId), 48) || s.vpcId;
+          const pillStatus = isArchived ? 'archived' : (isRevoked ? 'revoked' : (isExpired ? 'expired' : 'active'));
+          const pillTitle = isArchived
+            ? `${fullLabel} · 읽기 전용 보관함`
+            : (isRevoked
+              ? `${fullLabel} · 임대 회수됨 (읽기 전용)`
+              : (isExpired ? `${fullLabel} · 임대 만료 (읽기 전용)` : fullLabel));
+          return {
+            id: s.vpcId,
+            label: fullLabel,
+            status: pillStatus,
+            title: pillTitle,
+          };
+        }),
+      ];
+      const buttons = [];
+      const syncPressed = () => {
+        for (const item of buttons) {
+          const pressed = item.id === activeHost;
+          item.btn.setAttribute('aria-pressed', pressed ? 'true' : 'false');
+          if (pressed && pill.scrollWidth > pill.clientWidth && typeof item.btn.scrollIntoView === 'function') {
+            try { item.btn.scrollIntoView({ inline: 'nearest', block: 'nearest' }); } catch {}
+          }
+        }
+      };
+      for (const entry of entries) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'egd-vpc-host-pill-btn';
+        btn.setAttribute('data-vpc-host-id', entry.id);
+        btn.setAttribute('data-vpc-status', entry.status);
+        btn.setAttribute('title', entry.title);
+        btn.textContent = entry.label;
+        btn.addEventListener('click', (ev) => {
+          ev?.stopPropagation?.();
+          setActiveHost(entry.id);
+          syncPressed();
+        });
+        pill.appendChild(btn);
+        buttons.push({ id: entry.id, btn });
+      }
+      const manageBtn = document.createElement('button');
+      manageBtn.type = 'button';
+      manageBtn.className = 'egd-vpc-host-manage-btn';
+      manageBtn.setAttribute('aria-label', '가상 PC 관리');
+      manageBtn.setAttribute('title', '가상 PC 관리');
+      manageBtn.textContent = '관리';
+      manageBtn.onclick = (ev) => {
+        ev?.stopPropagation?.();
+        void openManager({ triggerEl: manageBtn });
+      };
+      pill.appendChild(manageBtn);
+      syncPressed();
+      if (existing && typeof existing.replaceWith === 'function') existing.replaceWith(pill);
+      else {
+        if (existing && typeof existing.remove === 'function') existing.remove();
+        container.appendChild(pill);
+      }
+      if (pill.scrollWidth > pill.clientWidth) {
+        const activeBtn = buttons.find(item => item.id === activeHost)?.btn;
+        if (activeBtn && typeof activeBtn.scrollIntoView === 'function') {
+          try { activeBtn.scrollIntoView({ inline: 'nearest', block: 'nearest' }); } catch {}
+        }
+      }
+      return pill;
+    };
+
+    const syncFromBridge = async (fetchImplOrOpts, maybeOpts) => {
+      const isFn = typeof fetchImplOrOpts === 'function';
+      const opts = isFn
+        ? (maybeOpts && typeof maybeOpts === 'object' ? { ...maybeOpts } : {})
+        : (fetchImplOrOpts && typeof fetchImplOrOpts === 'object' ? { ...fetchImplOrOpts } : {});
+      // #R61-5: Preserve an actively viewed archived VPC across SSE reconnects without
+      // crowding the top rail with unrelated archived sessions.
+      const autoIncludeArchived = opts.includeArchived === undefined && activeHost !== OWNER_HOST_ID;
+      if (autoIncludeArchived) {
+        opts.includeArchived = true;
+        if (opts.railIncludeArchived === undefined) opts.railIncludeArchived = false;
+      }
+      const fetched = isFn
+        ? await fetchSessions(fetchImplOrOpts, opts)
+        : await fetchSessions(opts);
+      if (!fetched.ok) return fetched;
+      if (fetched.stale) return { ...fetched, mounted: false };
+      const railLeft = opts.container || document?.querySelector?.('#egd-desk-rail .egd-rail-left') || null;
+      const railSessions = opts.railIncludeArchived === true || (opts.includeArchived === true && opts.railIncludeArchived !== false)
+        ? fetched.sessions
+        : fetched.sessions.filter(
+            (s) => (s.status !== 'archived' && s.archivedAt == null && s.status !== 'revoked' && s.revokedAt == null)
+              || (s.vpcId === activeHost && s.status !== 'purged' && s.transcriptsPurgedAt == null),
+          );
+      const pill = railLeft ? renderHostSwitchPill(railLeft, railSessions) : null;
+      if (chatView?.isMounted?.()) {
+        try { void chatView.syncDrawer({ preserveScroll: true }); } catch {}
+      }
+      return { ...fetched, mounted: Boolean(pill) };
+    };
+
+    // ============ Deliverable 2: VPC Isolated Chat Drawer Controller ============
+    let chatCustomContainer = null;
+    let chatOverlayEl = null;
+    let chatHostContainer = null;
+    let chatVpcSiblingEl = null;
+    let chatOwnerBodyEl = null;
+    let chatFetchImpl = null;
+    let chatSelectedThreadId = null;
+    let chatThreads = [];
+    let chatMessages = [];
+    let chatSessionStatus = 'active';
+    let chatLeaseExpired = false;
+    let chatReadOnly = false;
+    let chatLoadSeq = 0;
+    let chatThreadSearchQuery = '';
+    let chatThreadsTotal = 0;
+    let chatThreadsMatchedTotal = 0;
+    let chatThreadsHasMore = false;
+    let chatHighlightSeq = null;
+
+    const resolveVpcChatMountTarget = (explicitContainer, { createIfMissing = false } = {}) => {
+      const custom = explicitContainer || chatCustomContainer || null;
+      if (custom && custom.id !== 'egd-hud-body') {
+        return { siblingMode: false, hudBody: null, vpcBody: null, container: custom };
+      }
+      const hudBody = (custom && custom.id === 'egd-hud-body' ? custom : null)
+        || document?.getElementById?.('egd-hud-body')
+        || document?.querySelector?.('#egd-hud .egd-hud-body')
+        || null;
+      if (!hudBody) return null;
+      const hudParent = hudBody.parentNode?.id === 'egd-hud'
+        ? hudBody.parentNode
+        : (document?.getElementById?.('egd-hud') || null);
+      if (hudParent && typeof hudParent.appendChild === 'function' && (hudBody.parentNode === hudParent || hudParent.contains?.(hudBody))) {
+        let vpcBody = document?.getElementById?.('egd-hud-vpc-body')
+          || hudParent.querySelector?.('#egd-hud-vpc-body')
+          || null;
+        if (!vpcBody && createIfMissing && typeof document?.createElement === 'function') {
+          vpcBody = document.createElement('div');
+          vpcBody.id = 'egd-hud-vpc-body';
+          vpcBody.className = 'egd-hud-vpc-body';
+          vpcBody.hidden = true;
+          if (typeof hudParent.insertBefore === 'function' && hudBody.parentNode === hudParent) {
+            hudParent.insertBefore(vpcBody, hudBody.nextSibling || null);
+          } else {
+            hudParent.appendChild(vpcBody);
+          }
+        }
+        return { siblingMode: true, hudBody, vpcBody, container: vpcBody };
+      }
+      return { siblingMode: false, hudBody, vpcBody: null, container: hudBody };
+    };
+
+    const setOwnerDrawerChildrenHidden = (container, hide) => {
+      if (!container || !Array.isArray(container.children) && !container.children) return;
+      const list = Array.from(container.children || []);
+      for (const child of list) {
+        if (!child || child === chatOverlayEl) continue;
+        if (child.className === 'egd-vpc-chat-overlay' || child.classList?.contains?.('egd-vpc-chat-overlay')) continue;
+        if (hide) {
+          if (child.getAttribute?.('data-egd-vpc-owner-hidden') !== '1') {
+            child._egdVpcPrevHidden = Boolean(child.hidden);
+            child.setAttribute?.('data-egd-vpc-owner-hidden', '1');
+            child.hidden = true;
+          }
+        } else if (child.getAttribute?.('data-egd-vpc-owner-hidden') === '1') {
+          child.hidden = Boolean(child._egdVpcPrevHidden);
+          delete child._egdVpcPrevHidden;
+          child.removeAttribute?.('data-egd-vpc-owner-hidden');
+        }
+      }
+    };
+
+    const composerLockInfo = (status, readOnlyFlag, leaseExpiredFlag = false) => {
+      if (status === 'purged') {
+        return { locked: true, message: PURGED_SOURCE_NOTICE };
+      }
+      if (status === 'archived') {
+        return { locked: true, message: '아카이브된 가상 PC 세션은 읽기 전용입니다' };
+      }
+      if (status === 'expired' || leaseExpiredFlag === true) {
+        return { locked: true, message: '임대가 만료된 가상 PC 세션입니다.' };
+      }
+      if (status === 'revoked' || readOnlyFlag === true) {
+        return { locked: true, message: '임대가 회수된 가상 PC 세션입니다.' };
+      }
+      return {
+        locked: false,
+        message: '이 메시지는 선택한 가상 PC 격리 저장소에만 기록됩니다 (내 PC 대화 DB 미기록).',
+      };
+    };
+
+    const isTransientVpcFailure = (res) => Boolean(
+      !res
+      || !res.status
+      || res.status === 0
+      || (Number.isFinite(Number(res.status)) && Number(res.status) >= 500)
+      || res.timedOut === true,
+    );
+
+    const isOfflineVpcFailure = (res) => Boolean(
+      !res
+      || res.status === 0
+      || res.timedOut === true
+      || res.code === 'BRIDGE_UNREACHABLE'
+      || res.code === 'BRIDGE_TIMEOUT'
+      || res.error === 'vpc-bridge-unavailable'
+      || res.error === 'vpc-bridge-error'
+      || (Number(res.status) === 503 && (!res.error || /^http-503$/i.test(String(res.error).trim()))),
+    );
+
+    const hasChatSendError = (helper) => Boolean(
+      helper && (
+        helper.getAttribute?.('data-vpc-send-error') === 'true'
+        || helper.getAttribute?.('data-vpc-send-error') === '1'
+        || helper.dataset?.vpcSendError === 'true'
+        || helper.dataset?.vpcSendError === '1'
+      ),
+    );
+
+    const hasChatOfflineNotice = (helper) => Boolean(
+      helper && (
+        helper.getAttribute?.('data-vpc-offline-notice') === '1'
+        || helper.getAttribute?.('data-vpc-offline-notice') === 'true'
+        || helper.dataset?.vpcOfflineNotice === '1'
+        || helper.dataset?.vpcOfflineNotice === 'true'
+      ),
+    );
+
+    const setChatSendError = (overlay, message, { offline = false } = {}) => {
+      const helper = overlay?.querySelector?.('.egd-vpc-chat-composer-helper');
+      if (!helper) return;
+      helper.textContent = message;
+      helper.setAttribute?.('data-vpc-send-error', 'true');
+      if (helper.dataset && helper.dataset.vpcSendError !== 'true') {
+        helper.dataset.vpcSendError = 'true';
+      }
+      if (offline) {
+        helper.setAttribute?.('data-vpc-offline-notice', '1');
+        if (helper.dataset && helper.dataset.vpcOfflineNotice !== '1') {
+          helper.dataset.vpcOfflineNotice = '1';
+        }
+      } else {
+        helper.removeAttribute?.('data-vpc-offline-notice');
+        if (helper.dataset) delete helper.dataset.vpcOfflineNotice;
+      }
+    };
+
+    const clearChatSendError = (overlay = chatOverlayEl) => {
+      const helper = overlay?.querySelector?.('.egd-vpc-chat-composer-helper');
+      if (!helper || !hasChatSendError(helper)) return;
+      helper.removeAttribute?.('data-vpc-send-error');
+      helper.removeAttribute?.('data-vpc-offline-notice');
+      if (helper.dataset) {
+        delete helper.dataset.vpcSendError;
+        delete helper.dataset.vpcOfflineNotice;
+      }
+      helper.textContent = composerLockInfo(chatSessionStatus, chatReadOnly, chatLeaseExpired).message;
+    };
+
+    const updateChatComposerUi = (overlay, status, readOnlyFlag, overrideNotice = null, { preserveSendError = false, clearOfflineNotice = false, leaseExpired = false } = {}) => {
+      if (!overlay) return;
+      const effectiveStatus = (status === 'active' && leaseExpired) ? 'expired' : status;
+      const lock = composerLockInfo(effectiveStatus, readOnlyFlag, leaseExpired);
+      chatReadOnly = lock.locked;
+      overlay.setAttribute?.('data-vpc-status', effectiveStatus);
+      const badge = overlay.querySelector?.('.egd-vpc-chat-status-badge');
+      if (badge) {
+        badge.setAttribute?.('data-vpc-status', effectiveStatus);
+        badge.textContent = statusLabelFor(effectiveStatus);
+      }
+      const newBtn = overlay.querySelector?.('.egd-vpc-chat-new-btn');
+      if (newBtn) newBtn.disabled = lock.locked;
+      const feedBar = overlay.querySelector?.('.egd-vpc-feed-turn-bar');
+      if (feedBar) feedBar.hidden = lock.locked;
+      const feedBtn = overlay.querySelector?.('.egd-vpc-feed-turn-btn');
+      if (feedBtn) feedBtn.disabled = lock.locked || Boolean(overlay._chatSubmitInFlight);
+      const input = overlay.querySelector?.('.egd-vpc-chat-input');
+      const sendBtn = overlay.querySelector?.('.egd-vpc-chat-send-btn');
+      const helper = overlay.querySelector?.('.egd-vpc-chat-composer-helper');
+      if (input) {
+        input.disabled = lock.locked;
+        input.readOnly = lock.locked;
+        input.setAttribute?.('aria-disabled', lock.locked ? 'true' : 'false');
+        input.placeholder = lock.locked
+          ? lock.message
+          : '가상 PC 격리 대화 입력 (Enter 전송 · Shift+Enter 줄바꿈)';
+      }
+      if (sendBtn) sendBtn.disabled = lock.locked || Boolean(overlay._chatSubmitInFlight);
+      if (helper) {
+        const isSendErr = hasChatSendError(helper);
+        const isOfflineErr = isSendErr && hasChatOfflineNotice(helper);
+        const keepSendErr = preserveSendError && !lock.locked && !overrideNotice && isSendErr && !(clearOfflineNotice && isOfflineErr);
+        if (!keepSendErr) {
+          helper.textContent = overrideNotice || lock.message;
+          helper.removeAttribute?.('data-vpc-send-error');
+          helper.removeAttribute?.('data-vpc-offline-notice');
+          if (helper.dataset) {
+            delete helper.dataset.vpcSendError;
+            delete helper.dataset.vpcOfflineNotice;
+          }
+        }
+        helper.setAttribute?.('data-vpc-locked', lock.locked ? 'true' : 'false');
+      }
+    };
+
+    const renderChatThreadListUi = (
+      overlay,
+      vpcId,
+      threads,
+      { status, purged = false, notice = null, total = 0, matchedTotal = 0, hasMore = false, preserveScroll = false } = {},
+    ) => {
+      const listEl = overlay?.querySelector?.('.egd-vpc-chat-threads-list');
+      if (!listEl) return;
+      const prevScrollTop = preserveScroll ? (Number(listEl.scrollTop) || 0) : 0;
+      const titleEl = overlay?.querySelector?.('.egd-vpc-chat-threads-title');
+      if (titleEl) {
+        const tot = Number.isFinite(Number(total)) && Number(total) > 0 ? Number(total) : 0;
+        const matched = Number.isFinite(Number(matchedTotal)) ? Number(matchedTotal) : (Array.isArray(threads) ? threads.length : 0);
+        titleEl.textContent = tot > 0 ? `격리된 대화 목록 (${matched}/${tot})` : '격리된 대화 목록';
+      }
+      const loadMoreBtn = overlay?.querySelector?.('.egd-vpc-chat-load-more-btn');
+      if (loadMoreBtn) {
+        loadMoreBtn.hidden = Boolean(purged || status === 'purged' || !hasMore);
+      }
+      const searchRow = overlay?.querySelector?.('.egd-vpc-chat-search-row');
+      if (searchRow) {
+        const effectiveTotal = Math.max(
+          Number.isFinite(Number(total)) ? Number(total) : 0,
+          Array.isArray(threads) ? threads.length : 0,
+        );
+        // Calm default (P5 / #VQA-5): keep search bar hidden on <=3 threads when no query is active so compact 800x600 drawers never squeeze single-thread lists into idle scrollbars.
+        searchRow.hidden = Boolean(purged || status === 'purged' || (effectiveTotal <= 3 && !chatThreadSearchQuery));
+      }
+      clearNode(listEl);
+      if (purged || status === 'purged') {
+        const empty = document.createElement('div');
+        empty.className = 'egd-vpc-chat-empty egd-vpc-purged-notice';
+        empty.setAttribute('data-vpc-provenance-status', 'purged');
+        empty.textContent = PURGED_SOURCE_NOTICE;
+        listEl.appendChild(empty);
+        return;
+      }
+      if (!Array.isArray(threads) || threads.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'egd-vpc-chat-empty';
+        empty.textContent = notice || (chatThreadSearchQuery ? '검색 조건에 맞는 대화가 없습니다.' : '이 가상 PC에 기록된 대화가 없습니다.');
+        listEl.appendChild(empty);
+        return;
+      }
+      for (const th of threads) {
+        const threadId = th.clientThreadId || th.localConversationId || th.conversationId || '';
+        if (!threadId) continue;
+        const item = document.createElement('button');
+        item.type = 'button';
+        item.className = 'egd-vpc-chat-thread-item';
+        item.setAttribute('role', 'listitem');
+        item.setAttribute('data-thread-id', threadId);
+        if (threadId === chatSelectedThreadId) {
+          item.setAttribute('aria-current', 'true');
+        }
+        const titleSpan = document.createElement('span');
+        titleSpan.className = 'egd-vpc-chat-thread-title';
+        titleSpan.textContent = safeText(th.title || threadId, 96) || threadId;
+        const metaSpan = document.createElement('span');
+        metaSpan.className = 'egd-vpc-chat-thread-meta';
+        const countLabel = typeof th.messageCount === 'number' && Number.isFinite(th.messageCount)
+          ? `${th.messageCount}메시지`
+          : `${Number.isFinite(Number(th.lastSeq)) ? Number(th.lastSeq) : 0}턴`;
+        const timeStr = formatVpcTime(th.updatedAt || th.createdAt);
+        metaSpan.textContent = `${countLabel} · ${timeStr}`;
+        item.appendChild(titleSpan);
+        item.appendChild(metaSpan);
+        item.addEventListener('click', () => {
+          chatContextSeq += 1;
+          chatHighlightSeq = null;
+          clearChatSendError(overlay);
+          chatSelectedThreadId = threadId;
+          for (const sibling of listEl.querySelectorAll?.('.egd-vpc-chat-thread-item') || []) {
+            if (sibling.getAttribute?.('data-thread-id') === threadId) sibling.setAttribute?.('aria-current', 'true');
+            else sibling.removeAttribute?.('aria-current');
+          }
+          void chatView.loadThreadHistory(vpcId, threadId, { preserveScroll: false, scrollToBottom: true });
+        });
+        listEl.appendChild(item);
+      }
+      if (preserveScroll) {
+        try { listEl.scrollTop = prevScrollTop; } catch {}
+      }
+    };
+
+    const renderChatMessagesUi = (
+      overlay,
+      messages,
+      {
+        purged = false,
+        status = 'active',
+        notice = null,
+        vpcId = activeHost,
+        preserveScroll = false,
+        scrollToBottom = true,
+        highlightSeq = null,
+      } = {},
+    ) => {
+      const box = overlay?.querySelector?.('.egd-vpc-chat-messages');
+      if (!box) return;
+      const prevScrollTop = preserveScroll ? (Number(box.scrollTop) || 0) : 0;
+      clearNode(box);
+      if (purged || status === 'purged') {
+        const p15 = document.createElement('div');
+        p15.className = 'egd-vpc-chat-purged-notice egd-vpc-purged-notice';
+        p15.setAttribute('data-vpc-provenance-status', 'purged');
+        p15.textContent = PURGED_SOURCE_NOTICE;
+        box.appendChild(p15);
+        return;
+      }
+      if (!Array.isArray(messages) || messages.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'egd-vpc-chat-empty';
+        empty.textContent = notice || (chatSelectedThreadId
+          ? '이 대화에 표시할 메시지가 없습니다.'
+          : '대화를 선택하거나 아래 입력칸에서 새 가상 PC 대화를 시작하세요.');
+        box.appendChild(empty);
+        return;
+      }
+      const canPropose = status === 'active' && !chatReadOnly && !chatLeaseExpired && VPC_HOST_ID_RE.test(String(vpcId || ''));
+      const targetSeq = Number.isInteger(Number(highlightSeq)) && Number(highlightSeq) > 0 ? Number(highlightSeq) : null;
+      let highlightedEl = null;
+      for (const msg of messages) {
+        const article = document.createElement('article');
+        const rawRole = typeof msg.role === 'string' ? msg.role.trim().toLowerCase() : 'user';
+        const normRole = rawRole === 'assistant' ? 'assistant' : 'user';
+        article.className = 'egd-vpc-chat-message';
+        article.setAttribute('data-role', normRole);
+        const msgSeq = Number(msg.seq);
+        if (Number.isInteger(msgSeq) && msgSeq > 0) {
+          article.setAttribute('data-msg-seq', String(msgSeq));
+          if (targetSeq !== null && msgSeq === targetSeq) {
+            article.setAttribute('data-vpc-msg-highlight', 'true');
+            highlightedEl = article;
+          }
+        }
+
+        const head = document.createElement('div');
+        head.className = 'egd-vpc-chat-message-head';
+        const roleBadge = document.createElement('span');
+        roleBadge.className = 'egd-vpc-chat-role-badge';
+        roleBadge.setAttribute('data-role', normRole);
+        roleBadge.textContent = normRole === 'assistant' ? '에이전트' : '사용자';
+        const timeEl = document.createElement('span');
+        timeEl.className = 'egd-vpc-chat-msg-time';
+        timeEl.textContent = formatVpcTime(msg.ts || msg.createdAt);
+        head.appendChild(roleBadge);
+        head.appendChild(timeEl);
+
+        if (canPropose && normRole === 'assistant' && String(msg.text ?? '').trim()) {
+          const proposeBtn = document.createElement('button');
+          proposeBtn.type = 'button';
+          proposeBtn.className = 'egd-vpc-chat-mini-btn egd-vpc-msg-propose-btn';
+          proposeBtn.textContent = '온톨로지 제안';
+          let proposeInFlight = false;
+          proposeBtn.addEventListener('click', async () => {
+            if (proposeInFlight || chatReadOnly || chatLeaseExpired) return;
+            proposeInFlight = true;
+            proposeBtn.disabled = true;
+            let committed = false;
+            const helper = overlay?.querySelector?.('.egd-vpc-chat-composer-helper');
+            const startContextSeq = chatContextSeq;
+            try {
+              const cachedSess = sessionsById.get(vpcId) || null;
+              const rawMsgText = String(msg.text ?? '').trim();
+              const firstLine = safeText(rawMsgText.split('\n')[0] || '가상 PC 제안 사실', 64) || '가상 PC 제안 사실';
+              const bodyPayload = {
+                reviewMode: 'queue',
+                ...(Number.isSafeInteger(cachedSess?.leaseRevision) ? { leaseRevision: cachedSess.leaseRevision } : {}),
+                ...(chatSelectedThreadId ? {
+                  transcriptRef: {
+                    threadId: chatSelectedThreadId,
+                    ...(Number.isInteger(msgSeq) && msgSeq > 0 ? { seq: msgSeq } : {}),
+                  },
+                } : {}),
+                fact: {
+                  ...(typeof msg.aboutConceptId === 'string' && msg.aboutConceptId.trim()
+                    ? { aboutConceptId: msg.aboutConceptId.trim() }
+                    : {
+                        newConcept: {
+                          label: safeText(cachedSess?.label || vpcId, 64) || vpcId,
+                          body: '가상 PC 대화에서 제안된 후보 개념',
+                        },
+                      }),
+                  label: firstLine,
+                  text: safeText(rawMsgText, 400) || firstLine,
+                },
+              };
+              const res = await vpcBridgeFetch(
+                `/v1/vpc/sessions/${encodeURIComponent(vpcId)}/ontology/propose`,
+                { method: 'POST', body: bodyPayload },
+                chatFetchImpl,
+              );
+              if (activeHost !== vpcId || chatOverlayEl !== overlay || chatContextSeq !== startContextSeq) return;
+              if (!res || res.ok === false) {
+                const hint = res?.code && RECEIPT_DENIAL_HINTS[res.code] ? ` (${RECEIPT_DENIAL_HINTS[res.code]})` : '';
+                const errMsg = `${formatVpcBridgeError(res, '온톨로지 제안 등록에 실패했습니다.')}${hint}`;
+                setChatSendError(overlay, errMsg, { offline: isOfflineVpcFailure(res) });
+                return;
+              }
+              committed = true;
+              proposeBtn.textContent = '제안 등록됨';
+              if (helper) {
+                helper.removeAttribute?.('data-vpc-send-error');
+                helper.removeAttribute?.('data-vpc-offline-notice');
+                if (helper.dataset) {
+                  delete helper.dataset.vpcSendError;
+                  delete helper.dataset.vpcOfflineNotice;
+                }
+                helper.textContent = '온톨로지 제안 대기열에 등록했습니다. 가상 PC 관리 > 온톨로지 제안 탭에서 검토·승인할 수 있습니다.';
+              }
+            } finally {
+              proposeInFlight = false;
+              if (!committed && proposeBtn.isConnected !== false) proposeBtn.disabled = false;
+            }
+          });
+          head.appendChild(proposeBtn);
+        }
+
+        const textEl = document.createElement('div');
+        textEl.className = 'egd-vpc-chat-msg-text';
+        textEl.textContent = String(msg.text ?? '');
+
+        article.appendChild(head);
+        article.appendChild(textEl);
+        box.appendChild(article);
+      }
+      if (highlightedEl) {
+        if (typeof highlightedEl.scrollIntoView === 'function') {
+          try { highlightedEl.scrollIntoView({ block: 'center', behavior: 'auto' }); } catch {}
+        }
+      } else if (preserveScroll) {
+        try { box.scrollTop = prevScrollTop; } catch {}
+      } else if (scrollToBottom) {
+        try { box.scrollTop = box.scrollHeight || 0; } catch {}
+      }
+    };
+
+    const buildVpcChatOverlayDom = (vpcId, sessionMeta) => {
+      const status = sessionMeta?.status || 'active';
+      const label = safeText(sessionMeta?.label || vpcId, 64) || vpcId;
+
+      const overlay = document.createElement('section');
+      overlay.className = 'egd-vpc-chat-overlay';
+      overlay.setAttribute('role', 'region');
+      overlay.setAttribute('aria-label', '가상 PC 격리 대화');
+      overlay.setAttribute('data-vpc-host-id', vpcId);
+      overlay.setAttribute('data-vpc-status', status);
+
+      // (a) Calm VPC Isolation Header Banner
+      const banner = document.createElement('header');
+      banner.className = 'egd-vpc-chat-banner';
+
+      const bannerTop = document.createElement('div');
+      bannerTop.className = 'egd-vpc-chat-banner-top';
+
+      const identity = document.createElement('div');
+      identity.className = 'egd-vpc-chat-banner-identity';
+      const labelEl = document.createElement('strong');
+      labelEl.className = 'egd-vpc-chat-banner-label';
+      labelEl.textContent = label;
+      const idEl = document.createElement('code');
+      idEl.className = 'egd-vpc-chat-banner-id';
+      idEl.textContent = vpcId;
+      const badgeEl = document.createElement('span');
+      badgeEl.className = 'egd-vpc-chat-status-badge';
+      badgeEl.setAttribute('data-vpc-status', status);
+      badgeEl.textContent = statusLabelFor(status);
+      identity.appendChild(labelEl);
+      identity.appendChild(idEl);
+      identity.appendChild(badgeEl);
+
+      const actions = document.createElement('div');
+      actions.className = 'egd-vpc-chat-banner-actions';
+      const returnBtn = document.createElement('button');
+      returnBtn.type = 'button';
+      returnBtn.className = 'egd-vpc-chat-action-btn egd-vpc-chat-return-btn';
+      returnBtn.textContent = '내 PC로 돌아가기';
+      returnBtn.addEventListener('click', (ev) => {
+        ev?.stopPropagation?.();
+        setActiveHost(OWNER_HOST_ID);
+      });
+      const manageBtn = document.createElement('button');
+      manageBtn.type = 'button';
+      manageBtn.className = 'egd-vpc-chat-action-btn egd-vpc-chat-manage-btn';
+      manageBtn.textContent = '가상 PC 관리';
+      manageBtn.addEventListener('click', (ev) => {
+        ev?.stopPropagation?.();
+        void openManager({ triggerEl: manageBtn });
+      });
+      actions.appendChild(returnBtn);
+      actions.appendChild(manageBtn);
+
+      bannerTop.appendChild(identity);
+      bannerTop.appendChild(actions);
+
+      const subtitle = document.createElement('p');
+      subtitle.className = 'egd-vpc-chat-banner-notice';
+      subtitle.setAttribute('title', ISOLATION_NOTICE);
+      subtitle.textContent = P7_HONESTY_SUBTITLE;
+
+      banner.appendChild(bannerTop);
+      banner.appendChild(subtitle);
+      overlay.appendChild(banner);
+
+      // (b) Isolated VPC Thread List
+      const threadsSection = document.createElement('div');
+      threadsSection.className = 'egd-vpc-chat-threads';
+      const threadsHead = document.createElement('div');
+      threadsHead.className = 'egd-vpc-chat-threads-head';
+      const threadsTitle = document.createElement('span');
+      threadsTitle.className = 'egd-vpc-chat-threads-title';
+      threadsTitle.textContent = '격리된 대화 목록';
+      const threadsHeadBtns = document.createElement('div');
+      threadsHeadBtns.className = 'egd-vpc-chat-threads-actions';
+      const newThreadBtn = document.createElement('button');
+      newThreadBtn.type = 'button';
+      newThreadBtn.className = 'egd-vpc-chat-mini-btn egd-vpc-chat-new-btn';
+      newThreadBtn.textContent = '+ 새 대화';
+      newThreadBtn.addEventListener('click', () => {
+        if (chatReadOnly) return;
+        chatLoadSeq += 1;
+        chatContextSeq += 1;
+        clearChatSendError(overlay);
+        chatSelectedThreadId = null;
+        chatMessages = [];
+        for (const sibling of overlay.querySelectorAll?.('.egd-vpc-chat-thread-item') || []) {
+          sibling.removeAttribute?.('aria-current');
+        }
+        renderChatMessagesUi(overlay, [], { status: chatSessionStatus });
+        const input = overlay.querySelector?.('.egd-vpc-chat-input');
+        try { input?.focus?.({ preventScroll: true }); } catch {}
+      });
+      const refreshBtn = document.createElement('button');
+      refreshBtn.type = 'button';
+      refreshBtn.className = 'egd-vpc-chat-mini-btn egd-vpc-chat-refresh-btn';
+      refreshBtn.textContent = '새로고침';
+      refreshBtn.addEventListener('click', () => {
+        void chatView.loadThreads(vpcId, { targetThreadId: chatSelectedThreadId });
+      });
+      threadsHeadBtns.appendChild(newThreadBtn);
+      threadsHeadBtns.appendChild(refreshBtn);
+      threadsHead.appendChild(threadsTitle);
+      threadsHead.appendChild(threadsHeadBtns);
+
+      const searchInput = document.createElement('input');
+      searchInput.type = 'search';
+      searchInput.className = 'egd-vpc-chat-search-input';
+      searchInput.placeholder = '대화 검색...';
+      searchInput.setAttribute('aria-label', '격리된 대화 검색');
+      searchInput.value = chatThreadSearchQuery;
+      let searchImeComposing = false;
+      let searchImeEndedAt = 0;
+      const triggerThreadSearch = () => {
+        if (activeHost !== vpcId || chatOverlayEl !== overlay || !searchInput.isConnected) return;
+        chatThreadSearchQuery = String(searchInput.value || '').trim();
+        void chatView.loadThreads(vpcId, { q: chatThreadSearchQuery, offset: 0, append: false });
+      };
+      searchInput.addEventListener('compositionstart', () => { searchImeComposing = true; });
+      searchInput.addEventListener('compositionend', () => {
+        searchImeComposing = false;
+        searchImeEndedAt = Date.now();
+      });
+      searchInput.addEventListener('input', () => {
+        if (searchImeComposing) return;
+        clearChatSearchDebounce();
+        if (typeof setTimeout === 'function') {
+          chatSearchDebounceTimer = setTimeout(() => {
+            chatSearchDebounceTimer = null;
+            triggerThreadSearch();
+          }, 120);
+          chatSearchDebounceTimer?.unref?.();
+        } else {
+          triggerThreadSearch();
+        }
+      });
+      searchInput.addEventListener('keydown', (ev) => {
+        if (!ev) return;
+        if (searchImeComposing || isImeComposingKey(ev) || (searchImeEndedAt > 0 && (Date.now() - searchImeEndedAt) < 60)) return;
+        if (ev.key === 'Enter') {
+          ev.preventDefault?.();
+          clearChatSearchDebounce();
+          triggerThreadSearch();
+        }
+      });
+
+      const threadsList = document.createElement('div');
+      threadsList.className = 'egd-vpc-chat-threads-list';
+      threadsList.setAttribute('role', 'list');
+
+      const loadMoreBtn = document.createElement('button');
+      loadMoreBtn.type = 'button';
+      loadMoreBtn.className = 'egd-vpc-chat-mini-btn egd-vpc-chat-load-more-btn';
+      loadMoreBtn.textContent = '더 불러오기';
+      loadMoreBtn.hidden = true;
+      let loadMoreInFlight = false;
+      loadMoreBtn.addEventListener('click', async () => {
+        if (loadMoreInFlight) return;
+        loadMoreInFlight = true;
+        loadMoreBtn.disabled = true;
+        try {
+          await chatView.loadThreads(vpcId, {
+            q: chatThreadSearchQuery,
+            offset: chatThreads.length,
+            append: true,
+            preserveExisting: true,
+            preserveScroll: true,
+          });
+        } finally {
+          loadMoreInFlight = false;
+          if (loadMoreBtn.isConnected !== false) loadMoreBtn.disabled = false;
+        }
+      });
+
+      const searchRow = document.createElement('div');
+      searchRow.className = 'egd-vpc-chat-search-row';
+      searchRow.hidden = true;
+      searchRow.appendChild(searchInput);
+
+      threadsSection.appendChild(threadsHead);
+      threadsSection.appendChild(searchRow);
+      threadsSection.appendChild(threadsList);
+      threadsSection.appendChild(loadMoreBtn);
+      overlay.appendChild(threadsSection);
+
+      // (c) Isolated VPC Transcript Viewer
+      const messagesBox = document.createElement('div');
+      messagesBox.className = 'egd-vpc-chat-messages';
+      messagesBox.setAttribute('role', 'log');
+      messagesBox.setAttribute('aria-live', 'polite');
+      overlay.appendChild(messagesBox);
+
+      // (d) VPC Broker Feed-Turn Bar (hidden for archived/revoked/expired/purged hosts)
+      const feedBar = document.createElement('div');
+      feedBar.className = 'egd-vpc-feed-turn-bar';
+      const feedToolSelect = document.createElement('select');
+      feedToolSelect.className = 'egd-vpc-feed-turn-tool egd-vpc-feed-tool-select egd-vpc-manager-select';
+      feedToolSelect.setAttribute('aria-label', '브로커 피드 도구 선택');
+      for (const ft of FEED_TURN_TOOL_OPTIONS) {
+        const opt = document.createElement('option');
+        opt.value = ft.id;
+        opt.textContent = ft.label;
+        feedToolSelect.appendChild(opt);
+      }
+      const feedTargetInput = document.createElement('input');
+      feedTargetInput.type = 'text';
+      feedTargetInput.className = 'egd-vpc-feed-turn-target egd-vpc-feed-target-input';
+      feedTargetInput.placeholder = '대상 경로 또는 보드 ID (선택)';
+      feedTargetInput.setAttribute('aria-label', '브로커 피드 대상 경로 또는 보드 ID');
+      let feedTargetIme = false;
+      feedTargetInput.addEventListener('compositionstart', () => { feedTargetIme = true; });
+      feedTargetInput.addEventListener('compositionend', () => { feedTargetIme = false; });
+      const feedTurnBtn = document.createElement('button');
+      feedTurnBtn.type = 'button';
+      feedTurnBtn.className = 'egd-vpc-chat-mini-btn egd-vpc-feed-turn-btn';
+      feedTurnBtn.textContent = '피드 질의';
+      feedBar.appendChild(feedToolSelect);
+      feedBar.appendChild(feedTargetInput);
+      feedBar.appendChild(feedTurnBtn);
+
+      // (e) VPC Isolated Composer
+      const composer = document.createElement('form');
+      composer.className = 'egd-vpc-chat-composer';
+      const composerRow = document.createElement('div');
+      composerRow.className = 'egd-vpc-chat-composer-row';
+      const input = document.createElement('textarea');
+      input.className = 'egd-vpc-chat-input';
+      input.rows = 2;
+      input.setAttribute('aria-label', '가상 PC 격리 메시지 입력');
+      const sendBtn = document.createElement('button');
+      sendBtn.type = 'submit';
+      sendBtn.className = 'egd-vpc-chat-send-btn';
+      sendBtn.textContent = '전송';
+      composerRow.appendChild(input);
+      composerRow.appendChild(sendBtn);
+
+      const helper = document.createElement('p');
+      helper.className = 'egd-vpc-chat-composer-helper';
+      helper.setAttribute('role', 'status');
+
+      let chatSubmitInFlight = false;
+      const handleFeedTurn = async () => {
+        if (chatReadOnly || chatLeaseExpired || chatSubmitInFlight || feedTargetIme) return;
+        const promptText = String(input.value || '').trim();
+        if (!promptText) {
+          setChatSendError(overlay, '질의할 내용을 입력한 뒤 피드 질의를 눌러 주세요.', { offline: false });
+          return;
+        }
+        const selectedTool = feedToolSelect.value || 'ontology_read';
+        const rawTarget = String(feedTargetInput.value || '').trim();
+        const params = {};
+        if (selectedTool === 'file_read') {
+          if (rawTarget) params.path = rawTarget;
+        } else if (selectedTool === 'board_read' || selectedTool === 'desk_inspect') {
+          params.boardId = rawTarget || resolveCurrentBoardLeaseIds(sessionsById.get(vpcId)?.lease?.allowBoardIds)[0] || 'agenda-default';
+        } else if (selectedTool === 'ontology_read' && rawTarget) {
+          params.query = rawTarget;
+        }
+        chatSubmitInFlight = true;
+        overlay._chatSubmitInFlight = true;
+        clearChatSendError(overlay);
+        sendBtn.disabled = true;
+        feedTurnBtn.disabled = true;
+        input.value = '';
+        const submitContextSeq = chatContextSeq;
+        try {
+          const cachedSess = sessionsById.get(vpcId) || null;
+          const res = await vpcBridgeFetch(
+            `/v1/vpc/sessions/${encodeURIComponent(vpcId)}/chat/feed-turn`,
+            {
+              method: 'POST',
+              body: {
+                ...(chatSelectedThreadId ? { threadId: chatSelectedThreadId } : {}),
+                prompt: promptText,
+                tool: selectedTool,
+                params,
+                ...(Number.isSafeInteger(cachedSess?.leaseRevision) ? { leaseRevision: cachedSess.leaseRevision } : {}),
+              },
+            },
+            chatFetchImpl,
+          );
+          if (activeHost !== vpcId || chatOverlayEl !== overlay || chatContextSeq !== submitContextSeq) return;
+          if (!res || res.ok === false) {
+            if (input.value === '') input.value = promptText;
+            const hint = res?.code && RECEIPT_DENIAL_HINTS[res.code] ? ` (${RECEIPT_DENIAL_HINTS[res.code]})` : '';
+            setChatSendError(overlay, `${formatVpcBridgeError(res, '브로커 피드 질의에 실패했습니다.')}${hint}`, {
+              offline: isOfflineVpcFailure(res),
+            });
+            return;
+          }
+          clearChatSendError(overlay);
+          chatSelectedThreadId = res.threadId || chatSelectedThreadId;
+          await chatView.loadThreads(vpcId, { targetThreadId: chatSelectedThreadId, fetchImpl: chatFetchImpl, preserveScroll: false });
+          if (activeHost === vpcId && chatOverlayEl === overlay && chatContextSeq === submitContextSeq) {
+            const targetSummary = res.feedSummary?.targetLabel || res.feedSummary?.boardId || selectedTool;
+            helper.textContent = `브로커 피드 완료 (${selectedTool} · ${safeText(targetSummary, 64)} · ${formatLeaseBytes(res.feedSummary?.bytesFed || 0)})`;
+          }
+        } finally {
+          chatSubmitInFlight = false;
+          overlay._chatSubmitInFlight = false;
+          if (!chatReadOnly && activeHost === vpcId && chatOverlayEl === overlay) {
+            sendBtn.disabled = false;
+            feedTurnBtn.disabled = false;
+          }
+        }
+      };
+      feedTurnBtn.addEventListener('click', () => { void handleFeedTurn(); });
+
+      const handleSubmit = async (ev) => {
+        ev?.preventDefault?.();
+        if (chatReadOnly || chatSubmitInFlight) return;
+        const text = String(input.value || '').trim();
+        if (!text) return;
+        chatSubmitInFlight = true;
+        overlay._chatSubmitInFlight = true;
+        clearChatSendError(overlay);
+        sendBtn.disabled = true;
+        feedTurnBtn.disabled = true;
+        input.value = '';
+        try {
+          const res = await chatView.sendMessage(text, { vpcId });
+          if (!res?.ok && !res?.stale && input.value === '' && activeHost === vpcId) {
+            input.value = text;
+          }
+        } finally {
+          chatSubmitInFlight = false;
+          overlay._chatSubmitInFlight = false;
+          if (!chatReadOnly && activeHost === vpcId && chatOverlayEl === overlay) {
+            sendBtn.disabled = false;
+            feedTurnBtn.disabled = false;
+          }
+        }
+      };
+      composer.addEventListener('submit', handleSubmit);
+      let imeComposing = false;
+      let imeEndedAt = 0;
+      input.addEventListener('compositionstart', () => {
+        imeComposing = true;
+      });
+      input.addEventListener('compositionend', () => {
+        imeComposing = false;
+        imeEndedAt = Date.now();
+      });
+      input.addEventListener('keydown', (ev) => {
+        if (imeComposing || isImeComposingKey(ev) || (imeEndedAt > 0 && (Date.now() - imeEndedAt) < 60)) return;
+        if (ev.key === 'Enter' && !ev.shiftKey) {
+          ev.preventDefault?.();
+          void handleSubmit(ev);
+        }
+      });
+
+      composer.appendChild(feedBar);
+      composer.appendChild(composerRow);
+      composer.appendChild(helper);
+      overlay.appendChild(composer);
+
+      const initialExpired = Boolean(sessionMeta?.leaseExpired || sessionMeta?.effectiveStatus === 'expired');
+      const initialEffectiveStatus = initialExpired ? 'expired' : status;
+      updateChatComposerUi(overlay, initialEffectiveStatus, initialEffectiveStatus !== 'active', null, { leaseExpired: initialExpired });
+      return overlay;
+    };
+
+    const chatView = {
+      isMounted() {
+        return Boolean(chatOverlayEl && chatOverlayEl.parentNode);
+      },
+      mount(container, opts = {}) {
+        chatCustomContainer = container || null;
+        if (typeof opts?.fetchImpl === 'function') chatFetchImpl = opts.fetchImpl;
+        return chatView.syncDrawer(opts);
+      },
+      unmount() {
+        clearChatSearchDebounce();
+        chatLoadSeq += 1;
+        chatContextSeq += 1;
+        if (chatOverlayEl && typeof chatOverlayEl.remove === 'function') {
+          chatOverlayEl.remove();
+        }
+        if (chatVpcSiblingEl) {
+          chatVpcSiblingEl.hidden = true;
+        }
+        if (chatOwnerBodyEl) {
+          chatOwnerBodyEl.hidden = false;
+        }
+        if (chatHostContainer && chatHostContainer !== chatVpcSiblingEl) {
+          setOwnerDrawerChildrenHidden(chatHostContainer, false);
+        }
+        chatOverlayEl = null;
+        chatHostContainer = null;
+        chatVpcSiblingEl = null;
+        chatOwnerBodyEl = null;
+        chatSelectedThreadId = null;
+        chatThreads = [];
+        chatMessages = [];
+        return { ok: true, mounted: false };
+      },
+      async syncDrawer(opts = {}) {
+        if (typeof opts?.fetchImpl === 'function') chatFetchImpl = opts.fetchImpl;
+        if (activeHost === OWNER_HOST_ID) {
+          const target = resolveVpcChatMountTarget(opts.container || null, { createIfMissing: false });
+          if (!target && !chatHostContainer && !chatVpcSiblingEl && !chatOwnerBodyEl) {
+            return { ok: false, mounted: false, activeHost };
+          }
+          clearChatSearchDebounce();
+          chatLoadSeq += 1;
+          if (chatOverlayEl && typeof chatOverlayEl.remove === 'function') chatOverlayEl.remove();
+          for (const host of [target?.vpcBody, target?.hudBody, target?.container, chatVpcSiblingEl, chatHostContainer]) {
+            const prevOverlay = host?.querySelector?.('.egd-vpc-chat-overlay');
+            if (prevOverlay && prevOverlay !== chatOverlayEl && typeof prevOverlay.remove === 'function') prevOverlay.remove();
+          }
+          if (target?.siblingMode) {
+            if (target.vpcBody) target.vpcBody.hidden = true;
+            if (target.hudBody) target.hudBody.hidden = false;
+          } else if (target?.container) {
+            setOwnerDrawerChildrenHidden(target.container, false);
+          }
+          if (chatVpcSiblingEl && chatVpcSiblingEl !== target?.vpcBody) chatVpcSiblingEl.hidden = true;
+          if (chatOwnerBodyEl && chatOwnerBodyEl !== target?.hudBody) chatOwnerBodyEl.hidden = false;
+          if (chatHostContainer && chatHostContainer !== chatVpcSiblingEl && chatHostContainer !== target?.container) {
+            setOwnerDrawerChildrenHidden(chatHostContainer, false);
+          }
+          const flushOwnerTarget = target?.hudBody || target?.container || chatOwnerBodyEl || chatHostContainer;
+          chatOverlayEl = null;
+          chatHostContainer = null;
+          chatVpcSiblingEl = null;
+          chatOwnerBodyEl = null;
+          chatSelectedThreadId = null;
+          chatThreads = [];
+          chatMessages = [];
+          const isDetachedCanvasChat = !opts.container
+            && !chatCustomContainer
+            && state.codex?.chatDockMode === 'canvas'
+            && state.hudOpen
+            && state.hudApp === 'chat';
+          if (isDetachedCanvasChat) {
+            if (typeof state._vpcCloseHud === 'function') {
+              try { state._vpcCloseHud(); } catch {}
+            }
+            const hudEl = target?.hudBody?.parentNode?.id === 'egd-hud'
+              ? target.hudBody.parentNode
+              : (document?.getElementById?.('egd-hud') || null);
+            const bodyEl = target?.hudBody || document?.getElementById?.('egd-hud-body') || null;
+            if (hudEl && !hudEl.classList?.contains?.('egd-hud-hidden')) {
+              if (typeof drawerFocusLock === 'function' && (hudEl._drawerFocus || (typeof drawerReuseOn === 'function' && drawerReuseOn())) && bodyEl) {
+                try { drawerFocusLock(hudEl, bodyEl, true); } catch {}
+              }
+              hudEl.classList?.add?.('egd-hud-hidden');
+            }
+            if (hudEl?.dataset) hudEl.dataset.app = '';
+            state.hudOpen = false;
+            state.hudApp = null;
+            return { ok: true, mounted: false, activeHost: OWNER_HOST_ID, closedDetachedHud: true };
+          }
+          if (flushOwnerTarget?._egdVpcOwnerRenderDeferred === true && typeof flushOwnerTarget._egdVpcFlushOwnerRender === 'function') {
+            try { flushOwnerTarget._egdVpcFlushOwnerRender(); } catch {}
+          }
+          return { ok: true, mounted: false, activeHost: OWNER_HOST_ID };
+        }
+
+        const nonChatHudActive = !opts.container && Boolean(state.hudOpen && state.hudApp && state.hudApp !== 'chat');
+        const target = resolveVpcChatMountTarget(opts.container || null, { createIfMissing: !nonChatHudActive });
+        if (nonChatHudActive && target?.siblingMode) {
+          if (target.vpcBody) target.vpcBody.hidden = true;
+          if (target.hudBody) target.hudBody.hidden = false;
+          return { ok: true, mounted: chatView.isMounted(), activeHost, hiddenByHudApp: state.hudApp };
+        }
+        if (!target || !target.container) return { ok: false, mounted: false, activeHost };
+        const container = target.container;
+
+        const vpcId = activeHost;
+        const sessionMeta = sessionsById.get(vpcId) || { vpcId, label: vpcId, status: 'active' };
+        chatLeaseExpired = Boolean(sessionMeta?.leaseExpired || sessionMeta?.effectiveStatus === 'expired');
+        chatSessionStatus = chatLeaseExpired ? 'expired' : (sessionMeta.status || 'active');
+        const prevSelectedThreadId = chatSelectedThreadId;
+        const nextHighlightSeq = Number.isInteger(Number(opts.highlightSeq)) && Number(opts.highlightSeq) > 0
+          ? Number(opts.highlightSeq)
+          : null;
+        if (nextHighlightSeq !== null) chatHighlightSeq = nextHighlightSeq;
+        else if (opts.threadId && opts.threadId !== prevSelectedThreadId) chatHighlightSeq = null;
+        if (opts.threadId) chatSelectedThreadId = opts.threadId;
+        else if (chatOverlayEl?.getAttribute?.('data-vpc-host-id') !== vpcId) {
+          chatSelectedThreadId = null;
+          chatThreadSearchQuery = '';
+          chatHighlightSeq = nextHighlightSeq;
+        }
+
+        const canReuseSameHostOverlay = Boolean(
+          chatOverlayEl
+          && chatOverlayEl.parentNode === container
+          && chatOverlayEl.isConnected !== false
+          && chatOverlayEl.getAttribute?.('data-vpc-host-id') === vpcId,
+        );
+
+        if (canReuseSameHostOverlay) {
+          chatHostContainer = container;
+          if (target.siblingMode) {
+            chatVpcSiblingEl = target.vpcBody;
+            chatOwnerBodyEl = target.hudBody;
+            if (target.hudBody) target.hudBody.hidden = true;
+            if (target.vpcBody) target.vpcBody.hidden = false;
+          } else {
+            chatVpcSiblingEl = null;
+            chatOwnerBodyEl = null;
+            setOwnerDrawerChildrenHidden(container, true);
+          }
+          const labelEl = chatOverlayEl.querySelector?.('.egd-vpc-chat-banner-label');
+          const nextLabel = safeText(sessionMeta?.label || vpcId, 64) || vpcId;
+          if (labelEl && labelEl.textContent !== nextLabel) labelEl.textContent = nextLabel;
+          const switchedThread = Boolean(opts.threadId && opts.threadId !== prevSelectedThreadId);
+          if (switchedThread) {
+            chatContextSeq += 1;
+            clearChatSendError(chatOverlayEl);
+          }
+          updateChatComposerUi(chatOverlayEl, chatSessionStatus, chatSessionStatus !== 'active', null, {
+            preserveSendError: !switchedThread,
+            leaseExpired: chatLeaseExpired,
+          });
+          await chatView.loadThreads(vpcId, {
+            targetThreadId: opts.threadId || chatSelectedThreadId,
+            fetchImpl: opts.fetchImpl || chatFetchImpl,
+            preserveExisting: !switchedThread,
+            preserveScroll: opts.preserveScroll === true && !switchedThread && nextHighlightSeq === null,
+            highlightSeq: nextHighlightSeq ?? chatHighlightSeq,
+          });
+          return { ok: true, mounted: true, activeHost: vpcId, status: chatSessionStatus };
+        }
+
+        clearChatSearchDebounce();
+        const existingOverlay = container.querySelector?.('.egd-vpc-chat-overlay');
+        if (existingOverlay && typeof existingOverlay.remove === 'function') existingOverlay.remove();
+        if (chatOverlayEl && chatOverlayEl !== existingOverlay && typeof chatOverlayEl.remove === 'function') chatOverlayEl.remove();
+
+        const overlay = buildVpcChatOverlayDom(vpcId, sessionMeta);
+        chatOverlayEl = overlay;
+        chatHostContainer = container;
+        if (target.siblingMode) {
+          chatVpcSiblingEl = target.vpcBody;
+          chatOwnerBodyEl = target.hudBody;
+          if (target.hudBody) target.hudBody.hidden = true;
+          if (target.vpcBody) target.vpcBody.hidden = false;
+        } else {
+          chatVpcSiblingEl = null;
+          chatOwnerBodyEl = null;
+          setOwnerDrawerChildrenHidden(container, true);
+        }
+        container.appendChild(overlay);
+
+        await chatView.loadThreads(vpcId, {
+          targetThreadId: opts.threadId || chatSelectedThreadId,
+          fetchImpl: opts.fetchImpl || chatFetchImpl,
+          highlightSeq: nextHighlightSeq ?? chatHighlightSeq,
+        });
+        return { ok: true, mounted: true, activeHost: vpcId, status: chatSessionStatus };
+      },
+      async loadThreads(vpcId = activeHost, opts = {}) {
+        if (!VPC_HOST_ID_RE.test(String(vpcId || ''))) return { ok: false, threads: [] };
+        const seq = ++chatLoadSeq;
+        const fetchOverride = opts.fetchImpl || chatFetchImpl;
+        const preserveExisting = opts.preserveExisting === true;
+        const preserveScroll = opts.preserveScroll === true;
+        const append = opts.append === true;
+        const q = opts.q !== undefined ? String(opts.q || '').trim() : chatThreadSearchQuery;
+        const offset = Number.isInteger(opts.offset) && opts.offset > 0 ? opts.offset : 0;
+        const limit = Number.isInteger(opts.limit) && opts.limit > 0 ? Math.min(200, opts.limit) : 100;
+        const queryParams = [`limit=${limit}`];
+        if (q) queryParams.push(`q=${encodeURIComponent(q)}`);
+        if (offset > 0) queryParams.push(`offset=${offset}`);
+        const basePath = `/v1/vpc/sessions/${encodeURIComponent(vpcId)}/threads`;
+        let data = await vpcBridgeFetch(
+          `${basePath}?${queryParams.join('&')}`,
+          { method: 'GET' },
+          fetchOverride,
+        );
+        // Backward-compatibility fallback for legacy unit mocks that match bare `endpoint.endsWith('/threads')`
+        if (
+          !q
+          && offset === 0
+          && data
+          && data.ok !== false
+          && !Array.isArray(data.threads)
+          && data.purged !== true
+          && data.status !== 'purged'
+        ) {
+          const legacyData = await vpcBridgeFetch(basePath, { method: 'GET' }, fetchOverride);
+          if (legacyData && (Array.isArray(legacyData.threads) || legacyData.ok === false || legacyData.purged === true || legacyData.status === 'purged')) {
+            data = legacyData;
+          }
+        }
+        if (seq !== chatLoadSeq || activeHost !== vpcId || !chatOverlayEl) {
+          return { ok: false, stale: true, threads: [] };
+        }
+        if (!data || data.ok === false) {
+          const isTransient = isTransientVpcFailure(data);
+          const errMsg = formatVpcBridgeError(data, '대화 목록을 불러오지 못했습니다.');
+          if ((append || (preserveExisting && isTransient)) && (chatThreads.length > 0 || (!append && chatMessages.length > 0))) {
+            setChatSendError(chatOverlayEl, errMsg, { offline: isTransient || isOfflineVpcFailure(data) });
+            return { ok: false, preserved: true, threads: chatThreads, error: data?.error || 'threads-load-failed' };
+          }
+          chatThreads = [];
+          chatThreadsTotal = 0;
+          chatThreadsMatchedTotal = 0;
+          chatThreadsHasMore = false;
+          renderChatThreadListUi(chatOverlayEl, vpcId, [], {
+            status: chatSessionStatus,
+            notice: formatVpcBridgeError(data, '가상 PC 대화 목록을 불러오지 못했습니다.'),
+          });
+          if (isTransient || isOfflineVpcFailure(data)) {
+            setChatSendError(chatOverlayEl, formatVpcBridgeError(data, '가상 PC 대화 목록을 불러오지 못했습니다.'), { offline: true });
+          }
+          return { ok: false, threads: [], error: data?.error || 'threads-load-failed' };
+        }
+        const rawStatus = typeof data.status === 'string' ? data.status : chatSessionStatus;
+        const purged = rawStatus === 'purged' || data.purged === true;
+        const cached = sessionsById.get(vpcId);
+        chatLeaseExpired = Boolean(!purged && (data.leaseExpired === true || cached?.leaseExpired === true || rawStatus === 'expired'));
+        chatSessionStatus = purged ? 'purged' : (chatLeaseExpired && rawStatus === 'active' ? 'expired' : rawStatus);
+        if (cached) {
+          cached.status = purged ? 'purged' : (rawStatus === 'expired' ? 'active' : rawStatus);
+          cached.leaseExpired = chatLeaseExpired;
+          cached.effectiveStatus = chatSessionStatus;
+        }
+        const incomingThreads = Array.isArray(data.threads) ? data.threads : [];
+        if (append && offset > 0) {
+          const seen = new Set(chatThreads.map((t) => t.clientThreadId || t.localConversationId || t.conversationId));
+          const merged = [...chatThreads];
+          for (const th of incomingThreads) {
+            const tid = th.clientThreadId || th.localConversationId || th.conversationId;
+            if (!tid || seen.has(tid)) continue;
+            seen.add(tid);
+            merged.push(th);
+          }
+          chatThreads = merged;
+        } else {
+          chatThreads = incomingThreads;
+        }
+        chatThreadsTotal = Number.isFinite(Number(data.total)) ? Number(data.total) : chatThreads.length;
+        chatThreadsMatchedTotal = Number.isFinite(Number(data.matchedTotal)) ? Number(data.matchedTotal) : chatThreads.length;
+        chatThreadsHasMore = Boolean(data.hasMore === true);
+
+        const targetId = opts.targetThreadId || null;
+        if (purged) {
+          chatSelectedThreadId = null;
+          chatMessages = [];
+          updateChatComposerUi(chatOverlayEl, 'purged', true, PURGED_SOURCE_NOTICE);
+          renderChatThreadListUi(chatOverlayEl, vpcId, [], { status: 'purged', purged: true });
+          renderChatMessagesUi(chatOverlayEl, [], { status: 'purged', purged: true, vpcId });
+          return { ok: true, status: 'purged', purged: true, threads: [] };
+        }
+
+        const firstId = chatThreads[0]?.clientThreadId || chatThreads[0]?.localConversationId || null;
+        if (targetId) {
+          chatSelectedThreadId = targetId;
+        } else if (!chatSelectedThreadId || !chatThreads.some((t) => (t.clientThreadId || t.localConversationId) === chatSelectedThreadId)) {
+          chatSelectedThreadId = firstId;
+        }
+
+        const isReadOnly = chatSessionStatus !== 'active' || data.readOnly === true || chatLeaseExpired;
+        updateChatComposerUi(chatOverlayEl, chatSessionStatus, isReadOnly, null, {
+          preserveSendError: preserveExisting,
+          clearOfflineNotice: true,
+          leaseExpired: chatLeaseExpired,
+        });
+        renderChatThreadListUi(chatOverlayEl, vpcId, chatThreads, {
+          status: chatSessionStatus,
+          total: chatThreadsTotal,
+          matchedTotal: chatThreadsMatchedTotal,
+          hasMore: chatThreadsHasMore,
+          preserveScroll,
+        });
+
+        if (append) {
+          return { ok: true, status: chatSessionStatus, threads: chatThreads, total: chatThreadsTotal, matchedTotal: chatThreadsMatchedTotal, hasMore: chatThreadsHasMore };
+        }
+
+        if (chatSelectedThreadId) {
+          await chatView.loadThreadHistory(vpcId, chatSelectedThreadId, {
+            fetchImpl: fetchOverride,
+            expectedSeq: seq,
+            preserveExisting,
+            preserveScroll,
+            scrollToBottom: !preserveScroll,
+            highlightSeq: opts.highlightSeq ?? chatHighlightSeq,
+          });
+        } else {
+          chatMessages = [];
+          renderChatMessagesUi(chatOverlayEl, [], { status: chatSessionStatus, vpcId });
+        }
+        return {
+          ok: true,
+          status: chatSessionStatus,
+          threads: chatThreads,
+          total: chatThreadsTotal,
+          matchedTotal: chatThreadsMatchedTotal,
+          hasMore: chatThreadsHasMore,
+        };
+      },
+      async loadThreadHistory(vpcId = activeHost, threadId = chatSelectedThreadId, opts = {}) {
+        if (!VPC_HOST_ID_RE.test(String(vpcId || '')) || !threadId) return { ok: false, messages: [] };
+        const seq = opts.expectedSeq ?? ++chatLoadSeq;
+        const fetchOverride = opts.fetchImpl || chatFetchImpl;
+        const preserveExisting = opts.preserveExisting === true;
+        const preserveScroll = opts.preserveScroll === true;
+        const data = await vpcBridgeFetch(
+          `/v1/vpc/sessions/${encodeURIComponent(vpcId)}/threads/${encodeURIComponent(threadId)}/history`,
+          { method: 'GET' },
+          fetchOverride,
+        );
+        if (seq !== chatLoadSeq || activeHost !== vpcId || !chatOverlayEl) {
+          return { ok: false, stale: true, messages: [] };
+        }
+        if (!data || data.ok === false) {
+          const isTransient = isTransientVpcFailure(data);
+          const errMsg = formatVpcBridgeError(data, '가상 PC 대화 기록을 불러오지 못했습니다.');
+          if (preserveExisting && chatMessages.length > 0 && isTransient) {
+            setChatSendError(chatOverlayEl, errMsg, { offline: true });
+            return { ok: false, preserved: true, messages: chatMessages, error: data?.error || 'history-load-failed' };
+          }
+          chatMessages = [];
+          renderChatMessagesUi(chatOverlayEl, [], {
+            status: chatSessionStatus,
+            vpcId,
+            notice: errMsg,
+          });
+          if (isTransient || isOfflineVpcFailure(data)) {
+            setChatSendError(chatOverlayEl, errMsg, { offline: true });
+          }
+          return { ok: false, messages: [], error: data?.error || 'history-load-failed' };
+        }
+        const purged = data.purged === true || data.status === 'purged';
+        const rawStatus = purged ? 'purged' : (typeof data.status === 'string' ? data.status : chatSessionStatus);
+        const leaseExpired = Boolean(!purged && (data.leaseExpired === true || chatLeaseExpired || rawStatus === 'expired'));
+        chatLeaseExpired = leaseExpired;
+        const status = purged ? 'purged' : (leaseExpired && rawStatus === 'active' ? 'expired' : rawStatus);
+        chatSessionStatus = status;
+        chatMessages = Array.isArray(data.messages) ? data.messages : [];
+        const isReadOnly = purged || data.readOnly === true || leaseExpired || status !== 'active';
+        updateChatComposerUi(chatOverlayEl, status, isReadOnly, purged ? PURGED_SOURCE_NOTICE : null, {
+          preserveSendError: preserveExisting,
+          clearOfflineNotice: true,
+          leaseExpired,
+        });
+        renderChatMessagesUi(chatOverlayEl, chatMessages, {
+          purged,
+          status,
+          vpcId,
+          preserveScroll,
+          scrollToBottom: opts.scrollToBottom !== false && !preserveScroll,
+          highlightSeq: opts.highlightSeq ?? chatHighlightSeq,
+        });
+        return { ok: true, status, purged, readOnly: isReadOnly, leaseExpired, messages: chatMessages };
+      },
+      async sendMessage(rawText, opts = {}) {
+        const vpcId = opts.vpcId || activeHost;
+        if (!VPC_HOST_ID_RE.test(String(vpcId || ''))) {
+          return { ok: false, error: '가상 PC 세션이 선택되지 않았습니다.' };
+        }
+        if (chatReadOnly || chatLeaseExpired || chatSessionStatus !== 'active') {
+          return { ok: false, error: composerLockInfo(chatSessionStatus, true, chatLeaseExpired).message };
+        }
+        const text = String(rawText ?? '').trim();
+        if (!text) return { ok: false, error: '메시지를 입력하세요.' };
+        const fetchOverride = opts.fetchImpl || chatFetchImpl;
+        const submitOverlay = chatOverlayEl;
+        const submitContextSeq = chatContextSeq;
+        const payload = {
+          ...(opts.threadId || chatSelectedThreadId ? { threadId: opts.threadId || chatSelectedThreadId } : {}),
+          ...(opts.title ? { title: opts.title } : {}),
+          role: opts.role === 'assistant' ? 'assistant' : 'user',
+          text,
+        };
+        const res = await vpcBridgeFetch(
+          `/v1/vpc/sessions/${encodeURIComponent(vpcId)}/chat/messages`,
+          { method: 'POST', body: payload },
+          fetchOverride,
+        );
+        if (activeHost !== vpcId || (submitOverlay && chatOverlayEl !== submitOverlay) || chatContextSeq !== submitContextSeq) {
+          return { ok: Boolean(res && res.ok !== false), stale: true, vpcId };
+        }
+        if (!res || res.ok === false) {
+          const errMsg = formatVpcBridgeError(res, '가상 PC 메시지 전송에 실패했습니다.');
+          setChatSendError(chatOverlayEl, errMsg, { offline: isOfflineVpcFailure(res) });
+          return { ok: false, code: res?.code || null, error: errMsg };
+        }
+        clearChatSendError(chatOverlayEl);
+        chatHighlightSeq = null;
+        chatSelectedThreadId = res.threadId || chatSelectedThreadId;
+        await chatView.loadThreads(vpcId, { targetThreadId: chatSelectedThreadId, fetchImpl: fetchOverride, preserveScroll: false });
+        return { ok: true, threadId: chatSelectedThreadId, messageId: res.messageId || null, response: res };
+      },
+      async openSource(detail = {}, opts = {}) {
+        const vpcId = typeof detail?.vpcId === 'string' && detail.vpcId.trim()
+          ? detail.vpcId.trim()
+          : (typeof detail?.originHost === 'string' ? detail.originHost.trim() : '');
+        const threadId = typeof detail?.threadId === 'string' && detail.threadId.trim()
+          ? detail.threadId.trim()
+          : (typeof detail?.transcriptRef?.threadId === 'string' ? detail.transcriptRef.threadId.trim() : null);
+        const rawSeq = detail?.seq ?? detail?.transcriptRef?.seq ?? null;
+        const seqNum = rawSeq !== null && rawSeq !== undefined && rawSeq !== '' ? Number(rawSeq) : null;
+        const targetHighlightSeq = Number.isInteger(seqNum) && seqNum > 0 ? seqNum : null;
+        if (!VPC_HOST_ID_RE.test(vpcId)) {
+          return { ok: false, error: '유효하지 않은 가상 PC 출처입니다.' };
+        }
+        const seq = ++openSourceSeq;
+        const fetchOverride = opts.fetchImpl || chatFetchImpl;
+        // #W57-2: Fetch archived sessions into sessionsById cache so archived provenance jumps
+        // still resolve metadata, while rendering ONLY active sessions (plus the target vpcId
+        // if itself archived) on the top rail pill so unrelated archived sessions never crowd
+        // .egd-rail-switcher.
+        const fetched = await fetchSessions({ ...(fetchOverride ? { fetchImpl: fetchOverride } : {}), includeArchived: true });
+        if (seq !== openSourceSeq || fetched.stale) {
+          return { ok: false, stale: true, vpcId };
+        }
+        const targetSession = fetched.ok ? fetched.sessions.find((s) => s.vpcId === vpcId) || null : null;
+        const targetPurged = Boolean(targetSession && (targetSession.status === 'purged' || targetSession.transcriptsPurgedAt != null));
+        const railLeft = opts.container || document?.querySelector?.('#egd-desk-rail .egd-rail-left') || null;
+        if (targetPurged) {
+          if (railLeft && fetched.ok) {
+            const cleanRail = fetched.sessions.filter(
+              (s) => (s.status !== 'archived' && s.archivedAt == null && s.status !== 'revoked' && s.revokedAt == null)
+                || (s.vpcId === activeHost && s.status !== 'purged' && s.transcriptsPurgedAt == null),
+            );
+            renderHostSwitchPill(railLeft, cleanRail);
+          }
+          showVpcSourceToast(PURGED_SOURCE_OPEN_NOTICE);
+          return {
+            ok: false,
+            purged: true,
+            status: 'purged',
+            vpcId,
+            error: PURGED_SOURCE_NOTICE,
+            notice: PURGED_SOURCE_OPEN_NOTICE,
+          };
+        }
+        suppressHostChangeSync = true;
+        try {
+          setActiveHost(vpcId);
+          if (railLeft && fetched.ok) {
+            const railSessions = fetched.sessions.filter(
+              (s) => (s.status !== 'archived' && s.archivedAt == null && s.status !== 'revoked' && s.revokedAt == null) || s.vpcId === vpcId,
+            );
+            renderHostSwitchPill(railLeft, railSessions, { preserveActiveHost: true });
+          }
+        } finally {
+          suppressHostChangeSync = false;
+        }
+        // Open chat drawer if closed
+        try {
+          const hud = document?.getElementById?.('egd-hud');
+          const openChatHud = typeof state._vpcOpenChatHud === 'function'
+            ? state._vpcOpenChatHud
+            : (typeof globalThis.toggleHUD === 'function'
+              ? (hudOpts) => globalThis.toggleHUD('chat', '대화', hudOpts)
+              : null);
+          if (openChatHud) {
+            const alreadyOpen = Boolean(state.hudOpen && state.hudApp === 'chat' && !hud?.classList?.contains?.('egd-hud-hidden'));
+            if (!alreadyOpen) openChatHud({ preserveConversation: true });
+          } else if (hud?.classList?.remove) {
+            hud.classList.remove('egd-hud-hidden');
+          }
+        } catch {}
+        await chatView.syncDrawer({
+          threadId,
+          highlightSeq: targetHighlightSeq,
+          fetchImpl: fetchOverride,
+          container: opts.container || null,
+        });
+        if (seq !== openSourceSeq) {
+          return { ok: false, stale: true, vpcId };
+        }
+        return {
+          ok: true,
+          vpcId,
+          threadId: chatSelectedThreadId,
+          ...(targetHighlightSeq ? { seq: targetHighlightSeq } : {}),
+          status: chatSessionStatus,
+        };
+      },
+      getState() {
+        return {
+          activeHost,
+          mounted: chatView.isMounted(),
+          selectedThreadId: chatSelectedThreadId,
+          status: chatSessionStatus,
+          readOnly: chatReadOnly,
+          threadsCount: chatThreads.length,
+          messagesCount: chatMessages.length,
+        };
+      },
+    };
+
+    // ============ Deliverable 3: Calm Virtual PC Management Panel ============
+    let managerBackdrop = null;
+    let managerPanel = null;
+    let managerPrevFocus = null;
+    let managerActiveTab = 'sessions';
+    let managerSessions = [];
+    let managerSessionsLoadError = '';
+    let managerReceipts = [];
+    let managerReceiptsSummary = null;
+    let managerReceiptsLoadError = '';
+    let managerReceiptsFilterVpcId = '';
+    let managerReceiptsFilterOk = '';
+    let managerReceiptsFilterTool = '';
+    let managerReceiptsOrder = 'asc';
+    let managerProposals = [];
+    let managerProposalsPendingCount = 0;
+    let managerProposalsFilterStatus = 'pending';
+    let managerProposalsLoadError = '';
+    let managerCreateDraft = null;
+    let managerEditingLeaseId = null;
+    let managerConfirmPurgeId = null;
+    let managerFetchImpl = null;
+    let managerStatusText = '';
+    let managerStatusError = false;
+    let managerEscapeCleanup = null;
+    let managerKeydownHandler = null;
+    let managerRefreshSeq = 0;
+    let managerActionInFlight = false;
+    let managerImeComposing = false;
+    let managerImeEndedAt = 0;
+
+    const attachManagerImeGuard = (input) => {
+      if (!input || typeof input.addEventListener !== 'function') return input;
+      let inputImeComposing = false;
+      let inputImeEndedAt = 0;
+      input.addEventListener('compositionstart', () => {
+        inputImeComposing = true;
+        input._egdVpcImeComposing = true;
+        managerImeComposing = true;
+      });
+      const clearInputIme = (recordEnd) => {
+        const now = recordEnd ? Date.now() : 0;
+        inputImeComposing = false;
+        inputImeEndedAt = now;
+        input._egdVpcImeComposing = false;
+        input._egdVpcImeEndedAt = now;
+        managerImeComposing = false;
+        managerImeEndedAt = now;
+      };
+      input.addEventListener('compositionend', () => clearInputIme(true));
+      input.addEventListener('compositioncancel', () => clearInputIme(false));
+      input.addEventListener('blur', () => clearInputIme(false));
+      input.addEventListener('keydown', (ev) => {
+        if (!ev) return;
+        const now = Date.now();
+        const inImeGrace = inputImeComposing
+          || isImeComposingKey(ev)
+          || (inputImeEndedAt > 0 && (now - inputImeEndedAt) < 60);
+        if (ev.key === 'Enter' && inImeGrace) {
+          ev.preventDefault?.();
+        }
+      });
+      return input;
+    };
+
+    const computeClientReceiptsSummary = (list) => {
+      let allowed = 0;
+      let denied = 0;
+      let redacted = 0;
+      let totalBytesFed = 0;
+      for (const r of Array.isArray(list) ? list : []) {
+        if (!r || typeof r !== 'object') continue;
+        if (r.ok) allowed += 1;
+        else denied += 1;
+        if (r.redacted) redacted += 1;
+        const b = Number(r.bytesFed);
+        if (Number.isFinite(b) && b > 0) totalBytesFed += b;
+      }
+      return { allowed, denied, redacted, totalBytesFed };
+    };
+
+    const updateProposalsTabBadge = () => {
+      if (!managerPanel) return;
+      const tabBtn = managerPanel.querySelector?.('.egd-vpc-manager-tab[data-vpc-tab="proposals"]');
+      if (!tabBtn) return;
+      const existing = tabBtn.querySelector?.('.egd-vpc-tab-badge') || null;
+      const count = Number.isFinite(Number(managerProposalsPendingCount)) && Number(managerProposalsPendingCount) > 0
+        ? Math.floor(Number(managerProposalsPendingCount))
+        : 0;
+      if (count > 0) {
+        if (existing) {
+          existing.textContent = String(count);
+        } else {
+          const badge = document.createElement('span');
+          badge.className = 'egd-vpc-tab-badge';
+          badge.textContent = String(count);
+          tabBtn.appendChild(badge);
+        }
+      } else if (existing && typeof existing.remove === 'function') {
+        existing.remove();
+      }
+    };
+
+    const isManagerImeGuarded = (ev) => {
+      if (isImeComposingKey(ev)) return true;
+      const now = Date.now();
+      if (managerImeComposing || (managerImeEndedAt > 0 && (now - managerImeEndedAt) < 60)) return true;
+      const target = ev?.target || document?.activeElement || null;
+      if (target && (target._egdVpcImeComposing === true
+        || (Number.isFinite(target._egdVpcImeEndedAt) && target._egdVpcImeEndedAt > 0 && (now - target._egdVpcImeEndedAt) < 60))) {
+        return true;
+      }
+      return false;
+    };
+
+    const restoreManagerCardActionFocus = (vpcId, actionName) => {
+      if (!managerPanel) return;
+      const cards = managerPanel.querySelectorAll?.('.egd-vpc-session-card') || [];
+      let card = null;
+      for (const candidate of cards) {
+        if (candidate?.getAttribute?.('data-vpc-id') === vpcId) {
+          card = candidate;
+          break;
+        }
+      }
+      const buttons = card ? Array.from(card.querySelectorAll?.('button') || []) : [];
+      const exactBtn = actionName
+        ? buttons.find((b) => b && !b.disabled && b.getAttribute?.('data-vpc-action') === actionName)
+        : null;
+      const targetBtn = exactBtn
+        || buttons.find((b) => b && !b.disabled)
+        || getManagerFocusables()[0]
+        || managerPanel;
+      try { targetBtn?.focus?.({ preventScroll: true }); } catch {}
+    };
+
+    const dismissManagerEscapeLayer = (reason, ev) => {
+      if (reason === 'escape' && ev && isManagerImeGuarded(ev)) return false;
+      if (managerConfirmPurgeId !== null) {
+        const owningVpcId = managerConfirmPurgeId;
+        managerConfirmPurgeId = null;
+        renderManagerBody();
+        restoreManagerCardActionFocus(owningVpcId, 'purge');
+        return false;
+      }
+      if (managerEditingLeaseId !== null) {
+        const owningVpcId = managerEditingLeaseId;
+        managerEditingLeaseId = null;
+        renderManagerBody();
+        restoreManagerCardActionFocus(owningVpcId, 'edit-lease');
+        return false;
+      }
+      closeManager({ restoreFocus: true });
+      return true;
+    };
+
+    const resolveCurrentBoardLeaseIds = (existingBoardIds = []) => {
+      const ids = [];
+      const addSafe = (raw) => {
+        if (typeof raw !== 'string') return;
+        const s = raw.trim();
+        if (!s || s.length > 96 || /[\s/\\]/.test(s) || ids.includes(s)) return;
+        if (/^(?:private|owner_private|owner-private|auth|oauth|cookies|keychain|credentials|secrets?|\*)$/i.test(s)) return;
+        ids.push(s);
+      };
+      for (const id of Array.isArray(existingBoardIds) ? existingBoardIds : []) addSafe(id);
+      addSafe(state?.agenda?.activeAgendaId);
+      if (ids.length === 0) addSafe('agenda-default');
+      return ids;
+    };
+    const isManagerOpen = () => Boolean(managerPanel && managerPanel.parentNode);
+
+    const setManagerStatus = (msg, isError = false) => {
+      managerStatusText = msg ? safeText(msg, 220) : '';
+      managerStatusError = Boolean(isError);
+      const statusEl = managerPanel?.querySelector?.('.egd-vpc-manager-status');
+      if (statusEl) {
+        statusEl.textContent = managerStatusText;
+        statusEl.setAttribute?.('data-error', managerStatusError ? 'true' : 'false');
+        statusEl.hidden = !managerStatusText;
+      }
+    };
+
+    const applyManagerMutationStatus = (refreshed, successMsg) => {
+      if (refreshed?.stale) return;
+      if (!refreshed || refreshed.ok === false) {
+        setManagerStatus('변경은 반영되었으나 목록 새로고침에 실패했습니다. 다시 시도해 주세요.', true);
+        return;
+      }
+      setManagerStatus(successMsg);
+    };
+
+    const closeManager = ({ restoreFocus = true } = {}) => {
+      if (managerEscapeCleanup) {
+        try { managerEscapeCleanup(); } catch {}
+        managerEscapeCleanup = null;
+      }
+      if (managerKeydownHandler) {
+        try { window?.removeEventListener?.('keydown', managerKeydownHandler, true); } catch {}
+        try { document?.removeEventListener?.('keydown', managerKeydownHandler, true); } catch {}
+        managerKeydownHandler = null;
+      }
+      if (managerBackdrop && typeof managerBackdrop.remove === 'function') {
+        managerBackdrop.remove();
+      } else if (managerPanel && typeof managerPanel.remove === 'function') {
+        managerPanel.remove();
+      }
+      managerBackdrop = null;
+      managerPanel = null;
+      managerEditingLeaseId = null;
+      managerConfirmPurgeId = null;
+      managerCreateDraft = null;
+      managerImeComposing = false;
+      managerImeEndedAt = 0;
+      const prev = managerPrevFocus;
+      managerPrevFocus = null;
+      if (restoreFocus !== false && prev && prev.isConnected !== false && typeof prev.focus === 'function') {
+        try { prev.focus({ preventScroll: true }); } catch {}
+      }
+      return { ok: true, open: false };
+    };
+
+    const renderManagerSessionsTab = (bodyEl) => {
+      clearNode(bodyEl);
+      if (!Array.isArray(managerSessions) || managerSessions.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = managerSessionsLoadError
+          ? 'egd-vpc-manager-empty egd-vpc-manager-empty-error'
+          : 'egd-vpc-manager-empty';
+        empty.textContent = managerSessionsLoadError
+          || "생성된 가상 PC 세션이 없습니다. '+ 새 가상 PC' 탭에서 논리적 격리 세션을 생성할 수 있습니다.";
+        bodyEl.appendChild(empty);
+        return;
+      }
+      const list = document.createElement('div');
+      list.className = 'egd-vpc-session-list';
+      for (const session of managerSessions) {
+        const displayStatus = session.effectiveStatus || (session.leaseExpired ? 'expired' : session.status);
+        const card = document.createElement('article');
+        card.className = 'egd-vpc-session-card';
+        card.setAttribute('data-vpc-id', session.vpcId);
+        card.setAttribute('data-vpc-status', displayStatus);
+        if (session.vpcId === activeHost) card.setAttribute('data-vpc-active', 'true');
+
+        const top = document.createElement('div');
+        top.className = 'egd-vpc-session-head';
+        const titleWrap = document.createElement('div');
+        titleWrap.className = 'egd-vpc-session-title-wrap';
+        const titleEl = document.createElement('strong');
+        titleEl.className = 'egd-vpc-session-label';
+        titleEl.textContent = session.label;
+        const idCode = document.createElement('code');
+        idCode.className = 'egd-vpc-session-id';
+        idCode.textContent = session.vpcId;
+        titleWrap.appendChild(titleEl);
+        titleWrap.appendChild(idCode);
+
+        const statusBadge = document.createElement('span');
+        statusBadge.className = 'egd-vpc-status-badge';
+        statusBadge.setAttribute('data-vpc-status', displayStatus);
+        statusBadge.textContent = statusLabelFor(displayStatus);
+        top.appendChild(titleWrap);
+        top.appendChild(statusBadge);
+        card.appendChild(top);
+
+        // 5-axis + lease scope summary
+        const meta = document.createElement('dl');
+        meta.className = 'egd-vpc-session-meta';
+        const allowPathsList = Array.isArray(session.lease?.allowPaths) ? session.lease.allowPaths : [];
+        const allowPathLabels = Array.isArray(session.lease?.allowPathLabels) ? session.lease.allowPathLabels : [];
+        const allowPathCount = Number.isInteger(session.lease?.allowPathCount)
+          ? session.lease.allowPathCount
+          : Math.max(allowPathsList.length, allowPathLabels.length);
+        const allowPathsDisplay = allowPathsList.length > 0
+          ? allowPathsList.join(', ')
+          : (allowPathLabels.length > 0
+            ? allowPathLabels.join(', ')
+            : (allowPathCount > 0 ? `${allowPathCount}개 경로` : '없음'));
+        const allowBoardsList = Array.isArray(session.lease?.allowBoardIds) ? session.lease.allowBoardIds : [];
+        const maxBytesVal = Number(session.lease?.maxBytes);
+        const rows = [
+          ['리소스', session.resourceHost || OWNER_HOST_ID],
+          ['에이전트', session.agentProfileId ? `${session.agentHost} (${session.agentProfileId})` : session.agentHost],
+          ['컴퓨트', formatComputeAccount(session.computeAccount)],
+          ['임대 개정', `rev ${session.leaseRevision}`],
+          ['허용 도구', (session.lease?.allowTools || []).length > 0 ? session.lease.allowTools.join(', ') : '없음'],
+          ['허용 경로', allowPathsDisplay],
+          ['허용 보드', allowBoardsList.length > 0 ? allowBoardsList.join(', ') : '없음'],
+          ['최대 용량', Number.isFinite(maxBytesVal) && maxBytesVal > 0 ? formatLeaseBytes(maxBytesVal) : '기본값'],
+          ['만료 시각', formatLeaseExpiry(session.lease?.expiresAt)],
+        ];
+        for (const [k, v] of rows) {
+          const pair = document.createElement('div');
+          pair.className = 'egd-vpc-session-meta-row';
+          const dt = document.createElement('dt');
+          dt.textContent = k;
+          const dd = document.createElement('dd');
+          dd.textContent = v;
+          pair.appendChild(dt);
+          pair.appendChild(dd);
+          meta.appendChild(pair);
+        }
+        card.appendChild(meta);
+
+        // Action row
+        const actions = document.createElement('div');
+        actions.className = 'egd-vpc-session-actions';
+        const isActive = session.status === 'active';
+        const isPurged = session.status === 'purged';
+        const isArchived = session.status === 'archived';
+        const isRevoked = session.status === 'revoked';
+        const canSwitch = isActive || isArchived || isRevoked;
+
+        const switchBtn = document.createElement('button');
+        switchBtn.type = 'button';
+        switchBtn.className = 'egd-vpc-btn egd-vpc-btn-primary';
+        switchBtn.setAttribute('data-vpc-action', 'switch');
+        switchBtn.disabled = !canSwitch;
+        switchBtn.textContent = session.vpcId === activeHost ? '현재 사용 중' : (isRevoked ? '열람' : '전환');
+        switchBtn.addEventListener('click', async () => {
+          if (!canSwitch || managerActionInFlight) return;
+          managerActionInFlight = true;
+          switchBtn.disabled = true;
+          try {
+            setActiveHost(session.vpcId, { readOnlyRevoked: isRevoked });
+            await syncFromBridge({
+              ...(managerFetchImpl ? { fetchImpl: managerFetchImpl } : {}),
+              includeArchived: true,
+              railIncludeArchived: false,
+            });
+            setManagerStatus(`${session.label} (${session.vpcId}) 세션으로 전환했습니다.`);
+            renderManagerBody();
+          } finally {
+            managerActionInFlight = false;
+            if (switchBtn.isConnected !== false) switchBtn.disabled = !canSwitch;
+          }
+        });
+        actions.appendChild(switchBtn);
+
+        const leaseBtn = document.createElement('button');
+        leaseBtn.type = 'button';
+        leaseBtn.className = 'egd-vpc-btn';
+        leaseBtn.setAttribute('data-vpc-action', 'edit-lease');
+        leaseBtn.disabled = !isActive;
+        leaseBtn.textContent = '권한 수정';
+        leaseBtn.addEventListener('click', () => {
+          managerConfirmPurgeId = null;
+          managerEditingLeaseId = managerEditingLeaseId === session.vpcId ? null : session.vpcId;
+          renderManagerBody();
+        });
+        actions.appendChild(leaseBtn);
+
+        const cloneBtn = document.createElement('button');
+        cloneBtn.type = 'button';
+        cloneBtn.className = 'egd-vpc-btn';
+        cloneBtn.setAttribute('data-vpc-action', 'clone');
+        cloneBtn.textContent = '복제';
+        cloneBtn.addEventListener('click', () => {
+          const allTools = Array.isArray(session.lease?.allowTools) ? [...session.lease.allowTools] : [];
+          const providerStr = typeof session.computeAccount === 'string'
+            ? session.computeAccount
+            : (typeof session.computeAccount?.provider === 'string' ? session.computeAccount.provider : 'local:codex');
+          managerCreateDraft = {
+            label: `${session.label} 복제`.slice(0, 64),
+            slug: '',
+            agentProfileId: session.agentProfileId || 'agent:general',
+            computeProvider: providerStr || 'local:codex',
+            allowTools: allTools,
+            extraTools: allTools.filter((t) => !KNOWN_LEASE_TOOL_IDS.has(t)),
+            allowPaths: allowPathsList.join(', '),
+            allowBoardIds: allowBoardsList.join(', '),
+            maxBytes: Number.isFinite(maxBytesVal) && maxBytesVal > 0 ? String(maxBytesVal) : '',
+            expiresAt: session.lease?.expiresAt ?? null,
+          };
+          managerActiveTab = 'create';
+          managerEditingLeaseId = null;
+          managerConfirmPurgeId = null;
+          managerRefreshSeq += 1;
+          renderManagerBody();
+          setManagerStatus(`"${session.label}" 설정을 복제했습니다. 새 슬러그를 입력해 생성하세요.`);
+        });
+        actions.appendChild(cloneBtn);
+
+        const revokeBtn = document.createElement('button');
+        revokeBtn.type = 'button';
+        revokeBtn.className = 'egd-vpc-btn';
+        revokeBtn.setAttribute('data-vpc-action', 'revoke');
+        revokeBtn.disabled = isRevoked || isArchived || isPurged;
+        revokeBtn.textContent = '임대 회수';
+        revokeBtn.addEventListener('click', async () => {
+          if (managerActionInFlight) return;
+          managerActionInFlight = true;
+          revokeBtn.disabled = true;
+          try {
+            const res = await vpcBridgeFetch(
+              `/v1/vpc/sessions/${encodeURIComponent(session.vpcId)}/revoke`,
+              { method: 'POST', body: { reason: 'owner_ui_revoke' } },
+              managerFetchImpl,
+            );
+            if (!res || res.ok === false) {
+              setManagerStatus(formatVpcBridgeError(res, '임대 회수에 실패했습니다.'), true);
+              return;
+            }
+            await syncFromBridge({ ...(managerFetchImpl ? { fetchImpl: managerFetchImpl } : {}), includeArchived: true, railIncludeArchived: false });
+            const refreshed = await refreshManager({ fetchImpl: managerFetchImpl });
+            applyManagerMutationStatus(refreshed, `${session.vpcId} 임대를 회수했습니다.`);
+          } finally {
+            managerActionInFlight = false;
+            if (revokeBtn.isConnected !== false) revokeBtn.disabled = isRevoked || isArchived || isPurged;
+          }
+        });
+        actions.appendChild(revokeBtn);
+
+        const archiveBtn = document.createElement('button');
+        archiveBtn.type = 'button';
+        archiveBtn.className = 'egd-vpc-btn';
+        archiveBtn.setAttribute('data-vpc-action', 'archive');
+        archiveBtn.disabled = isArchived || isPurged;
+        archiveBtn.textContent = '아카이브';
+        archiveBtn.addEventListener('click', async () => {
+          if (managerActionInFlight) return;
+          managerActionInFlight = true;
+          archiveBtn.disabled = true;
+          try {
+            const res = await vpcBridgeFetch(
+              `/v1/vpc/sessions/${encodeURIComponent(session.vpcId)}/archive`,
+              { method: 'POST', body: { reason: 'owner_ui_archive' } },
+              managerFetchImpl,
+            );
+            if (!res || res.ok === false) {
+              setManagerStatus(formatVpcBridgeError(res, '아카이브에 실패했습니다.'), true);
+              return;
+            }
+            await syncFromBridge({ ...(managerFetchImpl ? { fetchImpl: managerFetchImpl } : {}), includeArchived: true, railIncludeArchived: false });
+            const refreshed = await refreshManager({ fetchImpl: managerFetchImpl });
+            applyManagerMutationStatus(refreshed, `${session.vpcId} 세션을 읽기 전용 아카이브로 전환했습니다.`);
+          } finally {
+            managerActionInFlight = false;
+            if (archiveBtn.isConnected !== false) archiveBtn.disabled = isArchived || isPurged;
+          }
+        });
+        actions.appendChild(archiveBtn);
+
+        const purgeBtn = document.createElement('button');
+        purgeBtn.type = 'button';
+        purgeBtn.className = 'egd-vpc-btn egd-vpc-btn-danger';
+        purgeBtn.setAttribute('data-vpc-action', 'purge');
+        purgeBtn.disabled = isPurged;
+        purgeBtn.textContent = '대화 정리';
+        purgeBtn.addEventListener('click', () => {
+          managerEditingLeaseId = null;
+          managerConfirmPurgeId = managerConfirmPurgeId === session.vpcId ? null : session.vpcId;
+          renderManagerBody();
+        });
+        actions.appendChild(purgeBtn);
+        card.appendChild(actions);
+
+        // Inline lease editor
+        if (managerEditingLeaseId === session.vpcId) {
+          const editor = document.createElement('div');
+          editor.className = 'egd-vpc-lease-editor';
+          const editorTitle = document.createElement('p');
+          editorTitle.className = 'egd-vpc-lease-editor-title';
+          editorTitle.textContent = '허용 도구 선택 (브로커 화이트리스트)';
+          editor.appendChild(editorTitle);
+
+          const currentTools = new Set(session.lease?.allowTools || []);
+          const checkWrap = document.createElement('div');
+          checkWrap.className = 'egd-vpc-tool-checks';
+          const checkboxes = [];
+          for (const toolOpt of VPC_LEASE_TOOL_OPTIONS) {
+            const lbl = document.createElement('label');
+            lbl.className = 'egd-vpc-tool-check';
+            const cb = document.createElement('input');
+            cb.type = 'checkbox';
+            cb.value = toolOpt.id;
+            cb.checked = currentTools.has(toolOpt.id);
+            const span = document.createElement('span');
+            span.textContent = toolOpt.label;
+            lbl.appendChild(cb);
+            lbl.appendChild(span);
+            checkWrap.appendChild(lbl);
+            checkboxes.push(cb);
+          }
+          editor.appendChild(checkWrap);
+
+          const extraBackendTools = (session.lease?.allowTools || []).filter((t) => !KNOWN_LEASE_TOOL_IDS.has(t));
+          const leaseFields = document.createElement('div');
+          leaseFields.className = 'egd-vpc-lease-fields';
+          const makeLeaseInput = (name, labelText, placeholder, initialVal) => {
+            const wrap = document.createElement('label');
+            wrap.className = 'egd-vpc-field';
+            const sp = document.createElement('span');
+            sp.className = 'egd-vpc-field-label';
+            sp.textContent = labelText;
+            const inp = document.createElement('input');
+            inp.type = 'text';
+            inp.name = name;
+            inp.setAttribute('name', name);
+            inp.className = 'egd-vpc-input';
+            inp.placeholder = placeholder;
+            inp.value = initialVal;
+            attachManagerImeGuard(inp);
+            wrap.appendChild(sp);
+            wrap.appendChild(inp);
+            return { wrap, input: inp };
+          };
+          const pathsInput = makeLeaseInput(
+            'allowPaths',
+            '허용 경로 (쉼표/줄바꿈 구분)',
+            '예: /path/to/docs',
+            allowPathsList.join(', '),
+          );
+          pathsInput.input.className = 'egd-vpc-input egd-vpc-lease-paths-input';
+          const boardsInput = makeLeaseInput(
+            'allowBoardIds',
+            '허용 보드 ID (쉼표 구분)',
+            '비워두면 현재 활성 보드 자동 포함',
+            allowBoardsList.join(', '),
+          );
+          boardsInput.input.className = 'egd-vpc-input egd-vpc-lease-boards-input';
+          const maxBytesInput = makeLeaseInput(
+            'maxBytes',
+            '최대 전달 용량 (예: 65536, 64KB)',
+            '예: 64KB',
+            Number.isFinite(maxBytesVal) && maxBytesVal > 0 ? String(maxBytesVal) : '',
+          );
+          maxBytesInput.input.className = 'egd-vpc-input egd-vpc-lease-maxbytes-input';
+          leaseFields.appendChild(pathsInput.wrap);
+          leaseFields.appendChild(boardsInput.wrap);
+          leaseFields.appendChild(maxBytesInput.wrap);
+
+          let draftExpiresAt = session.lease?.expiresAt ?? null;
+          let expiryModified = false;
+          const extendWrap = document.createElement('div');
+          extendWrap.className = 'egd-vpc-lease-extend-row';
+          const expiryPreview = document.createElement('span');
+          expiryPreview.className = 'egd-vpc-lease-expiry-preview';
+          expiryPreview.textContent = `만료: ${formatLeaseExpiry(draftExpiresAt)}`;
+          for (const [extId, extLabel, deltaMs] of [
+            ['1h', '+1시간', 3600 * 1000],
+            ['24h', '+24시간', 24 * 3600 * 1000],
+            ['none', '무기한', null],
+          ]) {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'egd-vpc-btn egd-vpc-lease-extend-btn';
+            btn.setAttribute('data-vpc-extend', extId);
+            btn.textContent = extLabel;
+            btn.addEventListener('click', () => {
+              expiryModified = true;
+              if (deltaMs === null) {
+                draftExpiresAt = null;
+              } else {
+                const baseMs = Math.max(Date.now(), Number(draftExpiresAt) || 0);
+                draftExpiresAt = baseMs + deltaMs;
+              }
+              expiryPreview.textContent = `만료: ${formatLeaseExpiry(draftExpiresAt)}`;
+            });
+            extendWrap.appendChild(btn);
+          }
+          extendWrap.appendChild(expiryPreview);
+          leaseFields.appendChild(extendWrap);
+          editor.appendChild(leaseFields);
+
+          const editorActions = document.createElement('div');
+          editorActions.className = 'egd-vpc-inline-actions';
+          const saveLeaseBtn = document.createElement('button');
+          saveLeaseBtn.type = 'button';
+          saveLeaseBtn.className = 'egd-vpc-btn egd-vpc-btn-primary';
+          saveLeaseBtn.setAttribute('data-vpc-action', 'save-lease');
+          saveLeaseBtn.textContent = '권한 저장';
+          saveLeaseBtn.addEventListener('click', async () => {
+            if (managerActionInFlight) return;
+            const parsedMax = parseLeaseMaxBytesInput(maxBytesInput.input.value);
+            if (!parsedMax.valid) {
+              setManagerStatus('최대 전달 용량은 양의 숫자(예: 65536, 64KB)로 입력하세요.', true);
+              return;
+            }
+            managerActionInFlight = true;
+            saveLeaseBtn.disabled = true;
+            try {
+              const selectedKnown = checkboxes.filter((cb) => cb.checked).map((cb) => cb.value);
+              const allowTools = [...selectedKnown];
+              for (const extraTool of extraBackendTools) {
+                if (!allowTools.includes(extraTool)) allowTools.push(extraTool);
+              }
+              const parsedPaths = parseLeaseListInput(pathsInput.input.value);
+              const parsedBoards = parseLeaseListInput(boardsInput.input.value, { boardIdsOnly: true, maxLen: 96 });
+              const needsBoardScope = allowTools.includes('desk_inspect') || allowTools.includes('board_read');
+              const leasePatch = { allowTools };
+              if (parsedPaths.length > 0 || allowPathsList.length > 0) {
+                leasePatch.allowPaths = parsedPaths;
+              }
+              if (parsedBoards.length > 0) {
+                leasePatch.allowBoardIds = parsedBoards;
+              } else if (needsBoardScope) {
+                leasePatch.allowBoardIds = resolveCurrentBoardLeaseIds(session.lease?.allowBoardIds);
+              } else if (allowBoardsList.length > 0) {
+                leasePatch.allowBoardIds = [];
+              }
+              if (!parsedMax.empty && parsedMax.value !== null) {
+                leasePatch.maxBytes = parsedMax.value;
+              }
+              if (expiryModified) {
+                leasePatch.expiresAt = draftExpiresAt;
+              }
+              const res = await vpcBridgeFetch(
+                `/v1/vpc/sessions/${encodeURIComponent(session.vpcId)}/lease`,
+                { method: 'POST', body: { lease: leasePatch } },
+                managerFetchImpl,
+              );
+              if (!res || res.ok === false) {
+                setManagerStatus(formatVpcBridgeError(res, '권한 수정에 실패했습니다.'), true);
+                return;
+              }
+              managerEditingLeaseId = null;
+              await syncFromBridge({ ...(managerFetchImpl ? { fetchImpl: managerFetchImpl } : {}), includeArchived: true, railIncludeArchived: false });
+              const refreshed = await refreshManager({ fetchImpl: managerFetchImpl });
+              applyManagerMutationStatus(refreshed, `${session.vpcId} 임대 권한을 업데이트했습니다.`);
+            } finally {
+              managerActionInFlight = false;
+              if (saveLeaseBtn.isConnected !== false) saveLeaseBtn.disabled = false;
+            }
+          });
+          const cancelLeaseBtn = document.createElement('button');
+          cancelLeaseBtn.type = 'button';
+          cancelLeaseBtn.className = 'egd-vpc-btn';
+          cancelLeaseBtn.textContent = '취소';
+          cancelLeaseBtn.addEventListener('click', () => {
+            managerEditingLeaseId = null;
+            renderManagerBody();
+            restoreManagerCardActionFocus(session.vpcId, 'edit-lease');
+          });
+          editorActions.appendChild(saveLeaseBtn);
+          editorActions.appendChild(cancelLeaseBtn);
+          editor.appendChild(editorActions);
+          card.appendChild(editor);
+        }
+
+        // Inline P15 Purge Confirmation
+        if (managerConfirmPurgeId === session.vpcId) {
+          const confirmBox = document.createElement('div');
+          confirmBox.className = 'egd-vpc-purge-confirm';
+          confirmBox.setAttribute('role', 'alertdialog');
+          confirmBox.setAttribute('aria-label', '가상 PC 대화 정리 확인');
+          const noticeP = document.createElement('p');
+          noticeP.className = 'egd-vpc-purge-confirm-text';
+          noticeP.textContent = PURGE_CONFIRM_COPY;
+          confirmBox.appendChild(noticeP);
+
+          const confirmActions = document.createElement('div');
+          confirmActions.className = 'egd-vpc-inline-actions';
+          const confirmBtn = document.createElement('button');
+          confirmBtn.type = 'button';
+          confirmBtn.className = 'egd-vpc-btn egd-vpc-btn-danger';
+          confirmBtn.setAttribute('data-vpc-action', 'purge-confirm');
+          confirmBtn.textContent = '대화 정리 실행';
+          confirmBtn.addEventListener('click', async () => {
+            if (managerActionInFlight) return;
+            managerActionInFlight = true;
+            confirmBtn.disabled = true;
+            try {
+              const res = await vpcBridgeFetch(
+                `/v1/vpc/sessions/${encodeURIComponent(session.vpcId)}/purge`,
+                { method: 'POST', body: { reason: 'owner_ui_purge' } },
+                managerFetchImpl,
+              );
+              if (!res || res.ok === false) {
+                setManagerStatus(formatVpcBridgeError(res, '대화 정리에 실패했습니다.'), true);
+                return;
+              }
+              managerConfirmPurgeId = null;
+              openSourceSeq += 1;
+              sessionsSyncSeq += 1;
+              try {
+                if (typeof window?.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+                  window.dispatchEvent(new CustomEvent('egd-vpc-session-purged', { detail: { vpcId: session.vpcId } }));
+                }
+              } catch {}
+              refreshOpenOntologyCards();
+              await syncFromBridge({ ...(managerFetchImpl ? { fetchImpl: managerFetchImpl } : {}), includeArchived: true, railIncludeArchived: false });
+              const refreshed = await refreshManager({ fetchImpl: managerFetchImpl });
+              applyManagerMutationStatus(refreshed, res.notice || PURGED_SOURCE_NOTICE);
+            } finally {
+              managerActionInFlight = false;
+              if (confirmBtn.isConnected !== false) confirmBtn.disabled = false;
+            }
+          });
+          const cancelBtn = document.createElement('button');
+          cancelBtn.type = 'button';
+          cancelBtn.className = 'egd-vpc-btn';
+          cancelBtn.setAttribute('data-vpc-action', 'purge-cancel');
+          cancelBtn.textContent = '취소';
+          cancelBtn.addEventListener('click', () => {
+            managerConfirmPurgeId = null;
+            renderManagerBody();
+            restoreManagerCardActionFocus(session.vpcId, 'purge');
+          });
+          confirmActions.appendChild(confirmBtn);
+          confirmActions.appendChild(cancelBtn);
+          confirmBox.appendChild(confirmActions);
+          card.appendChild(confirmBox);
+        }
+
+        list.appendChild(card);
+      }
+      bodyEl.appendChild(list);
+    };
+
+    const renderManagerReceiptsTab = (bodyEl) => {
+      clearNode(bodyEl);
+      const toolbar = document.createElement('div');
+      toolbar.className = 'egd-vpc-receipts-toolbar';
+      const filtersWrap = document.createElement('div');
+      filtersWrap.className = 'egd-vpc-receipts-filters';
+
+      const filterLabel = document.createElement('label');
+      filterLabel.className = 'egd-vpc-field-inline';
+      const filterText = document.createElement('span');
+      filterText.textContent = '세션 필터';
+      const select = document.createElement('select');
+      select.className = 'egd-vpc-receipts-filter egd-vpc-manager-select';
+      select.setAttribute('aria-label', '가상 PC 세션 필터');
+      if (select.style) {
+        select.style.border = '1px solid var(--egd-outline)';
+      }
+      const optAll = document.createElement('option');
+      optAll.value = '';
+      optAll.textContent = '전체 세션';
+      select.appendChild(optAll);
+      for (const s of managerSessions) {
+        const opt = document.createElement('option');
+        opt.value = s.vpcId;
+        opt.textContent = `${s.label} (${s.vpcId})`;
+        if (s.vpcId === managerReceiptsFilterVpcId) opt.selected = true;
+        select.appendChild(opt);
+      }
+      select.value = managerReceiptsFilterVpcId;
+      select.addEventListener('change', () => {
+        managerReceiptsFilterVpcId = select.value || '';
+        void refreshManager({ fetchImpl: managerFetchImpl });
+      });
+      filterLabel.appendChild(filterText);
+      filterLabel.appendChild(select);
+
+      const outcomeSel = document.createElement('select');
+      outcomeSel.className = 'egd-vpc-receipts-outcome-filter egd-vpc-manager-select';
+      outcomeSel.setAttribute('aria-label', '영수증 결과 필터');
+      if (outcomeSel.style) outcomeSel.style.border = '1px solid var(--egd-outline)';
+      for (const [val, lbl] of [['', '전체'], ['true', '허용'], ['false', '차단']]) {
+        const opt = document.createElement('option');
+        opt.value = val;
+        opt.textContent = lbl;
+        if (val === managerReceiptsFilterOk) opt.selected = true;
+        outcomeSel.appendChild(opt);
+      }
+      outcomeSel.value = managerReceiptsFilterOk;
+      outcomeSel.addEventListener('change', () => {
+        managerReceiptsFilterOk = outcomeSel.value || '';
+        void refreshManager({ fetchImpl: managerFetchImpl });
+      });
+
+      const toolSel = document.createElement('select');
+      toolSel.className = 'egd-vpc-receipts-tool-filter egd-vpc-manager-select';
+      toolSel.setAttribute('aria-label', '영수증 도구 필터');
+      if (toolSel.style) toolSel.style.border = '1px solid var(--egd-outline)';
+      const toolIds = new Set([
+        ...VPC_LEASE_TOOL_OPTIONS.map((o) => o.id),
+        'ontology_propose_approve',
+        'ontology_propose_reject',
+      ]);
+      for (const r of Array.isArray(managerReceipts) ? managerReceipts : []) {
+        if (typeof r?.tool === 'string' && r.tool.trim()) toolIds.add(r.tool.trim());
+      }
+      const toolAllOpt = document.createElement('option');
+      toolAllOpt.value = '';
+      toolAllOpt.textContent = '전체 도구';
+      toolSel.appendChild(toolAllOpt);
+      for (const tid of toolIds) {
+        const opt = document.createElement('option');
+        opt.value = tid;
+        opt.textContent = tid;
+        if (tid === managerReceiptsFilterTool) opt.selected = true;
+        toolSel.appendChild(opt);
+      }
+      toolSel.value = managerReceiptsFilterTool;
+      toolSel.addEventListener('change', () => {
+        managerReceiptsFilterTool = toolSel.value || '';
+        void refreshManager({ fetchImpl: managerFetchImpl });
+      });
+
+      const orderSel = document.createElement('select');
+      orderSel.className = 'egd-vpc-receipts-order-filter egd-vpc-manager-select';
+      orderSel.setAttribute('aria-label', '영수증 정렬 순서');
+      if (orderSel.style) orderSel.style.border = '1px solid var(--egd-outline)';
+      for (const [val, lbl] of [['asc', '기록순'], ['desc', '최신순']]) {
+        const opt = document.createElement('option');
+        opt.value = val;
+        opt.textContent = lbl;
+        if (val === managerReceiptsOrder) opt.selected = true;
+        orderSel.appendChild(opt);
+      }
+      orderSel.value = managerReceiptsOrder;
+      orderSel.addEventListener('change', () => {
+        managerReceiptsOrder = orderSel.value === 'desc' ? 'desc' : 'asc';
+        void refreshManager({ fetchImpl: managerFetchImpl });
+      });
+
+      filtersWrap.appendChild(filterLabel);
+      filtersWrap.appendChild(outcomeSel);
+      filtersWrap.appendChild(toolSel);
+      filtersWrap.appendChild(orderSel);
+
+      const copyBtn = document.createElement('button');
+      copyBtn.type = 'button';
+      copyBtn.className = 'egd-vpc-btn egd-vpc-receipts-copy-btn';
+      copyBtn.textContent = '요약 복사';
+      copyBtn.addEventListener('click', async () => {
+        const sum = managerReceiptsSummary || computeClientReceiptsSummary(managerReceipts);
+        const lines = [
+          `[가상 PC 감사 영수증 요약] 허용 ${sum.allowed}건 · 차단 ${sum.denied}건 · 마스킹 ${sum.redacted}건 · 총 전달량 ${formatLeaseBytes(sum.totalBytesFed)}`,
+          ...managerReceipts.slice(0, 10).map((r) => {
+            const target = safeText(r?.targetLabel || r?.boardId || '-', 80) || '-';
+            return `- ${formatVpcTime(r?.ts)} | ${safeText(r?.vpcId || '-', 48)} | ${safeText(r?.tool || '-', 40)} | ${r?.ok ? '허용' : '차단'}(${safeText(r?.code || '', 32)}) | ${target}`;
+          }),
+        ];
+        const summaryText = lines.join('\n');
+        if (state.vpcHost) state.vpcHost._lastCopiedReceiptsSummary = summaryText;
+        let copied = false;
+        try {
+          if (typeof navigator?.clipboard?.writeText === 'function') {
+            await navigator.clipboard.writeText(summaryText);
+            copied = true;
+          }
+        } catch {}
+        if (!copied) {
+          try {
+            if (typeof document?.execCommand === 'function') {
+              const ta = document.createElement('textarea');
+              ta.value = summaryText;
+              ta.setAttribute('readonly', 'true');
+              if (ta.style) { ta.style.position = 'fixed'; ta.style.opacity = '0'; }
+              document.body?.appendChild?.(ta);
+              ta.select?.();
+              copied = Boolean(document.execCommand('copy'));
+              ta.remove?.();
+            }
+          } catch {}
+        }
+        setManagerStatus(copied ? '감사 영수증 요약을 클립보드에 복사했습니다.' : '감사 영수증 요약을 준비했습니다.');
+      });
+
+      const refreshBtn = document.createElement('button');
+      refreshBtn.type = 'button';
+      refreshBtn.className = 'egd-vpc-btn';
+      refreshBtn.textContent = '영수증 새로고침';
+      refreshBtn.addEventListener('click', () => {
+        void refreshManager({ fetchImpl: managerFetchImpl });
+      });
+      toolbar.appendChild(filtersWrap);
+      toolbar.appendChild(copyBtn);
+      toolbar.appendChild(refreshBtn);
+      bodyEl.appendChild(toolbar);
+
+      if (!managerReceiptsLoadError) {
+        const sum = managerReceiptsSummary || computeClientReceiptsSummary(managerReceipts);
+        const summaryBar = document.createElement('div');
+        summaryBar.className = 'egd-vpc-receipts-summary';
+        summaryBar.setAttribute('role', 'status');
+        for (const [k, v] of [
+          ['허용', `${sum.allowed}건`],
+          ['차단', `${sum.denied}건`],
+          ['마스킹', `${sum.redacted}건`],
+          ['총 전달량', formatLeaseBytes(sum.totalBytesFed)],
+        ]) {
+          const item = document.createElement('span');
+          item.className = 'egd-vpc-receipts-summary-item';
+          item.textContent = `${k} ${v}`;
+          summaryBar.appendChild(item);
+        }
+        bodyEl.appendChild(summaryBar);
+      }
+
+      if (!Array.isArray(managerReceipts) || managerReceipts.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = managerReceiptsLoadError
+          ? 'egd-vpc-manager-empty egd-vpc-manager-empty-error'
+          : 'egd-vpc-manager-empty';
+        empty.textContent = managerReceiptsLoadError || '기록된 리소스 브로커 감사 영수증이 없습니다.';
+        bodyEl.appendChild(empty);
+        return;
+      }
+
+      const tableWrap = document.createElement('div');
+      tableWrap.className = 'egd-vpc-receipts-wrap';
+      const table = document.createElement('table');
+      table.className = 'egd-vpc-receipts-table';
+      const thead = document.createElement('thead');
+      const headRow = document.createElement('tr');
+      for (const col of ['시각', '가상 PC', '도구', '결과', '전달량', '마스킹', '대상']) {
+        const th = document.createElement('th');
+        th.textContent = col;
+        headRow.appendChild(th);
+      }
+      thead.appendChild(headRow);
+      table.appendChild(thead);
+
+      const tbody = document.createElement('tbody');
+      for (const rcpt of managerReceipts) {
+        if (!rcpt || typeof rcpt !== 'object') continue;
+        const tr = document.createElement('tr');
+        tr.setAttribute('data-receipt-ok', rcpt.ok ? 'true' : 'false');
+        const codeStr = safeText(rcpt.code || (rcpt.ok ? 'OK' : 'DENIED'), 48);
+        const denialHint = !rcpt.ok && Object.prototype.hasOwnProperty.call(RECEIPT_DENIAL_HINTS, codeStr)
+          ? RECEIPT_DENIAL_HINTS[codeStr]
+          : '';
+        const targetDisplay = safeText(rcpt.targetLabel || rcpt.boardId || '-', 96) || '-';
+        const cells = [
+          formatVpcTime(rcpt.ts),
+          safeText(rcpt.vpcId || '-', 64),
+          safeText(rcpt.tool || '-', 64),
+          `${rcpt.ok ? '허용' : '차단'} (${codeStr})`,
+          `${Number.isFinite(Number(rcpt.bytesFed)) ? Number(rcpt.bytesFed) : 0} B`,
+          rcpt.redacted ? '적용' : '없음',
+          targetDisplay,
+        ];
+        cells.forEach((text, colIdx) => {
+          const td = document.createElement('td');
+          if (colIdx === 3 && denialHint) {
+            td.setAttribute('title', denialHint);
+            const mainSpan = document.createElement('span');
+            mainSpan.textContent = text;
+            const hintSpan = document.createElement('span');
+            hintSpan.className = 'egd-vpc-receipt-hint';
+            hintSpan.textContent = ` · ${denialHint}`;
+            td.appendChild(mainSpan);
+            td.appendChild(hintSpan);
+          } else {
+            td.textContent = text;
+          }
+          tr.appendChild(td);
+        });
+        tbody.appendChild(tr);
+      }
+      table.appendChild(tbody);
+      tableWrap.appendChild(table);
+      bodyEl.appendChild(tableWrap);
+    };
+
+    const renderManagerProposalsTab = (bodyEl) => {
+      clearNode(bodyEl);
+      const toolbar = document.createElement('div');
+      toolbar.className = 'egd-vpc-proposals-filters egd-vpc-proposals-toolbar';
+      const filterLabel = document.createElement('label');
+      filterLabel.className = 'egd-vpc-field-inline';
+      const filterText = document.createElement('span');
+      filterText.textContent = '제안 상태';
+      const statusSel = document.createElement('select');
+      statusSel.className = 'egd-vpc-proposals-filter egd-vpc-manager-select';
+      statusSel.setAttribute('aria-label', '온톨로지 제안 상태 필터');
+      if (statusSel.style) statusSel.style.border = '1px solid var(--egd-outline)';
+      for (const [val, lbl] of [
+        ['pending', '승인 대기'],
+        ['approved', '승인됨'],
+        ['rejected', '반려됨'],
+        ['all', '전체'],
+      ]) {
+        const opt = document.createElement('option');
+        opt.value = val;
+        opt.textContent = lbl;
+        if (val === managerProposalsFilterStatus) opt.selected = true;
+        statusSel.appendChild(opt);
+      }
+      statusSel.value = managerProposalsFilterStatus;
+      statusSel.addEventListener('change', () => {
+        managerProposalsFilterStatus = statusSel.value || 'pending';
+        void refreshManager({ fetchImpl: managerFetchImpl });
+      });
+      filterLabel.appendChild(filterText);
+      filterLabel.appendChild(statusSel);
+
+      const refreshBtn = document.createElement('button');
+      refreshBtn.type = 'button';
+      refreshBtn.className = 'egd-vpc-btn';
+      refreshBtn.textContent = '제안 새로고침';
+      refreshBtn.addEventListener('click', () => {
+        void refreshManager({ fetchImpl: managerFetchImpl });
+      });
+      toolbar.appendChild(filterLabel);
+      toolbar.appendChild(refreshBtn);
+      bodyEl.appendChild(toolbar);
+
+      if (!Array.isArray(managerProposals) || managerProposals.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = managerProposalsLoadError
+          ? 'egd-vpc-manager-empty egd-vpc-manager-empty-error'
+          : 'egd-vpc-manager-empty';
+        empty.textContent = managerProposalsLoadError || '표시할 온톨로지 제안이 없습니다.';
+        bodyEl.appendChild(empty);
+        return;
+      }
+
+      const list = document.createElement('div');
+      list.className = 'egd-vpc-proposal-list';
+      for (const prop of managerProposals) {
+        if (!prop || typeof prop !== 'object') continue;
+        const propId = String(prop.proposalId || '');
+        if (!propId) continue;
+        const propStatus = String(prop.status || 'pending');
+        const card = document.createElement('article');
+        card.className = 'egd-vpc-proposal-card';
+        card.setAttribute('data-proposal-id', propId);
+        card.setAttribute('data-proposal-status', propStatus);
+
+        const head = document.createElement('div');
+        head.className = 'egd-vpc-proposal-head';
+        const srcWrap = document.createElement('div');
+        srcWrap.className = 'egd-vpc-proposal-source';
+        const srcLabel = document.createElement('strong');
+        srcLabel.textContent = safeText(prop.vpcLabel || prop.vpcId || '-', 64);
+        const srcCode = document.createElement('code');
+        srcCode.textContent = safeText(prop.vpcId || '-', 64);
+        srcWrap.appendChild(srcLabel);
+        srcWrap.appendChild(srcCode);
+        if (prop.candidateOnly === true) {
+          const candBadge = document.createElement('span');
+          candBadge.className = 'egd-vpc-candidate-badge';
+          candBadge.textContent = '후보 사실';
+          srcWrap.appendChild(candBadge);
+        }
+
+        const stBadge = document.createElement('span');
+        stBadge.className = 'egd-vpc-status-badge';
+        stBadge.setAttribute('data-proposal-status', propStatus);
+        stBadge.textContent = propStatus === 'approved' ? '승인됨' : (propStatus === 'rejected' ? '반려됨' : '승인 대기');
+        head.appendChild(srcWrap);
+        head.appendChild(stBadge);
+        card.appendChild(head);
+
+        const factObj = prop.fact && typeof prop.fact === 'object' ? prop.fact : {};
+        const conceptStr = safeText(
+          factObj.aboutConceptId || factObj.newConcept?.label || '-',
+          96,
+        ) || '-';
+        const meta = document.createElement('dl');
+        meta.className = 'egd-vpc-proposal-meta egd-vpc-session-meta';
+        for (const [k, v] of [
+          ['대상 개념', conceptStr],
+          ['사실 제목', safeText(factObj.label || '-', 96) || '-'],
+          ...(prop.decisionReason ? [['검토 사유', safeText(prop.decisionReason, 240)]] : []),
+        ]) {
+          const pair = document.createElement('div');
+          pair.className = 'egd-vpc-session-meta-row';
+          const dt = document.createElement('dt');
+          dt.textContent = k;
+          const dd = document.createElement('dd');
+          dd.textContent = v;
+          pair.appendChild(dt);
+          pair.appendChild(dd);
+          meta.appendChild(pair);
+        }
+        card.appendChild(meta);
+
+        const factBody = document.createElement('p');
+        factBody.className = 'egd-vpc-proposal-fact';
+        factBody.textContent = safeText(factObj.text || '-', 400) || '-';
+        card.appendChild(factBody);
+
+        if (propStatus === 'pending') {
+          const controls = document.createElement('div');
+          controls.className = 'egd-vpc-proposal-actions';
+          const reasonInput = document.createElement('input');
+          reasonInput.type = 'text';
+          reasonInput.className = 'egd-vpc-input egd-vpc-proposal-reason-input';
+          reasonInput.placeholder = '승인/반려 사유 (선택)';
+          reasonInput.setAttribute('aria-label', '온톨로지 제안 검토 사유');
+          attachManagerImeGuard(reasonInput);
+
+          const approveBtn = document.createElement('button');
+          approveBtn.type = 'button';
+          approveBtn.className = 'egd-vpc-btn egd-vpc-btn-primary egd-vpc-proposal-approve-btn';
+          approveBtn.textContent = '승인(온톨로지 반영)';
+
+          const rejectBtn = document.createElement('button');
+          rejectBtn.type = 'button';
+          rejectBtn.className = 'egd-vpc-btn egd-vpc-btn-danger egd-vpc-proposal-reject-btn';
+          rejectBtn.textContent = '반려';
+
+          const decideProposal = async (action) => {
+            if (managerActionInFlight) return;
+            managerActionInFlight = true;
+            approveBtn.disabled = true;
+            rejectBtn.disabled = true;
+            try {
+              const reason = String(reasonInput.value || '').trim().slice(0, 240);
+              const res = await vpcBridgeFetch(
+                `/v1/vpc/proposals/${encodeURIComponent(propId)}/${action}`,
+                { method: 'POST', body: reason ? { reason } : {} },
+                managerFetchImpl,
+              );
+              if (!res || res.ok === false) {
+                const hint = res?.code && RECEIPT_DENIAL_HINTS[res.code] ? ` (${RECEIPT_DENIAL_HINTS[res.code]})` : '';
+                setManagerStatus(`${formatVpcBridgeError(res, action === 'approve' ? '제안 승인에 실패했습니다.' : '제안 반려에 실패했습니다.')}${hint}`, true);
+                return;
+              }
+              if (action === 'approve') {
+                refreshOpenOntologyCards();
+              }
+              const refreshed = await refreshManager({ fetchImpl: managerFetchImpl });
+              applyManagerMutationStatus(
+                refreshed,
+                action === 'approve' ? '제안을 승인하여 내 PC 온톨로지에 반영했습니다.' : '온톨로지 제안을 반려했습니다.',
+              );
+            } finally {
+              managerActionInFlight = false;
+              if (approveBtn.isConnected !== false) approveBtn.disabled = false;
+              if (rejectBtn.isConnected !== false) rejectBtn.disabled = false;
+            }
+          };
+          approveBtn.addEventListener('click', () => { void decideProposal('approve'); });
+          rejectBtn.addEventListener('click', () => { void decideProposal('reject'); });
+
+          controls.appendChild(reasonInput);
+          controls.appendChild(approveBtn);
+          controls.appendChild(rejectBtn);
+          card.appendChild(controls);
+        }
+
+        list.appendChild(card);
+      }
+      bodyEl.appendChild(list);
+    };
+
+    const renderManagerCreateTab = (bodyEl) => {
+      clearNode(bodyEl);
+      const draft = managerCreateDraft && typeof managerCreateDraft === 'object' ? managerCreateDraft : null;
+      const form = document.createElement('form');
+      form.className = 'egd-vpc-create-form';
+
+      const makeField = (name, labelText, placeholder, defaultVal = '', required = false) => {
+        const wrap = document.createElement('label');
+        wrap.className = 'egd-vpc-field';
+        const span = document.createElement('span');
+        span.className = 'egd-vpc-field-label';
+        span.textContent = labelText;
+        const input = document.createElement('input');
+        input.type = 'text';
+        input.name = name;
+        input.setAttribute('name', name);
+        input.className = 'egd-vpc-input';
+        input.placeholder = placeholder;
+        input.value = defaultVal;
+        if (required) input.required = true;
+        attachManagerImeGuard(input);
+        wrap.appendChild(span);
+        wrap.appendChild(input);
+        return { wrap, input };
+      };
+
+      const labelField = makeField('label', '표시 이름', '예: 리서치 격리 세션', draft?.label ?? '', true);
+      const slugField = makeField('slug', '슬러그 (vpc:<slug>)', '예: research-01', draft?.slug ?? '', true);
+      const profileField = makeField('agentProfileId', '에이전트 프로필 ID', '예: agent:research', draft?.agentProfileId ?? 'agent:general', true);
+      const providerField = makeField('computeProvider', '컴퓨트 제공자', '예: local:codex', draft?.computeProvider ?? 'local:codex', true);
+
+      form.appendChild(labelField.wrap);
+      form.appendChild(slugField.wrap);
+      form.appendChild(profileField.wrap);
+      form.appendChild(providerField.wrap);
+
+      const toolsFieldset = document.createElement('fieldset');
+      toolsFieldset.className = 'egd-vpc-tools-fieldset';
+      const legend = document.createElement('legend');
+      legend.textContent = '초기 허용 도구 (Owner Resource Broker 임대)';
+      toolsFieldset.appendChild(legend);
+      const checkWrap = document.createElement('div');
+      checkWrap.className = 'egd-vpc-tool-checks';
+      const draftToolsSet = Array.isArray(draft?.allowTools) ? new Set(draft.allowTools) : null;
+      const draftExtraTools = Array.isArray(draft?.extraTools) ? [...draft.extraTools] : [];
+      const toolCheckboxes = [];
+      for (const toolOpt of VPC_LEASE_TOOL_OPTIONS) {
+        const lbl = document.createElement('label');
+        lbl.className = 'egd-vpc-tool-check';
+        const cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.name = 'allowTools';
+        cb.setAttribute('name', 'allowTools');
+        cb.value = toolOpt.id;
+        cb.checked = draftToolsSet
+          ? draftToolsSet.has(toolOpt.id)
+          : (toolOpt.id === 'file_read' || toolOpt.id === 'desk_inspect');
+        const span = document.createElement('span');
+        span.textContent = toolOpt.label;
+        lbl.appendChild(cb);
+        lbl.appendChild(span);
+        checkWrap.appendChild(lbl);
+        toolCheckboxes.push(cb);
+      }
+      toolsFieldset.appendChild(checkWrap);
+      form.appendChild(toolsFieldset);
+
+      const leaseFields = document.createElement('div');
+      leaseFields.className = 'egd-vpc-lease-fields';
+      const allowPathsField = makeField('allowPaths', '허용 경로 (선택, 쉼표/줄바꿈 구분)', '예: /path/to/docs', draft?.allowPaths ?? '', false);
+      allowPathsField.input.className = 'egd-vpc-input egd-vpc-lease-paths-input';
+      const allowBoardIdsField = makeField('allowBoardIds', '허용 보드 ID (선택, 쉼표 구분)', '비워두면 현재 활성 보드 자동 포함', draft?.allowBoardIds ?? '', false);
+      allowBoardIdsField.input.className = 'egd-vpc-input egd-vpc-lease-boards-input';
+      const maxBytesField = makeField('maxBytes', '최대 전달 용량 (선택, 예: 65536, 64KB)', '예: 64KB', draft?.maxBytes ?? '', false);
+      maxBytesField.input.className = 'egd-vpc-input egd-vpc-lease-maxbytes-input';
+      leaseFields.appendChild(allowPathsField.wrap);
+      leaseFields.appendChild(allowBoardIdsField.wrap);
+      leaseFields.appendChild(maxBytesField.wrap);
+
+      let createExpiresAt = draft?.expiresAt ?? null;
+      let createExpiryModified = draft?.expiresAt != null;
+      const extendRow = document.createElement('div');
+      extendRow.className = 'egd-vpc-lease-extend-row';
+      const expiryPreview = document.createElement('span');
+      expiryPreview.className = 'egd-vpc-lease-expiry-preview';
+      expiryPreview.textContent = `만료: ${formatLeaseExpiry(createExpiresAt)}`;
+      for (const [extId, extLabel, deltaMs] of [
+        ['1h', '+1시간', 3600 * 1000],
+        ['24h', '+24시간', 24 * 3600 * 1000],
+        ['none', '무기한', null],
+      ]) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'egd-vpc-btn egd-vpc-lease-extend-btn';
+        btn.setAttribute('data-vpc-extend', extId);
+        btn.textContent = extLabel;
+        btn.addEventListener('click', () => {
+          createExpiryModified = true;
+          if (deltaMs === null) {
+            createExpiresAt = null;
+          } else {
+            const baseMs = Math.max(Date.now(), Number(createExpiresAt) || 0);
+            createExpiresAt = baseMs + deltaMs;
+          }
+          expiryPreview.textContent = `만료: ${formatLeaseExpiry(createExpiresAt)}`;
+        });
+        extendRow.appendChild(btn);
+      }
+      extendRow.appendChild(expiryPreview);
+      leaseFields.appendChild(extendRow);
+      form.appendChild(leaseFields);
+
+      const submitRow = document.createElement('div');
+      submitRow.className = 'egd-vpc-inline-actions';
+      const submitBtn = document.createElement('button');
+      submitBtn.type = 'submit';
+      submitBtn.className = 'egd-vpc-btn egd-vpc-btn-primary';
+      submitBtn.textContent = '가상 PC 생성';
+      submitRow.appendChild(submitBtn);
+      form.appendChild(submitRow);
+
+      form.addEventListener('submit', async (ev) => {
+        ev?.preventDefault?.();
+        if (managerActionInFlight) return;
+        const label = String(labelField.input.value || '').trim();
+        const rawSlug = String(slugField.input.value || '').trim().toLowerCase();
+        const vpcId = rawSlug.startsWith('vpc:') ? rawSlug : `vpc:${rawSlug}`;
+        const agentProfileId = String(profileField.input.value || '').trim() || 'agent:general';
+        const computeProvider = String(providerField.input.value || '').trim() || 'local:codex';
+        const allowTools = toolCheckboxes.filter((cb) => cb.checked).map((cb) => cb.value);
+        for (const extraTool of draftExtraTools) {
+          if (!allowTools.includes(extraTool)) allowTools.push(extraTool);
+        }
+        const parsedMax = parseLeaseMaxBytesInput(maxBytesField.input.value);
+        if (!parsedMax.valid) {
+          setManagerStatus('최대 전달 용량은 양의 숫자(예: 65536, 64KB)로 입력하세요.', true);
+          return;
+        }
+
+        if (!label) {
+          setManagerStatus('표시 이름을 입력하세요.', true);
+          return;
+        }
+        if (!VPC_HOST_ID_RE.test(vpcId)) {
+          setManagerStatus('슬러그는 영소문자·숫자로 시작하는 2~48자 (a-z, 0-9, -, _) 여야 합니다.', true);
+          return;
+        }
+        managerActionInFlight = true;
+        submitBtn.disabled = true;
+        try {
+          const parsedPaths = parseLeaseListInput(allowPathsField.input.value);
+          const parsedBoards = parseLeaseListInput(allowBoardIdsField.input.value, { boardIdsOnly: true, maxLen: 96 });
+          const needsBoardScope = allowTools.includes('desk_inspect') || allowTools.includes('board_read');
+          const leaseBody = { allowTools };
+          if (parsedPaths.length > 0) leaseBody.allowPaths = parsedPaths;
+          if (parsedBoards.length > 0) {
+            leaseBody.allowBoardIds = parsedBoards;
+          } else if (needsBoardScope) {
+            leaseBody.allowBoardIds = resolveCurrentBoardLeaseIds();
+          }
+          if (!parsedMax.empty && parsedMax.value !== null) leaseBody.maxBytes = parsedMax.value;
+          if (createExpiryModified && createExpiresAt !== null) leaseBody.expiresAt = createExpiresAt;
+          const res = await vpcBridgeFetch(
+            '/v1/vpc/sessions',
+            {
+              method: 'POST',
+              body: {
+                vpcId,
+                label,
+                agentProfileId,
+                computeAccount: { provider: computeProvider },
+                lease: leaseBody,
+              },
+            },
+            managerFetchImpl,
+          );
+          if (!res || res.ok === false) {
+            setManagerStatus(formatVpcBridgeError(res, '가상 PC 세션 생성에 실패했습니다.'), true);
+            return;
+          }
+          managerCreateDraft = null;
+          managerActiveTab = 'sessions';
+          await syncFromBridge({ ...(managerFetchImpl ? { fetchImpl: managerFetchImpl } : {}), includeArchived: true, railIncludeArchived: false });
+          const refreshed = await refreshManager({ fetchImpl: managerFetchImpl });
+          applyManagerMutationStatus(refreshed, `${label} (${vpcId}) 가상 PC 세션을 생성했습니다.`);
+        } finally {
+          managerActionInFlight = false;
+          if (submitBtn.isConnected !== false) submitBtn.disabled = false;
+        }
+      });
+
+      bodyEl.appendChild(form);
+    };
+
+    const getManagerFocusables = () => {
+      if (!managerPanel) return [];
+      const out = [];
+      const walk = (node) => {
+        for (const child of node.children || []) {
+          if (!child || child.hidden === true) continue;
+          if (typeof window?.getComputedStyle === 'function') {
+            try {
+              const cs = window.getComputedStyle(child);
+              if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) continue;
+            } catch {}
+          }
+          const tag = String(child.localName || child.tagName || '').toLowerCase();
+          const rawTabIdx = child.getAttribute?.('tabindex');
+          const tabIdx = rawTabIdx !== null && rawTabIdx !== undefined && rawTabIdx !== '' ? Number(rawTabIdx) : null;
+          const nativelyFocusable = (tag === 'button' || tag === 'input' || tag === 'select' || tag === 'textarea')
+            && !child.disabled
+            && !(tag === 'input' && String(child.type || '').toLowerCase() === 'hidden');
+          const linkFocusable = tag === 'a' && child.getAttribute?.('href') !== null;
+          const customFocusable = Number.isFinite(tabIdx) && tabIdx >= 0;
+          if ((nativelyFocusable || linkFocusable || customFocusable) && tabIdx !== -1) {
+            out.push(child);
+          }
+          walk(child);
+        }
+      };
+      walk(managerPanel);
+      return out;
+    };
+
+    const renderManagerBody = () => {
+      if (!managerPanel) return;
+      let activeTabBtn = null;
+      let focusOnInactiveTab = false;
+      for (const tabBtn of managerPanel.querySelectorAll?.('.egd-vpc-manager-tab') || []) {
+        const tabId = tabBtn.getAttribute?.('data-vpc-tab');
+        const isSelected = tabId === managerActiveTab;
+        tabBtn.setAttribute?.('aria-selected', isSelected ? 'true' : 'false');
+        tabBtn.setAttribute?.('tabindex', isSelected ? '0' : '-1');
+        if (isSelected) activeTabBtn = tabBtn;
+        else if (document?.activeElement === tabBtn) focusOnInactiveTab = true;
+      }
+      if (focusOnInactiveTab && activeTabBtn) {
+        try { activeTabBtn.focus?.({ preventScroll: true }); } catch {}
+      }
+      const bodyEl = managerPanel.querySelector?.('.egd-vpc-manager-body');
+      if (!bodyEl) return;
+      if (managerActiveTab !== 'create' && managerActiveTab !== 'proposals') {
+        managerImeComposing = false;
+        managerImeEndedAt = 0;
+      }
+      updateProposalsTabBadge();
+      const hadFocusInBody = Boolean(document?.activeElement && bodyEl?.contains?.(document.activeElement));
+      if (managerActiveTab === 'receipts') {
+        renderManagerReceiptsTab(bodyEl);
+      } else if (managerActiveTab === 'proposals') {
+        renderManagerProposalsTab(bodyEl);
+      } else if (managerActiveTab === 'create') {
+        renderManagerCreateTab(bodyEl);
+      } else {
+        renderManagerSessionsTab(bodyEl);
+      }
+      if (hadFocusInBody) {
+        const curActive = document?.activeElement || null;
+        const stillInsidePanel = Boolean(curActive && curActive.isConnected !== false && managerPanel?.contains?.(curActive));
+        if (!stillInsidePanel) {
+          const bodyFocusables = getManagerFocusables().filter((el) => bodyEl.contains?.(el));
+          const leaseEl = managerEditingLeaseId ? bodyEl.querySelector?.('.egd-vpc-lease-editor') : null;
+          const purgeEl = managerConfirmPurgeId ? bodyEl.querySelector?.('.egd-vpc-purge-confirm') : null;
+          const nextFocus = (leaseEl && bodyFocusables.find((el) => leaseEl.contains?.(el)))
+            || (purgeEl && bodyFocusables.find((el) => purgeEl.contains?.(el)))
+            || bodyFocusables[0]
+            || managerPanel;
+          try { nextFocus?.focus?.({ preventScroll: true }); } catch {}
+        }
+      }
+    };
+
+    const refreshManager = async (opts = {}) => {
+      if (typeof opts?.fetchImpl === 'function') managerFetchImpl = opts.fetchImpl;
+      const seq = ++managerRefreshSeq;
+      let anyError = false;
+      const fetched = await fetchSessions({
+        ...(managerFetchImpl ? { fetchImpl: managerFetchImpl } : {}),
+        includeArchived: true,
+      });
+      if (seq !== managerRefreshSeq) return { ok: false, stale: true };
+      if (fetched.stale) {
+        managerSessions = Array.from(sessionsById.values());
+        managerSessionsLoadError = '';
+      } else if (fetched.ok) {
+        managerSessions = fetched.sessions;
+        managerSessionsLoadError = '';
+      } else {
+        anyError = true;
+        managerSessionsLoadError = formatVpcBridgeError(fetched, '가상 PC 세션 목록을 불러오지 못했습니다.');
+        setManagerStatus(managerSessionsLoadError, true);
+      }
+      if (managerActiveTab === 'receipts') {
+        const hasExtraReceiptFilters = Boolean(
+          managerReceiptsFilterOk
+          || managerReceiptsFilterTool
+          || managerReceiptsOrder === 'desc',
+        );
+        let endpoint;
+        if (managerReceiptsFilterVpcId && VPC_HOST_ID_RE.test(managerReceiptsFilterVpcId) && !hasExtraReceiptFilters) {
+          endpoint = `/v1/vpc/sessions/${encodeURIComponent(managerReceiptsFilterVpcId)}/receipts?limit=50`;
+        } else {
+          const params = [];
+          if (managerReceiptsOrder === 'desc') {
+            params.push('order=desc');
+          } else if (managerReceiptsFilterOk || managerReceiptsFilterTool) {
+            params.push('order=asc');
+          }
+          params.push('limit=100');
+          if (managerReceiptsFilterVpcId && VPC_HOST_ID_RE.test(managerReceiptsFilterVpcId)) {
+            params.push(`vpcId=${encodeURIComponent(managerReceiptsFilterVpcId)}`);
+          }
+          if (managerReceiptsFilterOk === 'true' || managerReceiptsFilterOk === 'false') {
+            params.push(`ok=${managerReceiptsFilterOk}`);
+          }
+          if (managerReceiptsFilterTool) {
+            params.push(`tool=${encodeURIComponent(managerReceiptsFilterTool)}`);
+          }
+          endpoint = `/v1/vpc/receipts?${params.join('&')}`;
+        }
+        const rcptRes = await vpcBridgeFetch(endpoint, { method: 'GET' }, managerFetchImpl);
+        if (seq !== managerRefreshSeq) return { ok: false, stale: true };
+        if (rcptRes && rcptRes.ok !== false && Array.isArray(rcptRes.receipts)) {
+          managerReceipts = rcptRes.receipts;
+          managerReceiptsSummary = rcptRes.summary && typeof rcptRes.summary === 'object'
+            ? rcptRes.summary
+            : computeClientReceiptsSummary(managerReceipts);
+          managerReceiptsLoadError = '';
+        } else {
+          anyError = true;
+          managerReceipts = [];
+          managerReceiptsSummary = null;
+          managerReceiptsLoadError = formatVpcBridgeError(rcptRes, '감사 영수증을 불러오지 못했습니다.');
+          setManagerStatus(managerReceiptsLoadError, true);
+        }
+      }
+      if (managerActiveTab === 'proposals') {
+        const propEndpoint = `/v1/vpc/proposals?status=${encodeURIComponent(managerProposalsFilterStatus || 'pending')}&limit=100`;
+        const propRes = await vpcBridgeFetch(propEndpoint, { method: 'GET' }, managerFetchImpl);
+        if (seq !== managerRefreshSeq) return { ok: false, stale: true };
+        if (propRes && propRes.ok !== false && Array.isArray(propRes.proposals)) {
+          managerProposals = propRes.proposals;
+          managerProposalsPendingCount = Number.isFinite(Number(propRes.pendingCount))
+            ? Number(propRes.pendingCount)
+            : propRes.proposals.filter((p) => p?.status === 'pending').length;
+          managerProposalsLoadError = '';
+        } else {
+          anyError = true;
+          managerProposals = [];
+          managerProposalsLoadError = formatVpcBridgeError(propRes, '온톨로지 제안 목록을 불러오지 못했습니다.');
+          setManagerStatus(managerProposalsLoadError, true);
+        }
+      } else if (fetched.ok && managerActiveTab !== 'create') {
+        const badgeRes = await vpcBridgeFetch('/v1/vpc/proposals?status=pending&limit=100', { method: 'GET' }, managerFetchImpl);
+        if (seq !== managerRefreshSeq) return { ok: false, stale: true };
+        if (badgeRes && badgeRes.ok !== false && Array.isArray(badgeRes.proposals)) {
+          managerProposalsPendingCount = Number.isFinite(Number(badgeRes.pendingCount))
+            ? Number(badgeRes.pendingCount)
+            : badgeRes.proposals.filter((p) => p?.status === 'pending').length;
+        }
+      }
+      if (!anyError && managerStatusError) {
+        setManagerStatus('');
+      }
+      updateProposalsTabBadge();
+      if (isManagerOpen() && managerActiveTab !== 'create') renderManagerBody();
+      return {
+        ok: fetched.ok && !anyError,
+        sessions: managerSessions,
+        receipts: managerReceipts,
+        proposals: managerProposals,
+        pendingProposalsCount: managerProposalsPendingCount,
+      };
+    };
+
+    const openManager = async (opts = {}) => {
+      if (typeof opts?.fetchImpl === 'function') managerFetchImpl = opts.fetchImpl;
+      if (opts?.tab && ['sessions', 'receipts', 'proposals', 'create'].includes(opts.tab)) {
+        managerActiveTab = opts.tab;
+      }
+      if (opts?.receiptsOrder === 'desc' || opts?.receiptsOrder === 'asc') {
+        managerReceiptsOrder = opts.receiptsOrder;
+      }
+      if (isManagerOpen()) {
+        managerSessionsLoadError = '';
+        managerReceiptsLoadError = '';
+        managerProposalsLoadError = '';
+        renderManagerBody();
+        await refreshManager({ fetchImpl: managerFetchImpl });
+        return { ok: true, open: true };
+      }
+      const hasExplicitTrigger = Boolean(opts && Object.prototype.hasOwnProperty.call(opts, 'triggerEl'));
+      managerPrevFocus = hasExplicitTrigger
+        ? (opts.triggerEl || null)
+        : (document?.activeElement || null);
+      managerStatusText = '';
+      managerStatusError = false;
+      managerSessionsLoadError = '';
+      managerReceiptsLoadError = '';
+      managerProposalsLoadError = '';
+      managerEditingLeaseId = null;
+      managerConfirmPurgeId = null;
+      managerCreateDraft = null;
+      managerImeComposing = false;
+      managerImeEndedAt = 0;
+
+      const mountRoot = opts?.container || document?.documentElement || document?.body || null;
+      if (!mountRoot || typeof mountRoot.appendChild !== 'function') {
+        return { ok: false, open: false, error: 'mount-root-unavailable' };
+      }
+
+      const backdrop = document.createElement('div');
+      backdrop.className = 'egd-vpc-manager-backdrop';
+      backdrop.addEventListener('click', (ev) => {
+        if (ev?.target === backdrop) closeManager({ restoreFocus: true });
+      });
+
+      const panel = document.createElement('div');
+      panel.className = 'egd-vpc-manager-panel';
+      panel.setAttribute('role', 'dialog');
+      panel.setAttribute('aria-modal', 'true');
+      panel.setAttribute('aria-label', '가상 PC 관리');
+      panel.setAttribute('tabindex', '-1');
+
+      const header = document.createElement('header');
+      header.className = 'egd-vpc-manager-header';
+      const titleWrap = document.createElement('div');
+      titleWrap.className = 'egd-vpc-manager-title-wrap';
+      const title = document.createElement('h2');
+      title.className = 'egd-vpc-manager-title';
+      title.textContent = '가상 PC 관리';
+      titleWrap.appendChild(title);
+      const closeBtn = document.createElement('button');
+      closeBtn.type = 'button';
+      closeBtn.className = 'egd-vpc-manager-close';
+      closeBtn.setAttribute('aria-label', '가상 PC 관리 닫기');
+      closeBtn.textContent = '닫기';
+      closeBtn.addEventListener('click', () => closeManager({ restoreFocus: true }));
+      header.appendChild(titleWrap);
+      header.appendChild(closeBtn);
+      panel.appendChild(header);
+
+      const notice = document.createElement('div');
+      notice.className = 'egd-vpc-manager-notice';
+      notice.setAttribute('role', 'note');
+      const noticeStrong = document.createElement('strong');
+      noticeStrong.className = 'egd-vpc-manager-notice-headline';
+      noticeStrong.textContent = P7_HONESTY_SUBTITLE;
+      const noticeSub = document.createElement('span');
+      noticeSub.className = 'egd-vpc-manager-notice-detail';
+      noticeSub.textContent = ISOLATION_NOTICE;
+      notice.appendChild(noticeStrong);
+      notice.appendChild(noticeSub);
+      panel.appendChild(notice);
+
+      const tabs = document.createElement('div');
+      tabs.className = 'egd-vpc-manager-tabs';
+      tabs.setAttribute('role', 'tablist');
+      const tabDefs = [
+        { id: 'sessions', label: '세션 및 권한' },
+        { id: 'receipts', label: '감사 영수증' },
+        { id: 'proposals', label: '온톨로지 제안' },
+        { id: 'create', label: '+ 새 가상 PC' },
+      ];
+      const tabButtons = [];
+      const activateManagerTab = (tabId, btnToFocus) => {
+        managerActiveTab = tabId;
+        managerEditingLeaseId = null;
+        managerConfirmPurgeId = null;
+        managerSessionsLoadError = '';
+        managerReceiptsLoadError = '';
+        managerProposalsLoadError = '';
+        if (tabId === 'create') {
+          managerCreateDraft = null;
+        }
+        managerImeComposing = false;
+        managerImeEndedAt = 0;
+        setManagerStatus('');
+        if (tabId === 'create') {
+          managerRefreshSeq += 1;
+        }
+        renderManagerBody();
+        try { btnToFocus?.focus?.({ preventScroll: true }); } catch {}
+        if (tabId === 'sessions' || tabId === 'receipts' || tabId === 'proposals') {
+          void refreshManager({ fetchImpl: managerFetchImpl });
+        }
+      };
+      for (let i = 0; i < tabDefs.length; i += 1) {
+        const td = tabDefs[i];
+        const tabBtn = document.createElement('button');
+        tabBtn.type = 'button';
+        tabBtn.className = 'egd-vpc-manager-tab';
+        tabBtn.setAttribute('role', 'tab');
+        tabBtn.setAttribute('data-vpc-tab', td.id);
+        const isSelected = td.id === managerActiveTab;
+        tabBtn.setAttribute('aria-selected', isSelected ? 'true' : 'false');
+        tabBtn.setAttribute('tabindex', isSelected ? '0' : '-1');
+        tabBtn.textContent = td.label;
+        tabBtn.addEventListener('click', () => {
+          activateManagerTab(td.id, tabBtn);
+        });
+        tabBtn.addEventListener('keydown', (ev) => {
+          if (!ev || isImeComposingKey(ev)) return;
+          if (ev.altKey || ev.ctrlKey || ev.metaKey) return;
+          let nextIdx = -1;
+          if (ev.key === 'ArrowRight') nextIdx = (i + 1) % tabButtons.length;
+          else if (ev.key === 'ArrowLeft') nextIdx = (i - 1 + tabButtons.length) % tabButtons.length;
+          else if (ev.key === 'Home') nextIdx = 0;
+          else if (ev.key === 'End') nextIdx = tabButtons.length - 1;
+          if (nextIdx >= 0 && tabButtons[nextIdx]) {
+            ev.preventDefault?.();
+            ev.stopPropagation?.();
+            activateManagerTab(tabDefs[nextIdx].id, tabButtons[nextIdx]);
+          }
+        });
+        tabButtons.push(tabBtn);
+        tabs.appendChild(tabBtn);
+      }
+      panel.appendChild(tabs);
+
+      const statusBanner = document.createElement('div');
+      statusBanner.className = 'egd-vpc-manager-status';
+      statusBanner.setAttribute('role', 'status');
+      statusBanner.hidden = true;
+      panel.appendChild(statusBanner);
+
+      const body = document.createElement('div');
+      body.className = 'egd-vpc-manager-body';
+      panel.appendChild(body);
+
+      const hasEscapeStack = typeof escapeLayers !== 'undefined' && typeof escapeLayers?.push === 'function';
+      const handledManagerTabEvents = new WeakSet();
+      const handledManagerEscapeEvents = new WeakSet();
+      const handleManagerTab = (ev) => {
+        if (!ev || !isManagerOpen() || ev.key !== 'Tab') return;
+        if (typeof ev === 'object' && handledManagerTabEvents.has(ev)) return;
+        if (isImeComposingKey(ev)) return;
+        if (typeof ev === 'object') handledManagerTabEvents.add(ev);
+        const focusables = getManagerFocusables();
+        if (focusables.length === 0) {
+          ev.preventDefault?.();
+          ev.stopPropagation?.();
+          try { managerPanel?.focus?.({ preventScroll: true }); } catch {}
+          return;
+        }
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        const active = document?.activeElement || null;
+        const insidePanel = Boolean(active && managerPanel?.contains?.(active));
+        if (ev.shiftKey) {
+          if (!insidePanel || active === first || active === managerPanel) {
+            ev.preventDefault?.();
+            ev.stopPropagation?.();
+            try { last.focus?.({ preventScroll: true }); } catch {}
+          }
+        } else if (!insidePanel || active === last) {
+          ev.preventDefault?.();
+          ev.stopPropagation?.();
+          try { first.focus?.({ preventScroll: true }); } catch {}
+        }
+      };
+      const handleFallbackEscape = (ev) => {
+        if (!ev || !isManagerOpen() || ev.key !== 'Escape') return;
+        if (typeof ev === 'object' && handledManagerEscapeEvents.has(ev)) return;
+        if (isManagerImeGuarded(ev)) return;
+        if (typeof ev === 'object') handledManagerEscapeEvents.add(ev);
+        ev.preventDefault?.();
+        ev.stopPropagation?.();
+        dismissManagerEscapeLayer('escape', ev);
+      };
+      panel.addEventListener('compositionstart', () => {
+        managerImeComposing = true;
+      });
+      panel.addEventListener('compositionend', () => {
+        managerImeComposing = false;
+        managerImeEndedAt = Date.now();
+      });
+      const onPanelKeydown = (ev) => {
+        if (!ev || !isManagerOpen()) return;
+        if (ev.key === 'Tab') {
+          handleManagerTab(ev);
+          return;
+        }
+        if (hasEscapeStack || ev.key !== 'Escape') return;
+        handleFallbackEscape(ev);
+      };
+      panel.addEventListener('keydown', onPanelKeydown);
+
+      backdrop.appendChild(panel);
+      mountRoot.appendChild(backdrop);
+      managerBackdrop = backdrop;
+      managerPanel = panel;
+
+      if (hasEscapeStack) {
+        const layerId = escapeLayers.push({
+          id: 'vpc-manager',
+          kind: 'dialog',
+          isOpen: () => isManagerOpen(),
+          contains: (target) => Boolean(managerBackdrop?.contains?.(target) || managerPanel?.contains?.(target)),
+          dismiss: (reason, ev) => dismissManagerEscapeLayer(reason, ev),
+        });
+        managerEscapeCleanup = () => { if (layerId) escapeLayers.remove(layerId); };
+      }
+      managerKeydownHandler = (ev) => {
+        if (!ev || !isManagerOpen()) return;
+        if (ev.key === 'Tab') {
+          handleManagerTab(ev);
+          return;
+        }
+        if (!hasEscapeStack && ev.key === 'Escape') {
+          handleFallbackEscape(ev);
+        }
+      };
+      if (typeof window?.addEventListener === 'function') {
+        window.addEventListener('keydown', managerKeydownHandler, true);
+      } else if (typeof document?.addEventListener === 'function') {
+        document.addEventListener('keydown', managerKeydownHandler, true);
+      } else {
+        managerKeydownHandler = null;
+      }
+
+      renderManagerBody();
+      const initialFocusTarget = panel.querySelector?.(`.egd-vpc-manager-tab[data-vpc-tab="${managerActiveTab}"]`)
+        || panel.querySelector?.('.egd-vpc-manager-close')
+        || getManagerFocusables()[0]
+        || panel;
+      try { initialFocusTarget.focus?.({ preventScroll: true }); } catch {}
+      await refreshManager({ fetchImpl: managerFetchImpl });
+      return { ok: true, open: true };
+    };
+
+    // Wire cross-surface VPC events safely (no-op in bare unit VM sandboxes lacking addEventListener)
+    const handledOpenSourceEvents = new WeakSet();
+    const onVpcOpenSourceEvent = (ev) => {
+      if (ev && typeof ev === 'object') {
+        if (handledOpenSourceEvents.has(ev)) return;
+        handledOpenSourceEvents.add(ev);
+      }
+      const detail = ev?.detail && typeof ev.detail === 'object' ? ev.detail : {};
+      void chatView.openSource(detail);
+    };
+    const onVpcHostChangeEvent = () => {
+      if (suppressHostChangeSync) return;
+      if (chatView.isMounted() || document?.getElementById?.('egd-hud-body')) {
+        void chatView.syncDrawer();
+      }
+    };
+    try {
+      if (typeof window?.addEventListener === 'function') {
+        window.addEventListener('egd-vpc-host-change', onVpcHostChangeEvent);
+        hostChangeListenerBound = true;
+        window.addEventListener('egd-vpc-open-source', onVpcOpenSourceEvent);
+      }
+      if (typeof document?.addEventListener === 'function' && document !== window) {
+        document.addEventListener('egd-vpc-open-source', onVpcOpenSourceEvent);
+      }
+    } catch {}
+
+    state.vpcHost = {
+      OWNER_HOST_ID,
+      ISOLATION_NOTICE,
+      P7_HONESTY_SUBTITLE,
+      PURGED_SOURCE_NOTICE,
+      VPC_LEASE_TOOL_OPTIONS,
+      getActiveHost,
+      setActiveHost,
+      vpcBridgeFetch,
+      fetchSessions,
+      syncFromBridge,
+      formatProvenanceBadge,
+      renderHostSwitchPill,
+      openManager,
+      closeManager,
+      isManagerOpen,
+      refreshManager,
+      chatView,
+    };
+  })();
 
   async function syncVisualBriefFromBridge(options = {}) {
     if (visualBriefLastCaps && visualBriefLastCaps.visualBrief === false) return false;
@@ -49358,6 +55743,7 @@
         root.classList.remove('egd-card-collapsed');
         syncTile();
       }
+      root._egdRectSizeDirty = true;
       syncWindowControls();
       // Adapters hear nothing while folded; they get the real size back on open.
       if (!next) notifyResize();
@@ -50869,6 +57255,9 @@
         }
       },
       onblur: () => {
+        composingMemoBody = false;
+        delete textarea._egdImeComposing;
+        delete root._egdImeComposing;
         if (saveTimer) { clearTimeout(saveTimer); saveText(); }
         if (root.dataset?.memoExpanded !== 'true') {
           try { textarea.scrollTop = 0; } catch {}
@@ -50876,8 +57265,8 @@
       },
     });
     textarea.value = memo.text;
-    textarea.addEventListener('compositionstart', () => { composingMemoBody = true; });
-    textarea.addEventListener('compositionend', () => { composingMemoBody = false; });
+    textarea.addEventListener('compositionstart', () => { composingMemoBody = true; textarea._egdImeComposing = true; root._egdImeComposing = true; });
+    textarea.addEventListener('compositionend', () => { composingMemoBody = false; delete textarea._egdImeComposing; delete root._egdImeComposing; });
     // Bind the exact native editor and pending local-save/IME lifecycle, not a selector.
     if (typeof DeskPhoto !== 'undefined') DeskPhoto.registerDeskMemoPhotoEditor(root, textarea,
       () => composingMemoBody || saveTimer !== 0);
@@ -50900,8 +57289,9 @@
           if (result.appended) { replyInput.value = ''; updateMemoRecord(root, result.memo, 'memo-reply'); }
         } catch (error) { boardNotice(ErrorText.extractErrorText(error)); }
       } });
-    replyInput.addEventListener('compositionstart', () => { replyComposing = true; });
-    replyInput.addEventListener('compositionend', () => { replyComposing = false; replyCompositionEndedAt = Date.now(); });
+    replyInput.addEventListener('compositionstart', () => { replyComposing = true; replyInput._egdImeComposing = true; root._egdImeComposing = true; });
+    replyInput.addEventListener('compositionend', () => { replyComposing = false; delete replyInput._egdImeComposing; delete root._egdImeComposing; replyCompositionEndedAt = Date.now(); });
+    replyInput.addEventListener('blur', () => { replyComposing = false; delete replyInput._egdImeComposing; delete root._egdImeComposing; });
     const askStatus = el('div', { class: 'egd-memo-ask-status', hidden: true, data: { testid: 'memo-ask-status' } });
     const select = el('select', { class: 'egd-memo-ask-agent', 'aria-label': '질문을 받을 Agent', data: { testid: 'memo-ask-agent' },
       onchange: () => { delete root._memoAskNotice; renderMemoCard(root); } });
@@ -50924,8 +57314,9 @@
         }
         askButton.click();
       } });
-    question.addEventListener('compositionstart', () => { questionComposing = true; });
-    question.addEventListener('compositionend', () => { questionComposing = false; questionCompositionEndedAt = Date.now(); });
+    question.addEventListener('compositionstart', () => { questionComposing = true; question._egdImeComposing = true; root._egdImeComposing = true; });
+    question.addEventListener('compositionend', () => { questionComposing = false; delete question._egdImeComposing; delete root._egdImeComposing; questionCompositionEndedAt = Date.now(); });
+    question.addEventListener('blur', () => { questionComposing = false; delete question._egdImeComposing; delete root._egdImeComposing; });
     const askButton = el('button', { type: 'button', class: 'egd-memo-ask-send', disabled: true, data: { testid: 'memo-ask-send' },
       title: '선택한 Agent의 대화방으로 이 메모와 질문을 보냅니다. 저장만으로는 아무 Agent도 부르지 않습니다.',
       onclick: async (ev) => {
@@ -51243,6 +57634,7 @@
         card.classList.remove('egd-card-collapsed');
         syncTile();
       }
+      card._egdRectSizeDirty = true;
       const label = next ? '카드 펼치기' : '카드 접기';
       minimizeControl.setAttribute('title', label);
       minimizeControl.setAttribute('aria-label', label);
@@ -60319,8 +66711,13 @@
       return true;
     };
     state.focusFileDockIfCompact = focusFileDockIfCompact;
-    const layerObserver = new MutationObserver(() => { syncEntries(); request(); });
+    const layerObserver = new MutationObserver(() => {
+      if (state._boardSwitchBatching) return;
+      syncEntries();
+      request();
+    });
     layerObserver.observe(layer, { childList: true });
+    state._syncSemanticEntriesAfterBatch = () => { syncEntries(); request(); };
     const ancestorVisibilityObserver = new MutationObserver((records) => {
       // 임시 이름 (Lane EDGEDOTS): perfZoomComposite 의 egd-camera-moving 토글은 transition 만 바꾸고
       // 카드 display/visibility 를 바꾸지 않으므로 60장 전체 visibilityDirty 재스캔을 유발하지 않는다.
@@ -60455,6 +66852,7 @@
           entry.level = cameraBatchPaintedLevels.get(entry);
           cameraBatchPaintedLevels.delete(entry);
         } // CAMERA_BATCH_END
+        if (typeof state !== 'undefined' && state?.pureZoom !== false) level = 'detail';
         if (level !== entry.level) {
           const prevLevel = entry.level; // EGDESK_ZOOM_CONTENT_LANDMARKS (default off)
           entry.level = level;
@@ -60502,7 +66900,7 @@
         if (level === 'detail' && !marker?.identity) {
           entry.wasProxyFocused = document.activeElement === proxy;
           if (!proxy.hidden) proxy.hidden = true;
-          if (typeof zoomLandmarksDetailTick === 'function') zoomLandmarksDetailTick(entry); // EGDESK_ZOOM_CONTENT_LANDMARKS (default off)
+          if (typeof zoomLandmarksDetailTick === 'function' && (typeof state === 'undefined' || state?.pureZoom === false)) zoomLandmarksDetailTick(entry); // EGDESK_ZOOM_CONTENT_LANDMARKS (default off)
           if (typeof zoomTileRailCraftDetachFallbackMemoProxy === 'function') zoomTileRailCraftDetachFallbackMemoProxy(entry); // EGDESK_ZOOM_TILE_AND_RAIL_CRAFT (default off)
           if (typeof syncCardZoomOutControls === 'function') syncCardZoomOutControls(entry, zoom,
             { inView: true, level, pending: typeof frameControls === 'undefined' ? null : frameControls });
@@ -60584,9 +66982,17 @@
       if (typeof zoomLandmarksResolveOverlaps === 'function') zoomLandmarksResolveOverlaps({ entries, clusterButtons, layer, pan, zoom, place, markerSize, coarse, briefingMarkers }); // EGDESK_ZOOM_CONTENT_LANDMARKS (default off)
       if (typeof focusViewQuietChromeResolveBoardLabels === 'function') focusViewQuietChromeResolveBoardLabels({ entries, clusterButtons, layer, zoom }); // EGDESK_FOCUS_VIEW_QUIET_CHROME (default off)
       if (typeof zoomRailCardClearanceSync === 'function') zoomRailCardClearanceSync({ entries, clusterButtons, zoom }); // EGDESK_ZOOM_RAIL_CARD_CLEARANCE (default off)
+      const clusterByMemberId = new Map();
+      for (const button of clusterButtons.values()) {
+        const members = button._egdMembers;
+        if (!Array.isArray(members)) continue;
+        for (let i = 0; i < members.length; i += 1) {
+          clusterByMemberId.set(members[i], button);
+        }
+      }
       const readingBodies = new Set();
       for (const entry of entries.values()) {
-        const cluster = Array.from(clusterButtons.values()).find(button => button._egdMembers?.includes(entry.card.id));
+        const cluster = clusterByMemberId.get(entry.card.id);
         const focusTarget = !entry.proxy.hidden ? entry.proxy : cluster || viewport;
         syncProjectionAccessibility(entry, entry.level === 'outline' || entry.level === 'marker' || (!!entry.briefingIdentity && !entry.briefingReading), focusTarget);
         if (entry.briefingFocusReading) {
@@ -60750,10 +67156,21 @@
       syncReturnButton();
       scheduleEdgeDots();
       syncCardFullscreenLayout();
-      if (typeof entityFramesRuntime !== 'undefined' && entityFramesRuntime?.controller?.syncZoomLod) {
+      const zoomChanged = state._lastAppliedZoom !== state.zoom;
+      const framesDirty = Boolean(state._entityFramesDirty || state.entityFrames?.isDirty?.());
+      state._lastAppliedZoom = state.zoom;
+      if (state._entityFramesDirty) state._entityFramesDirty = false;
+      if ((zoomChanged || framesDirty) && typeof entityFramesRuntime !== 'undefined' && entityFramesRuntime?.controller?.syncZoomLod) {
         try { entityFramesRuntime.controller.syncZoomLod(state.zoom); } catch {}
       }
-      const boardLabel = (typeof screenLabelsBoardScale === 'function' && screenLabelsBoardScale(state.zoom)) || SurfaceState.boardRegionLabelScale(state.zoom); // Lane P1F-c (임시 이름: EGDeskScreenLabels): one screen size at every zoom while the card chrome layer is on
+      if (zoomChanged && state.canvasConnectors?.scheduleSyncAll) {
+        try { state.canvasConnectors.scheduleSyncAll(); } catch {}
+      }
+      if (zoomChanged || !state._lastAppliedBoardLabel) {
+        const boardLabel = (typeof screenLabelsBoardScale === 'function' && screenLabelsBoardScale(state.zoom)) || SurfaceState.boardRegionLabelScale(state.zoom); // Lane P1F-c (임시 이름: EGDeskScreenLabels): one screen size at every zoom while the card chrome layer is on
+        state._lastAppliedBoardLabel = boardLabel;
+      }
+      const boardLabel = state._lastAppliedBoardLabel;
       const boardLabelMode = boardLabel.far ? 'far' : 'near';
       if (layer.dataset.egdBoardLabel !== boardLabelMode) layer.dataset.egdBoardLabel = boardLabelMode;
       // Read geometry (semantic projections + minimap) before writing inherited viewport/layer CSS
@@ -60770,7 +67187,7 @@
       if (!(typeof perfZoomCompositeLabel === 'function' && perfZoomCompositeLabel(layer, boardLabel.scale))) { // EGDESK_PERF_ZOOM_COMPOSITE
       layer.style.setProperty('--egd-board-label-scale', String(boardLabel.scale));
       } // EGDESK_PERF_ZOOM_COMPOSITE
-      if (typeof syncZoomOutControlScaleCss === 'function') syncZoomOutControlScaleCss(state.zoom, viewport);
+      if (typeof syncZoomOutControlScaleCss === 'function') syncZoomOutControlScaleCss(state.zoom, viewport, { moving: (typeof perfZoomCompositeAnimating !== 'undefined' && perfZoomCompositeAnimating === true) || Boolean(state._minimapGlideMoving) });
       scheduleViewportBoardSync();
       if (typeof deskRevealSyncVisuals === 'function') deskRevealSyncVisuals(); // EGDESK_DESK_REVEAL_TRANSITION (default off)
       // 임시 이름 (Lane SAMEFRAME): 카메라가 바뀐 같은 프레임(apply 끝)에 크롬 층·오버레이·스크롤 레일을 즉시 동기화(새 rAF 지연 없음, 강제 레이아웃 0).
@@ -60836,23 +67253,36 @@
           state.zoom = state.zoomTarget;
           if (typeof ontologySinceCameraSettled === 'function') ontologySinceCameraSettled();
           if (typeof cameraBatchEnd === 'function' && cameraBatchMoving) cameraBatchEnd();
+          if (typeof syncCameraMotionFrostedBackdrop === 'function') syncCameraMotionFrostedBackdrop(false);
+          if (typeof flushDeferredAttentionNotice === 'function') Promise.resolve().then(() => { try { flushDeferredAttentionNotice(); } catch {} });
           apply(); // settle fallback
         }, () => frame !== 0); // 임시 이름 (Lane PERFBATCH): is the next glide frame still scheduled (read only with EGDESK_PERF_SETTLE_DEFER on)
         if (batchForceSettled) {
           if (typeof ontologySinceCameraSettled === 'function') ontologySinceCameraSettled();
+          if (typeof syncCameraMotionFrostedBackdrop === 'function') syncCameraMotionFrostedBackdrop(false);
           apply(); // settle snap
+          if (typeof flushDeferredAttentionNotice === 'function') flushDeferredAttentionNotice();
           return;
         }
       } // CAMERA_BATCH_END
       // EGDESK_PERF_CAMERA_BATCH: shared pre-apply hook point, after layout reads.
       if (typeof perfZoomCompositeFrame === 'function') perfZoomCompositeFrame(viewport, settled); // EGDESK_PERF_ZOOM_COMPOSITE (default on)
+      if (!settled && typeof syncCameraMotionFrostedBackdrop === 'function') syncCameraMotionFrostedBackdrop(true);
       state._minimapGlideMoving = !settled; // 임시 이름 (Lane EDGEDOTS)
-      apply();
+      try {
+        apply();
+      } catch (err) {
+        if (typeof syncCameraMotionFrostedBackdrop === 'function') syncCameraMotionFrostedBackdrop(false);
+        if (typeof flushDeferredAttentionNotice === 'function') flushDeferredAttentionNotice();
+        throw err;
+      }
       } finally { state._minimapGlideMoving = false; if (typeof cameraBatchInsideTick !== 'undefined' && cameraBatchInsideTick) cameraBatchInsideTick = false; } // EGDESK_PERF_CAMERA_BATCH
       if (!settled) frame = window.requestAnimationFrame(animateToTargets);
       else {
+        if (typeof syncCameraMotionFrostedBackdrop === 'function') syncCameraMotionFrostedBackdrop(false);
         try { state.canvasDesignBar?.flushDeferredClearance?.(); } catch {}
         state.syncConnectorsOnZoomSettled?.();
+        if (typeof flushDeferredAttentionNotice === 'function') flushDeferredAttentionNotice();
       }
     };
     const scheduleAnimate = () => {
@@ -60874,7 +67304,9 @@
         // A Board reveal computed its pan at the target zoom. The shared frame may
         // still be applying manual zoom even after that input already stopped follow.
         if (options?.settleBoardZoom === true) state.zoom = state.zoomTarget;
+        if (typeof syncCameraMotionFrostedBackdrop === 'function') syncCameraMotionFrostedBackdrop(false);
         apply();
+        if (typeof flushDeferredAttentionNotice === 'function') flushDeferredAttentionNotice();
         if (typeof ontologySinceCameraSettled === 'function') ontologySinceCameraSettled(); // EGDESK_ONTOLOGY_SINCE (default off)
         if (typeof cameraBatchMoving === 'undefined' || !cameraBatchMoving) {
           try { state.cardScrollRail?.onCameraSettled?.(); } catch {} // 임시 이름 (Lane PERFRAIL)
@@ -60902,8 +67334,10 @@
         }
         state.pan = { ...state.panTarget };
         state.zoom = state.zoomTarget;
+        if (typeof syncCameraMotionFrostedBackdrop === 'function') syncCameraMotionFrostedBackdrop(false);
         apply();
         state.syncConnectorsOnZoomSettled?.();
+        if (typeof flushDeferredAttentionNotice === 'function') flushDeferredAttentionNotice();
         return;
       }
       scheduleAnimate();
@@ -61192,6 +67626,9 @@
       panZoomDisposed = true;
       if (frame) { try { window.cancelAnimationFrame?.(frame); } catch {} frame = 0; }
       if (edgeDotsFrame) { try { window.cancelAnimationFrame?.(edgeDotsFrame); } catch {} edgeDotsFrame = 0; }
+      if (attentionNoticeSettleRaf) { try { window.cancelAnimationFrame?.(attentionNoticeSettleRaf); } catch {} attentionNoticeSettleRaf = 0; }
+      attentionNoticeDeferred = false;
+      syncCameraMotionFrostedBackdrop(false);
       try { edgeDotsLayerObserver.disconnect(); } catch {}
       try { edgeDotsRootObserver.disconnect(); } catch {}
       for (const eventName of edgeDotsWindowEvents) window.removeEventListener?.(eventName, scheduleEdgeDots);
@@ -61201,6 +67638,78 @@
     };
     const isCanvasCameraGliding = () => Boolean(frame) || (typeof cameraBatchMoving !== 'undefined' && cameraBatchMoving === true);
     state._canvasCameraGliding = isCanvasCameraGliding;
+    const CAMERA_MOTION_FROSTED_IDS = ['egd-hud', 'egd-desk-minimap', 'egd-agenda-switcher', 'egd-board-notice', 'egd-chat-return', 'egd-input-helper-status'];
+    let cameraMotionFrostedPaused = null;
+    const syncCameraMotionFrostedBackdrop = (moving) => {
+      if (typeof document?.getElementById !== 'function') return;
+      if (moving) {
+        if (cameraMotionFrostedPaused) return;
+        const saved = [];
+        for (const id of CAMERA_MOTION_FROSTED_IDS) {
+          const node = document.getElementById(id);
+          if (!node || !node.style || node.hidden || node.classList?.contains?.('egd-hud-hidden')) continue;
+          saved.push({
+            node,
+            bf: node.style.backdropFilter || '',
+            wbf: node.style.webkitBackdropFilter || '',
+          });
+          node.style.backdropFilter = 'none';
+          node.style.webkitBackdropFilter = 'none';
+        }
+        cameraMotionFrostedPaused = saved;
+        return;
+      }
+      if (!cameraMotionFrostedPaused) return;
+      const saved = cameraMotionFrostedPaused;
+      cameraMotionFrostedPaused = null;
+      for (const item of saved) {
+        try {
+          if (item.node?.style) {
+            item.node.style.backdropFilter = item.bf;
+            item.node.style.webkitBackdropFilter = item.wbf;
+          }
+        } catch {}
+      }
+    };
+    let attentionNoticeSettleRaf = 0;
+    let attentionNoticeDeferred = false;
+    const isCameraMotionActiveForAttention = () => Boolean(state._minimapGlideMoving)
+      || (typeof isCanvasCameraGliding === 'function' && isCanvasCameraGliding())
+      || (typeof perfZoomCompositeAnimating !== 'undefined' && perfZoomCompositeAnimating === true)
+      || Boolean(viewport?.classList?.contains?.('egd-camera-moving'));
+    const flushDeferredAttentionNotice = () => {
+      if (attentionNoticeSettleRaf) {
+        try { window.cancelAnimationFrame?.(attentionNoticeSettleRaf); } catch {}
+        attentionNoticeSettleRaf = 0;
+      }
+      if (!attentionNoticeDeferred || (typeof panZoomDisposed !== 'undefined' && panZoomDisposed)) return;
+      attentionNoticeDeferred = false;
+      try {
+        const att = document.getElementById('egd-attention-notice');
+        if (att && typeof positionAttentionNoticeClearOfChrome === 'function') positionAttentionNoticeClearOfChrome(att);
+      } catch {}
+    };
+    const scheduleAttentionNoticeSettle = () => {
+      attentionNoticeDeferred = true;
+      if (attentionNoticeSettleRaf || (typeof panZoomDisposed !== 'undefined' && panZoomDisposed)) return;
+      if (typeof window?.requestAnimationFrame !== 'function') {
+        flushDeferredAttentionNotice();
+        return;
+      }
+      attentionNoticeSettleRaf = window.requestAnimationFrame(() => {
+        attentionNoticeSettleRaf = 0;
+        if (typeof panZoomDisposed !== 'undefined' && panZoomDisposed) {
+          attentionNoticeDeferred = false;
+          return;
+        }
+        if (Boolean(state._minimapGlideMoving)
+            || (typeof isCanvasCameraGliding === 'function' && isCanvasCameraGliding())
+            || (typeof perfZoomCompositeAnimating !== 'undefined' && perfZoomCompositeAnimating === true)) {
+          return;
+        }
+        flushDeferredAttentionNotice();
+      });
+    };
     window.addEventListener?.('unload', cleanupPanZoom, { once: true });
 
     const panCanvasByWheel = (ev) => {
@@ -61245,6 +67754,7 @@
             || Boolean(frame)
             || (wheelSession.owner === 'canvas'
               && (wheelSession.nativeActive || (performance.now() - wheelSession.lastTs) <= WHEEL_SESSION_IDLE_MS)), // 임시 이름 (Lane PERFRAIL)
+          isRailSuperseded: () => typeof wheelByInputOn === 'function' && wheelByInputOn() && Boolean(state.trackpadThreeFinger),
         });
       }
     } catch (err) {
@@ -61315,6 +67825,11 @@
       screenLabelsUnwatch = screenLabelsMod()?.watchChromeLayerAttr?.(document, () => { apply(); syncViewportAgendaRail(); });
     } catch {}
     try {
+      ensureOption1EdgeContextBar();
+    } catch (err) {
+      console.warn(TAG, 'option1 edge context bar init failed', err);
+    }
+    try {
       // 임시 이름: Lane P1F-b (selection ring, scroll rail slot, quick-action bar inside #egd-card-chrome-layer)
       if (typeof cardChromeOverlaysModule !== 'undefined') cardChromeOverlaysModule ||= ChromeUtils.importESModule('chrome://userchrome/content/EGDeskCardChromeOverlays.sys.mjs');
       const chromeOverlaysMod = typeof cardChromeOverlaysModule !== 'undefined' ? cardChromeOverlaysModule : null;
@@ -61337,7 +67852,14 @@
             try { state.canvasDesignBar?.scheduleClearance?.(); } catch {}
             try {
               const att = document.getElementById('egd-attention-notice');
-              if (att && typeof positionAttentionNoticeClearOfChrome === 'function') positionAttentionNoticeClearOfChrome(att);
+              if (att && typeof positionAttentionNoticeClearOfChrome === 'function') {
+                if (typeof isCameraMotionActiveForAttention === 'function' && isCameraMotionActiveForAttention()) {
+                  scheduleAttentionNoticeSettle();
+                } else {
+                  attentionNoticeDeferred = false;
+                  positionAttentionNoticeClearOfChrome(att);
+                }
+              }
             } catch {}
           },
           initialEnabled: Boolean(state.cardChromeLayer?.isEnabled?.()), // Lane P1F-d (임시 이름, R2-H2): the layer's real state (capability && look)
@@ -61479,7 +68001,9 @@
         state.pan.x = state.panTarget.x;
         state.pan.y = state.panTarget.y;
         state.zoom = state.zoomTarget;
+        if (typeof syncCameraMotionFrostedBackdrop === 'function') syncCameraMotionFrostedBackdrop(false);
         apply();
+        if (typeof flushDeferredAttentionNotice === 'function') flushDeferredAttentionNotice();
         return;
       }
       scheduleAnimate();
@@ -61539,9 +68063,20 @@
       const top = Math.min(...rects.map(rect => rect.y));
       const right = Math.max(...rects.map(rect => rect.x + rect.width));
       const bottom = Math.max(...rects.map(rect => rect.y + rect.height));
+      const fitSafeRaw = safeViewportRect({ margin: 32, avoidFirstEntryNotice: true });
+      const hasChromeBarCards = Boolean(state.cardChromeLayer?.isEnabled?.())
+        && cards.some(card => !card.classList?.contains?.('egd-widget-card-artboard'));
+      const chromeBarTopPad = hasChromeBarCards ? 32 : 0;
+      const fitSafe = chromeBarTopPad > 0 && fitSafeRaw.height > chromeBarTopPad + 40
+        ? {
+            ...fitSafeRaw,
+            top: fitSafeRaw.top + chromeBarTopPad,
+            height: fitSafeRaw.height - chromeBarTopPad,
+          }
+        : fitSafeRaw;
       setCanvasViewportTarget(SurfaceState.fitSurfaceCamera(
         { x: left, y: top, width: right - left, height: bottom - top },
-        safeViewportRect({ margin: 32 }), 0.9,
+        fitSafe, 0.9,
       ));
       recordChange();
     });
@@ -62263,22 +68798,56 @@
       if (!node?.isConnected) return null;
       const geom = persistentEntityGeometry(node);
       if (geom && node.classList?.contains?.('egd-canvas-card') && !isCardFullscreen(node) && !node._sideDockSnapshot) {
-        let ow = Number(node.offsetWidth) || 0;
-        let oh = Number(node.offsetHeight) || 0;
-        const view = node.ownerDocument?.defaultView || (typeof window !== 'undefined' ? window : null);
-        const cs = typeof view?.getComputedStyle === 'function' ? view.getComputedStyle(node) : null;
-        if (cs?.boxSizing === 'content-box') {
-          const insetX = (parseFloat(cs.borderLeftWidth) || 0) + (parseFloat(cs.borderRightWidth) || 0)
-            + (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0);
-          const insetY = (parseFloat(cs.borderTopWidth) || 0) + (parseFloat(cs.borderBottomWidth) || 0)
-            + (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0);
-          if (ow > 0) ow = Math.max(0, ow - insetX);
-          if (oh > 0) oh = Math.max(0, oh - insetY);
+        const inlineW = parseFloat(node.style?.width);
+        const inlineH = parseFloat(node.style?.height);
+        const hasInlineW = Number.isFinite(inlineW) && inlineW > 0;
+        const hasInlineH = Number.isFinite(inlineH) && inlineH > 0;
+        const isCollapsed = Boolean(node.classList?.contains?.('egd-card-collapsed'));
+        const cached = node._egdCachedRectSize;
+        const cacheHit = Boolean(
+          hasInlineW
+          && hasInlineH
+          && cached
+          && !node._egdRectSizeDirty
+          && cached.width > 0
+          && cached.height > 0
+          && cached.styleW === inlineW
+          && cached.styleH === inlineH
+          && cached.collapsed === isCollapsed,
+        );
+        if (cacheHit) {
+          if (cached.width > geom.width) geom.width = cached.width;
+          if (cached.height > geom.height) geom.height = cached.height;
+        } else {
+          let ow = Number(node.offsetWidth) || 0;
+          let oh = Number(node.offsetHeight) || 0;
+          const view = node.ownerDocument?.defaultView || (typeof window !== 'undefined' ? window : null);
+          const cs = (ow > 0 || oh > 0) && typeof view?.getComputedStyle === 'function' ? view.getComputedStyle(node) : null;
+          if (cs?.boxSizing === 'content-box') {
+            const insetX = (parseFloat(cs.borderLeftWidth) || 0) + (parseFloat(cs.borderRightWidth) || 0)
+              + (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0);
+            const insetY = (parseFloat(cs.borderTopWidth) || 0) + (parseFloat(cs.borderBottomWidth) || 0)
+              + (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0);
+            if (ow > 0) ow = Math.max(0, ow - insetX);
+            if (oh > 0) oh = Math.max(0, oh - insetY);
+          }
+          const roW = Math.round(ow);
+          const roH = Math.round(oh);
+          if (hasInlineW && hasInlineH && roW > 0 && roH > 0) {
+            node._egdCachedRectSize = {
+              width: Math.max(Math.round(inlineW), roW),
+              height: Math.max(Math.round(inlineH), roH),
+              styleW: inlineW,
+              styleH: inlineH,
+              collapsed: isCollapsed,
+            };
+            delete node._egdRectSizeDirty;
+          } else {
+            delete node._egdCachedRectSize;
+          }
+          if (roW > geom.width) geom.width = roW;
+          if (roH > geom.height) geom.height = roH;
         }
-        const roW = Math.round(ow);
-        const roH = Math.round(oh);
-        if (roW > geom.width) geom.width = roW;
-        if (roH > geom.height) geom.height = roH;
       }
       return CanvasLayout.toWorldRect(geom);
     };
@@ -62429,24 +68998,51 @@
       try { target.focus?.({ preventScroll: true }); } catch { try { target.focus?.(); } catch {} }
     };
 
-    // --- guide lines (screen px, fade out shortly after the gesture) ---
+    // --- guide lines (screen px, pooled nodes fade out shortly after the gesture) ---
+    const guidePool = [];
+    let visibleGuideCount = 0;
     const renderGuides = guides => {
       window.clearTimeout(guideTimer);
       guideTimer = 0;
       delete guidesHost.dataset.fading;
       const boxes = CanvasLayout.snapGuideScreenBoxes(guides, { pan: state.pan, zoom: canvasZoom() });
-      guidesHost.replaceChildren(...boxes.map(box => el('div', {
-        class: `egd-snap-guide egd-snap-guide-${box.kind}`,
-        style: { left: `${box.left}px`, top: `${box.top}px`, width: `${Math.max(1, box.width)}px`, height: `${Math.max(1, box.height)}px` },
-      })));
+      for (let i = 0; i < boxes.length; i += 1) {
+        const box = boxes[i];
+        let node = guidePool[i];
+        if (!node || node.parentNode !== guidesHost) {
+          node = el('div', { class: `egd-snap-guide egd-snap-guide-${box.kind}` });
+          guidePool[i] = node;
+          guidesHost.appendChild(node);
+        }
+        const nextClass = `egd-snap-guide egd-snap-guide-${box.kind}`;
+        if (node.className !== nextClass) node.className = nextClass;
+        const nextLeft = `${box.left}px`;
+        const nextTop = `${box.top}px`;
+        const nextWidth = `${Math.max(1, box.width)}px`;
+        const nextHeight = `${Math.max(1, box.height)}px`;
+        if (node.style.left !== nextLeft) node.style.left = nextLeft;
+        if (node.style.top !== nextTop) node.style.top = nextTop;
+        if (node.style.width !== nextWidth) node.style.width = nextWidth;
+        if (node.style.height !== nextHeight) node.style.height = nextHeight;
+        if (node.hidden) node.hidden = false;
+      }
+      for (let i = boxes.length; i < guidePool.length; i += 1) {
+        const node = guidePool[i];
+        if (node && !node.hidden) node.hidden = true;
+      }
+      visibleGuideCount = boxes.length;
     };
     const fadeGuides = () => {
-      if (!guidesHost.childElementCount) return;
+      if (visibleGuideCount <= 0 && !guidesHost.childElementCount) return;
       guidesHost.dataset.fading = 'true';
       window.clearTimeout(guideTimer);
       guideTimer = window.setTimeout(() => {
         guideTimer = 0;
-        guidesHost.replaceChildren();
+        for (let i = 0; i < guidePool.length; i += 1) {
+          const node = guidePool[i];
+          if (node && !node.hidden) node.hidden = true;
+        }
+        visibleGuideCount = 0;
         delete guidesHost.dataset.fading;
       }, 420);
     };
@@ -62486,11 +69082,45 @@
     const cardStyleObserver = new MutationObserver(records => {
       if (records.some(record => CanvasLayout.canvasGroupOf(state.canvasGroups, record.target?.id))) scheduleGroupFrames();
     });
-    const observeCardStyles = () => {
-      cardStyleObserver.disconnect();
-      for (const card of liveCards()) cardStyleObserver.observe(card, { attributes: true, attributeFilter: ['style'] });
+    const observedStyleCards = new WeakSet();
+    const observeCardStyleNode = card => {
+      if (!card || !card.id || !card.classList?.contains?.('egd-canvas-card') || observedStyleCards.has(card)) return false;
+      observedStyleCards.add(card);
+      cardStyleObserver.observe(card, { attributes: true, attributeFilter: ['style'] });
+      return true;
     };
-    new MutationObserver(() => { observeCardStyles(); scheduleGroupFrames(); }).observe(layer, { childList: true });
+    const observeCardStyles = (records = null) => {
+      if (Array.isArray(records) && records.length > 0) {
+        let changed = false;
+        for (const rec of records) {
+          for (const node of rec.addedNodes || []) {
+            if (node?.classList?.contains?.('egd-canvas-card')) {
+              observeCardStyleNode(node);
+              changed = true;
+            }
+          }
+          if (!changed && rec.removedNodes?.length) {
+            for (const node of rec.removedNodes) {
+              if (node?.classList?.contains?.('egd-canvas-card')) {
+                changed = true;
+                break;
+              }
+            }
+          }
+        }
+        return changed;
+      }
+      for (const card of liveCards()) observeCardStyleNode(card);
+      return true;
+    };
+    new MutationObserver(records => {
+      if (state._boardSwitchBatching) return;
+      if (observeCardStyles(records)) scheduleGroupFrames();
+    }).observe(layer, { childList: true });
+    state._syncPlacementObserversAfterBatch = () => {
+      observeCardStyles();
+      scheduleGroupFrames();
+    };
     observeCardStyles();
 
     // --- selection follows groups ---
@@ -62529,6 +69159,7 @@
     let gesture = null;
     let dragCancelledPointerHeld = false;
     state.canvasPlacementDragActive = () => Boolean(gesture || dragCancelledPointerHeld); // 임시 이름 (Lane ESCCOMBO)
+    state.canvasPlacementDragCardId = () => gesture?.card?.id || null;
     const gestureObserver = new MutationObserver(() => applyGestureSnap());
     const applyGestureSnap = () => {
       const g = gesture;
@@ -62832,10 +69463,23 @@
         }
         const mergedCreatedCards = [...entry.after.createdCards, ...(after?.createdCards || [])];
         const mergedCreatedShapes = [...entry.after.createdShapes, ...(after?.createdShapes || [])];
+        const beforeUpdatedMap = new Map((entry.before.updatedWidgets || []).map(w => [w.id, w]));
+        for (const w of before?.updatedWidgets || []) {
+          if (w?.id && !beforeUpdatedMap.has(w.id)) beforeUpdatedMap.set(w.id, w);
+        }
+        const afterUpdatedMap = new Map((entry.after.updatedWidgets || []).map(w => [w.id, w]));
+        for (const w of after?.updatedWidgets || []) {
+          if (w?.id) afterUpdatedMap.set(w.id, w);
+        }
+        entry.before = {
+          ...entry.before,
+          updatedWidgets: Array.from(beforeUpdatedMap.values()),
+        };
         entry.after = {
           ...after,
           createdCards: mergedCreatedCards,
           createdShapes: mergedCreatedShapes,
+          updatedWidgets: Array.from(afterUpdatedMap.values()),
         };
       } else {
         const movedById = new Map();
@@ -62849,12 +69493,14 @@
             connectors: before?.connectors || null,
             createdCards: [],
             createdShapes: [],
+            updatedWidgets: [...(before?.updatedWidgets || [])],
           },
           after: {
             frames: after?.frames || null,
             connectors: after?.connectors || null,
             createdCards: [...(after?.createdCards || [])],
             createdShapes: [...(after?.createdShapes || [])],
+            updatedWidgets: [...(after?.updatedWidgets || [])],
           },
           movedById,
         };
@@ -62881,6 +69527,7 @@
         connectors: entry.before.connectors,
         removeCardIds: entry.after.createdCards.map(c => c?.id).filter(Boolean),
         removeShapeIds: entry.after.createdShapes.map(s => s?.id).filter(Boolean),
+        ...(entry.before.updatedWidgets?.length ? { restoreWidgets: entry.before.updatedWidgets } : {}),
       };
       const afterPayload = {
         atomicUndoGroup: true,
@@ -62890,6 +69537,7 @@
         connectors: entry.after.connectors,
         createdCards: entry.after.createdCards,
         createdShapes: entry.after.createdShapes,
+        ...(entry.after.updatedWidgets?.length ? { restoreWidgets: entry.after.updatedWidgets } : {}),
       };
       const recorded = history.record({
         label: 'arrange',
@@ -62946,6 +69594,18 @@
           restoreShapeFromState(shapeSpec);
         }
       }
+      if (Array.isArray(payload.restoreWidgets)) {
+        for (const item of payload.restoreWidgets) {
+          if (!item?.id || !item.widget) continue;
+          const card = document.getElementById(item.id);
+          if (isDeskCanvasCard(card) && typeof card._renderWidgetRecord === 'function') {
+            card._renderWidgetRecord(item.widget);
+            card.classList?.toggle?.('egd-widget-card-artboard', item.widget.variant === 'artboard');
+            if (item.placementMeta !== undefined) card._placementMeta = item.placementMeta;
+            markAgendaDirty('widget-update-undo', card);
+          }
+        }
+      }
       if (payload.frames && state.entityFrames?.hydrate) {
         try { state.entityFrames.hydrate(payload.frames); } catch {}
       }
@@ -62953,6 +69613,7 @@
         try { state.canvasConnectors.hydrate(payload.connectors); } catch {}
       }
       state.canvasConnectors?.syncAll?.();
+      try { state.cardChromeLayer?.syncNow?.(); } catch {}
       refreshDeskMinimap?.();
       state.canvasDesignBar?.scheduleClearance?.({ force: true });
       scheduleDeskSessionSave();
@@ -65652,8 +72313,61 @@
       renderDeskRecoveryNotice();
     } finally { state.surface.restoring = false; }
     // A single current Desk snapshot; Saved Board revisions are never updated by this path.
-    const observer = new MutationObserver(scheduleDeskSessionSave);
-    observer.observe(document.getElementById('egd-canvas-layer'), { childList: true, subtree: true, attributes: true, attributeFilter: ['style'] });
+    const persistCanvasLayer = document.getElementById('egd-canvas-layer');
+    const isTransientPersistNode = (node) => {
+      if (!node || node === persistCanvasLayer) return false;
+      const cls = typeof node.className === 'string' ? node.className : '';
+      if (!cls) return false;
+      if (
+        /\begd-(?:canvas-connector|desk-connector-pill|entity-frame|semantic-|snap-guide|canvas-group)/i.test(cls)
+        || (/\begd-widget-/i.test(cls) && !/\begd-canvas-card\b/.test(cls))
+      ) {
+        return true;
+      }
+      return false;
+    };
+    const isPersistenceRelevantRecord = (record) => {
+      if (!record) return false;
+      const target = record.target;
+      if (record.type === 'attributes') {
+        if (!target || target === persistCanvasLayer) return false;
+        const isDirectEntity = target.parentNode === persistCanvasLayer
+          && (target.classList?.contains?.('egd-canvas-card')
+            || target.classList?.contains?.('egd-canvas-shape')
+            || target.classList?.contains?.('egd-board-region'));
+        if (isDirectEntity) return true;
+        let cur = target;
+        while (cur && cur !== persistCanvasLayer) {
+          if (isTransientPersistNode(cur)) return false;
+          cur = cur.parentNode || null;
+        }
+        return false;
+      }
+      if (record.type === 'childList') {
+        if (target === persistCanvasLayer) {
+          for (const node of record.addedNodes || []) {
+            if (node?.nodeType === 1 && !isTransientPersistNode(node)) return true;
+          }
+          for (const node of record.removedNodes || []) {
+            if (node?.nodeType === 1 && !isTransientPersistNode(node)) return true;
+          }
+          return false;
+        }
+        let cur = target;
+        while (cur && cur !== persistCanvasLayer) {
+          if (isTransientPersistNode(cur)) return false;
+          cur = cur.parentNode || null;
+        }
+        return true;
+      }
+      return true;
+    };
+    const observer = new MutationObserver((records) => {
+      if (state._boardSwitchBatching) return;
+      if (Array.isArray(records) && records.length > 0 && !records.some(isPersistenceRelevantRecord)) return;
+      scheduleDeskSessionSave();
+    });
+    observer.observe(persistCanvasLayer, { childList: true, subtree: true, attributes: true, attributeFilter: ['style'] });
     window.addEventListener('unload', persistDeskSession, { once: true });
     persistDeskSession();
   }
@@ -66390,7 +73104,65 @@
       },
     }) || null;
 
+    let moveRaf = 0;
+    let pendingMoveEv = null;
+    const cancelPendingDragMoveRaf = () => {
+      if (moveRaf) {
+        try { window.cancelAnimationFrame?.(moveRaf); } catch {}
+        moveRaf = 0;
+      }
+      pendingMoveEv = null;
+    };
+    const processDragPointerMove = (ev) => {
+      if (!activeDrag || !ev) return;
+      activeDrag.free = ev.altKey === true;
+      activeDrag.lastClientX = ev.clientX;
+      activeDrag.lastClientY = ev.clientY;
+      if (!activeDrag.moved) {
+        const dx = ev.clientX - activeDrag.startClientX;
+        const dy = ev.clientY - activeDrag.startClientY;
+        if (Math.hypot(dx, dy) < 4) return;
+        activeDrag.moved = true;
+      }
+      const snapZone = evaluateDragSnap(ev);
+      if (snapZone || activeDrag.free || activeDrag.snapCancelled || activeDrag.members.length > 0 || !isEligibleForChatDrop(activeDrag.card)) {
+        activeDrag.chatDropTarget = setCanvasChatDropHighlight(activeDrag.chatDropTarget, null);
+        setDraggedCardOverChat(activeDrag.card, false);
+      } else {
+        const nextChatTarget = findCanvasChatDropTarget({
+          clientX: ev.clientX,
+          clientY: ev.clientY,
+          draggedCard: activeDrag.card,
+        });
+        activeDrag.chatDropTarget = setCanvasChatDropHighlight(activeDrag.chatDropTarget, nextChatTarget);
+        setDraggedCardOverChat(activeDrag.card, isSideDockChatDropTarget(nextChatTarget));
+      }
+      if (!activeDrag.snapCancelled && !edgePanLoop?.isRunning?.()) {
+        edgePanLoop?.start?.();
+      }
+      if (activeDrag.card?.isConnected) {
+        if (activeDrag.chatDropTarget) {
+          state.entityFrames?.setDropHighlight?.(null);
+        } else {
+          state.entityFrames?.updateDropTargetForCard?.(activeDrag.card, cardRect(activeDrag.card));
+        }
+        if (typeof scheduleSpatialBriefCardEdgesRefresh === 'function') scheduleSpatialBriefCardEdgesRefresh();
+      }
+    };
+    const flushPendingDragMove = () => {
+      if (moveRaf) {
+        try { window.cancelAnimationFrame?.(moveRaf); } catch {}
+        moveRaf = 0;
+      }
+      const latest = pendingMoveEv;
+      pendingMoveEv = null;
+      if (latest && activeDrag) processDragPointerMove(latest);
+    };
+
     const endCardDrag = (ev = null) => {
+      const cancelledPre = !ev || ev.type === 'pointercancel' || ev.type === 'blur';
+      if (cancelledPre) cancelPendingDragMoveRaf();
+      else flushPendingDragMove();
       const drag = activeDrag;
       if (!drag) return;
       activeDrag = null;
@@ -66508,38 +73280,26 @@
 
     const onPointerMove = (ev) => {
       if (!activeDrag) return;
-      activeDrag.free = ev.altKey === true;
-      activeDrag.lastClientX = ev.clientX;
-      activeDrag.lastClientY = ev.clientY;
-      if (!activeDrag.moved) {
-        const dx = ev.clientX - activeDrag.startClientX;
-        const dy = ev.clientY - activeDrag.startClientY;
-        if (Math.hypot(dx, dy) < 4) return;
-        activeDrag.moved = true;
+      if (typeof window?.requestAnimationFrame !== 'function') {
+        processDragPointerMove(ev);
+        return;
       }
-      const snapZone = evaluateDragSnap(ev);
-      if (snapZone || activeDrag.free || activeDrag.snapCancelled || activeDrag.members.length > 0 || !isEligibleForChatDrop(activeDrag.card)) {
-        activeDrag.chatDropTarget = setCanvasChatDropHighlight(activeDrag.chatDropTarget, null);
-        setDraggedCardOverChat(activeDrag.card, false);
-      } else {
-        const nextChatTarget = findCanvasChatDropTarget({
-          clientX: ev.clientX,
-          clientY: ev.clientY,
-          draggedCard: activeDrag.card,
-        });
-        activeDrag.chatDropTarget = setCanvasChatDropHighlight(activeDrag.chatDropTarget, nextChatTarget);
-        setDraggedCardOverChat(activeDrag.card, isSideDockChatDropTarget(nextChatTarget));
-      }
-      if (!activeDrag.snapCancelled && !edgePanLoop?.isRunning?.()) {
-        edgePanLoop?.start?.();
-      }
-      if (activeDrag.card?.isConnected) {
-        if (activeDrag.chatDropTarget) {
-          state.entityFrames?.setDropHighlight?.(null);
-        } else {
-          state.entityFrames?.updateDropTargetForCard?.(activeDrag.card, cardRect(activeDrag.card));
+      const snapshot = { clientX: ev.clientX, clientY: ev.clientY, altKey: ev.altKey === true };
+      const vpW = Number(window?.innerWidth) || 1440;
+      const nearSnapEdge = snapshot.clientX <= 48 || snapshot.clientX >= vpW - 48 || snapshot.clientY <= 92;
+      if (!moveRaf || nearSnapEdge) {
+        pendingMoveEv = null;
+        processDragPointerMove(snapshot);
+        if (!moveRaf) {
+          moveRaf = window.requestAnimationFrame(() => {
+            moveRaf = 0;
+            const nextEv = pendingMoveEv;
+            pendingMoveEv = null;
+            if (nextEv && activeDrag) processDragPointerMove(nextEv);
+          });
         }
-        if (typeof scheduleSpatialBriefCardEdgesRefresh === 'function') scheduleSpatialBriefCardEdgesRefresh();
+      } else {
+        pendingMoveEv = snapshot;
       }
     };
 
@@ -66548,6 +73308,7 @@
       if (ev.key === 'Escape' && ev.type === 'keydown') {
         if (ev.isComposing || ev.keyCode === 229) return; // 조합 중 Esc 는 입력기 몫(IMECHECK 선례, Lane ESCIME)
         if (typeof escTopOnlyYields === 'function' && escTopOnlyYields(ev)) return; // 임시 이름 (Lane ESCIME, egdesk.escTopOnly 기본 꺼짐)
+        if (typeof cancelPendingDragMoveRaf === 'function') cancelPendingDragMoveRaf();
         const hadSnapOrPan = Boolean(activeDrag.snapZone || activeDrag.chatDropTarget || dragSnapPreview?.isVisible?.() || edgePanLoop?.isRunning?.());
         activeDrag.snapCancelled = true;
         activeDrag.snapZone = null;
@@ -66622,6 +73383,7 @@
     window.addEventListener('blur', endCardDrag);
 
     const cancelActiveDrag = () => {
+      cancelPendingDragMoveRaf();
       const drag = activeDrag;
       if (!drag) return false;
       activeDrag = null;
@@ -66643,6 +73405,7 @@
       preview: dragSnapPreview,
       isActive: () => dragSnapPreview?.isVisible?.() === true,
       isDragging: () => Boolean(activeDrag), // 임시 이름 (Lane ESCCOMBO)
+      getActiveDragCardId: () => activeDrag?.card?.id || null,
       cancelActiveDrag,
       getCurrent: () => dragSnapPreview?.getCurrent?.() || null,
     };
@@ -66696,24 +73459,38 @@
   // 2. Zoom-Out Usable Card Controls (EGDeskZoomTileRailCraft.sys.mjs)
   let lastZoomControlScaleStr = '';
   let lastZoomControlActive = null;
-  function syncZoomOutControlScaleCss(zoom, viewportEl = null) {
+  function syncZoomOutControlScaleCss(zoom, viewportEl = null, options = null) {
     if (typeof state !== 'undefined' && state?._focusStageTransitionInFlight) { // typeof: extracted-function sandboxes have no state binding (same guard as designVirtualWatch)
       const curScale = Number(lastZoomControlScaleStr);
       return { active: Boolean(lastZoomControlActive), scale: Number.isFinite(curScale) && curScale > 0 ? curScale : 1, cssScaleValue: lastZoomControlScaleStr || '1' };
     }
     const z = Number(zoom);
     const threshold = ZoomOutControls?.ZOOM_OUT_CONTROL_THRESHOLD ?? 0.65;
-    const scale = typeof ZoomOutControls?.computeZoomOutControlScale === 'function'
-      ? ZoomOutControls.computeZoomOutControlScale(z)
-      : (Number.isFinite(z) && z > 0 && z < threshold ? Math.min(2.2, Math.max(1, Math.round((1 / z) * 10000) / 10000)) : 1);
     const active = Number.isFinite(z) && z > 0 && z < threshold;
-    const scaleStr = String(scale);
     const rootEl = document.documentElement;
     const vp = viewportEl || document.getElementById('egd-canvas-viewport');
+    const moving = typeof options?.moving === 'boolean'
+      ? options.moving
+      : ((typeof perfZoomCompositeAnimating !== 'undefined' && perfZoomCompositeAnimating === true)
+        || (typeof state !== 'undefined' && state?._minimapGlideMoving === true)
+        || Boolean(vp?.classList?.contains?.('egd-camera-moving')));
+    const effectiveZoom = (moving && active)
+      ? Math.min(threshold - 1e-4, 1.04 ** Math.round(Math.log(z) / Math.log(1.04)))
+      : z;
+    const scale = typeof ZoomOutControls?.computeZoomOutControlScale === 'function'
+      ? ZoomOutControls.computeZoomOutControlScale(effectiveZoom)
+      : (Number.isFinite(effectiveZoom) && effectiveZoom > 0 && effectiveZoom < threshold ? Math.min(2.2, Math.max(1, Math.round((1 / effectiveZoom) * 10000) / 10000)) : 1);
+    const scaleStr = String(scale);
     if (scaleStr !== lastZoomControlScaleStr) {
       lastZoomControlScaleStr = scaleStr;
-      rootEl?.style?.setProperty?.('--egd-zoom-control-scale', scaleStr);
       vp?.style?.setProperty?.('--egd-zoom-control-scale', scaleStr);
+      if (!moving || !vp) {
+        syncZoomOutControlScaleCss._lastRootScaleStr = scaleStr;
+        rootEl?.style?.setProperty?.('--egd-zoom-control-scale', scaleStr);
+      }
+    } else if (!moving && syncZoomOutControlScaleCss._lastRootScaleStr !== scaleStr) {
+      syncZoomOutControlScaleCss._lastRootScaleStr = scaleStr;
+      rootEl?.style?.setProperty?.('--egd-zoom-control-scale', scaleStr);
     }
     if (active !== lastZoomControlActive) {
       lastZoomControlActive = active;
@@ -67434,6 +74211,7 @@
       cardIds,
       factCount: detail.factCount,
       factSummary: detail.summary ?? detail.factSummary ?? '',
+      ...(typeof detail.layerDescription === 'string' ? { layerDescription: detail.layerDescription } : {}),
       origin,
       bounds: detail.bounds || null,
       frameId: detail.frameId || null,
@@ -67685,6 +74463,17 @@
     const controller = EntityFrames.createEntityFrameController(document, {
       store,
       container: framesLayer,
+      autoMacroFold: false,
+      onToggleCollapse: (frame, collapsed, meta = {}) => {
+        const fid = frame?.frameId;
+        if (!fid) return;
+        if (!Array.isArray(state.expandedByActionFrameIds)) state.expandedByActionFrameIds = [];
+        const idx = state.expandedByActionFrameIds.indexOf(fid);
+        if (idx >= 0) state.expandedByActionFrameIds.splice(idx, 1);
+        if (collapsed === false && meta?.reason !== 'remove' && meta?.reason !== 'restore' && meta?.reason !== 'hydrate') {
+          state.expandedByActionFrameIds.push(fid);
+        }
+      },
       onCardVisibilityChange: (cardId, collapsed) => {
         const card = document.getElementById(cardId);
         if (!card) return;
@@ -67762,7 +74551,8 @@
       if (ev.target?.nodeType === 3 && ev.target.parentElement?.closest?.('button, input, a')) return;
       const targetEl = ev.target && typeof ev.target.closest === 'function' ? ev.target : ev.target?.parentElement;
       const header = targetEl?.closest?.('.egd-entity-frame-header');
-      const frameEl = header?.closest?.('.egd-entity-frame');
+      const collapsedRoot = !header ? targetEl?.closest?.('.egd-entity-frame[data-collapsed="true"]') : null;
+      const frameEl = header?.closest?.('.egd-entity-frame') || collapsedRoot;
       const frameId = frameEl?.getAttribute?.('data-frame-id');
       if (!frameId) return;
       const startFrame = store.getFrame(frameId);
@@ -67773,12 +74563,20 @@
         const rect = toFrameCardRect(node);
         if (rect) startCardRects.set(cid, rect);
       }
+      const isCollapsed = Boolean(startFrame?.collapsed === true || frameEl?.getAttribute?.('data-collapsed') === 'true');
+      if (frameEl?.dataset) {
+        delete frameEl.dataset.egdJustDragged;
+        delete frameEl.dataset.egdJustDraggedAt;
+      }
       if (controller.beginFrameDrag(frameId, ev.clientX, ev.clientY)) {
         draggingFrame = {
           frameId,
           frameEl,
+          isCollapsed,
           startX: ev.clientX,
           startY: ev.clientY,
+          startClientX: ev.clientX,
+          startClientY: ev.clientY,
           lastClientX: ev.clientX,
           lastClientY: ev.clientY,
           startBounds,
@@ -67788,7 +74586,7 @@
           moved: false,
           chatDropTarget: null,
         };
-        ev.preventDefault();
+        if (header) ev.preventDefault();
         ev.stopPropagation();
       }
     };
@@ -67798,14 +74596,19 @@
       draggingFrame.free = ev.altKey === true;
       draggingFrame.lastClientX = ev.clientX;
       draggingFrame.lastClientY = ev.clientY;
+      if (!draggingFrame.moved) {
+        const dx = ev.clientX - draggingFrame.startClientX;
+        const dy = ev.clientY - draggingFrame.startClientY;
+        const dist = Math.hypot(dx, dy);
+        if (dist >= 4) {
+          draggingFrame.moved = true;
+        } else if (draggingFrame.isCollapsed || draggingFrame.frameEl?.getAttribute?.('data-collapsed') === 'true') {
+          return;
+        }
+      }
       const safeZoom = Number.isFinite(state.zoom) && state.zoom > 0 ? state.zoom : 1;
       controller.stepFrameDrag(ev.clientX, ev.clientY, { zoom: safeZoom });
       try { state.canvasConnectors?.syncAll?.(); } catch {}
-      if (!draggingFrame.moved) {
-        const dx = ev.clientX - draggingFrame.startX;
-        const dy = ev.clientY - draggingFrame.startY;
-        if (Math.hypot(dx, dy) >= 4) draggingFrame.moved = true;
-      }
       syncFrameChatDropState(draggingFrame, ev.clientX, ev.clientY);
     };
     const onFrameKeyEvent = (ev) => {
@@ -67835,6 +74638,19 @@
       state.cardDragToChat?.setChatDropHighlight?.(drag.chatDropTarget, null);
       state.cardDragToChat?.setDraggedOverChat?.(drag.frameEl, false);
       controller.endFrameDrag();
+      if (drag.moved && drag.frameEl?.dataset) {
+        const justDraggedAt = String(Date.now());
+        drag.frameEl.dataset.egdJustDragged = '1';
+        drag.frameEl.dataset.egdJustDraggedAt = justDraggedAt;
+        const draggedEl = drag.frameEl;
+        if (typeof setTimeout === 'function') {
+          const timer = setTimeout(() => {
+            if (draggedEl?.dataset?.egdJustDragged === '1') delete draggedEl.dataset.egdJustDragged;
+            if (draggedEl?.dataset?.egdJustDraggedAt === justDraggedAt) delete draggedEl.dataset.egdJustDraggedAt;
+          }, 260);
+          timer?.unref?.();
+        }
+      }
       const cancelled = !ev || ev.type === 'pointercancel' || ev.type === 'blur';
       const droppedOnChat = !cancelled && !drag.free && !drag.chatCancelled && drag.moved && drag.chatDropTarget;
       if (droppedOnChat) {
@@ -68001,7 +74817,12 @@
       setDropTarget: (frameId) => controller.setDropTarget(frameId),
       setPreziActive: (frameOrRef, opts) => controller.setPreziActive(frameOrRef, opts),
       inspectSubject: (frameOrSubjectId, subjectLabel) => inspectOntologySubjectFromEntityFrame(frameOrSubjectId, subjectLabel),
-      toggleCollapse: (frameId, force) => controller.toggleCollapse(frameId, force),
+      toggleCollapse: (frameId, force, opts) => controller.toggleCollapse(frameId, force, opts),
+      updateFrameMetadata: (frameId, patch) => {
+        const res = store.updateFrameMetadata(frameId, patch);
+        if (res) controller.syncFrame(frameId);
+        return res;
+      },
       togglePinOpen: (frameId, force) => controller.togglePinOpen(frameId, force),
       isPinnedOpen: (frameId) => controller.isPinnedOpen(frameId),
       isMacroFolded: (frameId) => controller.isMacroFolded(frameId),
@@ -68029,7 +74850,11 @@
         const prevFrame = store.getFrame(frameId);
         const prevCardIds = Array.isArray(prevFrame?.cardIds) ? [...prevFrame.cardIds] : [];
         if (prevFrame?.collapsed) {
-          try { controller.toggleCollapse(frameId, false); } catch {}
+          try { controller.toggleCollapse(frameId, false, { reason: 'remove' }); } catch {}
+        }
+        if (Array.isArray(state.expandedByActionFrameIds)) {
+          const idx = state.expandedByActionFrameIds.indexOf(frameId);
+          if (idx >= 0) state.expandedByActionFrameIds.splice(idx, 1);
         }
         const ok = store.removeFrame(frameId);
         for (const cid of prevCardIds) {
@@ -68047,6 +74872,7 @@
       },
       serialize: () => store.serialize(),
       hydrate: (snapshot) => {
+        if (Array.isArray(state.expandedByActionFrameIds)) state.expandedByActionFrameIds.length = 0;
         const res = store.hydrate(snapshot);
         for (const cardEl of document.querySelectorAll('#egd-canvas-layer > .egd-canvas-card[data-egd-entity-frame-hidden="true"]')) {
           const owner = store.getFrameForCard(cardEl.id);
@@ -69510,6 +76336,7 @@
     try { state.cardChromeOverlays?.destroy?.(); } catch {}
     try { state.cardChromeLayerA11y?.destroy?.(); } catch {}
     try { state.cardChromeLayer?.destroy?.(); } catch {}
+    try { state.edgeContextBar?.destroy?.(); state.edgeContextBar = null; } catch {}
     try { state.cardScrollRail?.dispose?.(); } catch {}
     try { if (typeof screenLabelsUnwatch === 'function') screenLabelsUnwatch(); screenLabelsUnwatch = null; } catch {}
     try { if (typeof resourceGadgetHud !== 'undefined' && resourceGadgetHud) { resourceGadgetHud.destroy?.(); resourceGadgetHud = null; } } catch {}
@@ -69537,6 +76364,8 @@
   function boot() {
     try {
       if (document.getElementById('egd-desk-rail')) return;
+      state._vpcOpenChatHud = (hudOpts) => toggleHUD('chat', '대화', hudOpts);
+      state._vpcCloseHud = () => toggleHUD(null);
       ensureBrowserIdentityObserver();
       const lifecycle = readSurfacePref(SURFACE_LIFECYCLE_PREF);
       const deskSession = readSurfacePref(DESK_SESSION_PREF);

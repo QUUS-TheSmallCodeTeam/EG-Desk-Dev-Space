@@ -310,4 +310,7 @@ export const EGRESS_SITES = Object.freeze({
   // Block previews of an EG-Desk tool result the run's model is about to receive (by output kind), and older session blocks.
   // Called from egdesk-working-memory-wiring.mjs as an advisory judge only; that file sends nothing itself.
   'egdesk-working-memory-gate.mjs': ['terminal_output', 'page_text', 'topic_history'],
+  // Round 2026-12-17: Two-Layer Visual & Decision-Model Self-Inspection Engine (Layer B blind element-by-element critique).
+  // Runs only after Layer A deterministic DOM/SVG geometry passes; strips author self-excuses, PII, secrets, and local host paths before dispatch.
+  'egdesk-visual-decision-audit.mjs': ['canvas_text: sanitized visual element inventory (E1..En), board topography summary, and caller-supplied goal/evidenceItems only; secrets, PII, local host paths, and author self-excuses stripped before dispatch'],
 })

@@ -446,7 +446,7 @@ export function createAgentCameraFollowController({
       pillStopBtn.addEventListener('click', pillStopHandler);
     }
 
-    const host = mountRoot || doc.body || doc.documentElement;
+    const host = mountRoot || doc.documentElement || doc.body;
     if (host && pillEl.parentNode !== host && typeof host.appendChild === 'function') {
       host.appendChild(pillEl);
     }

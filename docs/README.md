@@ -27,6 +27,7 @@
 | 사용 흐름과 설계안을 검토 | [사용 흐름·UI 추천안](references/design-synthesis/egdesk-ux-realization-proposals.md#ux-proposals-top) | 9개 구체 흐름과 추천·대안. 남은 정책 제안은 미승인 |
 | 사용자처럼 한 동작씩 진행한 기록 확인 | [사용자 행동 리허설](references/design-synthesis/egdesk-user-action-rehearsal-log.md#results) | 8개 여정·9개 회차의 기록. 목표 도달·사용감·미도달·모형 공백을 구분 |
 | 선택지의 차이를 비교 | [정책 추천안 7묶음](references/design-synthesis/egdesk-ux-realization-proposals.md#ux-policy-options) | 같은 UI 추천안 문서의 비교 절 |
+| 어떤 고민과 대안이 있었는지 확인 | [설계가 바뀐 이유와 미결안](references/design-synthesis/egdesk-design-history.md) | 시안, 기각 이유, 재검토 조건, 관찰한 범위와 후속 결정 |
 | 결정된 것과 남은 선택 확인 | [사용자 확인 원장](codex/egdesk-product-interaction-trace-atlas-editorial-ledger.md#gap-owner-queue) | 질문·결정·현재 상태를 관리하는 한 곳 |
 | 제품 기준의 사용법 확인 | [사용설명서 Atlas](../ideas/confirmed/EGDESK_PRODUCT_INTERACTION_TRACE_ATLAS.md#atlas-manual-start) | 제품 행동 정본. 미결정 control은 본문에서 구별 |
 | 구현이 보장할 상태·원리 확인 | [기술 계약](../ideas/confirmed/EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md#tech-ui-trace-map) | 데이터·실행·권한·저장·복구의 기준 |

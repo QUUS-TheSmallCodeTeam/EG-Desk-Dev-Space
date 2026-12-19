@@ -67,7 +67,7 @@
 
 ## 2. 영역별 채택 표
 
-각 영역에서 위 표는 레퍼런스 목록, 아래 표는 gap별 채택안이다. `REFS` = `/private/tmp/claude-501/-Users-minsoocha-Projects-EG-Desk-Dev-Space/dac7ff27-92ee-4567-9d7f-546e39ec2742/scratchpad/refs` (조사 때 받은 임시 사본. 세션이 끝나면 사라질 수 있으니 6장대로 서재·선반에 옮긴다). 우리 파일은 `apps/firefox-ui-demo/` 기준이다.
+각 영역에서 위 표는 레퍼런스 목록, 아래 표는 gap별 채택안이다. `REFS`는 조사 때 받은 임시 사본이다. 세션이 끝나면 사라질 수 있으니 6장대로 서재·선반에 옮긴다. 우리 파일은 `apps/firefox-ui-demo/` 기준이다.
 
 ### 2.1 Agent 브라우저 조작 (BRW-05 ~ BRW-13)
 
@@ -500,7 +500,7 @@
 - **화면 파일은 '화면 차례' 한 줄로만 고친다.** `overlay/JS/eg-desk-surface.uc.js`(18,002줄), `overlay/CSS/eg-desk-surface.uc.css`, `EGDeskChatState.sys.mjs`, `EGDeskSurfaceState.sys.mjs`, `scripts/egdesk-surface-state.test.mjs`는 S1 → S2 → … → S10 순서로 한 번에 한 묶음만 소유한다. 다른 묶음은 화면에 넣을 내용을 **새 모듈**(`overlay/resources/EGDesk*.sys.mjs`)이나 **helper 계약**으로 만들어 넘기고, 화면 차례 묶음이 연결한다.
 - **2차(helper 10개)는 대표님 결정과 1차 머지 뒤에 시작한다.** 2차끼리도 파일이 겹치지 않는다. 1차의 같은 파일 묶음이 머지된 뒤 시작한다(표의 '선행').
 - **실행 중 작업과 겹치는 파일**: overlay/*, `scripts/egdesk-surface-state.test.mjs`, `helper/egdesk-chat-store.mjs`·`egdesk-desk-store.mjs`(Board 맥락 후보 화면), `helper/codex-bridge-server.mjs`·`egdesk-portable-*.mjs`(휴대용 묶음), `helper/codex-chat-runtime.mjs`·`codex-computer-control*.mjs`(컴퓨터 조작 사용 기록).
-- **공통 규칙**: 기존 Browser 도구 inputSchema는 바꾸지 않고 새 도구를 추가한다(새 도구는 새 대화부터 보임). 응답 크기 상한 3곳(bridge-server `:690` 190000B, transport `:111`, runtime `:276` 180000자)은 늘리지 않는다. Firefox·headless·전체 테스트 실행은 Main 허락이 있을 때만(RAM). 입력값·화면·토큰 원문은 기록하지 않는다. 레퍼런스 코드를 옮기면 0장 라이선스 규칙대로 고지를 남긴다. 시험 명령은 `cd /Users/minsoocha/Projects/EG-Desk-Dev-Space && node --test <파일>`.
+- **공통 규칙**: 기존 Browser 도구 inputSchema는 바꾸지 않고 새 도구를 추가한다(새 도구는 새 대화부터 보임). 응답 크기 상한 3곳(bridge-server `:690` 190000B, transport `:111`, runtime `:276` 180000자)은 늘리지 않는다. Firefox·headless·전체 테스트 실행은 Main 허락이 있을 때만(RAM). 입력값·화면·토큰 원문은 기록하지 않는다. 레퍼런스 코드를 옮기면 0장 라이선스 규칙대로 고지를 남긴다. 시험 명령은 `node --test <파일>`.
 
 ### 4.2 1차 묶음 (결정 없이 지금)
 
@@ -888,7 +888,7 @@ S2~S5는 결정이 필요 없으므로 Main이 순서를 바꿔도 된다. 화�
 
 ## 8. 부록: 조사 사본 위치
 
-- scratchpad 사본 루트: `/private/tmp/claude-501/-Users-minsoocha-Projects-EG-Desk-Dev-Space/dac7ff27-92ee-4567-9d7f-546e39ec2742/scratchpad/refs/` — 임시 위치다. 6장 등록 뒤 선반으로 옮긴다.
+- 조사용 사본은 각자의 임시 폴더에 있다. 6장 등록 뒤 선반으로 옮긴다.
 - gh api로 받은 단일 파일: 같은 scratchpad 루트의 `turn_diff_tracker.rs`, `item_builders.rs`, `codex-fs.rs`, `zed_action_log.rs`, `zed_agent_diff.rs`, `cm_unified.ts`, `vscode_terminalLinkParsing.ts`, `vscode_problemMatcher.ts`, `vscode_fileService.ts`, `vscode_chatEditingEntry.ts`, `codexacp-CodexAcpClient.ts`, `codex-app-server-README.md`.
 - 선반에서 읽은 것: `references/browser/surf`, `references/browser/browser-automation/agent-browser-protocol`, `references/agent-research/browseros`, `references/agent-orchestration/{paperclip,dot-studio,deer-flow,deepagentsjs,oh-my-claudecode}`, `references/agent-tools/{agent-deck,awesome-openclaw-agents,nvidia-nemoclaw}`, `references/agent-research/context-mode`, `references/claude-mem`, `references/gemini-cli`, `references/theia`, `references/xyflow`, `references/infinite-canvas`.
 - 관련 우리 문서: `docs/references/computer-use-browser-control-rea.md`(REA), `docs/references/computer-use-options.md`, `docs/references/engine-adapter-design.md`, `docs/references/coding-surface-framework-research.md`, `docs/references/design-synthesis/egdesk-ux-realization-proposals.md`, `apps/firefox-ui-demo/docs/AI_CANVAS_ANNOTATION_LAYER.md`.

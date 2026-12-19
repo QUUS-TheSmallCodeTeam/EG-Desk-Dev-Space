@@ -231,9 +231,361 @@ function sideAnchor(rect, side) {
   return { x: cx, y: rect.y + rect.height, dx: 0, dy: 1 };
 }
 
+function rectsOverlapPositive(r1, r2, pad = 0) {
+  if (!r1 || !r2) return false;
+  return (
+    r1.x < r2.x + r2.width + pad
+    && r1.x + r1.width > r2.x - pad
+    && r1.y < r2.y + r2.height + pad
+    && r1.y + r1.height > r2.y - pad
+  );
+}
+
+function pointInsideBox(x, y, r, pad = 0) {
+  return (
+    x > r.x - pad
+    && x < r.x + r.width + pad
+    && y > r.y - pad
+    && y < r.y + r.height + pad
+  );
+}
+
+function segmentIntersectsBox(x1, y1, x2, y2, r, pad = 0) {
+  const minX = r.x - pad;
+  const maxX = r.x + r.width + pad;
+  const minY = r.y - pad;
+  const maxY = r.y + r.height + pad;
+  if (maxX <= minX || maxY <= minY) return false;
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  let t0 = 0;
+  let t1 = 1;
+  const clip = (p, q) => {
+    if (p === 0) return q >= 0;
+    const t = q / p;
+    if (p < 0) {
+      if (t > t1) return false;
+      if (t > t0) t0 = t;
+    } else {
+      if (t < t0) return false;
+      if (t < t1) t1 = t;
+    }
+    return true;
+  };
+  if (!clip(-dx, x1 - minX)) return false;
+  if (!clip(dx, maxX - x1)) return false;
+  if (!clip(-dy, y1 - minY)) return false;
+  if (!clip(dy, maxY - y1)) return false;
+  return t0 <= t1;
+}
+
+function sampleCubicPointsRange(p1, c1x, c1y, c2x, c2y, p2, steps = 28, tStart = 0.08, tEnd = 0.92) {
+  const pts = [];
+  for (let i = 0; i <= steps; i += 1) {
+    const t = tStart + ((tEnd - tStart) * i) / steps;
+    const u = 1 - t;
+    const u2 = u * u;
+    const u3 = u2 * u;
+    const t2 = t * t;
+    const t3 = t2 * t;
+    pts.push({
+      x: round1(u3 * p1.x + 3 * u2 * t * c1x + 3 * u * t2 * c2x + t3 * p2.x),
+      y: round1(u3 * p1.y + 3 * u2 * t * c1y + 3 * u * t2 * c2y + t3 * p2.y),
+    });
+  }
+  return pts;
+}
+
+function cubicIntersectsObstacles(p1, c1x, c1y, c2x, c2y, p2, obstacles) {
+  if (!obstacles.length) return false;
+  const samples = sampleCubicPointsRange(p1, c1x, c1y, c2x, c2y, p2, 32, 0.01, 0.99);
+  for (let i = 0; i < samples.length; i += 1) {
+    const pt = samples[i];
+    for (let o = 0; o < obstacles.length; o += 1) {
+      if (pointInsideBox(pt.x, pt.y, obstacles[o], 0)) return true;
+      if (i > 0 && segmentIntersectsBox(samples[i - 1].x, samples[i - 1].y, pt.x, pt.y, obstacles[o], 0)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function simplifyOrthogonalPolyline(rawPts) {
+  const dedup = [];
+  for (let i = 0; i < rawPts.length; i += 1) {
+    const pt = rawPts[i];
+    if (!pt || !Number.isFinite(pt.x) || !Number.isFinite(pt.y)) continue;
+    const prev = dedup[dedup.length - 1];
+    if (prev && Math.hypot(pt.x - prev.x, pt.y - prev.y) < 0.5) continue;
+    dedup.push({ x: round1(pt.x), y: round1(pt.y) });
+  }
+  if (dedup.length <= 2) return dedup;
+  const out = [dedup[0]];
+  for (let i = 1; i < dedup.length - 1; i += 1) {
+    const a = out[out.length - 1];
+    const b = dedup[i];
+    const c = dedup[i + 1];
+    const sameX = Math.abs(a.x - b.x) < 0.5 && Math.abs(b.x - c.x) < 0.5;
+    const sameY = Math.abs(a.y - b.y) < 0.5 && Math.abs(b.y - c.y) < 0.5;
+    if (sameX || sameY) {
+      const sameDir = sameX
+        ? ((b.y - a.y) * (c.y - b.y) >= 0)
+        : ((b.x - a.x) * (c.x - b.x) >= 0);
+      if (sameDir) continue;
+    }
+    out.push(b);
+  }
+  out.push(dedup[dedup.length - 1]);
+  return out;
+}
+
+function buildRoundedOrthogonalSvgPath(pts, maxRadius = 16) {
+  if (pts.length < 2) {
+    const p = pts[0] || { x: 0, y: 0 };
+    return { d: `M ${round1(p.x)} ${round1(p.y)}`, pathPoints: [{ x: round1(p.x), y: round1(p.y) }] };
+  }
+  const cmds = [`M ${round1(pts[0].x)} ${round1(pts[0].y)}`];
+  const pathPoints = [{ x: round1(pts[0].x), y: round1(pts[0].y) }];
+  const pushSampledLine = (x1, y1, x2, y2) => {
+    const len = Math.hypot(x2 - x1, y2 - y1);
+    const segs = Math.max(1, Math.min(10, Math.ceil(len / 48)));
+    for (let s = 1; s <= segs; s += 1) {
+      const t = s / segs;
+      pathPoints.push({ x: round1(x1 + (x2 - x1) * t), y: round1(y1 + (y2 - y1) * t) });
+    }
+  };
+  let curX = pts[0].x;
+  let curY = pts[0].y;
+  for (let i = 1; i < pts.length - 1; i += 1) {
+    const prev = pts[i - 1];
+    const cur = pts[i];
+    const next = pts[i + 1];
+    const vInX = cur.x - prev.x;
+    const vInY = cur.y - prev.y;
+    const vOutX = next.x - cur.x;
+    const vOutY = next.y - cur.y;
+    const lenIn = Math.hypot(vInX, vInY);
+    const lenOut = Math.hypot(vOutX, vOutY);
+    const r = Math.min(maxRadius, lenIn * 0.45, lenOut * 0.45);
+    if (r >= 1 && lenIn > 0 && lenOut > 0) {
+      const bx = cur.x - (vInX / lenIn) * r;
+      const by = cur.y - (vInY / lenIn) * r;
+      const ax = cur.x + (vOutX / lenOut) * r;
+      const ay = cur.y + (vOutY / lenOut) * r;
+      cmds.push(`L ${round1(bx)} ${round1(by)}`);
+      pushSampledLine(curX, curY, bx, by);
+      cmds.push(`Q ${round1(cur.x)} ${round1(cur.y)}, ${round1(ax)} ${round1(ay)}`);
+      for (let q = 1; q <= 4; q += 1) {
+        const t = q / 4;
+        const u = 1 - t;
+        pathPoints.push({
+          x: round1(u * u * bx + 2 * u * t * cur.x + t * t * ax),
+          y: round1(u * u * by + 2 * u * t * cur.y + t * t * ay),
+        });
+      }
+      curX = ax;
+      curY = ay;
+    } else {
+      cmds.push(`L ${round1(cur.x)} ${round1(cur.y)}`);
+      pushSampledLine(curX, curY, cur.x, cur.y);
+      curX = cur.x;
+      curY = cur.y;
+    }
+  }
+  const last = pts[pts.length - 1];
+  cmds.push(`L ${round1(last.x)} ${round1(last.y)}`);
+  pushSampledLine(curX, curY, last.x, last.y);
+  return { d: cmds.join(' '), pathPoints };
+}
+
+function routeDetourAroundObstacles(a, b, p1, p2, obstacles, margin = 24) {
+  const M = Math.max(24, finiteOr(margin, 24));
+  const endpoints = [a, b];
+
+  const stubPoint = (pt, dirX, dirY) => {
+    let dist = M;
+    // If an obstacle closely faces this port, shorten the stub so it never pierces the obstacle
+    // (staying >= M clear when space allows, or taking the corridor midpoint when gap < M + 8).
+    for (let i = 0; i < obstacles.length; i += 1) {
+      const r = obstacles[i];
+      let gap = Infinity;
+      if (dirX > 0 && pt.y >= r.y - M && pt.y <= r.y + r.height + M && r.x > pt.x) {
+        gap = r.x - pt.x;
+      } else if (dirX < 0 && pt.y >= r.y - M && pt.y <= r.y + r.height + M && r.x + r.width < pt.x) {
+        gap = pt.x - (r.x + r.width);
+      } else if (dirY > 0 && pt.x >= r.x - M && pt.x <= r.x + r.width + M && r.y > pt.y) {
+        gap = r.y - pt.y;
+      } else if (dirY < 0 && pt.x >= r.x - M && pt.x <= r.x + r.width + M && r.y + r.height < pt.y) {
+        gap = pt.y - (r.y + r.height);
+      }
+      if (Number.isFinite(gap) && gap > 0) {
+        const avail = gap - M;
+        const safeDist = avail >= 8 ? avail : Math.max(4, gap * 0.5);
+        if (safeDist < dist) dist = safeDist;
+      }
+    }
+    return { x: round1(pt.x + dirX * dist), y: round1(pt.y + dirY * dist) };
+  };
+
+  const s1 = stubPoint(p1, p1.dx, p1.dy);
+  const s2 = stubPoint(p2, p2.dx, p2.dy);
+
+  let uMinX = Math.min(a.x, b.x);
+  let uMaxX = Math.max(a.x + a.width, b.x + b.width);
+  let uMinY = Math.min(a.y, b.y);
+  let uMaxY = Math.max(a.y + a.height, b.y + b.height);
+  const xsSet = new Set([s1.x, s2.x, round1(a.x - M), round1(a.x + a.width + M), round1(b.x - M), round1(b.x + b.width + M)]);
+  const ysSet = new Set([s1.y, s2.y, round1(a.y - M), round1(a.y + a.height + M), round1(b.y - M), round1(b.y + b.height + M)]);
+  for (let i = 0; i < obstacles.length; i += 1) {
+    const r = obstacles[i];
+    uMinX = Math.min(uMinX, r.x);
+    uMaxX = Math.max(uMaxX, r.x + r.width);
+    uMinY = Math.min(uMinY, r.y);
+    uMaxY = Math.max(uMaxY, r.y + r.height);
+    xsSet.add(round1(r.x - M));
+    xsSet.add(round1(r.x + r.width + M));
+    ysSet.add(round1(r.y - M));
+    ysSet.add(round1(r.y + r.height + M));
+  }
+  const outerMinX = round1(uMinX - M);
+  const outerMaxX = round1(uMaxX + M);
+  const outerMinY = round1(uMinY - M);
+  const outerMaxY = round1(uMaxY + M);
+  xsSet.add(outerMinX);
+  xsSet.add(outerMaxX);
+  ysSet.add(outerMinY);
+  ysSet.add(outerMaxY);
+
+  const midRefX = (p1.x + p2.x) * 0.5;
+  const midRefY = (p1.y + p2.y) * 0.5;
+  const buildTracks = (trackSet, midRef, pinnedA, pinnedB, maxCount) => {
+    const pinned = [];
+    if (Number.isFinite(pinnedA)) pinned.push(pinnedA);
+    if (Number.isFinite(pinnedB) && pinnedB !== pinnedA) pinned.push(pinnedB);
+    const rest = Array.from(trackSet)
+      .filter((val) => !pinned.includes(val))
+      .sort((u, v) => Math.abs(u - midRef) - Math.abs(v - midRef));
+    return [...pinned, ...rest.slice(0, Math.max(0, maxCount - pinned.length))];
+  };
+  const xs = buildTracks(xsSet, midRefX, outerMinX, outerMaxX, 14);
+  const ys = buildTracks(ysSet, midRefY, outerMinY, outerMaxY, 14);
+
+  const candidates = [
+    [p1, s1, { x: s2.x, y: s1.y }, s2, p2],
+    [p1, s1, { x: s1.x, y: s2.y }, s2, p2],
+  ];
+  for (let i = 0; i < ys.length; i += 1) {
+    const ay = ys[i];
+    candidates.push([p1, s1, { x: s1.x, y: ay }, { x: s2.x, y: ay }, s2, p2]);
+  }
+  for (let i = 0; i < xs.length; i += 1) {
+    const ax = xs[i];
+    candidates.push([p1, s1, { x: ax, y: s1.y }, { x: ax, y: s2.y }, s2, p2]);
+  }
+  const limX = Math.min(xs.length, 8);
+  const limY = Math.min(ys.length, 8);
+  for (let ix = 0; ix < limX; ix += 1) {
+    const ax = xs[ix];
+    for (let iy = 0; iy < limY; iy += 1) {
+      const ay = ys[iy];
+      candidates.push([p1, s1, { x: s1.x, y: ay }, { x: ax, y: ay }, { x: ax, y: s2.y }, s2, p2]);
+      candidates.push([p1, s1, { x: ax, y: s1.y }, { x: ax, y: ay }, { x: s2.x, y: ay }, s2, p2]);
+    }
+  }
+
+  const evalCandidate = (rawPts, obsPad) => {
+    const pts = simplifyOrthogonalPolyline(rawPts);
+    if (pts.length < 2) return null;
+    let totalLen = 0;
+    for (let i = 0; i < pts.length - 1; i += 1) {
+      const pA = pts[i];
+      const pB = pts[i + 1];
+      const segLen = Math.hypot(pB.x - pA.x, pB.y - pA.y);
+      totalLen += segLen;
+      for (let o = 0; o < obstacles.length; o += 1) {
+        if (segmentIntersectsBox(pA.x, pA.y, pB.x, pB.y, obstacles[o], obsPad)) {
+          return null;
+        }
+      }
+      // Check endpoint interiors on every segment except the tiny entry/exit boundary contact
+      const isFirst = i === 0;
+      const isLast = i === pts.length - 2;
+      for (let e = 0; e < endpoints.length; e += 1) {
+        const er = endpoints[e];
+        if (isFirst && e === 0) {
+          // Ensure first segment exits outward rather than cutting back through source rect
+          if ((pB.x - pA.x) * p1.dx + (pB.y - pA.y) * p1.dy < -0.5) return null;
+          continue;
+        }
+        if (isLast && e === 1) {
+          // Ensure last segment enters from outward normal rather than cutting through target rect
+          if ((pA.x - pB.x) * p2.dx + (pA.y - pB.y) * p2.dy < -0.5) return null;
+          continue;
+        }
+        if (segmentIntersectsBox(pA.x, pA.y, pB.x, pB.y, er, -0.5)) return null;
+      }
+    }
+    const bends = Math.max(0, pts.length - 2);
+    return { pts, score: totalLen + bends * 32 };
+  };
+
+  let best = null;
+  for (const obsPad of [M - 0.5, 1, 0.1]) {
+    for (let i = 0; i < candidates.length; i += 1) {
+      const res = evalCandidate(candidates[i], obsPad);
+      if (res && (!best || res.score < best.score)) best = res;
+    }
+    if (best) break;
+  }
+  if (!best) return null;
+
+  const pts = best.pts;
+  const { d, pathPoints } = buildRoundedOrthogonalSvgPath(pts, 16);
+
+  // Anchor label pill on the longest clear straight segment of the detoured path (0px detachment).
+  let bestSeg = null;
+  let bestSegScore = -Infinity;
+  for (let i = 0; i < pts.length - 1; i += 1) {
+    const pA = pts[i];
+    const pB = pts[i + 1];
+    const len = Math.hypot(pB.x - pA.x, pB.y - pA.y);
+    if (len < 1) continue;
+    const mx = (pA.x + pB.x) * 0.5;
+    const my = (pA.y + pB.y) * 0.5;
+    const isInterior = i > 0 && i < pts.length - 2;
+    const hitsObs = obstacles.some(r => pointInsideBox(mx, my, r, M * 0.5));
+    const hitsEnd = endpoints.some(r => pointInsideBox(mx, my, r, 6));
+    const segScore = len + (isInterior ? 200 : 0) - (hitsObs ? 5000 : 0) - (hitsEnd ? 2000 : 0);
+    if (segScore > bestSegScore) {
+      bestSegScore = segScore;
+      bestSeg = { mx, my };
+    }
+  }
+  const pillX = round1(bestSeg ? bestSeg.mx : (p1.x + p2.x) * 0.5);
+  const pillY = round1(bestSeg ? bestSeg.my : (p1.y + p2.y) * 0.5);
+
+  const lastPrev = pts[pts.length - 2];
+  const lastPt = pts[pts.length - 1];
+  const firstPt = pts[0];
+  const firstNext = pts[1];
+  const endAngleDeg = round1(Math.atan2(lastPt.y - lastPrev.y, lastPt.x - lastPrev.x) * (180 / Math.PI));
+  const startAngleDeg = round1(Math.atan2(firstPt.y - firstNext.y, firstPt.x - firstNext.x) * (180 / Math.PI));
+
+  return {
+    d,
+    pathPoints,
+    pillX,
+    pillY,
+    endAngleDeg,
+    startAngleDeg,
+  };
+}
+
 /**
- * Compute corridor-aware cubic Bezier path between any two bounding rects.
- * Supports explicit port sides or automatic separation-corridor selection.
+ * Compute corridor-aware cubic Bezier path (or obstacle-avoiding rounded-orthogonal
+ * aisle detour when `options.obstacleRects` intersect the direct curve) between any two bounding rects.
+ * Supports explicit port sides, explicit spread anchors, or automatic separation-corridor selection.
  */
 export function computeCanvasConnectorPath(fromRect, toRect, options = null) {
   const a = normalizeConnectorRect(fromRect) || { x: 0, y: 0, width: 240, height: 120 };
@@ -292,8 +644,15 @@ export function computeCanvasConnectorPath(fromRect, toRect, options = null) {
     }
   }
 
-  const p1 = sideAnchor(a, fromSide);
-  const p2 = sideAnchor(b, toSide);
+  const baseP1 = sideAnchor(a, fromSide);
+  const baseP2 = sideAnchor(b, toSide);
+  const p1 = (options?.fromAnchor && Number.isFinite(options.fromAnchor.x) && Number.isFinite(options.fromAnchor.y))
+    ? { x: round1(options.fromAnchor.x), y: round1(options.fromAnchor.y), dx: baseP1.dx, dy: baseP1.dy }
+    : baseP1;
+  const p2 = (options?.toAnchor && Number.isFinite(options.toAnchor.x) && Number.isFinite(options.toAnchor.y))
+    ? { x: round1(options.toAnchor.x), y: round1(options.toAnchor.y), dx: baseP2.dx, dy: baseP2.dy }
+    : baseP2;
+
   const span = Math.hypot(p2.x - p1.x, p2.y - p1.y);
   const isVertical = fromSide === 'top' || fromSide === 'bottom';
   const primaryDist = isVertical ? Math.abs(p2.y - p1.y) : Math.abs(p2.x - p1.x);
@@ -308,13 +667,73 @@ export function computeCanvasConnectorPath(fromRect, toRect, options = null) {
   const c2x = p2.x + p2.dx * ctrl;
   const c2y = p2.y + p2.dy * ctrl;
 
+  const isDiagonal = Math.abs(dx) > 40 && Math.abs(dy) > 40;
+  const axis = (fromSide === 'left' || fromSide === 'right') ? 'horizontal' : 'vertical';
+
+  // Obstacle-aware aisle detour routing when obstacleRects are supplied and direct Bezier intersects an intervening obstacle.
+  if (Array.isArray(options?.obstacleRects) && options.obstacleRects.length > 0) {
+    const defaultTopChrome = Number.isFinite(options?.obstacleTopChromePx) && options.obstacleTopChromePx > 0
+      ? options.obstacleTopChromePx
+      : (Number.isFinite(options?.chromeTopHeight) && options.chromeTopHeight > 0 ? options.chromeTopHeight : 0);
+    const validObstacles = [];
+    for (let i = 0; i < options.obstacleRects.length; i += 1) {
+      const rawObs = options.obstacleRects[i];
+      const r = readRawTargetRect(rawObs);
+      if (!r) continue;
+      // Exclude obstacles physically overlapping either endpoint (e.g. a foreground modal covering an endpoint).
+      if (rectsOverlapPositive(r, a, 0) || rectsOverlapPositive(r, b, 0)) continue;
+      if (pointInsideBox(p1.x, p1.y, r, 0) || pointInsideBox(p2.x, p2.y, r, 0)) continue;
+      const obsChrome = Number.isFinite(rawObs?.chromeTopPx)
+        ? rawObs.chromeTopPx
+        : (Number.isFinite(rawObs?.topChromeHeight)
+          ? rawObs.topChromeHeight
+          : (Number.isFinite(rawObs?.chromeTopHeight)
+            ? rawObs.chromeTopHeight
+            : (rawObs?.chromeless === true ? 0 : defaultTopChrome)));
+      const topChrome = Number.isFinite(obsChrome) && obsChrome > 0 ? obsChrome : 0;
+      if (topChrome > 0) {
+        let effectiveTopChrome = topChrome;
+        for (const ep of [p1, p2]) {
+          if (ep.x >= r.x && ep.x <= r.x + r.width && ep.y < r.y && ep.y > r.y - effectiveTopChrome - 8) {
+            effectiveTopChrome = Math.max(0, Math.min(effectiveTopChrome, (r.y - ep.y) - 8));
+          }
+        }
+        if (effectiveTopChrome > 0) {
+          const expanded = { x: r.x, y: r.y - effectiveTopChrome, width: r.width, height: r.height + effectiveTopChrome };
+          if (!pointInsideBox(p1.x, p1.y, expanded, 0) && !pointInsideBox(p2.x, p2.y, expanded, 0)) {
+            validObstacles.push(expanded);
+            continue;
+          }
+        }
+      }
+      validObstacles.push(r);
+    }
+    if (validObstacles.length > 0 && cubicIntersectsObstacles(p1, c1x, c1y, c2x, c2y, p2, validObstacles)) {
+      const detour = routeDetourAroundObstacles(a, b, p1, p2, validObstacles, options?.obstacleMargin ?? 24);
+      if (detour) {
+        return {
+          d: detour.d,
+          from: { x: round1(p1.x), y: round1(p1.y), side: fromSide },
+          to: { x: round1(p2.x), y: round1(p2.y), side: toSide },
+          midpoint: { x: detour.pillX, y: detour.pillY },
+          pillX: detour.pillX,
+          pillY: detour.pillY,
+          pathPoints: detour.pathPoints,
+          detoured: true,
+          angleDeg: detour.endAngleDeg,
+          startAngleDeg: detour.startAngleDeg,
+          axis,
+          orientation: isDiagonal ? 'diagonal' : axis,
+        };
+      }
+    }
+  }
+
   const midX = 0.125 * p1.x + 0.375 * c1x + 0.375 * c2x + 0.125 * p2.x;
   const midY = 0.125 * p1.y + 0.375 * c1y + 0.375 * c2y + 0.125 * p2.y;
 
   const endAngleDeg = round1(Math.atan2(p2.y - c2y, p2.x - c2x) * (180 / Math.PI));
   const startAngleDeg = round1(Math.atan2(p1.y - c1y, p1.x - c1x) * (180 / Math.PI));
-  const isDiagonal = Math.abs(dx) > 40 && Math.abs(dy) > 40;
-  const axis = (fromSide === 'left' || fromSide === 'right') ? 'horizontal' : 'vertical';
 
   return {
     d: `M ${round1(p1.x)} ${round1(p1.y)} C ${round1(c1x)} ${round1(c1y)}, ${round1(c2x)} ${round1(c2y)}, ${round1(p2.x)} ${round1(p2.y)}`,
@@ -326,6 +745,86 @@ export function computeCanvasConnectorPath(fromRect, toRect, options = null) {
     axis,
     orientation: isDiagonal ? 'diagonal' : axis,
   };
+}
+
+/**
+ * Distribute hub fan-out / fan-in anchor ports evenly along the middle 60% of a shared edge,
+ * sorted by each peer card's orthogonal center coordinate so stems never pile on one midpoint pixel.
+ */
+export function distributeHubPortAnchors(entries = []) {
+  if (!Array.isArray(entries) || entries.length < 2) return null;
+  const sideBuckets = new Map();
+  const addEnd = (entry, role, ep, side, rect, peerEp, peerRect) => {
+    if (!ep || !side || !rect || !peerRect) return;
+    const ek = endpointKey(ep);
+    const pk = endpointKey(peerEp);
+    if (!ek || !pk) return;
+    const key = `${ek}|${side}`;
+    let list = sideBuckets.get(key);
+    if (!list) {
+      list = [];
+      sideBuckets.set(key, list);
+    }
+    list.push({ entry, role, side, rect, peerRect, peerKey: pk, id: String(entry.item?.id || '') });
+  };
+
+  for (let i = 0; i < entries.length; i += 1) {
+    const entry = entries[i];
+    if (!entry?.item || !entry?.geom || !entry?.fromRect || !entry?.toRect) continue;
+    addEnd(entry, 'from', entry.item.from, entry.geom.from.side, entry.fromRect, entry.item.to, entry.toRect);
+    addEnd(entry, 'to', entry.item.to, entry.geom.to.side, entry.toRect, entry.item.from, entry.fromRect);
+  }
+
+  const overrides = new Map();
+  for (const bucket of sideBuckets.values()) {
+    if (bucket.length < 2) continue;
+    // Only hub-spread when a side connects to >= 2 distinct peer targets/sources at distinct rects
+    // (collapsed-frame co-anchor pairs sharing identical proxy & target rects keep parallel co-anchor fan-out).
+    const distinctPeers = new Set(bucket.map(b => b.peerKey));
+    const distinctPeerRects = new Set(bucket.map(b => `${b.peerRect.x},${b.peerRect.y},${b.peerRect.width},${b.peerRect.height}`));
+    if (distinctPeers.size < 2 || distinctPeerRects.size < 2) continue;
+    const side = bucket[0].side;
+    const isVerticalEdge = side === 'left' || side === 'right';
+    bucket.sort((u, v) => {
+      const uPeerOrtho = isVerticalEdge
+        ? (u.peerRect.y + u.peerRect.height * 0.5)
+        : (u.peerRect.x + u.peerRect.width * 0.5);
+      const vPeerOrtho = isVerticalEdge
+        ? (v.peerRect.y + v.peerRect.height * 0.5)
+        : (v.peerRect.x + v.peerRect.width * 0.5);
+      if (Math.abs(uPeerOrtho - vPeerOrtho) > 0.5) return uPeerOrtho - vPeerOrtho;
+      const uPeerMain = isVerticalEdge
+        ? (u.peerRect.x + u.peerRect.width * 0.5)
+        : (u.peerRect.y + u.peerRect.height * 0.5);
+      const vPeerMain = isVerticalEdge
+        ? (v.peerRect.x + v.peerRect.width * 0.5)
+        : (v.peerRect.y + v.peerRect.height * 0.5);
+      if (Math.abs(uPeerMain - vPeerMain) > 0.5) return uPeerMain - vPeerMain;
+      return u.id < v.id ? -1 : (u.id > v.id ? 1 : 0);
+    });
+    const count = bucket.length;
+    for (let idx = 0; idx < count; idx += 1) {
+      const b = bucket[idx];
+      const frac = 0.2 + (0.6 * idx) / (count - 1);
+      const anchor = isVerticalEdge
+        ? {
+            x: round1(side === 'left' ? b.rect.x : b.rect.x + b.rect.width),
+            y: round1(b.rect.y + b.rect.height * frac),
+          }
+        : {
+            x: round1(b.rect.x + b.rect.width * frac),
+            y: round1(side === 'top' ? b.rect.y : b.rect.y + b.rect.height),
+          };
+      let rec = overrides.get(b.entry);
+      if (!rec) {
+        rec = {};
+        overrides.set(b.entry, rec);
+      }
+      if (b.role === 'from') rec.fromAnchor = anchor;
+      else rec.toAnchor = anchor;
+    }
+  }
+  return overrides;
 }
 
 /**
@@ -524,6 +1023,7 @@ export function computeConnectorPillWorldBox(pillPlacement, {
   zoom = 1,
   screenLabels = false,
   screenBelow = false,
+  worldFixed = false,
   tightLiftPx = 24,
 } = {}) {
   const safeZoom = Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
@@ -531,7 +1031,7 @@ export function computeConnectorPillWorldBox(pillPlacement, {
   let baseY = finiteOr(pillPlacement?.y, 0);
   const tight = Boolean(pillPlacement?.tight);
   const below = pillPlacement?.placement === 'below';
-  if (screenLabels && safeZoom !== 1) {
+  if (!worldFixed && screenLabels && safeZoom !== 1) {
     if (tight) baseY += tightLiftPx - tightLiftPx / safeZoom;
     else if (below && screenBelow) baseY += tightLiftPx / safeZoom - tightLiftPx;
   }
@@ -540,9 +1040,11 @@ export function computeConnectorPillWorldBox(pillPlacement, {
   const maxW = finiteOr(pillPlacement?.maxWidthPx, 0);
   const screenW = maxW > 0 ? Math.min(rawW, maxW) : rawW;
   const screenH = 24;
-  const cssScale = screenLabels
-    ? 1 / safeZoom
-    : Math.max(1, Math.min(tight ? 1.12 : 1.32, 1 / safeZoom));
+  const cssScale = worldFixed
+    ? 1
+    : screenLabels
+      ? 1 / safeZoom
+      : Math.max(1, Math.min(tight ? 1.12 : 1.32, 1 / safeZoom));
   return {
     x: round1(baseX),
     y: round1(baseY),
@@ -625,6 +1127,7 @@ export function resolveConnectorPillClearOfObstacles(pillPlacement, geom, {
   zoom = 1,
   screenLabels = false,
   screenBelow = false,
+  worldFixed = false,
   tightLiftPx = 24,
   allowOuterEscape = true,
   safeTopWorldY = null,
@@ -645,6 +1148,7 @@ export function resolveConnectorPillClearOfObstacles(pillPlacement, geom, {
     zoom: safeZoom,
     screenLabels,
     screenBelow,
+    worldFixed,
     tightLiftPx,
   });
 
@@ -698,22 +1202,38 @@ export function resolveConnectorPillClearOfObstacles(pillPlacement, geom, {
   }
 
   const bez = parseCubicBezierFromPath(geom.d);
-  if (!bez) return pillPlacement;
+  const detourPts = !bez && geom.detoured && Array.isArray(geom.pathPoints) && geom.pathPoints.length >= 2
+    ? geom.pathPoints
+    : null;
+  if (!bez && !detourPts) return pillPlacement;
 
   const otherCards = Array.isArray(cardRects) ? cardRects.map(readRawTargetRect).filter(Boolean) : [];
   const endPad = 3 / safeZoom;
   const obsPad = 2 / safeZoom;
 
-  const tCandidates = [];
-  for (let step = 1; step <= 16; step += 1) {
-    const delta = step * 0.025;
-    if (0.5 + delta <= 0.901) tCandidates.push(0.5 + delta);
-    if (0.5 - delta >= 0.099) tCandidates.push(0.5 - delta);
+  const curveCandidatePoints = [];
+  if (bez) {
+    for (let step = 1; step <= 16; step += 1) {
+      const delta = step * 0.025;
+      if (0.5 + delta <= 0.901) curveCandidatePoints.push(evalCubicBezier(bez, 0.5 + delta));
+      if (0.5 - delta >= 0.099) curveCandidatePoints.push(evalCubicBezier(bez, 0.5 - delta));
+    }
+  } else if (detourPts) {
+    const startIdx = Math.max(1, Math.floor(detourPts.length * 0.1));
+    const endIdx = Math.min(detourPts.length - 2, Math.ceil(detourPts.length * 0.9));
+    for (let idx = startIdx; idx <= endIdx; idx += 1) {
+      const pt = detourPts[idx];
+      if (pt && Number.isFinite(pt.x) && Number.isFinite(pt.y)) curveCandidatePoints.push(pt);
+    }
+    curveCandidatePoints.sort((u, v) => (
+      Math.hypot(u.x - pillPlacement.x, u.y - pillPlacement.y)
+      - Math.hypot(v.x - pillPlacement.x, v.y - pillPlacement.y)
+    ));
   }
 
   let fallbackClear = null;
-  for (let i = 0; i < tCandidates.length; i += 1) {
-    const pt = evalCubicBezier(bez, tCandidates[i]);
+  for (let i = 0; i < curveCandidatePoints.length; i += 1) {
+    const pt = curveCandidatePoints[i];
     const cand = {
       ...pillPlacement,
       x: round1(pt.x),
@@ -820,7 +1340,7 @@ export function resolveConnectorPillClearOfObstacles(pillPlacement, geom, {
   return fallbackClear || pillPlacement;
 }
 
-export function buildNarrowGapOuterBridgeGeom(geom, resolvedPlacement, fromRect, toRect) {
+export function buildNarrowGapOuterBridgeGeom(geom, resolvedPlacement, fromRect, toRect, obstacleRects = null) {
   if (!geom || !resolvedPlacement?.outerEscaped) return geom;
   const normFrom = readRawTargetRect(fromRect);
   const normTo = readRawTargetRect(toRect);
@@ -828,6 +1348,26 @@ export function buildNarrowGapOuterBridgeGeom(geom, resolvedPlacement, fromRect,
   const mx = finiteOr(resolvedPlacement.x, NaN);
   const my = finiteOr(resolvedPlacement.y, NaN);
   if (!Number.isFinite(mx) || !Number.isFinite(my)) return geom;
+  const normObstacles = [];
+  if (Array.isArray(obstacleRects) && obstacleRects.length > 0) {
+    for (let i = 0; i < obstacleRects.length; i += 1) {
+      const rawObs = obstacleRects[i];
+      const r = readRawTargetRect(rawObs);
+      if (!r) continue;
+      if (rectsOverlapPositive(r, normFrom, 0) || rectsOverlapPositive(r, normTo, 0)) continue;
+      const chromeTop = Number.isFinite(rawObs?.chromeTopPx) && rawObs.chromeTopPx > 0
+        ? rawObs.chromeTopPx
+        : (Number.isFinite(rawObs?.topChromePx) && rawObs.topChromePx > 0 ? rawObs.topChromePx : 0);
+      if (chromeTop > 0) {
+        const expanded = { x: r.x, y: r.y - chromeTop, width: r.width, height: r.height + chromeTop };
+        if (!rectsOverlapPositive(expanded, normFrom, 0) && !rectsOverlapPositive(expanded, normTo, 0)) {
+          normObstacles.push(expanded);
+          continue;
+        }
+      }
+      normObstacles.push(r);
+    }
+  }
   const side = resolvedPlacement.outerSide || 'bottom';
   if (side === 'bottom' || side === 'top') {
     const fromCx = normFrom.x + normFrom.width * 0.5;
@@ -842,6 +1382,9 @@ export function buildNarrowGapOuterBridgeGeom(geom, resolvedPlacement, fromRect,
     const c1x = x0 + shiftX;
     const c2x = x3 + shiftX;
     const cy = (my - 0.125 * (y0 + y3)) / 0.75;
+    if (normObstacles.length > 0 && cubicIntersectsObstacles({ x: x0, y: y0 }, c1x, cy, c2x, cy, { x: x3, y: y3 }, normObstacles)) {
+      return geom;
+    }
     return {
       ...geom,
       d: `M ${round1(x0)} ${round1(y0)} C ${round1(c1x)} ${round1(cy)}, ${round1(c2x)} ${round1(cy)}, ${round1(x3)} ${round1(y3)}`,
@@ -865,6 +1408,9 @@ export function buildNarrowGapOuterBridgeGeom(geom, resolvedPlacement, fromRect,
     const c1y = y0 + shiftY;
     const c2y = y3 + shiftY;
     const cx = (mx - 0.125 * (x0 + x3)) / 0.75;
+    if (normObstacles.length > 0 && cubicIntersectsObstacles({ x: x0, y: y0 }, cx, c1y, cx, c2y, { x: x3, y: y3 }, normObstacles)) {
+      return geom;
+    }
     return {
       ...geom,
       d: `M ${round1(x0)} ${round1(y0)} C ${round1(cx)} ${round1(c1y)}, ${round1(cx)} ${round1(c2y)}, ${round1(x3)} ${round1(y3)}`,
@@ -891,6 +1437,9 @@ export function buildNarrowGapOuterBridgeGeom(geom, resolvedPlacement, fromRect,
     const y3 = isBelow ? (normTo.y + normTo.height) : normTo.y;
     const c1x = (mx - 0.125 * x0 - 0.5 * x3) / 0.375;
     const c2y = (my - 0.5 * y0 - 0.125 * y3) / 0.375;
+    if (normObstacles.length > 0 && cubicIntersectsObstacles({ x: x0, y: y0 }, c1x, y0, x3, c2y, { x: x3, y: y3 }, normObstacles)) {
+      return geom;
+    }
     return {
       ...geom,
       d: `M ${round1(x0)} ${round1(y0)} C ${round1(c1x)} ${round1(y0)}, ${round1(x3)} ${round1(c2y)}, ${round1(x3)} ${round1(y3)}`,
@@ -917,6 +1466,9 @@ export function buildNarrowGapOuterBridgeGeom(geom, resolvedPlacement, fromRect,
     const y3 = Math.min(normTo.y + normTo.height - toPadY, Math.max(normTo.y + toPadY, my));
     const c1y = (my - 0.125 * y0 - 0.5 * y3) / 0.375;
     const c2x = (mx - 0.5 * x0 - 0.125 * x3) / 0.375;
+    if (normObstacles.length > 0 && cubicIntersectsObstacles({ x: x0, y: y0 }, x0, c1y, c2x, y3, { x: x3, y: y3 }, normObstacles)) {
+      return geom;
+    }
     return {
       ...geom,
       d: `M ${round1(x0)} ${round1(y0)} C ${round1(x0)} ${round1(c1y)}, ${round1(c2x)} ${round1(y3)}, ${round1(x3)} ${round1(y3)}`,
@@ -986,6 +1538,7 @@ export function deconflictConnectorPillPlacements(entries = [], {
   zoom = 1,
   screenLabels = false,
   screenBelow = false,
+  worldFixed = false,
   cardRects = [],
   obstacleRects = [],
   safeTopWorldY = null,
@@ -994,9 +1547,9 @@ export function deconflictConnectorPillPlacements(entries = [], {
 } = {}) {
   if (!Array.isArray(entries) || entries.length < 2) return 0;
   const safeZoom = Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
-  const cssScale = screenLabels ? 1 / safeZoom : Math.max(1, Math.min(1.32, 1 / safeZoom));
-  const padX = 8 / safeZoom;
-  const padY = 6 / safeZoom;
+  const cssScale = worldFixed ? 1 : (screenLabels ? 1 / safeZoom : Math.max(1, Math.min(1.32, 1 / safeZoom)));
+  const padX = worldFixed ? 8 : 8 / safeZoom;
+  const padY = worldFixed ? 6 : 6 / safeZoom;
   const normCards = Array.isArray(cardRects) ? cardRects.map(readRawTargetRect).filter(Boolean) : [];
   const normObstacles = Array.isArray(obstacleRects) ? obstacleRects.map(readRawTargetRect).filter(Boolean) : [];
 
@@ -1006,6 +1559,7 @@ export function deconflictConnectorPillPlacements(entries = [], {
       zoom: safeZoom,
       screenLabels,
       screenBelow,
+      worldFixed,
     });
     const labelStr = String(labelText || '');
     const estScreenW = Math.max(60, Math.min(200, labelStr.length * 12.5 + 38));
@@ -1090,8 +1644,8 @@ export function deconflictConnectorPillPlacements(entries = [], {
     if (bestCand && bestBox) {
       cur.entry.resolvedPlacement = bestCand;
       if (bestCand.outerEscaped && cur.entry.fromRect && cur.entry.toRect) {
-        const bridged = buildNarrowGapOuterBridgeGeom(cur.entry.geom, bestCand, cur.entry.fromRect, cur.entry.toRect);
-        if (bridged) cur.entry.geom = bridged;
+        const bridged = buildNarrowGapOuterBridgeGeom(cur.entry.geom, bestCand, cur.entry.fromRect, cur.entry.toRect, cur.entry._routingObstacles);
+        if (bridged && bridged !== cur.entry.geom) cur.entry.geom = bridged;
       }
       placed.push(bestBox);
       moved += 1;
@@ -1716,6 +2270,136 @@ export function createCanvasConnectorController({
     return true;
   }
 
+  const safeChromeCache = {
+    key: '',
+    rev: 0,
+    railEl: null,
+    hudEl: null,
+    bagEl: null,
+    observer: null,
+    observedEls: new Set(),
+    topHudBottom: 0,
+    leftHudRight: 0,
+  };
+
+  function invalidateSafeChromeCache() {
+    safeChromeCache.rev += 1;
+    safeChromeCache.key = '';
+  }
+
+  function syncSafeChromeObserver(els) {
+    if (typeof win?.ResizeObserver !== 'function') return;
+    if (!safeChromeCache.observer) {
+      try {
+        safeChromeCache.observer = new win.ResizeObserver(() => {
+          safeChromeCache.rev += 1;
+        });
+      } catch {
+        safeChromeCache.observer = null;
+        return;
+      }
+    }
+    const nextSet = new Set(els.filter(Boolean));
+    for (const prev of Array.from(safeChromeCache.observedEls)) {
+      if (!nextSet.has(prev)) {
+        try { safeChromeCache.observer.unobserve?.(prev); } catch {}
+        safeChromeCache.observedEls.delete(prev);
+      }
+    }
+    for (const el of nextSet) {
+      if (!safeChromeCache.observedEls.has(el)) {
+        try {
+          safeChromeCache.observer.observe?.(el);
+          safeChromeCache.observedEls.add(el);
+        } catch {}
+      }
+    }
+  }
+
+  function readCheapChildCount(el) {
+    if (!el) return 0;
+    if (typeof el.childElementCount === 'number' && Number.isFinite(el.childElementCount)) {
+      return el.childElementCount;
+    }
+    return Array.isArray(el.children) || typeof el.children?.length === 'number' ? el.children.length : 0;
+  }
+
+  function isChromeBarOpen(el) {
+    return Boolean(el && !el.hidden && !el.classList?.contains?.('egd-hud-hidden'));
+  }
+
+  function readSafeChromeInsetsCached() {
+    if (!doc || typeof doc.getElementById !== 'function') {
+      return { topHudBottom: 0, leftHudRight: 0 };
+    }
+    const vpW = finiteOr(win?.innerWidth, 0);
+    const vpH = finiteOr(win?.innerHeight, 0);
+    const railEl = doc.getElementById('egd-desk-rail');
+    const hudEl = doc.getElementById('egd-hud');
+    const bagEl = doc.getElementById('egd-preset-bag');
+    syncSafeChromeObserver([railEl, hudEl, bagEl]);
+    const railOpen = isChromeBarOpen(railEl);
+    const hudOpen = isChromeBarOpen(hudEl);
+    const bagOpen = isChromeBarOpen(bagEl);
+    const railKids = railOpen ? readCheapChildCount(railEl) : 0;
+    const bagKids = bagOpen ? readCheapChildCount(bagEl) : 0;
+    const railCls = railOpen ? String(railEl?.className || '') : '';
+    const hudCls = hudOpen ? String(hudEl?.className || '') : '';
+    const bagCls = bagOpen ? String(bagEl?.className || '') : '';
+    const railHeightStyle = railOpen ? String(railEl?.style?.height || '') : '';
+    const bagWidthStyle = bagOpen ? String(bagEl?.style?.width || '') : '';
+    const railRev = railEl?.dataset?.chromeRev || railEl?.getAttribute?.('data-chrome-rev') || '';
+    const rootRev = doc?.documentElement?.dataset?.egdChromeRev || '';
+    const key = `${vpW}|${vpH}|${railOpen ? 1 : 0}|${hudOpen ? 1 : 0}|${bagOpen ? 1 : 0}|${railKids}|${bagKids}|${railCls}|${hudCls}|${bagCls}|${railHeightStyle}|${bagWidthStyle}|${railRev}|${rootRev}|${safeChromeCache.rev}`;
+    if (
+      safeChromeCache.key === key
+      && safeChromeCache.railEl === railEl
+      && safeChromeCache.hudEl === hudEl
+      && safeChromeCache.bagEl === bagEl
+    ) {
+      return {
+        topHudBottom: safeChromeCache.topHudBottom,
+        leftHudRight: safeChromeCache.leftHudRight,
+      };
+    }
+
+    let topHudBottom = 0;
+    if (railOpen && typeof railEl.getBoundingClientRect === 'function') {
+      try {
+        const rr = railEl.getBoundingClientRect();
+        if (rr && rr.width > 0 && rr.height > 0 && rr.bottom > 0) {
+          topHudBottom = Math.max(topHudBottom, Math.ceil(rr.bottom));
+        }
+      } catch {}
+    }
+    if (topHudBottom <= 0 && hudOpen && typeof hudEl.getBoundingClientRect === 'function') {
+      try {
+        const hr = hudEl.getBoundingClientRect();
+        if (hr && hr.width > 200 && hr.height > 0 && hr.height <= 96 && hr.top <= 16 && hr.bottom > 0) {
+          topHudBottom = Math.max(topHudBottom, Math.ceil(hr.bottom));
+        }
+      } catch {}
+    }
+
+    let leftHudRight = 0;
+    if (bagOpen && typeof bagEl.getBoundingClientRect === 'function') {
+      try {
+        const br = bagEl.getBoundingClientRect();
+        if (br && br.width > 0 && br.height > 0 && br.right > 0) {
+          leftHudRight = Math.max(leftHudRight, Math.ceil(br.right));
+        }
+      } catch {}
+    }
+
+    safeChromeCache.key = key;
+    safeChromeCache.railEl = railEl;
+    safeChromeCache.hudEl = hudEl;
+    safeChromeCache.bagEl = bagEl;
+    safeChromeCache.topHudBottom = topHudBottom;
+    safeChromeCache.leftHudRight = leftHudRight;
+    return { topHudBottom, leftHudRight };
+  }
+
   function readSafeTopWorldY() {
     if (typeof getSafeTopWorldY === 'function') {
       try {
@@ -1724,27 +2408,7 @@ export function createCanvasConnectorController({
       } catch {}
     }
     if (!doc || typeof doc.getElementById !== 'function') return null;
-    let topHudBottom = 0;
-    const railEl = doc.getElementById('egd-desk-rail');
-    if (railEl && !railEl.hidden && !railEl.classList?.contains?.('egd-hud-hidden') && typeof railEl.getBoundingClientRect === 'function') {
-      try {
-        const rr = railEl.getBoundingClientRect();
-        if (rr && rr.width > 0 && rr.height > 0 && rr.bottom > 0) {
-          topHudBottom = Math.max(topHudBottom, Math.ceil(rr.bottom));
-        }
-      } catch {}
-    }
-    if (topHudBottom <= 0) {
-      const hudEl = doc.getElementById('egd-hud');
-      if (hudEl && !hudEl.hidden && !hudEl.classList?.contains?.('egd-hud-hidden') && typeof hudEl.getBoundingClientRect === 'function') {
-        try {
-          const hr = hudEl.getBoundingClientRect();
-          if (hr && hr.width > 200 && hr.height > 0 && hr.height <= 96 && hr.top <= 16 && hr.bottom > 0) {
-            topHudBottom = Math.max(topHudBottom, Math.ceil(hr.bottom));
-          }
-        } catch {}
-      }
-    }
+    const { topHudBottom } = readSafeChromeInsetsCached();
     if (topHudBottom <= 0) return null;
     const safeTopScreenY = Math.max(58, topHudBottom + 6);
     try {
@@ -1762,16 +2426,7 @@ export function createCanvasConnectorController({
       } catch {}
     }
     if (!doc || typeof doc.getElementById !== 'function') return null;
-    let leftHudRight = 0;
-    const bagEl = doc.getElementById('egd-preset-bag');
-    if (bagEl && !bagEl.hidden && !bagEl.classList?.contains?.('egd-hud-hidden') && typeof bagEl.getBoundingClientRect === 'function') {
-      try {
-        const br = bagEl.getBoundingClientRect();
-        if (br && br.width > 0 && br.height > 0 && br.right > 0) {
-          leftHudRight = Math.max(leftHudRight, Math.ceil(br.right));
-        }
-      } catch {}
-    }
+    const { leftHudRight } = readSafeChromeInsetsCached();
     const hasLiveViewport = leftHudRight > 0
       || (Number.isFinite(win?.innerWidth) && win.innerWidth > 0 && Number.isFinite(win?.innerHeight) && win.innerHeight > 0);
     if (!hasLiveViewport) return null;
@@ -1921,6 +2576,9 @@ export function createCanvasConnectorController({
     const liveTargets = [];
     const targetRectCache = new Map();
     const cardRectById = new Map();
+    const frameRectById = new Map();
+    const routingCardObstacles = [];
+    const collapsedCardKeys = new Set();
     const excludedTargetKeys = new Set();
     const trulyHiddenEndpointKeys = new Set();
     const minimizedTileObstacles = [];
@@ -1943,15 +2601,35 @@ export function createCanvasConnectorController({
               || el?.dataset?.sideDockPinned === 'true'
             ),
           );
+          const isCollapsedCard = Boolean(
+            t.kind === 'card' && (t.collapsed === true || t.minimized === true || el?.classList?.contains?.('egd-card-collapsed')),
+          );
           if (t.kind === 'card' && t.rect) {
             const nr = normalizeConnectorRect(t.rect);
             if (nr) {
               pushCardRect(nr);
               if (t.id) cardRectById.set(t.id, nr);
-              if (!isTrulyHiddenCard && (t.collapsed === true || t.minimized === true || el?.classList?.contains?.('egd-card-collapsed'))) {
+              if (!isTrulyHiddenCard && isCollapsedCard) {
                 minimizedTileObstacles.push(nr);
+                collapsedCardKeys.add(endpointKey(t));
+              } else if (!isTrulyHiddenCard && !isCollapsedCard) {
+                const rawTargetChrome = Number.isFinite(t.chromeTopPx)
+                  ? t.chromeTopPx
+                  : (Number.isFinite(t.topChromeHeight)
+                    ? t.topChromeHeight
+                    : (Number.isFinite(t.chromeTopHeight) ? t.chromeTopHeight : 0));
+                routingCardObstacles.push({
+                  key: endpointKey(t),
+                  cardId: t.id || null,
+                  rect: nr,
+                  chromeless: Boolean(t.chromeless || el?.classList?.contains?.('egd-card-chromeless')),
+                  chromeTopPx: rawTargetChrome > 0 ? rawTargetChrome : 0,
+                });
               }
             }
+          } else if (t.kind === 'frame' && t.id && t.rect) {
+            const nr = normalizeConnectorRect(t.rect);
+            if (nr) frameRectById.set(t.id, nr);
           }
           if (t.kind === 'card' && isOccluderCardExcluded(t)) excludedTargetKeys.add(endpointKey(t));
           else if (t.kind === 'frame' && (t.hidden === true || t.element?.hidden === true || t.element?.isConnected === false)) {
@@ -2010,9 +2688,11 @@ export function createCanvasConnectorController({
 
     const editingConnectorId = findEditingConnectorId();
     const currentZoom = readCurrentZoom();
+    const worldFixedOn = isWorldFixedCanvasOn();
     const screenLabelsOn = isScreenLabelsModeOn();
-    const screenBelowOn = doc?.documentElement?.getAttribute?.('data-egd-card-chrome-pill') === '1';
-    const layer2Obstacles = collectLayer2ChromeObstacleRects(currentZoom, cardRectById);
+    const screenBelowOn = !worldFixedOn && doc?.documentElement?.getAttribute?.('data-egd-card-chrome-pill') === '1';
+    const cardChromeTopById = new Map();
+    const layer2Obstacles = collectLayer2ChromeObstacleRects(currentZoom, cardRectById, frameRectById, cardChromeTopById);
     const pillObstacleRects = minimizedTileObstacles.length > 0
       ? [...layer2Obstacles, ...minimizedTileObstacles]
       : layer2Obstacles;
@@ -2022,6 +2702,56 @@ export function createCanvasConnectorController({
     // =========================================================================
     // PHASE 2: COMPUTE PHASE — pure math (ZERO DOM reads or writes)
     // =========================================================================
+    // Hub fan-out / fan-in port spreading (when >=2 connectors share an endpoint side to distinct peers)
+    // plus obstacle-avoiding aisle detour routing around non-endpoint intervening cards.
+    const hubOverrides = activeItems.length >= 2 ? distributeHubPortAnchors(activeItems) : null;
+    if (hubOverrides || routingCardObstacles.length > 0) {
+      for (let i = 0; i < activeItems.length; i += 1) {
+        const entry = activeItems[i];
+        const override = hubOverrides ? (hubOverrides.get(entry) || null) : null;
+        const fromKey = endpointKey(entry.item.from);
+        const toKey = endpointKey(entry.item.to);
+        const hasCollapsedEndpoint = collapsedCardKeys.size > 0 && (collapsedCardKeys.has(fromKey) || collapsedCardKeys.has(toKey));
+        let entryObstacles = null;
+        if (!hasCollapsedEndpoint && routingCardObstacles.length > 0) {
+          for (let o = 0; o < routingCardObstacles.length; o += 1) {
+            const cand = routingCardObstacles[o];
+            if (cand.key === fromKey || cand.key === toKey) continue;
+            if (!entryObstacles) entryObstacles = [];
+            const topChrome = cand.chromeless
+              ? 0
+              : Math.max(cand.chromeTopPx || 0, cand.cardId ? (cardChromeTopById.get(cand.cardId) || 0) : 0);
+            entryObstacles.push(topChrome > 0 ? { ...cand.rect, chromeTopPx: topChrome } : cand.rect);
+          }
+        }
+        entry._routingObstacles = entryObstacles;
+        if (override || entryObstacles) {
+          const recomputed = computeCanvasConnectorPath(entry.fromRect, entry.toRect, {
+            fromSide: entry.geom.from.side,
+            toSide: entry.geom.to.side,
+            fromAnchor: override?.fromAnchor || null,
+            toAnchor: override?.toAnchor || null,
+            obstacleRects: entryObstacles,
+          });
+          entry.geom = recomputed;
+          minX = Math.min(minX, recomputed.from.x - 120, recomputed.to.x - 120, recomputed.midpoint.x - 120);
+          minY = Math.min(minY, recomputed.from.y - 120, recomputed.to.y - 120, recomputed.midpoint.y - 120);
+          maxX = Math.max(maxX, recomputed.from.x + 120, recomputed.to.x + 120, recomputed.midpoint.x + 120);
+          maxY = Math.max(maxY, recomputed.from.y + 120, recomputed.to.y + 120, recomputed.midpoint.y + 120);
+          if (Array.isArray(recomputed.pathPoints)) {
+            for (let p = 0; p < recomputed.pathPoints.length; p += 1) {
+              const pt = recomputed.pathPoints[p];
+              if (!pt) continue;
+              minX = Math.min(minX, pt.x - 120);
+              minY = Math.min(minY, pt.y - 120);
+              maxX = Math.max(maxX, pt.x + 120);
+              maxY = Math.max(maxY, pt.y + 120);
+            }
+          }
+        }
+      }
+    }
+
     // Fan out co-anchored parallel connectors (e.g., when a Macro-Folded Entity Frame collapses multiple source cards to one proxy rect)
     // so curves and label pills stay vertically separated in exact source order without touching.
     const coAnchorGroups = new Map();
@@ -2092,6 +2822,7 @@ export function createCanvasConnectorController({
         zoom: currentZoom,
         screenLabels: screenLabelsOn,
         screenBelow: screenBelowOn,
+        worldFixed: worldFixedOn,
       });
       const occludedAtInitial = isConnectorPillOccluded(initialPillBox, item, liveTargets, {
         connectMode,
@@ -2108,6 +2839,7 @@ export function createCanvasConnectorController({
         zoom: currentZoom,
         screenLabels: screenLabelsOn,
         screenBelow: screenBelowOn,
+        worldFixed: worldFixedOn,
         allowOuterEscape: !occludedAtInitial,
         safeTopWorldY,
         safeLeftWorldX,
@@ -2117,22 +2849,26 @@ export function createCanvasConnectorController({
         zoom: currentZoom,
         screenLabels: screenLabelsOn,
         screenBelow: screenBelowOn,
+        worldFixed: worldFixedOn,
       });
       const occluded = isConnectorPillOccluded(pillBox, item, liveTargets, {
         connectMode,
         editing: editingConnectorId === item.id,
         includeEndpoints: true,
+        minAreaRatio: 0.15,
         extraObstacleRects: layer2Obstacles,
         zoom: currentZoom,
       });
       if (resolvedPlacement?.outerEscaped && !fromEndpointHidden && !toEndpointHidden) {
-        const bridgedGeom = buildNarrowGapOuterBridgeGeom(geom, resolvedPlacement, fromRect, toRect);
+        const bridgedGeom = buildNarrowGapOuterBridgeGeom(geom, resolvedPlacement, fromRect, toRect, entry._routingObstacles);
         if (bridgedGeom && bridgedGeom !== geom) {
           entry.geom = bridgedGeom;
           minX = Math.min(minX, bridgedGeom.from.x - 120, bridgedGeom.to.x - 120, bridgedGeom.midpoint.x - 120);
           minY = Math.min(minY, bridgedGeom.from.y - 120, bridgedGeom.to.y - 120, bridgedGeom.midpoint.y - 120);
           maxX = Math.max(maxX, bridgedGeom.from.x + 120, bridgedGeom.to.x + 120, bridgedGeom.midpoint.x + 120);
           maxY = Math.max(maxY, bridgedGeom.from.y + 120, bridgedGeom.to.y + 120, bridgedGeom.midpoint.y + 120);
+        } else {
+          resolvedPlacement.outerEscaped = false;
         }
       }
       entry.pillPlacement = pillPlacement;
@@ -2145,6 +2881,7 @@ export function createCanvasConnectorController({
         zoom: currentZoom,
         screenLabels: screenLabelsOn,
         screenBelow: screenBelowOn,
+        worldFixed: worldFixedOn,
         cardRects,
         obstacleRects: pillObstacleRects,
         safeTopWorldY,
@@ -2158,6 +2895,23 @@ export function createCanvasConnectorController({
             minY = Math.min(minY, entry.geom.from.y - 120, entry.geom.to.y - 120, entry.geom.midpoint.y - 120);
             maxX = Math.max(maxX, entry.geom.from.x + 120, entry.geom.to.x + 120, entry.geom.midpoint.x + 120);
             maxY = Math.max(maxY, entry.geom.from.y + 120, entry.geom.to.y + 120, entry.geom.midpoint.y + 120);
+          }
+          if (entry.resolvedPlacement) {
+            const postNudgeBox = computeConnectorPillWorldBox(entry.resolvedPlacement, {
+              label: entry.item.label,
+              zoom: currentZoom,
+              screenLabels: screenLabelsOn,
+              screenBelow: screenBelowOn,
+              worldFixed: worldFixedOn,
+            });
+            entry.occluded = isConnectorPillOccluded(postNudgeBox, entry.item, liveTargets, {
+              connectMode,
+              editing: editingConnectorId === entry.item.id,
+              includeEndpoints: true,
+              minAreaRatio: 0.15,
+              extraObstacleRects: layer2Obstacles,
+              zoom: currentZoom,
+            });
           }
         }
       }
@@ -2211,9 +2965,13 @@ export function createCanvasConnectorController({
       const pillEntry = syncPillElement(entry.item, entry.resolvedPlacement, entry.occluded);
       const pillWrap = pillEntry.pillWrap;
       if (pillScreenOn && entry.pillPlacement.placement === 'below') pillWrap.setAttribute(CONNECTOR_PILL_PLACEMENT_ATTR, 'below'); // 임시 이름 (Lane P7CHROME-D)
+      if (entry.pillPlacement.placement === 'below') pillEntry.hasPlacementAttr = true;
       if (entry.resolvedPlacement !== entry.pillPlacement && entry.resolvedPlacement.placement !== 'below') {
-        for (const attrName of pillWrap.getAttributeNames?.() || []) {
-          if (attrName.endsWith('-placement')) pillWrap.removeAttribute?.(attrName);
+        if (pillEntry.hasPlacementAttr) {
+          for (const attrName of pillWrap.getAttributeNames?.() || []) {
+            if (attrName.endsWith('-placement')) pillWrap.removeAttribute?.(attrName);
+          }
+          pillEntry.hasPlacementAttr = false;
         }
       }
     }
@@ -2358,11 +3116,18 @@ export function createCanvasConnectorController({
     const labelText = item.label || CANVAS_CONNECTOR_STATE_LABELS[item.state] || '연결';
     const labelTitle = item.label ? `${item.label} (클릭하여 편집)` : '라벨 입력';
     const stateLabel = CANVAS_CONNECTOR_STATE_LABELS[item.state] || item.state;
+    const placementTag = String(resolvedPlacement.placement || '');
+    const pillSig = `${item.state}\0${wantTight ? 1 : 0}\0${leftVal}\0${topVal}\0${maxWVal}\0${labelText}\0${labelTitle}\0${occluded ? 1 : 0}\0${placementTag}`;
 
     let entry = renderedPillById.get(item.id);
     if (entry && entry.pillWrap.parentNode === labelsLayerEl) {
       entry.currentItem = item;
       const { pillWrap, dotBtn, textBtn } = entry;
+      pillWrap._egdPillPlacement = resolvedPlacement;
+      // Fast path: skip getAttributeNames() and all attribute/style writes when pill signature is unchanged.
+      if (entry.sig === pillSig) {
+        return entry;
+      }
       if (entry.state !== item.state) {
         pillWrap.setAttribute('data-connector-state', item.state);
         dotBtn.setAttribute('aria-label', `연결 상태 변경 (현재: ${stateLabel})`);
@@ -2374,8 +3139,11 @@ export function createCanvasConnectorController({
         else pillWrap.removeAttribute?.('data-connector-tight');
         entry.tight = wantTight;
       }
-      for (const attrName of pillWrap.getAttributeNames?.() || []) {
-        if (attrName.endsWith('-placement')) pillWrap.removeAttribute?.(attrName);
+      if (entry.hasPlacementAttr && placementTag !== 'below') {
+        for (const attrName of pillWrap.getAttributeNames?.() || []) {
+          if (attrName.endsWith('-placement')) pillWrap.removeAttribute?.(attrName);
+        }
+        entry.hasPlacementAttr = false;
       }
       if (entry.left !== leftVal) {
         pillWrap.style.left = leftVal;
@@ -2397,8 +3165,9 @@ export function createCanvasConnectorController({
         textBtn.setAttribute('title', labelTitle);
         entry.labelTitle = labelTitle;
       }
-      pillWrap._egdPillPlacement = resolvedPlacement;
       applyPillOcclusionState(pillWrap, occluded);
+      entry.occluded = Boolean(occluded);
+      entry.sig = pillSig;
       return entry;
     }
 
@@ -2448,6 +3217,9 @@ export function createCanvasConnectorController({
       maxWidth: maxWVal,
       labelText,
       labelTitle,
+      occluded: Boolean(occluded),
+      hasPlacementAttr: placementTag === 'below',
+      sig: pillSig,
     };
 
     dotBtn.addEventListener('click', (ev) => {
@@ -2515,7 +3287,15 @@ export function createCanvasConnectorController({
     return 1;
   }
 
+  function isWorldFixedCanvasOn() {
+    const root = doc?.documentElement;
+    if (!root) return false;
+    const attr = root.getAttribute?.('data-egd-world-fixed-canvas');
+    return attr === '1' || attr === 'true';
+  }
+
   function isScreenLabelsModeOn() {
+    if (isWorldFixedCanvasOn()) return false;
     const root = doc?.documentElement;
     if (!root) return false;
     return root.getAttribute?.('data-egd-card-chrome-layer') === '1'
@@ -2546,7 +3326,10 @@ export function createCanvasConnectorController({
     }
   }
 
-  function collectLayer2ChromeObstacleRects(zoom = 1, cardRectById = null) {
+  function collectLayer2ChromeObstacleRects(zoom = 1, cardRectById = null, frameRectById = null, cardChromeTopById = null) {
+    if (doc?.documentElement?.getAttribute?.('data-egd-edge-context-bar') === '1') {
+      return [];
+    }
     if (!doc || !canvasLayer || typeof doc.getElementById !== 'function') {
       return [];
     }
@@ -2598,22 +3381,22 @@ export function createCanvasConnectorController({
         usedFastScan = true;
         for (let i = 0; i < children.length; i += 1) {
           const child = children[i];
-          if (!child || child.hidden) continue;
+          if (!child) continue;
           if (child.id === 'egd-card-scroll-rail') {
-            if (child.getAttribute?.('data-visible') === '1') pushMeasuredNode(child);
+            if (!child.hidden && child.getAttribute?.('data-visible') === '1') pushMeasuredNode(child);
             continue;
           }
           if (!child.classList?.contains?.('egd-card-chrome-item')) {
-            if (typeof child.querySelectorAll === 'function') {
+            if (!child.hidden && typeof child.querySelectorAll === 'function') {
               for (const nested of Array.from(child.querySelectorAll('#egd-card-scroll-rail[data-visible="1"]') || [])) {
                 pushMeasuredNode(nested);
               }
             }
             continue;
           }
-          // Skip dim-clone duplicates and hidden chrome items without touching layout/style
+          // Skip dim-clone duplicates without touching layout/style
           if (child.classList.contains('egd-card-chrome-item-dim')) continue;
-          if (child.style?.display === 'none' || child.style?.visibility === 'hidden') continue;
+          if (child.style?.display === 'none') continue;
           const cardId = child.getAttribute?.('data-card-id') || child.dataset?.cardId || '';
           const cardRect = cardId && cardRectById ? cardRectById.get(cardId) : null;
           const topClamped = child.getAttribute?.('data-chrome-top-clamped') === '1';
@@ -2621,6 +3404,53 @@ export function createCanvasConnectorController({
           const minMode = child.getAttribute?.('data-chrome-minimized');
           const lowZoom = child.getAttribute?.('data-chrome-low-zoom') || '';
           const isNarrow = child.getAttribute?.('data-narrow') === '1';
+          const isViewportCulled = Boolean(child.hidden || child.style?.visibility === 'hidden');
+          if (isViewportCulled) {
+            if (!cardRect || Boolean(minMode)
+                || child.getAttribute?.('data-fullscreen') === '1'
+                || child.getAttribute?.('data-chrome-focus-excluded') === '1') {
+              continue;
+            }
+            let hasVisibleBarChild = false;
+            for (let j = 0; j < (child.children?.length || 0); j += 1) {
+              const sub = child.children[j];
+              if (sub && !sub.hidden && sub.classList?.contains?.('egd-card-chrome-bar')
+                  && sub.style?.display !== 'none' && sub.style?.visibility !== 'hidden') {
+                hasVisibleBarChild = true;
+                break;
+              }
+            }
+            if (!hasVisibleBarChild) continue;
+            // Off-screen viewport-culled Layer-2 chrome items still reserve their card's arithmetic chrome-bar
+            // footprint in world space so panning a neighbor card off-screen never causes connectors/pills to
+            // jump into its chrome bar band or trigger false-positive connector_pill_collision audits.
+            let barH = 32 / safeZoom;
+            let barW = cardRect.width;
+            let barX = cardRect.x;
+            let barY = cardRect.y - barH;
+            if (lowZoom === 'rail') {
+              barH = 6 / safeZoom;
+              const screenW = Math.max(28, Math.min(48, cardRect.width * safeZoom * 0.56));
+              barW = screenW / safeZoom;
+              barX = cardRect.x + (cardRect.width - barW) / 2;
+              barY = cardRect.y - barH;
+            } else if (lowZoom === 'compact') {
+              barH = 24 / safeZoom;
+              barW = Math.max(cardRect.width, 104 / safeZoom);
+              barY = cardRect.y - barH;
+            } else if (isNarrow) {
+              barW = Math.max(cardRect.width, 32 / safeZoom);
+              barY = cardRect.y - (34 / safeZoom);
+            }
+            out.push({ x: barX, y: barY, width: barW, height: barH });
+            if (cardChromeTopById && cardId) {
+              const topExtent = Math.max(0, cardRect.y - barY);
+              if (topExtent > 0) {
+                cardChromeTopById.set(cardId, Math.max(cardChromeTopById.get(cardId) || 0, topExtent));
+              }
+            }
+            continue;
+          }
 
           for (let j = 0; j < (child.children?.length || 0); j += 1) {
             const sub = child.children[j];
@@ -2650,8 +3480,28 @@ export function createCanvasConnectorController({
                   barY = cardRect.y - (34 / safeZoom);
                 }
                 out.push({ x: barX, y: barY, width: barW, height: barH });
+                if (cardChromeTopById && cardId) {
+                  const topExtent = Math.max(0, cardRect.y - barY);
+                  if (topExtent > 0) {
+                    cardChromeTopById.set(cardId, Math.max(cardChromeTopById.get(cardId) || 0, topExtent));
+                  }
+                }
               } else {
-                pushMeasuredNode(sub);
+                const beforeLen = out.length;
+                if (pushMeasuredNode(sub) && cardChromeTopById && cardId && cardRect && out.length > beforeLen) {
+                  const measured = out[out.length - 1];
+                  const topExtent = Math.max(0, cardRect.y - measured.y);
+                  if (topExtent > 0) {
+                    cardChromeTopById.set(cardId, Math.max(cardChromeTopById.get(cardId) || 0, topExtent));
+                  }
+                }
+                if (topClamped && cardRect && sub.style?.display !== 'none' && sub.style?.visibility !== 'hidden') {
+                  const clampedH = 32 / safeZoom;
+                  out.push({ x: cardRect.x, y: cardRect.y - clampedH, width: cardRect.width, height: clampedH });
+                  if (cardChromeTopById && cardId) {
+                    cardChromeTopById.set(cardId, Math.max(cardChromeTopById.get(cardId) || 0, clampedH));
+                  }
+                }
               }
             } else if (cl.contains('egd-card-chrome-subbar')) {
               if (subbarVisible || !cardRect) pushMeasuredNode(sub);
@@ -2673,19 +3523,24 @@ export function createCanvasConnectorController({
         const frameEl = frameNodes[i];
         if (!frameEl || frameEl.hidden || frameEl.style?.display === 'none' || frameEl.style?.visibility === 'hidden') continue;
         const headerEl = frameEl.querySelector?.('.egd-entity-frame-header') || null;
-        if (!headerEl || headerEl.hidden) continue;
-        if (!pushMeasuredNode(headerEl)) {
-          const fx = Number.parseFloat(frameEl.style?.left);
-          const fy = Number.parseFloat(frameEl.style?.top);
-          const fw = Number.parseFloat(frameEl.style?.width);
-          if (Number.isFinite(fx) && Number.isFinite(fy) && Number.isFinite(fw) && fw > 0) {
-            out.push({
-              x: fx,
-              y: fy - (34 / safeZoom),
-              width: Math.min(fw, 340 / safeZoom),
-              height: 36 / safeZoom,
-            });
-          }
+        if (!headerEl || headerEl.hidden || headerEl.style?.display === 'none' || headerEl.style?.visibility === 'hidden') continue;
+        // Arithmetic world-bounds fast path: zero getComputedStyle() and zero getBoundingClientRect() per frame header.
+        const fid = frameEl.getAttribute?.('data-frame-id') || frameEl.dataset?.frameId || frameEl.id || '';
+        const knownRect = fid && frameRectById ? frameRectById.get(fid) : null;
+        const fx = knownRect ? knownRect.x : Number.parseFloat(frameEl.style?.left);
+        const fy = knownRect ? knownRect.y : Number.parseFloat(frameEl.style?.top);
+        const fw = knownRect ? knownRect.width : Number.parseFloat(frameEl.style?.width);
+        if (Number.isFinite(fx) && Number.isFinite(fy) && Number.isFinite(fw) && fw > 0) {
+          const zoomLift = Number.parseFloat(headerEl.dataset?.egdZoomHeaderOffset);
+          const liftPx = Number.isFinite(zoomLift) && zoomLift > 0 ? zoomLift : 0;
+          out.push({
+            x: fx,
+            y: fy - liftPx - (34 / safeZoom),
+            width: Math.min(fw, 340 / safeZoom),
+            height: 36 / safeZoom,
+          });
+        } else {
+          pushMeasuredNode(headerEl);
         }
       }
     } catch {}
@@ -2700,6 +3555,7 @@ export function createCanvasConnectorController({
     if (pills.length === 0) return 0;
     const liveTargets = [];
     const cardRectById = new Map();
+    const frameRectById = new Map();
     if (typeof listTargets === 'function') {
       try {
         for (const t of listTargets() || []) {
@@ -2708,15 +3564,19 @@ export function createCanvasConnectorController({
           if (t.kind === 'card' && t.id && t.rect) {
             const nr = normalizeConnectorRect(t.rect);
             if (nr) cardRectById.set(t.id, nr);
+          } else if (t.kind === 'frame' && t.id && t.rect) {
+            const nr = normalizeConnectorRect(t.rect);
+            if (nr) frameRectById.set(t.id, nr);
           }
         }
       } catch {}
     }
     const editingConnectorId = findEditingConnectorId();
     const currentZoom = readCurrentZoom();
+    const worldFixedOn = isWorldFixedCanvasOn();
     const screenLabelsOn = isScreenLabelsModeOn();
-    const screenBelowOn = doc?.documentElement?.getAttribute?.('data-egd-card-chrome-pill') === '1';
-    const layer2Obstacles = collectLayer2ChromeObstacleRects(currentZoom, cardRectById);
+    const screenBelowOn = !worldFixedOn && doc?.documentElement?.getAttribute?.('data-egd-card-chrome-pill') === '1';
+    const layer2Obstacles = collectLayer2ChromeObstacleRects(currentZoom, cardRectById, frameRectById);
     let occludedCount = 0;
     for (let i = 0; i < pills.length; i += 1) {
       const pillWrap = pills[i];
@@ -2735,15 +3595,22 @@ export function createCanvasConnectorController({
         zoom: currentZoom,
         screenLabels: screenLabelsOn,
         screenBelow: screenBelowOn,
+        worldFixed: worldFixedOn,
       });
       const occluded = isConnectorPillOccluded(pillBox, item, liveTargets, {
         connectMode,
         editing: editingConnectorId === item.id,
         includeEndpoints: true,
+        minAreaRatio: 0.15,
         extraObstacleRects: layer2Obstacles,
         zoom: currentZoom,
       });
       applyPillOcclusionState(pillWrap, occluded);
+      const cachedPill = renderedPillById.get(cid);
+      if (cachedPill && cachedPill.occluded !== Boolean(occluded)) {
+        cachedPill.occluded = Boolean(occluded);
+        cachedPill.sig = '';
+      }
       if (occluded) occludedCount += 1;
     }
     return occludedCount;
@@ -2758,6 +3625,16 @@ export function createCanvasConnectorController({
     renderedSvgById.clear();
     renderedPillById.clear();
     lastSvgBoxKey = '';
+    safeChromeCache.key = '';
+    safeChromeCache.rev = 0;
+    safeChromeCache.railEl = null;
+    safeChromeCache.hudEl = null;
+    safeChromeCache.bagEl = null;
+    try { safeChromeCache.observer?.disconnect?.(); } catch {}
+    safeChromeCache.observer = null;
+    safeChromeCache.observedEls.clear();
+    safeChromeCache.topHudBottom = 0;
+    safeChromeCache.leftHudRight = 0;
     layerEl?.remove?.();
     layerEl = null;
     svgEl = null;
@@ -2782,6 +3659,7 @@ export function createCanvasConnectorController({
     syncPillLayer, // 임시 이름 (Lane P7CHROME-E)
     pillLayerEditHost, // 임시 이름 (Lane P7CHROME-E)
     syncPillOcclusion,
+    invalidateSafeChromeCache,
     dispose,
   };
 }

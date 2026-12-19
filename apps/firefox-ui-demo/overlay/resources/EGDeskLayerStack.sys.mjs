@@ -53,7 +53,7 @@ const PANEL_RANK = ESCAPE_ORDER.indexOf('panel');
 const SELECTION_RANK = ESCAPE_ORDER.length;
 // Lower closes first. An unknown kind is a panel.
 export function escapeRank(kind) {
-  if (kind === 'selection') return SELECTION_RANK;
+  if (kind === 'selection' || kind === 'entity-frame-expand') return SELECTION_RANK;
   const tier = typeof kind === 'string' && Object.hasOwn(KIND_TIER, kind) ? KIND_TIER[kind] : null;
   return tier ? ESCAPE_ORDER.indexOf(tier) : PANEL_RANK;
 }
@@ -182,6 +182,7 @@ export function createLayerStack(options = {}) {
     let failed = false;
     try { result = layer.dismiss?.(reason, event); } catch { failed = true; }
     if (result === false && !failed) return { dismissed: false, failed: false };
+    if (result === 'step' && !failed) return { dismissed: true, failed: false };
     if (layer.isOpen && !failed) {
       if (!isOpen(layer)) return { dismissed: true, failed: false };
       drop(layer);

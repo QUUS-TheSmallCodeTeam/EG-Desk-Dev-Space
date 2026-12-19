@@ -679,11 +679,11 @@ test('Target B2: TextSanitizer & MCP core redact URL creds, Basic auth, raw JWTs
   }
 
   // Home path redaction (macOS, Linux, Windows backslash & forward-slash)
-  assert.equal(redactLocalPathsInSnippet('open /Users/minsoocha/Documents/tax.pdf now'), 'open [경로 숨김] now');
+  assert.equal(redactLocalPathsInSnippet('open /Users/exampleuser/Documents/tax.pdf now'), 'open [경로 숨김] now');
   assert.equal(redactLocalPathsInSnippet('open /home/alice/.ssh/id_rsa now'), 'open [경로 숨김] now');
   assert.equal(redactLocalPathsInSnippet('open C:\\Users\\alice\\secret.txt now'), 'open [경로 숨김] now');
   assert.equal(redactLocalPathsInSnippet('open C:/Users/alice/secret.txt now'), 'open [경로 숨김] now');
-  assert.doesNotMatch(sanitizeGuidanceText('file /Users/minsoocha/secret.md and /Users/\x00minsoocha/b.md'), /minsoocha/);
+  assert.doesNotMatch(sanitizeGuidanceText('file /Users/exampleuser/secret.md and /Users/\x00exampleuser/b.md'), /exampleuser/);
 
   // Null-byte smuggling in sanitizeChatDropText & sanitizeGuidanceText
   const dropSmuggled = sanitizeChatDropText('key sk-\x00ant-api03-1234567890abcdef');

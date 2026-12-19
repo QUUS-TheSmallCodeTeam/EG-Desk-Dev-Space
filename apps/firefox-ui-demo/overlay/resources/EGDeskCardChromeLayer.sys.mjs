@@ -1893,6 +1893,8 @@ export function createCardChromeLayerController({
   initialOccludedBarDim = false,
   // 임시 이름 (Lane TOPCLAMP, 기본 꺼짐): 카드 윗변이 화면(또는 2분할 창) 위로 나가면 크롬 바를 화면 위쪽 안에 붙임
   initialTopClamp = false,
+  // Opt-in HUD topbar clamp (default off so panning cards & Layer 2 chrome bars glide cleanly together behind #egd-desk-rail without detaching over card content).
+  initialHudTopClamp = false,
   // 임시 이름 (Lane ACTIVEBAR, 결정 16번 대안 (나)): 활성 카드 크롬 바에 기존 활성 머리 그라데이션 재사용(기본 꺼짐)
   initialActiveBarHead = false,
   // 임시 이름 (Lane PERFXLATE): 크롬 항목 위치를 left/top 대신 transform: translate3d 로 이동(기본 꺼짐)
@@ -1949,6 +1951,7 @@ export function createCardChromeLayerController({
   let lowZoomGripHybridThreshold = resolveLowZoomHybridThreshold(initialLowZoomGripHybridThreshold, CARD_CHROME_LOWZOOM_HYBRID_THRESHOLD); // 임시 이름 (Lane GRIP50): 미지정 시 기본 0.405 불변
   let occludedBarDim = initialOccludedBarDim === true; // 임시 이름 (Lane BACKBARDIM): 기본 꺼짐
   let topClampEnabled = initialTopClamp === true; // 임시 이름 (Lane TOPCLAMP): 기본 꺼짐
+  let hudTopClampEnabled = initialHudTopClamp === true; // Opt-in HUD topbar clamp (default off)
   let activeBarHead = initialActiveBarHead === true; // 임시 이름 (Lane ACTIVEBAR, 결정 16번 대안 (나)): 기본 꺼짐
   let translatePositionEnabled = initialTranslatePosition === true; // 임시 이름 (Lane PERFXLATE): 기본 꺼짐
   let occlusionCacheEnabled = initialOcclusionCache === true; // 임시 이름 (Lane PERFOCC): 기본 꺼짐
@@ -4044,9 +4047,9 @@ export function createCardChromeLayerController({
     const chromeBarCards = new WeakSet();
     const chromeBarHeights = (lowZoomGripHybrid || cardChromeSubbarOn) ? new Map() : null; // 임시 이름 (Lane N3OPT-D + P1FE + P7CHROME-A): 카드별 실효 바 높이 공유(꺼짐 시 null)
     const chromeBarMinWidths = lowZoomGripHybrid ? new Map() : null; // 임시 이름 (Lane GRIP50, R4-L8): 카드별 실효 바 최소 폭 공유(꺼짐 시 null)
-    // 임시 이름(승인 대기): Wave 6 — TOPCLAMP 꺼짐 기본 경로에서도 보이는 상단 레일(#egd-desk-rail) 아래로 층 2 크롬 바를 내린다(캐시로 빠른 카메라 추가 읽기 0).
+    // Opt-in HUD topbar clamp only (default off so panning cards keep their Layer 2 titlebar attached and glide cleanly behind #egd-desk-rail).
     let hudTopFloor = 0;
-    if (!topClampEnabled) {
+    if (!topClampEnabled && hudTopClampEnabled) {
       const railEl = doc.getElementById?.('egd-desk-rail') || null;
       if (railEl && !railEl.hidden && !railEl.classList?.contains?.('egd-hud-hidden') && typeof railEl.getBoundingClientRect === 'function') {
         const railKey = `${vpRect.top}|${viewportWidth}|${viewportHeight}`;

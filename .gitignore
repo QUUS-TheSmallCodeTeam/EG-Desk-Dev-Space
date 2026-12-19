@@ -111,3 +111,6 @@ edu/
 /.codex/wm/file-inventory-hash
 /scripts/awayke-thermal-guard.zsh
 /scripts/com.minsoo.awayke-thermal-guard.plist
+
+# Machine-specific permissions and command history
+/.claude/settings.local.json

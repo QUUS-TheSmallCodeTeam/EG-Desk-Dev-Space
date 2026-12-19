@@ -2,6 +2,156 @@
 // Loaded once per window: ChromeUtils.importESModule(url, { global: 'current' }).
 // Never statically import a .sys.mjs here; shared modules arrive through deps.
 export function createOntologyZone(deps) {
+  const VPC_CHIP_PURGED_NOTICE = '출처 가상 PC 기록이 정리됨';
+  const VPC_CHIP_ISOLATION_FALLBACK = '논리적 격리(앱 계층) · OS 커널 샌드박스 아님';
+  const VPC_CHIP_CANDIDATE_BADGE = '검토 후보';
+  const VPC_CHIP_CTRL_RE = /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g;
+  const VPC_CHIP_LONE_SURROGATE_RE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
+  const VPC_CHIP_RAW_PATH_RE = /(?:file:\/\/\/|[A-Za-z]:\\|\\\\[^\s\\]+\\|(?:^|[\s"'(=])(?:~\/[^\s/]+|\/(?:[^\s/]+\/){1,}[^\s/]+))/;
+  const VPC_CHIP_VALID_STATUSES = new Set(['active', 'archived', 'purged', 'unknown']);
+
+  function cleanVpcChipText(value, maxLen = 160) {
+    if (typeof value !== 'string') return '';
+    const cleaned = value
+      .replace(VPC_CHIP_CTRL_RE, ' ')
+      .replace(VPC_CHIP_LONE_SURROGATE_RE, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!cleaned) return '';
+    return cleaned.length > maxLen ? `${cleaned.slice(0, maxLen - 1)}\u2026` : cleaned;
+  }
+
+  function setVpcChipAttr(node, attrName, dataKey, value) {
+    node.setAttribute?.(attrName, value);
+    if (dataKey && node.dataset && node.dataset[dataKey] !== value) {
+      node.dataset[dataKey] = value;
+    }
+  }
+
+  function renderVpcProvenanceChip(doc, vpcProv, options = {}) {
+    if (!doc || typeof doc.createElement !== 'function') return null;
+    if (!vpcProv || typeof vpcProv !== 'object') return null;
+    const originHost = cleanVpcChipText(vpcProv.originHost, 96);
+    if (!originHost || !/^vpc:/i.test(originHost) || VPC_CHIP_RAW_PATH_RE.test(originHost)) return null;
+
+    const rawStatus = typeof vpcProv.status === 'string' ? vpcProv.status.trim().toLowerCase() : 'active';
+    const status = VPC_CHIP_VALID_STATUSES.has(rawStatus) ? rawStatus : 'active';
+    const isPurged = status === 'purged';
+    const rawResource = cleanVpcChipText(vpcProv.resourceHost, 96);
+    const resourceHost = rawResource && !VPC_CHIP_RAW_PATH_RE.test(rawResource) ? rawResource : 'pc:owner';
+    const rawLabel = cleanVpcChipText(vpcProv.label, 64);
+    const label = rawLabel && !VPC_CHIP_RAW_PATH_RE.test(rawLabel) ? rawLabel : '';
+    const rawNotice = cleanVpcChipText(vpcProv.isolationNotice, 160);
+    const isolationNotice = rawNotice && !VPC_CHIP_RAW_PATH_RE.test(rawNotice) ? rawNotice : VPC_CHIP_ISOLATION_FALLBACK;
+    const canJump = !isPurged && (status === 'active' || status === 'archived') && vpcProv.canJumpToTranscript !== false;
+    const useButton = canJump && options?.asSpan !== true;
+
+    const chip = doc.createElement(useButton ? 'button' : 'span');
+    if (useButton) {
+      chip.setAttribute?.('type', 'button');
+      if (chip.style) chip.style.cursor = 'pointer';
+    } else if (isPurged) {
+      chip.setAttribute?.('role', 'status');
+    } else if (canJump) {
+      chip.setAttribute?.('role', 'button');
+      chip.setAttribute?.('tabindex', '0');
+      if (chip.style) chip.style.cursor = 'pointer';
+    }
+
+    chip.className = isPurged ? 'egd-vpc-provenance-chip egd-vpc-purged-notice' : 'egd-vpc-provenance-chip';
+    if (chip.classList && typeof chip.classList.contains === 'function' && !chip.classList.contains('egd-vpc-provenance-chip')) {
+      chip.classList.add('egd-vpc-provenance-chip');
+      if (isPurged) chip.classList.add('egd-vpc-purged-notice');
+    }
+
+    setVpcChipAttr(chip, 'data-vpc-provenance-status', 'vpcProvenanceStatus', status);
+    setVpcChipAttr(chip, 'data-vpc-origin-host', 'vpcOriginHost', originHost);
+    setVpcChipAttr(chip, 'data-vpc-resource-host', 'vpcResourceHost', resourceHost);
+    setVpcChipAttr(chip, 'data-testid', 'testid', typeof options?.testid === 'string' && options.testid ? options.testid : 'ontology-vpc-provenance-chip');
+    chip.setAttribute?.('title', isolationNotice);
+
+    // Strictly textContent (no HTML parsing) to neutralize XSS payloads in label or originHost.
+    if (isPurged) {
+      chip.textContent = VPC_CHIP_PURGED_NOTICE;
+    } else if (label && label !== originHost) {
+      chip.textContent = `출처 ${label} (${originHost}) · 리소스 ${resourceHost}`;
+    } else {
+      chip.textContent = `출처 ${originHost} · 리소스 ${resourceHost}`;
+    }
+
+    const rawTranscriptRef = vpcProv.transcriptRef;
+    const rawSeq = rawTranscriptRef && typeof rawTranscriptRef === 'object' ? rawTranscriptRef.seq : null;
+    const seq = Number.isInteger(rawSeq) && rawSeq >= 0 ? rawSeq : null;
+    if (seq !== null) {
+      setVpcChipAttr(chip, 'data-vpc-transcript-seq', 'vpcTranscriptSeq', String(seq));
+    }
+
+    if (canJump) {
+      const rawThread = cleanVpcChipText(
+        typeof rawTranscriptRef === 'string'
+          ? rawTranscriptRef
+          : (rawTranscriptRef?.threadId ?? rawTranscriptRef?.clientThreadId ?? ''),
+        128,
+      );
+      const threadId = rawThread && !VPC_CHIP_RAW_PATH_RE.test(rawThread) && !/[\\/]/.test(rawThread) && !rawThread.includes('..') ? rawThread : null;
+      const onOpenSource = typeof options?.onOpenSource === 'function' ? options.onOpenSource : null;
+      const triggerOpenSource = (ev) => {
+        ev?.stopPropagation?.();
+        const detail = { vpcId: originHost, threadId };
+        if (seq !== null) {
+          Object.defineProperty(detail, 'seq', {
+            value: seq,
+            enumerable: false,
+            configurable: true,
+          });
+        }
+        if (onOpenSource) {
+          try { onOpenSource(detail, ev); } catch { /* ignore */ }
+        }
+        const CustomEv = (typeof CustomEvent === 'function' ? CustomEvent : null)
+          || (typeof doc?.defaultView?.CustomEvent === 'function' ? doc.defaultView.CustomEvent : null);
+        const customEvent = CustomEv
+          ? new CustomEv('egd-vpc-open-source', { bubbles: true, detail })
+          : { type: 'egd-vpc-open-source', bubbles: true, detail };
+        try {
+          if (typeof chip.dispatchEvent === 'function') chip.dispatchEvent(customEvent);
+          else if (typeof chip.dispatch === 'function') chip.dispatch('egd-vpc-open-source', customEvent);
+        } catch { /* ignore */ }
+      };
+      chip.addEventListener?.('click', triggerOpenSource);
+      if (!useButton) {
+        chip.addEventListener?.('keydown', (ev) => {
+          if (!ev || ev.isComposing || ev.keyCode === 229 || ev.which === 229) return;
+          if (ev.key === 'Enter' || ev.key === ' ') {
+            ev.preventDefault?.();
+            triggerOpenSource(ev);
+          }
+        });
+      }
+    }
+
+    return chip;
+  }
+
+  function renderVpcCandidateBadge(doc, vpcProv, options = {}) {
+    if (!doc || typeof doc.createElement !== 'function') return null;
+    if (!vpcProv || typeof vpcProv !== 'object') return null;
+    if (vpcProv.candidateOnly !== true) return null;
+    const badge = doc.createElement('span');
+    badge.className = 'egd-vpc-candidate-badge';
+    if (badge.classList && typeof badge.classList.contains === 'function' && !badge.classList.contains('egd-vpc-candidate-badge')) {
+      badge.classList.add('egd-vpc-candidate-badge');
+    }
+    setVpcChipAttr(badge, 'data-testid', 'testid', typeof options?.testid === 'string' && options.testid ? options.testid : 'ontology-vpc-candidate-badge');
+    setVpcChipAttr(badge, 'data-vpc-candidate-only', 'vpcCandidateOnly', 'true');
+    const rawKind = cleanVpcChipText(vpcProv.recordKind, 64);
+    if (rawKind && !VPC_CHIP_RAW_PATH_RE.test(rawKind) && !/[\\/]/.test(rawKind) && !rawKind.includes('..')) {
+      setVpcChipAttr(badge, 'data-vpc-record-kind', 'vpcRecordKind', rawKind);
+    }
+    badge.textContent = VPC_CHIP_CANDIDATE_BADGE;
+    return badge;
+  }
+
   // agent-records:begin
   // Round l (L104, flag EGDESK_ONTOLOGY_AGENT_SCOPE): the Agent-only records (concept nodes whose `scope` names an Agent) are listed under the map with the Agent's name.
   // The window is the person's own view, so it shows every Agent's records. A graph without such records draws nothing extra. Words: not approved yet; the same
@@ -1126,8 +1276,16 @@ export function createOntologyZone(deps) {
       }
     } catch { /* display only */ }
   }
-  function worldLoopEntryExtra(entry, v2) {
+  function resolveVpcChipDoc(stageEl) {
+    if (stageEl?.ownerDocument && typeof stageEl.ownerDocument.createElement === 'function') return stageEl.ownerDocument;
+    if (typeof document !== 'undefined' && typeof document.createElement === 'function') return document;
+    return { createElement: (tag) => el(tag, {}) };
+  }
+  function worldLoopEntryExtra(entry, v2, stage = null) {
     const highlighted = Boolean(entry.highlighted || (v2.worldLoopHighlightedKeys?.has?.(entry.itemKey)));
+    const vpcProv = entry?.provenance?.vpcProvenance && typeof entry.provenance.vpcProvenance === 'object'
+      ? entry.provenance.vpcProvenance
+      : null;
     const cls = [
       entry.humanProtected ? 'egd-ontology-loop-protected' : '',
       entry.conflictKind === 'contradicts' || entry.conflictKind === 'protected_conflict' ? 'egd-ontology-loop-conflict' : '',
@@ -1138,6 +1296,8 @@ export function createOntologyZone(deps) {
       ...(entry.humanProtected ? { humanProtected: 'true' } : {}),
       ...(entry.conflictKind ? { conflictKind: entry.conflictKind } : {}),
       ...(entry.sourceDeleted ? { sourceDeleted: 'true' } : {}),
+      ...(vpcProv?.originHost ? { vpcOriginHost: vpcProv.originHost } : {}),
+      ...(vpcProv?.status ? { vpcProvenanceStatus: vpcProv.status } : {}),
       ...(highlighted ? { worldLoopHighlight: 'true' } : {}),
     };
     const nodes = [];
@@ -1170,6 +1330,16 @@ export function createOntologyZone(deps) {
         data: { testid: 'ontology-loop-fact-asof', ...(entry.sourceDeleted ? { sourceDeleted: 'true' } : {}) },
       }, entry.asOfLine));
     }
+    if (vpcProv) {
+      const chipDoc = resolveVpcChipDoc(stage);
+      const vpcChip = renderVpcProvenanceChip(chipDoc, vpcProv, {
+        asSpan: true,
+        onOpenSource: typeof recordLinks?.openVpcSource === 'function' ? recordLinks.openVpcSource : null,
+      });
+      if (vpcChip) nodes.push(vpcChip);
+      const candBadge = renderVpcCandidateBadge(chipDoc, vpcProv);
+      if (candBadge) nodes.push(candBadge);
+    }
     return { cls: cls ? ` ${cls}` : '', data, nodes };
   }
   function worldLoopProvenanceExtras(selected, mapV2, v2, topicLabel, updateProvenancePane, talkRefs = null, directCtx = null) {
@@ -1195,7 +1365,7 @@ export function createOntologyZone(deps) {
         },
       }, selected.conflictCandidateBadge));
     }
-    if (selected.sourceDeleted) {
+    if (selected.sourceDeleted && prov?.vpcProvenance?.status !== 'purged') {
       metaParts.push(el('span', {
         class: 'egd-ontology-loop-source-deleted',
         data: { testid: 'ontology-loop-source-deleted' },
@@ -3250,6 +3420,24 @@ export function createOntologyZone(deps) {
             if (!c) continue;
             step(c.changeId || c.id); if (c.reverted || c.revertedAt) step('R');
           }
+          // #W67-1: Hash vpcSources metadata so P15 VPC purge/archive status updates never hit the idempotent skip guard.
+          const vpcSources = g.vpcSources && typeof g.vpcSources === 'object' ? g.vpcSources : null;
+          if (vpcSources) {
+            const vpcKeys = Object.keys(vpcSources).sort();
+            step(vpcKeys.length);
+            for (let k = 0; k < vpcKeys.length; k += 1) {
+              const vid = vpcKeys[k];
+              const src = vpcSources[vid];
+              step(vid);
+              if (src && typeof src === 'object') {
+                step(src.status || '');
+                step(src.notice || '');
+                step(src.label || '');
+                step(src.purgedAt ?? '');
+                step(src.archivedAt ?? '');
+              }
+            }
+          }
           return `${ns.length}:${es.length}:${cs.length}:${h.toString(36)}`;
         };
         const computeRenderKey = () => {
@@ -3460,7 +3648,9 @@ export function createOntologyZone(deps) {
           worldLoopTalkRefs.forbidDirectConfirmBtn = null; // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
           if (!selected) return [];
           const prov = selected.provenance || {};
-          const canJump = Boolean(prov.canJump && typeof recordLinks?.openSource === 'function');
+          const vpcProv = prov.vpcProvenance && typeof prov.vpcProvenance === 'object' ? prov.vpcProvenance : null;
+          const isVpcPurged = vpcProv?.status === 'purged';
+          const canJump = Boolean(!isVpcPurged && prov.canJump && typeof recordLinks?.openSource === 'function');
           if (hvm.compact && H.backToList) {
             provenanceBackBtn = el('button', {
               type: 'button',
@@ -3486,6 +3676,13 @@ export function createOntologyZone(deps) {
               humanButtonsByKey.get(closedKey)?.[0]?.focus?.();
             },
           }, '\u00D7');
+          const provChipDoc = resolveVpcChipDoc(stage);
+          const vpcChipEl = vpcProv
+            ? renderVpcProvenanceChip(provChipDoc, vpcProv, {
+              onOpenSource: typeof recordLinks?.openVpcSource === 'function' ? recordLinks.openVpcSource : null,
+            })
+            : null;
+          const vpcCandBadgeEl = vpcProv ? renderVpcCandidateBadge(provChipDoc, vpcProv) : null;
           const children = [
             ...(provenanceBackBtn ? [provenanceBackBtn] : []),
             el('div', { class: 'egd-ontology-human-prov-head' },
@@ -3495,6 +3692,7 @@ export function createOntologyZone(deps) {
               ),
               provenanceCloseBtn,
             ),
+            ...(vpcChipEl ? [el('div', { class: 'egd-ontology-human-prov-vpc', data: { testid: 'ontology-human-prov-vpc' } }, vpcChipEl, ...(vpcCandBadgeEl ? [vpcCandBadgeEl] : []))] : []),
           ];
           if (factSplitActive && selected.hasSplitFact === true && Array.isArray(prov.quotes) && prov.quotes.some((q) => q !== selected.title) && H.originalQuoteLabel) { // EGDESK_MEMBRAIN_FACT_SPLIT (default off)
             children.push(el('div', { class: 'egd-ontology-human-extras-label egd-ontology-human-prov-quote-label', data: { testid: 'ontology-human-provenance-quote-label' } }, H.originalQuoteLabel)); // EGDESK_MEMBRAIN_FACT_SPLIT (default off)
@@ -5728,6 +5926,16 @@ export function createOntologyZone(deps) {
             const entryNodes = sl.entries.map((entry) => {
               if (entry.parts && entry.parts.length) {
                 const groupHl = worldLoopOn && Boolean(entry.highlighted || v2.worldLoopHighlightedKeys?.has?.(entry.itemKey)); // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
+                const groupChipDoc = resolveVpcChipDoc(stage);
+                const groupVpcChip = entry.provenance?.vpcProvenance
+                  ? renderVpcProvenanceChip(groupChipDoc, entry.provenance.vpcProvenance, {
+                    asSpan: true,
+                    onOpenSource: typeof recordLinks?.openVpcSource === 'function' ? recordLinks.openVpcSource : null,
+                  })
+                  : null;
+                const groupCandBadge = entry.provenance?.vpcProvenance
+                  ? renderVpcCandidateBadge(groupChipDoc, entry.provenance.vpcProvenance)
+                  : null;
                 return el('div', {
                   class: `egd-ontology-human-group${entry.superseded ? ' egd-ontology-human-superseded' : ''}`,
                   data: { testid: 'ontology-human-group', kind: entry.kind, superseded: entry.superseded ? 'true' : 'false' },
@@ -5740,6 +5948,8 @@ export function createOntologyZone(deps) {
                     el('span', { class: 'egd-ontology-human-entry-title' }, ...hlText(entry.title)),
                     ...(entry.bodyText ? [el('span', { class: 'egd-ontology-human-entry-note', data: { testid: 'ontology-human-snapshot-body' } }, ...hlText(entry.bodyText))] : []),
                     ...(entry.note ? [el('span', { class: 'egd-ontology-human-entry-note' }, ...hlText(entry.note))] : []),
+                    ...(groupVpcChip ? [groupVpcChip] : []),
+                    ...(groupCandBadge ? [groupCandBadge] : []),
                   ),
                   el('div', { class: 'egd-ontology-human-parts', data: { testid: 'ontology-human-parts' } },
                     ...entry.parts.map((part) => {
@@ -5755,7 +5965,7 @@ export function createOntologyZone(deps) {
                   ),
                 );
               }
-              const wl = worldLoopOn ? worldLoopEntryExtra(entry, v2) : { cls: '', data: {}, nodes: [] }; // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
+              const wl = worldLoopOn ? worldLoopEntryExtra(entry, v2, stage) : { cls: '', data: {}, nodes: [] }; // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
               const ownerFallbackNodes = !worldLoopOn && entry.humanConfirmed && A?.confirmedByMe
                 ? [el('span', {
                   class: 'egd-ontology-human-owner-badge',
@@ -5763,6 +5973,16 @@ export function createOntologyZone(deps) {
                   data: { testid: 'ontology-human-owner-badge', owner: 'person' },
                 }, A.confirmedByMe)]
                 : [];
+              const fallbackChipDoc = resolveVpcChipDoc(stage);
+              const vpcFallbackChip = !worldLoopOn && entry.provenance?.vpcProvenance
+                ? renderVpcProvenanceChip(fallbackChipDoc, entry.provenance.vpcProvenance, {
+                  asSpan: true,
+                  onOpenSource: typeof recordLinks?.openVpcSource === 'function' ? recordLinks.openVpcSource : null,
+                })
+                : null;
+              const vpcFallbackCandBadge = !worldLoopOn && entry.provenance?.vpcProvenance
+                ? renderVpcCandidateBadge(fallbackChipDoc, entry.provenance.vpcProvenance)
+                : null;
               return humanBtn(
                 `egd-ontology-human-entry${entry.superseded ? ' egd-ontology-human-superseded' : ''}${entry.contradicts ? ' egd-ontology-human-contradicts' : ''}${wl.cls}`, // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
                 'ontology-human-entry',
@@ -5772,6 +5992,8 @@ export function createOntologyZone(deps) {
                 ...(entry.bodyText ? [el('span', { class: 'egd-ontology-human-entry-note', data: { testid: 'ontology-human-snapshot-body' } }, ...hlText(entry.bodyText))] : []),
                 ...(entry.note ? [el('span', { class: 'egd-ontology-human-entry-note' }, ...hlText(entry.note))] : []),
                 ...ownerFallbackNodes,
+                ...(vpcFallbackChip ? [vpcFallbackChip] : []),
+                ...(vpcFallbackCandBadge ? [vpcFallbackCandBadge] : []),
                 ...wl.nodes, // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
               );
             });
@@ -5842,14 +6064,28 @@ export function createOntologyZone(deps) {
             listPanelChildren.push(el('section', { class: 'egd-ontology-human-extras', data: { testid: 'ontology-human-extras' } },
               el('div', { class: 'egd-ontology-human-extras-label' }, H.extrasHeading),
               el('div', { class: 'egd-ontology-human-extras-list' },
-                ...listFocused.extras.map((item) => humanBtn(
-                  `egd-ontology-human-entry${item.superseded ? ' egd-ontology-human-superseded' : ''}`,
-                  'ontology-human-entry',
-                  item.itemKey,
-                  { kind: item.kind, superseded: item.superseded ? 'true' : 'false' },
-                  el('span', { class: 'egd-ontology-human-entry-title' }, ...hlText(item.title)),
-                  ...(item.note ? [el('span', { class: 'egd-ontology-human-entry-note' }, ...hlText(item.note))] : []),
-                )),
+                ...listFocused.extras.map((item) => {
+                  const extraChipDoc = resolveVpcChipDoc(stage);
+                  const extraVpcChip = item.provenance?.vpcProvenance
+                    ? renderVpcProvenanceChip(extraChipDoc, item.provenance.vpcProvenance, {
+                      asSpan: true,
+                      onOpenSource: typeof recordLinks?.openVpcSource === 'function' ? recordLinks.openVpcSource : null,
+                    })
+                    : null;
+                  const extraCandBadge = item.provenance?.vpcProvenance
+                    ? renderVpcCandidateBadge(extraChipDoc, item.provenance.vpcProvenance)
+                    : null;
+                  return humanBtn(
+                    `egd-ontology-human-entry${item.superseded ? ' egd-ontology-human-superseded' : ''}`,
+                    'ontology-human-entry',
+                    item.itemKey,
+                    { kind: item.kind, superseded: item.superseded ? 'true' : 'false' },
+                    el('span', { class: 'egd-ontology-human-entry-title' }, ...hlText(item.title)),
+                    ...(item.note ? [el('span', { class: 'egd-ontology-human-entry-note' }, ...hlText(item.note))] : []),
+                    ...(extraVpcChip ? [extraVpcChip] : []),
+                    ...(extraCandBadge ? [extraCandBadge] : []),
+                  );
+                }),
               ),
             ));
           }
@@ -5981,12 +6217,18 @@ export function createOntologyZone(deps) {
         } else if (savedMainTop > 0) {
           humanMain.scrollTop = savedMainTop;
         }
-        if (savedTopicsLeft > 0) topicsEl.scrollLeft = savedTopicsLeft;
+        const topicsCw = Number(topicsEl.clientWidth) || 0;
+        const topicsSw = Number(topicsEl.scrollWidth) || 0;
+        const topicsOverflow = topicsCw === 0 || topicsSw === 0 || topicsSw > topicsCw + 1;
+        if (topicsOverflow && savedTopicsLeft > 0) topicsEl.scrollLeft = savedTopicsLeft;
+        else if (!topicsOverflow) topicsEl.scrollLeft = 0;
         const activeSubjIdForScroll = hvm.focusedTopic?.id || null;
         if (activeSubjIdForScroll && (v2.lastScrolledSubjectId !== activeSubjIdForScroll || v2.lastScrolledQuery !== (v2.searchQuery || ''))) {
           v2.lastScrolledSubjectId = activeSubjIdForScroll;
           v2.lastScrolledQuery = v2.searchQuery || '';
-          try { topicButtonsById.get(activeSubjIdForScroll)?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' }); } catch { /* plain element */ }
+          if (topicsOverflow) {
+            try { topicButtonsById.get(activeSubjIdForScroll)?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' }); } catch { /* plain element */ }
+          }
         }
         if (restoreFocus) {
           if (restoreFocus.kind === 'topic') {
@@ -9261,6 +9503,30 @@ export function createOntologyZone(deps) {
 
     const id = `egd-ontology-card-${allocCardSeq()}`;
     const placement = options?.placement || resolveCanvasCardPlacement('ontology', { avoidHud: false, margin: 12 });
+    if (!options?.placement && placement && typeof document !== 'undefined') {
+      const railRect = document.getElementById?.('egd-desk-rail')?.getBoundingClientRect?.();
+      const bagRect = document.getElementById?.('egd-preset-bag')?.getBoundingClientRect?.();
+      const feNotice = document.getElementById?.('egd-first-entry-notice');
+      const feRect = (feNotice && !feNotice.hidden) ? feNotice.getBoundingClientRect?.() : null;
+      const chromeLayerOn = document.documentElement?.getAttribute?.('data-egd-card-chrome-layer') === '1';
+      const chromeH = chromeLayerOn ? 36 : 0;
+      const egdState = typeof window !== 'undefined' ? window.__egdesk?.state : null;
+      const pan = egdState?.pan || { x: 0, y: 0 };
+      const zoom = Number(egdState?.zoom) || 1;
+      const atDefaultCamera = Math.abs(Number(pan.x) || 0) < 0.5 && Math.abs(Number(pan.y) || 0) < 0.5 && Math.abs(zoom - 1) < 0.01;
+      if (atDefaultCamera && ((railRect && railRect.height > 0) || (bagRect && bagRect.width > 0))) {
+        const minLeft = Math.max(112, bagRect && bagRect.width > 0 ? Math.ceil(bagRect.right) + 12 : 112);
+        const topBase = Math.max(
+          railRect && railRect.height > 0 ? Math.ceil(railRect.bottom) + 8 : 59,
+          feRect && feRect.height > 0 && feRect.top < 200 ? Math.ceil(feRect.bottom) + 8 : 0,
+        );
+        const minTop = Math.max(96, topBase + chromeH);
+        const curX = Number(placement.x);
+        const curY = Number(placement.y);
+        if (Number.isFinite(curX) && curX < minLeft) placement.x = minLeft;
+        if (Number.isFinite(curY) && curY < minTop) placement.y = minTop;
+      }
+    }
     const deskWindow = spawnDeskWindowShell({
       id,
       kind: 'ontology',
@@ -9659,5 +9925,7 @@ export function createOntologyZone(deps) {
     return card;
   }
 
+  spawnOntologyMapCard.renderVpcProvenanceChip = renderVpcProvenanceChip;
+  spawnOntologyMapCard.renderVpcCandidateBadge = renderVpcCandidateBadge;
   return { spawnOntologyMapCard };
 }

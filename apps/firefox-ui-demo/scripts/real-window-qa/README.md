@@ -50,7 +50,7 @@
 EG-Desk 픽스처 QA 정책이 data: 페이지를 거절하므로 `run-case.mjs`는 케이스의 `url`/`then`/`also.url`이 data:면 디코드해 `$EGDESK_QA_OUT/fixtures/<케이스id>[-2].html`(UTF-8)로 쓰고 `http://127.0.0.1:8770/<파일>`로 바꿔 이동한다(포트: `EGDESK_QA_FIXTURE_PORT`). 서버(`fixture-server.mjs serve`)는 별도 프로세스로 뜨고 이미 떠 있으면 재사용, 직접 띄운 것만 끝에 종료한다. 대상: `cases-rws.mjs` 전부와 21번(`change-fixture.mjs`). 숫자 케이스 중 data: 없는 것은 그대로. 테스트: `node --test fixture-server.test.mjs cases-rws.test.mjs`.
 
 ## 브라우저 절차 케이스 (라운드 g, P1~P7)
-`cases-proc.mjs`(케이스 `P1`~`P7`, 배송지 폼 픽스처: 6칸 폼, "수령인" 변형, POST 제출 버튼, 비밀번호 칸)와 `run-proc.mjs`. 계약: `round-g-procedures.md` 5절. 절차 API(`/v1/procedures*`)는 브리지 `http://127.0.0.1:39218`(`EGDESK_BRIDGE`로 변경), 픽스처는 `fixture-server.mjs`가 `http://127.0.0.1:8770/proc-P<n>.html`로 서빙한다.
+`cases-proc.mjs`(케이스 `P1`~`P7`, 배송지 폼 픽스처: 6칸 폼, "수령인" 변형, POST 제출 버튼, 비밀번호 칸)와 `run-proc.mjs`. 과거 설계안 5절에 대응하는 사례이며 별도 내부 초안은 이 폴더에 없다. 현재 기준은 [브라우저 절차 기억](../../docs/BROWSER_TASK_PROCEDURE_MEMORY.md) 참조. 절차 API(`/v1/procedures*`)는 브리지 `http://127.0.0.1:39218`(`EGDESK_BRIDGE`로 변경), 픽스처는 `fixture-server.mjs`가 `http://127.0.0.1:8770/proc-P<n>.html`로 서빙한다.
 
 | 케이스 | 내용 |
 |---|---|

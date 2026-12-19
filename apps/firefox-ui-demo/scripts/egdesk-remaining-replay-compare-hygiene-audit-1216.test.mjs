@@ -84,10 +84,10 @@ function fileMode(filePath) {
 // 1. firefox-mcp-chat-harness.mjs
 // ============================================================================
 
-test('1a. firefox-mcp-chat-harness: removes hardcoded /Users/minsoocha paths and defaults cached entries to null', (t) => {
+test('1a. firefox-mcp-chat-harness: removes hardcoded user-home paths and defaults cached entries to null', (t) => {
   const tmp = makeTmpDir(t);
   const src = fs.readFileSync(path.join(HERE, 'firefox-mcp-chat-harness.mjs'), 'utf8');
-  assert.doesNotMatch(src, /\/Users\/minsoocha/);
+  assert.doesNotMatch(src, /\/Users\/[A-Za-z0-9._-]+/);
   assert.doesNotMatch(src, /96bbc051a9e217ad/);
 
   const scriptUrl = pathToFileURL(path.join(HERE, 'firefox-mcp-chat-harness.mjs')).href;
@@ -195,10 +195,10 @@ test('1c. firefox-mcp-chat-harness: inspectQaScreenshotFile opens with O_NOFOLLO
 // 2. rdp-result.py
 // ============================================================================
 
-test('2a. rdp-result.py: removes hardcoded /Users/minsoocha path and guards import (__main__)', (t) => {
+test('2a. rdp-result.py: removes hardcoded user-home path and guards import (__main__)', (t) => {
   const tmp = makeTmpDir(t);
   const src = fs.readFileSync(path.join(HERE, 'rdp-result.py'), 'utf8');
-  assert.doesNotMatch(src, /\/Users\/minsoocha/);
+  assert.doesNotMatch(src, /\/Users\/[A-Za-z0-9._-]+/);
   const imp = importPySubprocess('rdp-result.py', isolatedEnv(tmp));
   assert.equal(imp.status, 0, imp.stderr);
   assert.equal(imp.stdout.trim(), 'PY_IMPORT_OK');
@@ -290,10 +290,10 @@ test('2c. rdp-result.py: --run scrubs child env/output, decodes Korean UTF-8, an
 // 3. rdp-result2.py
 // ============================================================================
 
-test('3a. rdp-result2.py: removes /Users/minsoocha and /tmp/rdp_output.txt; guards import (__main__)', (t) => {
+test('3a. rdp-result2.py: removes the user home and /tmp/rdp_output.txt; guards import (__main__)', (t) => {
   const tmp = makeTmpDir(t);
   const src = fs.readFileSync(path.join(HERE, 'rdp-result2.py'), 'utf8');
-  assert.doesNotMatch(src, /\/Users\/minsoocha/);
+  assert.doesNotMatch(src, /\/Users\/[A-Za-z0-9._-]+/);
   assert.doesNotMatch(src, /\/tmp\/rdp_output\.txt/);
   const imp = importPySubprocess('rdp-result2.py', isolatedEnv(tmp));
   assert.equal(imp.status, 0, imp.stderr);
@@ -420,7 +420,7 @@ test('4a. apply-chat-patch.py: removes personal profile egtc3irr and adds __main
   const tmp = makeTmpDir(t);
   const src = fs.readFileSync(path.join(HERE, 'apply-chat-patch.py'), 'utf8');
   assert.doesNotMatch(src, /egtc3irr/);
-  assert.doesNotMatch(src, /\/Users\/minsoocha/);
+  assert.doesNotMatch(src, /\/Users\/[A-Za-z0-9._-]+/);
   const imp = importPySubprocess('apply-chat-patch.py', isolatedEnv(tmp));
   assert.equal(imp.status, 0, imp.stderr);
   assert.equal(imp.stdout.trim(), 'PY_IMPORT_OK');

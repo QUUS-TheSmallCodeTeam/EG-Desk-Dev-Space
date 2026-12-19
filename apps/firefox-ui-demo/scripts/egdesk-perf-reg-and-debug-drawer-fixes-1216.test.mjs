@@ -203,6 +203,7 @@ test('P1-1: syncActivePointerEntrySameFrame preserves HUD top-clamp & W10-09c in
     window: win, document: doc, viewport, layer, state,
     getCamera: () => camera,
     focusCard: () => {},
+    initialHudTopClamp: true,
   });
   ctrl.syncNow();
 

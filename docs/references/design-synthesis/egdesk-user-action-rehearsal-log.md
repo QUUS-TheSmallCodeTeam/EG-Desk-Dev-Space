@@ -91,7 +91,7 @@
 
 **후속 사용자 결정 — 2026-09-10:** Chat을 클릭해 활성화하면 그 안의 입력·스크롤을 사용하고 활성 상태를 시각적으로 구별한다. 빈 Canvas를 클릭하면 Chat의 활성 상태가 풀린다. 이후 포인터가 비활성 Chat 위에 있어도 두 손가락 동작으로 Canvas를 이동할 수 있으며, hover만으로 Chat이 다시 활성화되지 않는다. 별도 Pan 버튼 선택은 이 기본 흐름의 필수 절차가 아니다. 아래 동작과 응답은 교정 전 기록으로 보존한다. 새 규칙의 재리허설·구현 검증을 완료한 기록으로 바꾸지 않는다.
 
-사용자 역할: `01a0869d-53a7-7f51-84b2-a1da22cfbb55`. 별도 맥락이며 파일·도구·설계 문서를 읽지 않았다. Main이 문서 모형의 화면 반응을 반환했다.
+사용자 역할: `검토 기록 15`. 별도 맥락이며 파일·도구·설계 문서를 읽지 않았다. Main이 문서 모형의 화면 반응을 반환했다.
 
 ### 시작 화면과 목적
 
@@ -179,7 +179,7 @@ Canvas와 문서 위치는 그대로다. Pan 버튼은 계속 선택되어 있�
 <a id="fp02"></a>
 ## FP-02 — 자료 계정과 다른 AI 계정으로 담당자 준비
 
-**상태: 문서 모형 공백에서 중단.** 사용자 행동 선택 9회, 화면 응답 8회. 담당자 준비 목표는 미달성이다. 사용자 역할 `01a086ca-c21c-7641-8e1d-7d47aea7ee2f`, 화면 반응은 Main이 지정 문서에 근거해 중계했다. 사용자 역할은 처음부터 사용감 필드를 받았다.
+**상태: 문서 모형 공백에서 중단.** 사용자 행동 선택 9회, 화면 응답 8회. 담당자 준비 목표는 미달성이다. 사용자 역할 `검토 기록 16`, 화면 반응은 Main이 지정 문서에 근거해 중계했다. 사용자 역할은 처음부터 사용감 필드를 받았다.
 
 **가상 시작 조건**: 회사 자료 Browser는 계정 A로 로그인되어 있다. 개인 구독 B의 Engine 연결 설정은 이미 가져와 두었지만 Agent는 아직 만들지 않았다. 사용자 목적은 A를 바꾸지 않고 B를 쓰는 `문서 검토 담당`을 준비해 대화 가능한 상태에 도달하는 것이다. 1440×900 Desk의 빈 Canvas에 포인터가 있고, 키보드 포커스는 Canvas 제목이다. Dock에는 Browser·파일·Chat, 상단에는 검색·설정이 보인다.
 
@@ -434,7 +434,7 @@ WORLD 응답 중단: 사용자에게 다음 화면을 반환하지 않았다.
 <a id="fp03"></a>
 ## FP-03 — 두 파일 첨부와 판독 범위 확인
 
-**상태: 사용자 선택으로 축소한 A 단독 검토·근거 확인·의견 저장까지 도달.** B의 암호가 없어 원래 두 파일 비교는 미완료다. 사용자 역할 `01a086d4-1e95-7d72-868a-b585109a726b`는 처음부터 사용감을 기록했고 Main이 문서 모형의 화면 반응을 중계했다. 브리핑 단계 이동·댓글의 Chat 첨부·수정본 편집은 실행하지 않았다.
+**상태: 사용자 선택으로 축소한 A 단독 검토·근거 확인·의견 저장까지 도달.** B의 암호가 없어 원래 두 파일 비교는 미완료다. 사용자 역할 `검토 기록 17`는 처음부터 사용감을 기록했고 Main이 문서 모형의 화면 반응을 중계했다. 브리핑 단계 이동·댓글의 Chat 첨부·수정본 편집은 실행하지 않았다.
 
 사용자는 파일 첨부·검토에 익숙한 사무 사용자다. 목적은 `리허설 자료` 폴더의 가상 PDF A/B를 현재 담당자에게 비교 요청하고, 실제로 읽힌 범위를 확인한 뒤 결과의 관련 근거에 정정 의견을 남기는 것이다. 시작 화면은 준비된 Chat과 빈 작성기·첨부·전송 버튼이다. 메뉴와 첨부는 아직 없으며 포인터는 빈 Canvas, 키보드 포커스는 작성기에 있다.
 
@@ -1056,7 +1056,7 @@ A 단독 검토의 7쪽 지적과 저장된 내 의견이 유지됩니다. 추�
 <a id="fp04"></a>
 ## FP-04 — 다른 업무 중 Browser에 직접 개입하고 돌아오기
 
-**상태: 가상 정상 재인계 분기에서 목표 도달.** USER `01a086f9-8a97-7270-b2d3-692ed86c4166`는 별도 맥락에서 현재 화면과 목적만 받고, PM `01a086d9-f200-7bd3-96ff-9aa8b80a2297`은 WORLD 응답만 구성하며 Main이 중계했다. 9개 상호작용(대기·살펴보기 포함), 외생 관찰 1개, 완료 선언 1개를 기록했다.
+**상태: 가상 정상 재인계 분기에서 목표 도달.** USER `검토 기록 18`는 별도 맥락에서 현재 화면과 목적만 받고, PM `검토 기록 19`은 WORLD 응답만 구성하며 Main이 중계했다. 9개 상호작용(대기·살펴보기 포함), 외생 관찰 1개, 완료 선언 1개를 기록했다.
 
 1920×1080의 가상 Desk에 Chat과 Browser가 별도 View로 보인다. Chat 작성기는 비어 있고 포커스가 있다. Browser에는 비민감 가상 양식의 `항목명`, `수량 10`이 있으며 `Agent 입력 중 / 일시 중지 / 직접 입력 / 중지 / Chat으로 돌아가기`가 보인다. 포인터는 빈 Canvas다.
 
@@ -1093,7 +1093,7 @@ Chat 작성기에 다음 초안이 표시됩니다.
 
 문장은 작성기 안에 남아 있고 대화에 새 말풍선은 추가되지 않았습니다. 키보드 포커스는 Chat 작성기에, 포인터는 빈 Canvas에 있습니다. Browser의 수량은 10이며 ‘Agent 입력 중’ 표시가 유지됩니다.
 
-**모형 근거 — EXPLICIT**: /Users/minsoocha/Projects/EG-Desk-Dev-Space/docs/references/design-synthesis/egdesk-ux-realization-proposals.md #ux-detail-chat-entry, 1685–1702; /Users/minsoocha/Projects/EG-Desk-Dev-Space/ideas/confirmed/EGDESK_PRODUCT_INTERACTION_TRACE_ATLAS.md #atlas-ai-01, 795–807
+**모형 근거 — EXPLICIT**: docs/references/design-synthesis/egdesk-ux-realization-proposals.md #ux-detail-chat-entry, 1685–1702; ideas/confirmed/EGDESK_PRODUCT_INTERACTION_TRACE_ATLAS.md #atlas-ai-01, 795–807
 
 **모형 주석**: CASE_INIT의 OS 포커스 비간섭 fixture를 유지했다. 전송·새 Agent 호출·Browser 입력 변경·작업 완료·외부 제출 사건을 생성하지 않았다. 초안의 영속 저장 완료는 판정하지 않았다.
 
@@ -1122,7 +1122,7 @@ Chat 작성기에 다음 초안이 표시됩니다.
 
 Browser 관찰·제어 영역에 Agent 입력권의 양보 요청 상태가 표시됩니다. 사용자에게 입력권이 반환됐다는 확인은 아직 없습니다. 수량은 10이고, Chat 작성기의 검토 메모 초안은 그대로 남아 있습니다. 포인터는 ‘직접 입력’ 버튼 위에 있습니다.
 
-**모형 근거 — DERIVED**: /Users/minsoocha/Projects/EG-Desk-Dev-Space/docs/references/design-synthesis/egdesk-ux-realization-proposals.md #ux-detail-e24-computer-use-control, 2817–2828, 2842–2846; /Users/minsoocha/Projects/EG-Desk-Dev-Space/ideas/confirmed/EGDESK_PRODUCT_INTERACTION_TRACE_ATLAS.md #atlas-cu-01, 1230–1233
+**모형 근거 — DERIVED**: docs/references/design-synthesis/egdesk-ux-realization-proposals.md #ux-detail-e24-computer-use-control, 2817–2828, 2842–2846; ideas/confirmed/EGDESK_PRODUCT_INTERACTION_TRACE_ATLAS.md #atlas-cu-01, 1230–1233
 
 **모형 주석**: 직접 입력 클릭을 인계 요청으로 반영했다. Agent 양보와 사용자 입력권 반환의 확인 사건은 생성하지 않았다. 클릭 이후 정확한 키보드 포커스 목적지는 출처에 명시되지 않아 단정하지 않았다. 양식 입력칸에 포커스가 있다고 처리하지 않았다. 초기 목표의 수량 변경 의도를 앱 입력으로 적용하지 않았다. 실행 종료·완료·외부 제출 사건도 없다.
 
@@ -1151,7 +1151,7 @@ Browser 관찰·제어 영역에 Agent 입력권의 양보 요청 상태가 표�
 
 관찰·제어 영역은 여전히 양보 요청 상태입니다. 입력권 반환 확인은 표시되지 않았습니다. Browser의 수량은 10이고 Chat의 검토 메모 초안은 그대로입니다. 포인터는 ‘직접 입력’ 버튼 위에 있습니다.
 
-**모형 근거 — DERIVED**: /Users/minsoocha/Projects/EG-Desk-Dev-Space/docs/references/design-synthesis/egdesk-ux-realization-proposals.md #ux-detail-e24-computer-use-control, 2817–2828, 2842–2846; /Users/minsoocha/Projects/EG-Desk-Dev-Space/ideas/confirmed/EGDESK_PRODUCT_INTERACTION_TRACE_ATLAS.md #atlas-cu-01, 1233
+**모형 근거 — DERIVED**: docs/references/design-synthesis/egdesk-ux-realization-proposals.md #ux-detail-e24-computer-use-control, 2817–2828, 2842–2846; ideas/confirmed/EGDESK_PRODUCT_INTERACTION_TRACE_ATLAS.md #atlas-cu-01, 1233
 
 **모형 주석**: 가상 시간 2초 경과만 반영했다. 인계 확인 응답은 제공되지 않았다. 문서는 2초 후 반환 성공이나 실패를 확정하지 않는다. 시간 경과를 반환 확인·시간 초과로 바꾸지 않았다. 키보드 포커스의 새 목적지, 추가 입력, Agent 작업 완료 사건을 생성하지 않았다.
 
@@ -1180,7 +1180,7 @@ Browser 관찰·제어 영역에 Agent 입력권의 양보 요청 상태가 표�
 
 관찰·제어 영역에 양보 요청 상태와 ‘중지’ 버튼이 보입니다. 입력권 반환 확인은 아직 없습니다. 포인터 위치는 바뀌지 않았습니다.
 
-**모형 근거 — UNSPECIFIED**: /Users/minsoocha/Projects/EG-Desk-Dev-Space/docs/references/design-synthesis/egdesk-ux-realization-proposals.md #ux-detail-e24-computer-use-control, 2817–2834, 2842–2846; /Users/minsoocha/Projects/EG-Desk-Dev-Space/ideas/confirmed/EGDESK_PRODUCT_INTERACTION_TRACE_ATLAS.md #atlas-cu-01, 1233
+**모형 근거 — UNSPECIFIED**: docs/references/design-synthesis/egdesk-ux-realization-proposals.md #ux-detail-e24-computer-use-control, 2817–2834, 2842–2846; ideas/confirmed/EGDESK_PRODUCT_INTERACTION_TRACE_ATLAS.md #atlas-cu-01, 1233
 
 **모형 주석**: 양보 요청과 반환 확인의 구분, 관찰 화면의 중지 유지에는 명시 근거가 있다. 양보 대기 중 ‘일시 중지’·‘직접 입력’의 활성 여부와 추가 버튼·안내 문구는 지정 출처에서 특정되지 않는다. 주변 화면을 임의로 보충하지 않았다. 살펴보기는 상태 재검사나 재시도 요청으로 처리하지 않았다. 인계 확인·포커스 이전·추가 실행 사건은 없다.
 
@@ -1221,7 +1221,7 @@ Browser 관찰·제어 영역에 Agent 입력권의 양보 요청 상태가 표�
 
 Browser의 수량 입력칸에 키보드 포커스가 놓입니다. 값은 10으로 유지됩니다. 포인터는 입력칸의 ‘10’ 위에 있습니다. 현재 제어자는 사용자이며 Agent 입력은 불가 상태입니다.
 
-**모형 근거 — DERIVED**: /Users/minsoocha/Projects/EG-Desk-Dev-Space/docs/references/design-synthesis/egdesk-ux-realization-proposals.md #ux-detail-view, 1571–1575; #ux-detail-e24-computer-use-control, 2817–2828; /Users/minsoocha/Projects/EG-Desk-Dev-Space/ideas/confirmed/EGDESK_PRODUCT_INTERACTION_TRACE_ATLAS.md #atlas-v-01, 451–455
+**모형 근거 — DERIVED**: docs/references/design-synthesis/egdesk-ux-realization-proposals.md #ux-detail-view, 1571–1575; #ux-detail-e24-computer-use-control, 2817–2828; ideas/confirmed/EGDESK_PRODUCT_INTERACTION_TRACE_ATLAS.md #atlas-v-01, 451–455
 
 **모형 주석**: 사용자 입력권이 확인된 현재 상태에서 입력칸 클릭을 포커스 이동으로만 반영했다. 값 전체 선택 여부와 정확한 캐럿 위치는 지정되지 않아 추정하지 않았다. 수량 변경·제출·Agent 재개 사건은 없다. Chat 초안은 그대로 유지된다.
 
@@ -1250,7 +1250,7 @@ Browser의 수량 입력칸에 키보드 포커스가 놓입니다. 값은 10으
 
 수량 입력칸의 값은 10이며 키보드 포커스는 해당 입력칸에 있습니다. 포인터는 ‘10’ 위에 그대로 있습니다.
 
-**모형 근거 — UNSPECIFIED**: /Users/minsoocha/Projects/EG-Desk-Dev-Space/docs/references/design-synthesis/egdesk-ux-realization-proposals.md #ux-detail-view, 1571–1575; /Users/minsoocha/Projects/EG-Desk-Dev-Space/ideas/confirmed/EGDESK_PRODUCT_INTERACTION_TRACE_ATLAS.md #atlas-v-01, 451–455
+**모형 근거 — UNSPECIFIED**: docs/references/design-synthesis/egdesk-ux-realization-proposals.md #ux-detail-view, 1571–1575; ideas/confirmed/EGDESK_PRODUCT_INTERACTION_TRACE_ATLAS.md #atlas-v-01, 451–455
 
 **모형 주석**: 출처는 Browser 콘텐츠의 입력 처리를 해당 사이트·Browser에 맡기지만 이 익명 수량 입력칸의 더블클릭 선택 동작은 정의하지 않는다. 입력칸 유형과 선택 동작이 미설정된 사이트 fixture 공백이다. EG-Desk의 제품 정책이나 실행 응답 공백으로 분류하지 않는다. ‘10 전체 선택됨’과 ‘선택되지 않음’ 어느 쪽도 확정하지 않았다. 선택 범위는 후속 입력의 대체 범위에 영향을 주므로 임의 보충하지 않았다. 수량 변경·제출·Agent 재개 사건은 없다. Chat 초안은 유지된다.
 
@@ -1289,7 +1289,7 @@ Browser의 수량 입력칸에 키보드 포커스가 놓입니다. 값은 10으
 
 수량 입력칸의 값이 12로 바뀝니다. 선택 강조는 해제되고 입력 커서는 ‘12’ 뒤에 놓입니다. 키보드 포커스는 수량 입력칸에, 포인터는 같은 위치에 있습니다. 현재 제어자는 사용자이며 Agent 입력은 불가 상태입니다.
 
-**모형 근거 — DERIVED**: /Users/minsoocha/Projects/EG-Desk-Dev-Space/docs/references/design-synthesis/egdesk-ux-realization-proposals.md #ux-detail-view, 1571–1575; #ux-detail-e24-computer-use-control, 2817–2828
+**모형 근거 — DERIVED**: docs/references/design-synthesis/egdesk-ux-realization-proposals.md #ux-detail-view, 1571–1575; #ux-detail-e24-computer-use-control, 2817–2828
 
 **모형 주석**: PLATFORM-FIXTURE: 선택된 ‘10’을 실제 USER 입력 문자열 ‘12’로 대체했다. 양식의 입력값 변경만 반영했다. 서버 저장·외부 제출·작업 완료를 의미하지 않는다. ‘Agent에게 돌려주기’는 아직 선택되지 않았으므로 재관찰 응답과 Agent 입력 재개를 발생시키지 않았다. Chat 초안은 그대로 유지된다.
 
@@ -1318,7 +1318,7 @@ Browser의 수량 입력칸에 키보드 포커스가 놓입니다. 값은 10으
 
 관찰·제어 영역이 ‘Agent 입력 중’으로 바뀌고 현재 제어자는 Agent로 표시됩니다. Browser의 수량은 12로 유지됩니다. ‘일시 중지’, ‘직접 입력’, ‘중지’와 ‘Chat으로 돌아가기’가 보입니다. Chat의 검토 메모 초안은 그대로이며 포인터는 반환 버튼을 누른 위치에 있습니다.
 
-**모형 근거 — DERIVED**: /Users/minsoocha/Projects/EG-Desk-Dev-Space/docs/references/design-synthesis/egdesk-ux-realization-proposals.md #ux-detail-e24-computer-use-control, 2817–2828; #ux-detail-browser, 2338–2342; /Users/minsoocha/Projects/EG-Desk-Dev-Space/ideas/confirmed/EGDESK_PRODUCT_INTERACTION_TRACE_ATLAS.md #atlas-cu-01, 1233
+**모형 근거 — DERIVED**: docs/references/design-synthesis/egdesk-ux-realization-proposals.md #ux-detail-e24-computer-use-control, 2817–2828; #ux-detail-browser, 2338–2342; ideas/confirmed/EGDESK_PRODUCT_INTERACTION_TRACE_ATLAS.md #atlas-cu-01, 1233
 
 **모형 주석**: 실제 반환 클릭이 들어왔으므로 Main이 사전 제공한 정상 재관찰 응답 fixture를 적용했다. 대상·계정·허용 범위 일치와 수정된 내용·포커스 재관찰 확인 뒤 같은 Run의 입력 재개 상태로 전환했다. 클릭 전에 자동 재개하지 않았으며 별도의 미제공 성공 응답을 생성하지 않았다. 제어 상태의 재개만 반영했다. Agent의 추가 양식 입력·작업 완료·외부 제출 사건은 없다. 특정 양식칸으로의 추가 포커스 이동이나 Chat 복귀 행동은 생성하지 않았다.
 
@@ -1351,7 +1351,7 @@ Browser의 수량 입력칸에 키보드 포커스가 놓입니다. 값은 10으
 
 새 말풍선은 추가되지 않았습니다. Browser의 수량은 12이며 ‘Agent 입력 중’ 표시가 유지됩니다.
 
-**모형 근거 — DERIVED**: /Users/minsoocha/Projects/EG-Desk-Dev-Space/docs/references/design-synthesis/egdesk-ux-realization-proposals.md #ux-detail-browser, 2338–2342; #ux-detail-run-control, 2186–2190; /Users/minsoocha/Projects/EG-Desk-Dev-Space/ideas/confirmed/EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md #impl-context-share, 1430
+**모형 근거 — DERIVED**: docs/references/design-synthesis/egdesk-ux-realization-proposals.md #ux-detail-browser, 2338–2342; #ux-detail-run-control, 2186–2190; ideas/confirmed/EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md #impl-context-share, 1430
 
 **모형 주석**: 실제 복귀 클릭에 따라 기존 Chat·초안·Canvas 시점으로 돌아가는 규칙을 적용했다. 새 Chat이나 Run을 만들지 않았다. 초안 문구는 실제 작성된 그대로 유지했다. 수량이 변경됐다는 이유로 ‘변경 예정’을 자동 수정하지 않았다. Chat 작성기의 정확한 캐럿 위치는 새로 지정하지 않았다. 목표 판정은 초안 보존, 사용자 입력에 따른 수량 12, 확인된 제어 반환 후 Agent 입력 재개, 기존 Chat 복귀에 한정한다. Agent의 남은 양식 입력 완료·외부 제출·실제 실행 성공 사건은 생성하지 않았다.
 
@@ -1380,7 +1380,7 @@ Browser의 수량 입력칸에 키보드 포커스가 놓입니다. 값은 10으
 
 화면은 그대로입니다. 기존 Chat 작성기에 전송되지 않은 검토 메모 초안이 남아 있습니다. Browser의 수량은 12이며 ‘Agent 입력 중’ 표시가 유지됩니다.
 
-**모형 근거 — DERIVED**: /Users/minsoocha/Projects/EG-Desk-Dev-Space/docs/references/design-synthesis/egdesk-ux-realization-proposals.md #ux-detail-run-control, 2186–2190; #ux-detail-browser, 2338–2342; #ux-detail-e24-computer-use-control, 2817–2828
+**모형 근거 — DERIVED**: docs/references/design-synthesis/egdesk-ux-realization-proposals.md #ux-detail-run-control, 2186–2190; #ux-detail-browser, 2338–2342; #ux-detail-e24-computer-use-control, 2817–2828
 
 **모형 주석**: 완료 선언은 단계10까지의 모형 상태 및 FP-04의 한정된 목표와 일치한다. ‘여기서 마친다’는 리허설 종료 선언으로만 해석했다. Agent 중지·Chat 닫기·초안 전송으로 처리하지 않았다. 새 화면 전환이나 성공 사건은 없다. 남은 양식 입력 완료·외부 제출·실제 runtime 성공은 판정하지 않는다.
 
@@ -1438,7 +1438,7 @@ RWS-0002/0003/0029의 분리 소유·의존성·정확한 대상 범위를 가�
 선택 0/1
 ‘허용’, ‘거부’, ‘보류’ 버튼이 보입니다.
 
-**모형 근거 — DERIVED**: /Users/minsoocha/Projects/EG-Desk-Dev-Space/docs/references/design-synthesis/egdesk-ux-realization-proposals.md #ux-detail-approval, 2226–2237, 2249–2251; /Users/minsoocha/Projects/EG-Desk-Dev-Space/ideas/confirmed/EGDESK_PRODUCT_INTERACTION_TRACE_ATLAS.md #atlas-ai-07, 1053–1062
+**모형 근거 — DERIVED**: docs/references/design-synthesis/egdesk-ux-realization-proposals.md #ux-detail-approval, 2226–2237, 2249–2251; ideas/confirmed/EGDESK_PRODUCT_INTERACTION_TRACE_ATLAS.md #atlas-ai-07, 1053–1062
 
 **모형 주석**: PLATFORM-FIXTURE: 실제 클릭으로 검토 화면만 열었다. 승인 대상은 메일별 세 건이 아니라 고정된 세 메일을 포함하는 행동 한 건이며 처음에는 미선택이다. 대상 제목·ID·계정·변경 범위는 CASE_INIT에서 제공된 값이다. 추가 비용·만료 시각·실행자 고유 식별값은 임의로 채우지 않았다. 검토 진입 시 CASE_INIT에 명시된 A 기여 도착·검증 모형 사건을 한 번 반영했다. B는 계속 실행되고 종합은 B 조건을 기다린다. 현재 본문은 승인 검토로 바뀌었으므로 배경 Task 갱신을 새 알림이나 상시 상태 영역으로 추가하지 않았다. 기여 도착으로 포커스를 옮기지 않았다. 승인 저장·provider 반영·메일 변경 사건은 아직 없다.
 
@@ -1474,7 +1474,7 @@ RWS-0002/0003/0029의 분리 소유·의존성·정확한 대상 범위를 가�
 
 ‘허용’, ‘거부’, ‘보류’ 버튼이 그대로 보입니다. 포인터와 포커스는 체크박스에 있습니다.
 
-**모형 근거 — DERIVED**: /Users/minsoocha/Projects/EG-Desk-Dev-Space/docs/references/design-synthesis/egdesk-ux-realization-proposals.md #ux-detail-approval, 2228–2237, 2251–2261
+**모형 근거 — DERIVED**: docs/references/design-synthesis/egdesk-ux-realization-proposals.md #ux-detail-approval, 2228–2237, 2251–2261
 
 **모형 주석**: PLATFORM-FIXTURE: 미선택 체크박스를 선택 상태로 전환했다. 변경된 것은 검토 선택 집합뿐이다. 세 메일을 포함하는 행동 한 건이며 승인 결정은 아직 pending이다. 승인 저장·provider 반영·메일 변경 사건은 없다. 기여 A의 검증 상태, B의 실행 상태, 종합의 B 조건 대기는 유지한다.
 
@@ -1510,7 +1510,7 @@ RWS-0002/0003/0029의 분리 소유·의존성·정확한 대상 범위를 가�
 
 하단에는 ‘뒤로’와 ‘결정 확정’이 보입니다.
 
-**모형 근거 — UNSPECIFIED**: /Users/minsoocha/Projects/EG-Desk-Dev-Space/docs/references/design-synthesis/egdesk-ux-realization-proposals.md #ux-detail-approval, 2237–2241, 2249, 2259–2261
+**모형 근거 — UNSPECIFIED**: docs/references/design-synthesis/egdesk-ux-realization-proposals.md #ux-detail-approval, 2237–2241, 2249, 2259–2261
 
 **모형 주석**: ‘허용’ 클릭은 최종 확인 화면을 여는 단계다. ‘결정 확정’ 입력은 아직 없으므로 승인 저장이나 provider 응답을 발생시키지 않았다. 문서는 최종 확인에 기간·추가 비용을 생략 없이 표시하도록 요구하지만 해당 표시값은 이번 fixture에 제공되지 않았다. 임의의 만료값·무기한 권한·비용 0을 넣지 않았다. 이 공백은 WORLD 승인정보 fixture 부족이다. 제품의 최종 확인 UI 명세 부족으로 집계하지 않는다. JSON의 source_gap은 이 모형 입력 공백을 나타낸다. ‘결정 확정’의 활성 여부는 미정으로 남겼다. fixture 정보 부족을 실제 로딩 실패나 권한 오류로 만들지 않았다. A 기여 검증, B 실행, 종합의 B 조건 대기는 유지된다.
 
@@ -1553,7 +1553,7 @@ RWS-0002/0003/0029의 분리 소유·의존성·정확한 대상 범위를 가�
 
 메일 변경 완료는 표시되지 않습니다.
 
-**모형 근거 — DERIVED**: /Users/minsoocha/Projects/EG-Desk-Dev-Space/docs/references/design-synthesis/egdesk-ux-realization-proposals.md #ux-detail-approval, 2239–2245, 2259–2261; /Users/minsoocha/Projects/EG-Desk-Dev-Space/ideas/confirmed/EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md #impl-approval-receipts, 1841–1855
+**모형 근거 — DERIVED**: docs/references/design-synthesis/egdesk-ux-realization-proposals.md #ux-detail-approval, 2239–2245, 2259–2261; ideas/confirmed/EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md #impl-approval-receipts, 1841–1855
 
 **모형 주석**: 실제 ‘결정 확정’ 입력 뒤 CASE_INIT에서 제공한 정상 로컬 승인 저장 응답 fixture를 첫 단계로 적용했다. 검토한 범위와 동일한 일회 결정만 기록했다. 별도 provider 반영 확인 응답은 아직 적용하지 않았다. 로컬 결정 저장을 provider 반영이나 메일 metadata 변경 완료로 처리하지 않았다. 이는 모형의 승인 기록이며 실제 사용자 권한 부여·가격 검증·메일 변경 증거가 아니다. A 기여 검증, B 실행, 종합의 B 조건 대기는 유지된다. 해당 배경 상태를 새 알림으로 추가하거나 포커스를 옮기지 않았다.
 
@@ -1584,7 +1584,7 @@ RWS-0002/0003/0029의 분리 소유·의존성·정확한 대상 범위를 가�
 
 자료 검토 A·B와 검토 종합의 진행 행은 현재 승인 본문에 보이지 않습니다. Chat 작성기는 유지되며 포인터 위치는 그대로입니다.
 
-**모형 근거 — DERIVED**: /Users/minsoocha/Projects/EG-Desk-Dev-Space/docs/references/design-synthesis/egdesk-ux-realization-proposals.md #ux-detail-approval, 2226–2237, 2249–2251, 2261; #ux-detail-e24-ontology-inspect, 2651
+**모형 근거 — DERIVED**: docs/references/design-synthesis/egdesk-ux-realization-proposals.md #ux-detail-approval, 2226–2237, 2249–2251, 2261; #ux-detail-e24-ontology-inspect, 2651
 
 **모형 주석**: 현재 본문은 업무 진행 목록 대신 승인 상세를 표시한다. ‘대화로 돌아가기’를 별도의 ‘업무 상세로 돌아가기’ 버튼으로 바꾸지 않았다. A 기여 검증, B 실행, 종합의 B 조건 대기는 내부 모형 상태로 유지되지만 현재 화면에 보이는 진행 증거로 제시하지 않았다. 상시 진행 바·추가 안내·알림을 만들지 않았다. 살펴보기를 화면 전환이나 provider 조회로 처리하지 않았다. 별도 provider 확인·메일 변경 사건은 아직 없다.
 
@@ -1613,7 +1613,7 @@ RWS-0002/0003/0029의 분리 소유·의존성·정확한 대상 범위를 가�
 
 승인 상세가 닫히고 같은 담당자 Chat의 기존 대화 본문으로 돌아옵니다. 상단에는 담당자 이름과 ‘방 목록’이 보이고, 작성기와 ‘전송’ 버튼은 유지됩니다. 새 대화 메시지는 추가되지 않았습니다.
 
-**모형 근거 — DERIVED**: /Users/minsoocha/Projects/EG-Desk-Dev-Space/docs/references/design-synthesis/egdesk-ux-realization-proposals.md #ux-detail-approval, 2226–2237, 2253–2261; #ux-detail-chat-entry, 1667, 1671–1673
+**모형 근거 — DERIVED**: docs/references/design-synthesis/egdesk-ux-realization-proposals.md #ux-detail-approval, 2226–2237, 2253–2261; #ux-detail-chat-entry, 1667, 1671–1673
 
 **모형 주석**: 실제 ‘대화로 돌아가기’ 클릭을 대화 본문 복귀로 적용했다. 별도의 업무 목록 복귀 버튼이나 상시 진행 바를 생성하지 않았다. 저장된 일회 허용 결정은 유지된다. 화면 복귀를 승인 취소·거부·provider 응답으로 처리하지 않았다. A 기여 검증, B 실행, 종합의 B 조건 대기는 유지되지만 이 복귀만으로 그 상태를 보여주는 새 메시지나 진행 영역을 만들지 않았다. provider 반영 확인·메일 변경·추가 Task 완료 사건은 없다.
 
@@ -1642,7 +1642,7 @@ RWS-0002/0003/0029의 분리 소유·의존성·정확한 대상 범위를 가�
 
 담당자 Chat의 기존 대화 본문과 작성기가 그대로 보입니다. 포인터는 움직이지 않았고 새 메시지나 상세 화면은 열리지 않았습니다.
 
-**모형 근거 — UNSPECIFIED**: /Users/minsoocha/Projects/EG-Desk-Dev-Space/docs/references/design-synthesis/egdesk-ux-realization-proposals.md #ux-detail-chat-entry, 1683–1689; #ux-detail-run-control, 2170–2190
+**모형 근거 — UNSPECIFIED**: docs/references/design-synthesis/egdesk-ux-realization-proposals.md #ux-detail-chat-entry, 1683–1689; #ux-detail-run-control, 2170–2190
 
 **모형 주석**: WORLD의 기존 대화 fixture에 A·B 관련 메시지 본문, 참조, 현재 노출된 상세 링크가 제공되지 않았다. 특정 메시지나 링크가 있다고 만들거나 없다고 단정하지 않는다. 문서는 Chat의 짧은 설명과 Canvas 정본 상태 링크를 허용하지만, 이 시작 상태에서 실제로 보이는 항목은 특정하지 못한다. 구형 ‘활동 N건’·‘진행 N건’ 경로를 상시 업무 영역으로 복원하지 않았다. 현재 공백은 대화·진입 표시 fixture 부족이며, 최신 결정과 충돌하지 않는 진입 경로의 문서 정합성은 별도로 남는다. 살펴보기를 업무 상세 열기·상태 조회로 처리하지 않았다. A 기여 검증, B 실행, 종합의 B 조건 대기는 유지되며 provider 확인·메일 변경 사건은 없다.
 
@@ -1653,7 +1653,7 @@ RWS-0002/0003/0029의 분리 소유·의존성·정확한 대상 범위를 가�
 <a id="fp06"></a>
 ## FP-06 — 한 Board를 닫고 공유 터미널은 다른 Board에서 유지
 
-**상태: 가상 공동 유지·정상 응답 분기에서 목표 도달.** 별도 사용자 역할 `01a08750-67a0-7be3-a111-a7c03c05f469`는 5번 클릭 뒤 완료를 선언했다. PM이 선정한 출처·시작 모형을 Main이 읽고 화면 응답을 반환했다. 처음 부팅·Board 생성·단일 소유 분기·실패 복구는 수행하지 않았다.
+**상태: 가상 공동 유지·정상 응답 분기에서 목표 도달.** 별도 사용자 역할 `검토 기록 20`는 5번 클릭 뒤 완료를 선언했다. PM이 선정한 출처·시작 모형을 Main이 읽고 화면 응답을 반환했다. 처음 부팅·Board 생성·단일 소유 분기·실패 복구는 수행하지 않았다.
 
 목표: 자료 검토 A의 현재 배치를 저장하고 닫는다. 운영 점검 B의 공유 터미널이 유지되는지 확인한 뒤 A를 다시 연다.
 
@@ -1842,7 +1842,7 @@ A의 저장한 r4 배치와 B가 유지하는 공유 터미널이 그대로 남�
 <a id="fp07"></a>
 ## FP-07 — 다른 PC의 자료 가져오기와 제한 공유·철회
 
-**상태: 가상 정상 가져오기·공유·철회 분기에서 목표 도달.** USER `01a08754-f7e4-7792-93bf-e1e563b9d65b`는 별도 맥락을 유지했다. 첫 2단계는 PM이 WORLD, Main이 중계했고 3단계부터 Main이 같은 출처·상태를 이어받았다. 이미 열린 파일 가져오기 미리보기에서 시작했으며 최초 진입·상대 첫 도착 UX·실행환경 전체 복원은 미수행이다. 완료 선언에서도 공유 진입 재탐색과 기기·세션 해석의 부담이 남았다.
+**상태: 가상 정상 가져오기·공유·철회 분기에서 목표 도달.** USER `검토 기록 21`는 별도 맥락을 유지했다. 첫 2단계는 PM이 WORLD, Main이 중계했고 3단계부터 Main이 같은 출처·상태를 이어받았다. 이미 열린 파일 가져오기 미리보기에서 시작했으며 최초 진입·상대 첫 도착 UX·실행환경 전체 복원은 미수행이다. 완료 선언에서도 공유 진입 재탐색과 기기·세션 해석의 부담이 남았다.
 
 목표: 새 PC에서 정본 D1을 확인하고 동료 지민/계정 C에게 D1 하나만 보기 권한으로 공유한 후 철회한다. 가져온 데이터 전체의 공유가 아니다.
 
@@ -1888,7 +1888,7 @@ A의 저장한 r4 배치와 B가 유지하는 공유 터미널이 그대로 남�
 
 ‘Board’, ‘Chat’, ‘자료’, ‘Snapshot’, ‘충돌’ 탭이 보이며 ‘가져오기 실행’ 버튼이 활성화됩니다. 포인터와 포커스는 ‘새 사본’ 선택 항목에 있습니다. 아직 미리보기 상태이며 Desk에 적용되지는 않았습니다.
 
-**모형 근거 — DERIVED**: /Users/minsoocha/Projects/EG-Desk-Dev-Space/docs/references/design-synthesis/egdesk-ux-realization-proposals.md #ux-detail-portable, 2578–2587; /Users/minsoocha/Projects/EG-Desk-Dev-Space/ideas/confirmed/EGDESK_PRODUCT_INTERACTION_TRACE_ATLAS.md #atlas-data-01, 1260
+**모형 근거 — DERIVED**: docs/references/design-synthesis/egdesk-ux-realization-proposals.md #ux-detail-portable, 2578–2587; ideas/confirmed/EGDESK_PRODUCT_INTERACTION_TRACE_ATLAS.md #atlas-data-01, 1260
 
 **모형 주석**: PLATFORM-FIXTURE: 실제 클릭으로 가져오기 방식만 ‘새 사본’으로 선택했다. 기존 정상 검사 fixture와 선택된 포함 목록이 유지되므로 방식 선택 조건이 충족되어 실행 버튼을 활성화했다. 새 논리 ID 생성·로컬 가져오기 적용·확인 응답은 아직 발생하지 않았다. D1과 D2의 구분도 유지된다. 공유 대상·수신자·권한은 선택하지 않았으며 초대·로그인 복제·실행 재개 사건은 없다.
 
@@ -1926,7 +1926,7 @@ Sidebar의 저장한 Board 목록에 ‘자료 검토 A’ 행과 행 메뉴 ‘
 
 원래 PC의 경로·계정은 연결되지 않은 상태입니다. 포인터는 직전 ‘가져오기 실행’ 버튼을 누른 위치에 있습니다.
 
-**모형 근거 — DERIVED**: /Users/minsoocha/Projects/EG-Desk-Dev-Space/docs/references/design-synthesis/egdesk-ux-realization-proposals.md #ux-detail-portable, 2578–2587; #ux-detail-agenda, 1412–1418; /Users/minsoocha/Projects/EG-Desk-Dev-Space/ideas/confirmed/EGDESK_PRODUCT_INTERACTION_TRACE_ATLAS.md #atlas-data-01, 1260; #atlas-ag-02, 380–390; /Users/minsoocha/Projects/EG-Desk-Dev-Space/ideas/confirmed/EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md #tech-portable-bundle, 1107–1116
+**모형 근거 — DERIVED**: docs/references/design-synthesis/egdesk-ux-realization-proposals.md #ux-detail-portable, 2578–2587; #ux-detail-agenda, 1412–1418; ideas/confirmed/EGDESK_PRODUCT_INTERACTION_TRACE_ATLAS.md #atlas-data-01, 1260; #atlas-ag-02, 380–390; ideas/confirmed/EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md #tech-portable-bundle, 1107–1116
 
 **모형 주석**: 명시적 실행 클릭 뒤 사전 제공된 로컬 가져오기 확인 응답을 적용했다. 선택한 다섯 항목을 새 사본으로 연결하고 원 lineage를 보존했다. D1과 D2는 별도 identity로 유지한다. 정본 표시는 묶음에 포함된 D1 r1의 구분이며 원 PC의 현재 원본을 재조회했다는 뜻이 아니다. 로컬 적용 확인을 대표 참조 전체의 재열기 검증이나 원 PC 자원 연결 완료로 확대하지 않았다. 별도의 USER Board 열기 행동도 생성하지 않았다. 현재 결과 영역과 컨트롤 배치는 기존 가져오기 화면을 유지하는 모형 표현이다. 완료 토스트만으로 화면을 대체하지 않았다. 로그인·PTY·기존 실행·원 PC 초기화·공유 권한은 생성하지 않았다. 지민 선택과 초대 발송도 아직 없다.
 
@@ -2518,7 +2518,7 @@ revision 고정 선택이 반영됐습니다.
 <a id="fp08"></a>
 ## FP-08 — 당시 적용 기준을 확인하고 비활성 지식 후보 남기기
 
-**상태: 후보 입력 뒤 검증 조건의 문서 공백에서 중단.** 사용자 역할 `01a08753-dcb6-7103-92d1-1527e6abf339`, Main이 WORLD를 담당했다. 7번째 동작을 골랐지만 그 검증 결과는 만들지 않았다. 당시 근거 조회·문장과 근거 설명 입력까지 도달했고 영속 보존·검토 전달·활성화는 미수행이다. 이미 열린 Ontology 검사 화면에서 시작했으며 최초 진입 3클릭은 수행하지 않았다. 자료 맥락은 RWS-0026·0027을 참고했다.
+**상태: 후보 입력 뒤 검증 조건의 문서 공백에서 중단.** 사용자 역할 `검토 기록 22`, Main이 WORLD를 담당했다. 7번째 동작을 골랐지만 그 검증 결과는 만들지 않았다. 당시 근거 조회·문장과 근거 설명 입력까지 도달했고 영속 보존·검토 전달·활성화는 미수행이다. 이미 열린 Ontology 검사 화면에서 시작했으며 최초 진입 3클릭은 수행하지 않았다. 자료 맥락은 RWS-0026·0027을 참고했다.
 
 목표: 지난 호출의 적용 기준과 당시 근거를 확인하고, 의미 검토 누락을 조직 지식 후보로 남긴다. 일반 사용자 제안·제한 운영자 정책을 가상 분기로 고정하며 조회/후보 작성권만 있고 활성화권은 없다.
 
@@ -2736,7 +2736,7 @@ E1의 구조·링크 검사와 E2의 원문 의미 비교, 호출 18/v7/현재 v
 <a id="fp09"></a>
 ## FP-09 — 같은 담당자의 두 업무와 위치 메모
 
-**상태: 메모 질문·작성자별 답글과 같은 방의 별도 비용표 질문까지 도달.** 사용자 역할 `01a08757-d58b-73a3-8337-09443185f15d`, Main이 WORLD다. 수신자 재선택 부담은 완료 선언에도 남았다. 정확한 내부 업무 연결·다수 업무 목록 전환은 미검증이다. 서로 다른 이전 회차를 하나의 실제 대화로 합치지 않았다. 아래 선행 대화·배치·두 업무는 RWS-0013·0018의 맥락을 참고한 독립 가상 시작 조건이다.
+**상태: 메모 질문·작성자별 답글과 같은 방의 별도 비용표 질문까지 도달.** 사용자 역할 `검토 기록 23`, Main이 WORLD다. 수신자 재선택 부담은 완료 선언에도 남았다. 정확한 내부 업무 연결·다수 업무 목록 전환은 미검증이다. 서로 다른 이전 회차를 하나의 실제 대화로 합치지 않았다. 아래 선행 대화·배치·두 업무는 RWS-0013·0018의 맥락을 참고한 독립 가상 시작 조건이다.
 
 목표: 온보딩안 가까이에 계정 분리에 관한 짧은 질문 메모를 남겨 Rio에게 묻고, 같은 Rio 방에서 비용표의 월간·연간 비용 구분 수정에 대해 별도로 묻는다.
 
@@ -3109,7 +3109,7 @@ Rio Chat 오른쪽에 내 새 메시지 '비용표의 월간 비용과 연간 �
 
 ### 왜 개선으로 이어지지 않았는가
 
-원 세션 `01a08757-d58b-73a3-8337-09443185f15d`의 첫 사용자 지시를 직접 확인했다. 사용자 역할은 설계자가 아니며, 현재 화면에서 다음 행동을 고르고 UX 해법을 설계할 필요가 없다고 지시받았다. 이 경계는 사용자 역할의 맹검을 위한 것이지만, Main이 마찰 이후 개선 탐색으로 넘기는 단계까지 제공한 것은 아니었다. 기존 기록에도 사용자 행동·반응·사용감·중단은 있지만 후보 구상·외부 probe·후보 재실행은 없었다. 확인되는 운영상 공백이며 모델의 일반적 미감·능력 부족을 입증한 것은 아니다.
+원 세션 `검토 기록 23`의 첫 사용자 지시를 직접 확인했다. 사용자 역할은 설계자가 아니며, 현재 화면에서 다음 행동을 고르고 UX 해법을 설계할 필요가 없다고 지시받았다. 이 경계는 사용자 역할의 맹검을 위한 것이지만, Main이 마찰 이후 개선 탐색으로 넘기는 단계까지 제공한 것은 아니었다. 기존 기록에도 사용자 행동·반응·사용감·중단은 있지만 후보 구상·외부 probe·후보 재실행은 없었다. 확인되는 운영상 공백이며 모델의 일반적 미감·능력 부족을 입증한 것은 아니다.
 
 ### 문제 재정의와 외부 근거
 
@@ -3160,7 +3160,7 @@ A와 B를 비교해 주세요.
 
 ### 사용자 역할과 원 교환
 
-#### CP-0 — 사용자 역할 `01a08914-300b-7f11-afec-5450b58aae96`
+#### CP-0 — 사용자 역할 `검토 기록 24`
 
 **CP-0.1 · 키입력**
 
@@ -3240,7 +3240,7 @@ A와 B를 비교해 주세요.
 > 미확인 내용은 구분해 주세요.
 > 작성기는 빈 두 줄 상태로 돌아왔습니다. Rio와의 기존 대화와 옆 File View, Canvas 배치는 유지됩니다.
 
-#### CP-A — 사용자 역할 `01a08914-3080-75e0-a92c-0921846db637`
+#### CP-A — 사용자 역할 `검토 기록 25`
 
 **CP-A.1 · 키입력**
 
@@ -3304,7 +3304,7 @@ A와 B를 비교해 주세요.
 > 미확인 내용은 구분해 주세요.
 > 작성기는 빈 두 줄 상태로 돌아왔습니다. Rio와의 기존 대화와 옆 File View, Canvas 배치는 유지됩니다.
 
-#### CP-B — 사용자 역할 `01a08914-30ec-7910-8879-e768aa491b83`
+#### CP-B — 사용자 역할 `검토 기록 26`
 
 **CP-B.1 · 키입력**
 
@@ -3421,8 +3421,8 @@ A 본문 SHA-256: `4be76f2c7e8ddae9699dff22d5a79241b8c7f512408bc518aa35569c0ba08
 
 ### 실행 역할과 결과
 
-- 사용자 역할: `01a08967-2fc9-75f1-8e9a-7f9ecdddf31b`.
-- 제품 속 Rio 역할: `01a0896c-775f-78e1-8811-8b3480464aaf`. 사용자 역할의 전체 과제나 B 데이터 없이 요청 봉투를 받고 `read_attachment`와 `publish_answer`를 직접 선택했다.
+- 사용자 역할: `검토 기록 27`.
+- 제품 속 Rio 역할: `검토 기록 28`. 사용자 역할의 전체 과제나 B 데이터 없이 요청 봉투를 받고 `read_attachment`와 `publish_answer`를 직접 선택했다.
 - System: Main이 위 문서 경계와 등록부로 처리했다. 이 사례는 연계 방식 확인용 합성 사례이며 RWS 실제 사건 재연으로 집계하지 않는다.
 
 사용자는 B의 처리 완료 12건을 보고 기다린 뒤, Rio 요약의 출처를 열어 A의 100·130·90만 원과 총합 320만 원·3월 감소 40만 원을 확인했다. Agent가 읽기 요청을 처리받을 때 사람의 focus는 B였지만 반환 자료는 요청에 첨부된 A/r1이었다. 사용자에게 보여 준 근거 Snapshot의 hash도 실제로 Agent에 전달한 observation의 hash와 같았다. 사용자는 이 회차에서 불편 flag를 보고하지 않았다.
@@ -3453,7 +3453,7 @@ Canvas 본문 원문:
 
 **TRI-F1 — Main의 검토에서 발견:** 기준 Agent는 각 항목의 근거를 표현하려고 Canvas 문장 안에 `observation-1`을 썼다. 사람용 설명과 내부 연결 식별자가 섞였고, 자유 본문과 전체 근거 배열만으로는 ‘각 내용의 근거’ 관계를 System이 항목별로 검사하기 어려웠다. 사용자 역할은 이를 불편으로 지적하지 않았으므로 사용자 체험 flag로 꾸미지 않는다. 또한 이것은 이번 실험용 게시 인터페이스의 공백이며 현행 EG-Desk 코드의 결함으로 단정하지 않는다.
 
-기존 [observation→report item 연결 원칙](../../../ideas/confirmed/EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md#tech-observation-fidelity)을 참고해 relay 후보 v2를 만들었다. `canvas_items`의 사람용 `text`와 `evidence`의 관찰·행 범위를 나누고, System이 자료명·revision·행 범위의 출처 표시를 구성하도록 했다. Actor에게 원 답변이나 기대 정답은 주지 않고 **같은 요청·원문에 새 도구 설명만** 제공한 독립 맥락 `01a08978-070e-7520-8a94-a811e509f7e2`에서 재검사했다. Agent는 다시 A를 읽은 뒤 항목 3개의 본문과 각각의 근거를 직접 작성했다.
+기존 [observation→report item 연결 원칙](../../../ideas/confirmed/EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md#tech-observation-fidelity)을 참고해 relay 후보 v2를 만들었다. `canvas_items`의 사람용 `text`와 `evidence`의 관찰·행 범위를 나누고, System이 자료명·revision·행 범위의 출처 표시를 구성하도록 했다. Actor에게 원 답변이나 기대 정답은 주지 않고 **같은 요청·원문에 새 도구 설명만** 제공한 독립 맥락 `검토 기록 29`에서 재검사했다. Agent는 다시 A를 읽은 뒤 항목 3개의 본문과 각각의 근거를 직접 작성했다.
 
 후보에서 System은 세 항목 모두의 관찰 귀속과 1–4행 범위를 검사해 `매출표 A · r1 · 1–4행`이라는 표시용 label을 만들었다. 내부 observation ID는 구조화된 연결 필드에 남고 사람용 설명에는 나타나지 않았다. 본문을 삭제·치환한 것이 아니라 Agent가 처음부터 사람용 문장과 참조 필드를 따로 반환했다. hash는 동일한 A/r1에 연결됐다. Main이 별도로 넣은 99행까지의 범위는 `EVIDENCE_RANGE_INVALID`로 거부됐다.
 

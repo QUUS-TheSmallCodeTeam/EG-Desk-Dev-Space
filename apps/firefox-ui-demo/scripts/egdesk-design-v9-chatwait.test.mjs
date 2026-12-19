@@ -137,5 +137,5 @@ test('off identity: outside the marked section, block and hook line the lane com
 test('hygiene: added lines carry no em dash, home path or email', () => {
   const diff = git(['diff', `${BASE}`, LANE, '--', '.']); if (!diff) return;
   const added = diff.split('\n').filter(l => l.startsWith('+') && !l.startsWith('+++'));
-  for (const l of added) { assert.doesNotMatch(l, /\u2014/); assert.doesNotMatch(l, /\/Users\/minsoocha/); assert.doesNotMatch(l, /[\w.]+@[\w.]+\.\w+/); }
+  for (const l of added) { assert.doesNotMatch(l, /\u2014/); assert.doesNotMatch(l, /\/Users\/[A-Za-z0-9._-]+/); assert.doesNotMatch(l, /[\w.]+@[\w.]+\.\w+/); }
 });

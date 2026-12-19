@@ -38,6 +38,7 @@ export const ENTITY_FRAME_COPY = Object.freeze({
   factCountBadge: (count) => `사실 ${nonNegativeInt(count, 0)}건`,
   collapseLabel: '접기',
   expandLabel: '펼치기',
+  expandHint: '클릭하여 하위 레이어 펼치기',
   inspectLabel: '기억',
   inspectTitle: '기억 지도에서 이 주제 보기',
   emptyHint: '카드를 끌어다 놓아 묶기',
@@ -67,10 +68,22 @@ function nonNegativeInt(value, fallback = 0) {
   return Number.isFinite(num) && num >= 0 ? num : fallback;
 }
 
+const ENTITY_FRAME_LAYER_DESC_MAX_LEN = 280;
+
 function cleanString(value, fallback = '') {
   if (typeof value !== 'string') return fallback;
   const trimmed = value.trim();
   return trimmed || fallback;
+}
+
+function cleanLayerDescription(value) {
+  if (typeof value !== 'string') return '';
+  const safe = typeof value.toWellFormed === 'function' ? value.toWellFormed() : value;
+  const trimmed = safe.replace(/\r/g, '').trim();
+  if (!trimmed) return '';
+  return trimmed.length <= ENTITY_FRAME_LAYER_DESC_MAX_LEN
+    ? trimmed
+    : trimmed.slice(0, ENTITY_FRAME_LAYER_DESC_MAX_LEN).trimEnd();
 }
 
 function slugifyId(raw) {
@@ -353,6 +366,7 @@ function cloneFrame(frame) {
     cardIds: frame.cardIds.slice(),
     factCount: frame.factCount,
     factSummary: frame.factSummary,
+    layerDescription: cleanLayerDescription(frame.layerDescription),
     bounds: { ...frame.bounds },
     collapsed: frame.collapsed === true,
     collapsedSize: { ...frame.collapsedSize },
@@ -554,6 +568,7 @@ export function createEntityFrameStore(options = {}) {
     factCount,
     factSummary: rawFactSummary,
     summary,
+    layerDescription: rawLayerDescription,
     cardRects = null,
     origin = null,
     bounds = null,
@@ -581,6 +596,7 @@ export function createEntityFrameStore(options = {}) {
       existing.label = cleanLabel;
       if (factCount !== undefined) existing.factCount = nonNegativeInt(factCount, existing.factCount);
       if (typeof factSummary === 'string') existing.factSummary = factSummary.trim();
+      if (typeof rawLayerDescription === 'string') existing.layerDescription = cleanLayerDescription(rawLayerDescription);
       if (colorTone !== undefined && colorTone !== null) existing.colorTone = cleanString(colorTone, null);
       let addedAnyCard = false;
       for (const cid of cleanCards) {
@@ -640,6 +656,7 @@ export function createEntityFrameStore(options = {}) {
       cardIds: cleanCards.slice(),
       factCount: nonNegativeInt(factCount, 0),
       factSummary: typeof factSummary === 'string' ? factSummary.trim() : '',
+      layerDescription: typeof rawLayerDescription === 'string' ? cleanLayerDescription(rawLayerDescription) : '',
       bounds: computedBounds,
       collapsed: false,
       collapsedSize: { ...defaultCollapsedSize },
@@ -919,7 +936,7 @@ export function createEntityFrameStore(options = {}) {
     return cloneFrame(frame);
   };
 
-  const updateFrameMetadata = (frameId, { label, factCount, factSummary, colorTone } = {}) => {
+  const updateFrameMetadata = (frameId, { label, factCount, factSummary, layerDescription, colorTone } = {}) => {
     const frame = frames.get(cleanString(frameId));
     if (!frame) return null;
     let changed = false;
@@ -939,6 +956,13 @@ export function createEntityFrameStore(options = {}) {
       const nextSummary = factSummary.trim();
       if (nextSummary !== frame.factSummary) {
         frame.factSummary = nextSummary;
+        changed = true;
+      }
+    }
+    if (typeof layerDescription === 'string') {
+      const nextLayerDesc = cleanLayerDescription(layerDescription);
+      if (nextLayerDesc !== frame.layerDescription) {
+        frame.layerDescription = nextLayerDesc;
         changed = true;
       }
     }
@@ -1039,6 +1063,7 @@ export function createEntityFrameStore(options = {}) {
         cardIds,
         factCount: nonNegativeInt(raw.factCount, 0),
         factSummary: typeof raw.factSummary === 'string' ? raw.factSummary.trim() : '',
+        layerDescription: typeof raw.layerDescription === 'string' ? cleanLayerDescription(raw.layerDescription) : '',
         bounds,
         collapsed: raw.collapsed === true,
         collapsedSize,
@@ -1172,6 +1197,32 @@ export function resolveConceptZoomLod(zoom, { currentLod = 'meso', pinOpen = fal
     return z >= CONCEPT_ZOOM_THRESHOLDS.macroExit ? 'meso' : 'macro';
   }
   return z < CONCEPT_ZOOM_THRESHOLDS.macroEnter ? 'macro' : 'meso';
+}
+
+/**
+ * Computes upward world-px offset for an expanded Entity Frame header pill at
+ * low camera zoom so fixed-screen-height Layer-2 member chrome bars (32px / zoom)
+ * never overlap or bury `.egd-entity-frame-header`.
+ */
+export function computeEntityFrameHeaderZoomOffset({
+  frameTop,
+  minMemberY,
+  zoom = 1,
+  headerBottomLocal = 44,
+  chromeBarScreenPx = ENTITY_FRAME_CHROME_BAR_CLEARANCE,
+  minClearanceScreenPx = 6,
+} = {}) {
+  const safeZoom = finiteNumber(zoom, 1);
+  if (!(safeZoom > 0) || safeZoom >= 1) return 0;
+  const clampedZoom = Math.max(0.2, safeZoom);
+  const memberLocalY = Number.isFinite(frameTop) && Number.isFinite(minMemberY)
+    ? (minMemberY - frameTop)
+    : (ENTITY_FRAME_DEFAULT_PAD.padTop + chromeBarScreenPx);
+  const chromeBarWorldTop = memberLocalY - (chromeBarScreenPx / clampedZoom);
+  const minClearanceWorld = minClearanceScreenPx / clampedZoom;
+  const requiredBottom = chromeBarWorldTop - minClearanceWorld;
+  const shiftUp = Math.ceil(headerBottomLocal - requiredBottom);
+  return shiftUp > 0 ? Math.min(240, shiftUp) : 0;
 }
 
 /**
@@ -1585,6 +1636,7 @@ export function buildConceptLinksFromOntologyGraph(frames = [], graph = null) {
 export function createEntityFrameController(doc, options = {}) {
   const store = options.store || createEntityFrameStore(options);
   const container = options.container || null;
+  const autoMacroFold = options.autoMacroFold === true;
   const onToggleCollapse = typeof options.onToggleCollapse === 'function' ? options.onToggleCollapse : null;
   const onCardVisibilityChange = typeof options.onCardVisibilityChange === 'function' ? options.onCardVisibilityChange : null;
   const onLayoutOrVisibilityChange = typeof options.onLayoutOrVisibilityChange === 'function' ? options.onLayoutOrVisibilityChange : null;
@@ -1593,6 +1645,51 @@ export function createEntityFrameController(doc, options = {}) {
   const onInspectSubject = typeof options.onInspectSubject === 'function'
     ? options.onInspectSubject
     : onOpenSubject;
+  const readCardRectForHeader = typeof options.getCardRect === 'function' ? options.getCardRect : null;
+
+  const syncHeaderZoomOffset = (entry, frame, isMacroFolded) => {
+    const headerEl = entry?.header;
+    if (!headerEl || !headerEl.style) return;
+    if (!frame || frame.collapsed === true || isMacroFolded || !Array.isArray(frame.cardIds) || frame.cardIds.length === 0 || lastZoom >= 1) {
+      if (headerEl.style.transform) headerEl.style.transform = '';
+      if (headerEl.dataset?.egdZoomHeaderOffset) delete headerEl.dataset.egdZoomHeaderOffset;
+      return;
+    }
+    const frameTop = Number.isFinite(frame.bounds?.y) ? frame.bounds.y : NaN;
+    let minMemberY = Infinity;
+    for (const cid of frame.cardIds) {
+      let y = NaN;
+      if (readCardRectForHeader) {
+        try {
+          const r = readCardRectForHeader(cid);
+          if (r && Number.isFinite(r.y)) y = r.y;
+        } catch {}
+      }
+      if (!Number.isFinite(y) && doc?.getElementById) {
+        const cardEl = doc.getElementById(cid);
+        if (cardEl && !cardEl.hidden) {
+          const parsed = parseFloat(cardEl.style?.top);
+          if (Number.isFinite(parsed)) y = parsed;
+        }
+      }
+      if (Number.isFinite(y) && y < minMemberY) minMemberY = y;
+    }
+    // Use fixed CSS header height (34px) to avoid forced synchronous layout reflow during zoom/pan reprojection.
+    const measuredH = 34;
+    const shiftUp = computeEntityFrameHeaderZoomOffset({
+      frameTop,
+      minMemberY: Number.isFinite(minMemberY) ? minMemberY : NaN,
+      zoom: lastZoom,
+      headerBottomLocal: 10 + measuredH,
+    });
+    if (shiftUp > 0) {
+      headerEl.style.transform = `translateY(-${shiftUp}px)`;
+      if (headerEl.dataset) headerEl.dataset.egdZoomHeaderOffset = String(shiftUp);
+    } else {
+      if (headerEl.style.transform) headerEl.style.transform = '';
+      if (headerEl.dataset?.egdZoomHeaderOffset) delete headerEl.dataset.egdZoomHeaderOffset;
+    }
+  };
 
   const nodes = new Map();
   const pinnedOpenIds = new Set();
@@ -1670,14 +1767,66 @@ export function createEntityFrameController(doc, options = {}) {
       : conceptLinks.map((l) => ({ ...l }))
   );
 
-  const syncFlowEdges = () => {
+  const measuredFrameSizes = new Map();
+  const flowPathNodes = new Map();
+  const flowLabelNodes = new Map();
+  let lastFlowViewBoxKey = '';
+
+  const detachChildNode = (parent, node) => {
+    if (!node) return;
+    if (typeof node.remove === 'function') node.remove();
+    if (parent && node.parentNode === parent && typeof parent.removeChild === 'function') {
+      parent.removeChild(node);
+    }
+  };
+
+  const clearFlowEdgeNodes = () => {
+    lastFlowViewBoxKey = '';
+    for (const entry of flowPathNodes.values()) detachChildNode(flowSvg, entry.el);
+    flowPathNodes.clear();
+    for (const entry of flowLabelNodes.values()) detachChildNode(flowLabelsHost, entry.el);
+    flowLabelNodes.clear();
+    if (flowSvg) {
+      flowSvg.hidden = true;
+      for (const child of Array.from(flowSvg.querySelectorAll?.('.egd-entity-frame-flow-path') || [])) {
+        detachChildNode(flowSvg, child);
+      }
+    }
+    if (flowLabelsHost) {
+      flowLabelsHost.hidden = true;
+      if (flowLabelsHost.replaceChildren) flowLabelsHost.replaceChildren();
+      else while (flowLabelsHost.firstChild) flowLabelsHost.removeChild(flowLabelsHost.firstChild);
+    }
+  };
+
+  const syncFlowEdges = ({ skipLayoutReads = false } = {}) => {
     flowEdgesSyncedOnce = true;
     const activeLinks = readActiveLinks();
-    const measuredFrames = store.listFrames().map((frame) => {
+    if (!activeLinks.length) {
+      positionFlowLabels = null;
+      clearFlowEdgeNodes();
+      if (!skipLayoutReads) pillSizes.clear();
+      return [];
+    }
+    const allFrames = store.listFrames();
+    const liveIds = new Set();
+    const measuredFrames = allFrames.map((frame) => {
+      if (frame?.frameId) liveIds.add(frame.frameId);
       if (!frame || frame.collapsed === true) return frame;
       const dom = nodes.get(frame.frameId);
-      const liveW = Number(dom?.root?.offsetWidth) || 0;
-      const liveH = Number(dom?.root?.offsetHeight) || 0;
+      let liveW = 0;
+      let liveH = 0;
+      if (skipLayoutReads) {
+        const cached = measuredFrameSizes.get(frame.frameId);
+        if (cached) {
+          liveW = cached.width;
+          liveH = cached.height;
+        }
+      } else if (dom?.root) {
+        liveW = Number(dom.root.offsetWidth) || 0;
+        liveH = Number(dom.root.offsetHeight) || 0;
+        measuredFrameSizes.set(frame.frameId, { width: liveW, height: liveH });
+      }
       const baseW = Number(frame.bounds?.width) || 0;
       const baseH = Number(frame.bounds?.height) || 0;
       if (liveW > baseW || liveH > baseH) {
@@ -1692,6 +1841,9 @@ export function createEntityFrameController(doc, options = {}) {
       }
       return frame;
     });
+    for (const cachedId of Array.from(measuredFrameSizes.keys())) {
+      if (!liveIds.has(cachedId)) measuredFrameSizes.delete(cachedId);
+    }
     const routes = [];
     // A zero-area synthetic anchor may describe a geometric curve but has no
     // visible surface to attach an arrow to.
@@ -1699,18 +1851,8 @@ export function createEntityFrameController(doc, options = {}) {
     const edges = planConceptFlowEdges(displayed, activeLinks, routes);
     positionFlowLabels = null;
     if (!edges.length) {
-      if (flowSvg) {
-        flowSvg.hidden = true;
-        for (const child of Array.from(flowSvg.querySelectorAll?.('.egd-entity-frame-flow-path') || [])) {
-          child.remove?.();
-        }
-      }
-      if (flowLabelsHost) {
-        flowLabelsHost.hidden = true;
-        if (flowLabelsHost.replaceChildren) flowLabelsHost.replaceChildren();
-        else while (flowLabelsHost.firstChild) flowLabelsHost.removeChild(flowLabelsHost.firstChild);
-      }
-      pillSizes.clear();
+      clearFlowEdgeNodes();
+      if (!skipLayoutReads) pillSizes.clear();
       return edges;
     }
     if (!ensureFlowLayers()) return edges;
@@ -1735,67 +1877,163 @@ export function createEntityFrameController(doc, options = {}) {
     const vy = Math.floor(minY - padPx);
     const vw = Math.max(160, Math.ceil((maxX - minX) + padPx * 2));
     const vh = Math.max(120, Math.ceil((maxY - minY) + padPx * 2));
-    flowSvg.hidden = false;
-    flowSvg.setAttribute?.('viewBox', `${vx} ${vy} ${vw} ${vh}`);
-    if (flowSvg.style) {
-      flowSvg.style.left = `${vx}px`;
-      flowSvg.style.top = `${vy}px`;
-      flowSvg.style.width = `${vw}px`;
-      flowSvg.style.height = `${vh}px`;
+    const nextViewBoxKey = `${vx} ${vy} ${vw} ${vh}`;
+    if (flowSvg.hidden) flowSvg.hidden = false;
+    if (nextViewBoxKey !== lastFlowViewBoxKey) {
+      lastFlowViewBoxKey = nextViewBoxKey;
+      flowSvg.setAttribute?.('viewBox', nextViewBoxKey);
+      if (flowSvg.style) {
+        flowSvg.style.left = `${vx}px`;
+        flowSvg.style.top = `${vy}px`;
+        flowSvg.style.width = `${vw}px`;
+        flowSvg.style.height = `${vh}px`;
+      }
     }
-    for (const oldPath of Array.from(flowSvg.querySelectorAll?.('.egd-entity-frame-flow-path') || [])) {
-      oldPath.remove?.();
-    }
-    const labelNodes = [];
+
+    // Diff & update existing <path> and <span> nodes in place keyed by edge.id
+    // (creating only new edges and removing only stale edges).
+    const nextPathIds = new Set();
+    const nextLabelIds = new Set();
     const labels = [];
     for (const [index, edge] of edges.entries()) {
-      const pathEl = createSvgEl('path', {
-        class: 'egd-entity-frame-flow-path',
-        'data-testid': 'entity-frame-flow-edge',
-        'data-edge-id': edge.id,
-        'data-from-frame': edge.fromFrameId,
-        'data-to-frame': edge.toFrameId,
-        'data-flow-kind': edge.kind,
-        d: edge.d,
-        'marker-end': 'url(#egd-entity-flow-arrow)',
-      });
-      if (pathEl) flowSvg.appendChild?.(pathEl);
-      if (edge.label && flowLabelsHost && typeof doc?.createElement === 'function') {
-        const lbl = doc.createElement('span');
-        lbl.className = 'egd-entity-frame-flow-label';
-        lbl.setAttribute?.('data-testid', 'entity-frame-flow-label');
-        lbl.setAttribute?.('data-edge-id', edge.id);
-        lbl.setAttribute?.('data-flow-kind', edge.kind);
-        lbl.textContent = edge.label;
-        if (lbl.style) {
-          lbl.style.left = `${edge.midpoint.x}px`;
-          lbl.style.top = `${edge.midpoint.y}px`;
+      const edgeId = edge.id;
+      nextPathIds.add(edgeId);
+      let pathEntry = flowPathNodes.get(edgeId);
+      if (pathEntry && pathEntry.el && pathEntry.el.parentNode === flowSvg) {
+        if (pathEntry.d !== edge.d) {
+          pathEntry.el.setAttribute?.('d', edge.d);
+          pathEntry.d = edge.d;
         }
-        labelNodes.push(lbl);
-        labels.push({ node: lbl, route: routes[index] });
+        if (pathEntry.fromFrameId !== edge.fromFrameId) {
+          pathEntry.el.setAttribute?.('data-from-frame', edge.fromFrameId);
+          pathEntry.fromFrameId = edge.fromFrameId;
+        }
+        if (pathEntry.toFrameId !== edge.toFrameId) {
+          pathEntry.el.setAttribute?.('data-to-frame', edge.toFrameId);
+          pathEntry.toFrameId = edge.toFrameId;
+        }
+        if (pathEntry.kind !== edge.kind) {
+          pathEntry.el.setAttribute?.('data-flow-kind', edge.kind);
+          pathEntry.kind = edge.kind;
+        }
+      } else {
+        if (pathEntry?.el) detachChildNode(flowSvg, pathEntry.el);
+        const pathEl = createSvgEl('path', {
+          class: 'egd-entity-frame-flow-path',
+          'data-testid': 'entity-frame-flow-edge',
+          'data-edge-id': edgeId,
+          'data-from-frame': edge.fromFrameId,
+          'data-to-frame': edge.toFrameId,
+          'data-flow-kind': edge.kind,
+          d: edge.d,
+          'marker-end': 'url(#egd-entity-flow-arrow)',
+        });
+        if (pathEl) {
+          flowSvg.appendChild?.(pathEl);
+          flowPathNodes.set(edgeId, {
+            el: pathEl,
+            fromFrameId: edge.fromFrameId,
+            toFrameId: edge.toFrameId,
+            kind: edge.kind,
+            d: edge.d,
+          });
+        }
+      }
+
+      if (edge.label && flowLabelsHost && typeof doc?.createElement === 'function') {
+        nextLabelIds.add(edgeId);
+        const leftStr = `${edge.midpoint.x}px`;
+        const topStr = `${edge.midpoint.y}px`;
+        let labelEntry = flowLabelNodes.get(edgeId);
+        if (labelEntry && labelEntry.el && labelEntry.el.parentNode === flowLabelsHost) {
+          if (labelEntry.kind !== edge.kind) {
+            labelEntry.el.setAttribute?.('data-flow-kind', edge.kind);
+            labelEntry.kind = edge.kind;
+          }
+          if (labelEntry.text !== edge.label) {
+            labelEntry.el.textContent = edge.label;
+            labelEntry.text = edge.label;
+          }
+          if (labelEntry.el.style) {
+            if (labelEntry.el.style.left !== leftStr) labelEntry.el.style.left = leftStr;
+            if (labelEntry.el.style.top !== topStr) labelEntry.el.style.top = topStr;
+          }
+          labels.push({ node: labelEntry.el, route: routes[index] });
+        } else {
+          if (labelEntry?.el) detachChildNode(flowLabelsHost, labelEntry.el);
+          const lbl = doc.createElement('span');
+          lbl.className = 'egd-entity-frame-flow-label';
+          lbl.setAttribute?.('data-testid', 'entity-frame-flow-label');
+          lbl.setAttribute?.('data-edge-id', edgeId);
+          lbl.setAttribute?.('data-flow-kind', edge.kind);
+          lbl.textContent = edge.label;
+          if (lbl.style) {
+            lbl.style.left = leftStr;
+            lbl.style.top = topStr;
+          }
+          flowLabelsHost.appendChild?.(lbl);
+          flowLabelNodes.set(edgeId, {
+            el: lbl,
+            kind: edge.kind,
+            text: edge.label,
+          });
+          labels.push({ node: lbl, route: routes[index] });
+        }
       }
     }
-    if (flowLabelsHost) {
-      flowLabelsHost.hidden = labelNodes.length === 0;
-      if (typeof flowLabelsHost.replaceChildren === 'function') {
-        flowLabelsHost.replaceChildren(...labelNodes);
-      } else {
-        while (flowLabelsHost.firstChild) flowLabelsHost.removeChild?.(flowLabelsHost.firstChild);
-        for (const n of labelNodes) flowLabelsHost.appendChild?.(n);
+
+    // Remove only stale path & label nodes (and any untracked stray children).
+    for (const [eid, pEntry] of Array.from(flowPathNodes.entries())) {
+      if (!nextPathIds.has(eid)) {
+        detachChildNode(flowSvg, pEntry.el);
+        flowPathNodes.delete(eid);
       }
-      // Batch reads only for new text. Reuse untransformed sizes during drag and
-      // re-position on inverse zoom changes without rebuilding paths or labels.
+    }
+    for (const child of Array.from(flowSvg.children || [])) {
+      const eid = child?.getAttribute?.('data-edge-id');
+      if (!eid && !child?.classList?.contains?.('egd-entity-frame-flow-path')) continue;
+      if (!eid || flowPathNodes.get(eid)?.el !== child) detachChildNode(flowSvg, child);
+    }
+
+    if (flowLabelsHost) {
+      for (const [eid, lEntry] of Array.from(flowLabelNodes.entries())) {
+        if (!nextLabelIds.has(eid)) {
+          detachChildNode(flowLabelsHost, lEntry.el);
+          flowLabelNodes.delete(eid);
+        }
+      }
+      for (const child of Array.from(flowLabelsHost.children || [])) {
+        const eid = child?.getAttribute?.('data-edge-id');
+        if (!eid || flowLabelNodes.get(eid)?.el !== child) detachChildNode(flowLabelsHost, child);
+      }
+      flowLabelsHost.hidden = labels.length === 0;
+      // Batch reads only for new text outside zoom/pan reprojection. Reuse cached
+      // untransformed sizes during drag and re-position on inverse zoom changes
+      // without forcing layout reads or rebuilding paths/labels.
       const sizes = new Map();
       for (const item of labels) {
         const text = item.node.textContent;
-        const size = pillSizes.get(text) || {
-          width: item.node.offsetWidth || 26 + text.length * 12,
-          height: item.node.offsetHeight || 26,
-        };
-        sizes.set(text, size);
+        const cached = pillSizes.get(text);
+        let size;
+        if (cached) {
+          size = cached;
+          sizes.set(text, size);
+        } else if (skipLayoutReads) {
+          size = {
+            width: 26 + text.length * 12,
+            height: 26,
+          };
+        } else {
+          size = {
+            width: item.node.offsetWidth || 26 + text.length * 12,
+            height: item.node.offsetHeight || 26,
+          };
+          sizes.set(text, size);
+        }
         item.size = size;
       }
-      pillSizes = sizes;
+      if (!skipLayoutReads) pillSizes = sizes;
+      else if (sizes.size > 0) pillSizes = sizes;
       if (labels.length) {
         const boxes = displayed.map(resolveEntityFrameDisplayRect).filter(Boolean);
         positionFlowLabels = () => placeFlowLabels(labels, boxes, routes, lastZoom);
@@ -1912,10 +2150,12 @@ export function createEntityFrameController(doc, options = {}) {
     collapseBtn.addEventListener?.('click', (ev) => {
       ev?.stopPropagation?.();
       const liveFrame = store.getFrame(frame.frameId) || frame;
-      if (!liveFrame.collapsed && macroFoldedByFrame.has(frame.frameId)) {
+      if (autoMacroFold && !liveFrame.collapsed && macroFoldedByFrame.has(frame.frameId)) {
         togglePinOpen(frame.frameId);
       } else {
-        toggleCollapse(frame.frameId);
+        toggleCollapse(frame.frameId, undefined, {
+          reason: liveFrame.collapsed ? 'action-expand' : 'action-collapse',
+        });
       }
     });
     metaEl.appendChild(collapseBtn);
@@ -1927,6 +2167,13 @@ export function createEntityFrameController(doc, options = {}) {
     summaryEl.className = 'egd-entity-frame-summary';
     summaryEl.setAttribute('data-testid', 'entity-frame-summary');
     root.appendChild(summaryEl);
+
+    const expandHintEl = doc.createElement('div');
+    expandHintEl.className = 'egd-entity-frame-expand-hint';
+    expandHintEl.setAttribute('data-testid', 'entity-frame-expand-hint');
+    expandHintEl.textContent = ENTITY_FRAME_COPY.expandHint;
+    expandHintEl.hidden = true;
+    root.appendChild(expandHintEl);
 
     const macroStackEl = doc.createElement('div');
     macroStackEl.className = 'egd-entity-frame-macro-stack';
@@ -1940,11 +2187,81 @@ export function createEntityFrameController(doc, options = {}) {
     emptyEl.textContent = ENTITY_FRAME_COPY.emptyHint;
     root.appendChild(emptyEl);
 
+    const isInteractiveFrameControl = (target) => {
+      if (!target) return false;
+      const el = target.nodeType === 3 ? (target.parentElement || target.parentNode) : target;
+      if (!el || el === root) return false;
+      if (typeof el.closest === 'function') {
+        const hit = el.closest('button, input, textarea, a');
+        if (hit && hit !== root) return true;
+      }
+      let cur = el;
+      let hops = 0;
+      while (cur && cur !== root && hops < 12) {
+        const tag = String(cur.tagName || cur.localName || '').toUpperCase();
+        if (tag === 'BUTTON' || tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'A') return true;
+        cur = cur.parentElement || cur.parentNode || null;
+        hops += 1;
+      }
+      return false;
+    };
+
+    const isSuppressedAfterDrag = () => {
+      const ds = root.dataset;
+      if (!ds) return false;
+      if (ds.egdJustDragged === '1') {
+        if (ds.egdJustDraggedAt !== undefined) delete ds.egdJustDraggedAt;
+        return true;
+      }
+      const draggedAt = Number(ds.egdJustDraggedAt || 0);
+      if (Number.isFinite(draggedAt) && draggedAt > 0) {
+        delete ds.egdJustDraggedAt;
+        if (Date.now() - draggedAt < 260) return true;
+      }
+      return false;
+    };
+
+    const tryActionExpand = (ev, reason) => {
+      const liveFrame = store.getFrame(frame.frameId);
+      if (!liveFrame || liveFrame.collapsed !== true) return false;
+      if (isSuppressedAfterDrag()) return false;
+      if (isInteractiveFrameControl(ev?.target)) return false;
+      ev?.stopPropagation?.();
+      toggleCollapse(frame.frameId, false, { reason });
+      return true;
+    };
+
+    root.addEventListener?.('click', (ev) => {
+      tryActionExpand(ev, 'action-expand-click');
+    });
+    root.addEventListener?.('dblclick', (ev) => {
+      tryActionExpand(ev, 'action-expand-dblclick');
+    });
+    root.addEventListener?.('keydown', (ev) => {
+      if (!ev) return;
+      if (ev.isComposing === true || ev.keyCode === 229 || ev.which === 229 || ev.key === 'Process') return;
+      if (ev.metaKey || ev.ctrlKey || ev.altKey) return;
+      if (ev.key !== 'Enter' && ev.key !== ' ' && ev.key !== 'Spacebar') return;
+      if (isInteractiveFrameControl(ev.target)) return;
+      const liveFrame = store.getFrame(frame.frameId);
+      if (!liveFrame || liveFrame.collapsed !== true) return;
+      ev.preventDefault?.();
+      ev.stopPropagation?.();
+      toggleCollapse(frame.frameId, false, { reason: 'action-expand-key' });
+      const afterFrame = store.getFrame(frame.frameId);
+      if (afterFrame && afterFrame.collapsed !== true) {
+        const liveEntry = nodes.get(frame.frameId);
+        try {
+          (liveEntry?.collapseBtn || collapseBtn)?.focus?.({ preventScroll: true });
+        } catch {}
+      }
+    });
+
     if (container && typeof container.appendChild === 'function') {
       container.appendChild(root);
     }
 
-    const entry = { root, header, titleEl, cardBadgeEl, factBadgeEl, inspectBtn, pinOpenBtn, collapseBtn, summaryEl, macroStackEl, emptyEl };
+    const entry = { root, header, titleEl, cardBadgeEl, factBadgeEl, inspectBtn, pinOpenBtn, collapseBtn, summaryEl, expandHintEl, macroStackEl, emptyEl };
     nodes.set(frame.frameId, entry);
     return entry;
   };
@@ -1954,15 +2271,18 @@ export function createEntityFrameController(doc, options = {}) {
     if (!entry) entry = createFrameElement(frame);
     if (!entry) return null;
 
-    const { root, titleEl, cardBadgeEl, factBadgeEl, inspectBtn, pinOpenBtn, collapseBtn, summaryEl, emptyEl } = entry;
+    const { root, titleEl, cardBadgeEl, factBadgeEl, inspectBtn, pinOpenBtn, collapseBtn, summaryEl, expandHintEl, emptyEl } = entry;
     const displayRect = resolveEntityFrameDisplayRect(frame);
     const collapsed = frame.collapsed === true;
     const isDropActive = activeDropFrameId === frame.frameId;
     const isPreziActive = activePreziFrameId === frame.frameId;
+    const layerText = cleanLayerDescription(frame.layerDescription) || frame.factSummary || '';
+    const hasLayerDesc = Boolean(layerText);
 
     root.setAttribute('data-frame-id', frame.frameId);
     root.setAttribute('data-entity-id', frame.subjectId);
     root.setAttribute('data-collapsed', collapsed ? 'true' : 'false');
+    root.setAttribute('data-has-layer-desc', (collapsed && hasLayerDesc) ? 'true' : 'false');
     root.setAttribute('data-card-count', String(frame.cardIds.length));
     root.setAttribute('data-fact-count', String(frame.factCount));
     root.setAttribute('data-drop-active', isDropActive ? 'true' : 'false');
@@ -1973,6 +2293,11 @@ export function createEntityFrameController(doc, options = {}) {
     }
     root.setAttribute('data-prezi-active', isPreziActive ? 'true' : 'false');
     root.setAttribute('aria-label', frame.label);
+    if (collapsed) {
+      root.setAttribute('tabindex', '0');
+    } else {
+      root.removeAttribute?.('tabindex');
+    }
     if (frame.colorTone) {
       root.setAttribute('data-tone', frame.colorTone);
     } else {
@@ -1986,8 +2311,13 @@ export function createEntityFrameController(doc, options = {}) {
     if (displayRect && root.style) {
       root.style.left = `${Math.round(displayRect.x)}px`;
       root.style.top = `${Math.round(displayRect.y)}px`;
-      root.style.width = `${Math.round(displayRect.width)}px`;
-      root.style.height = `${Math.round(displayRect.height)}px`;
+      if (collapsed && hasLayerDesc) {
+        root.style.width = '';
+        root.style.height = '';
+      } else {
+        root.style.width = `${Math.round(displayRect.width)}px`;
+        root.style.height = `${Math.round(displayRect.height)}px`;
+      }
     }
 
     titleEl.textContent = frame.label;
@@ -1995,15 +2325,19 @@ export function createEntityFrameController(doc, options = {}) {
     factBadgeEl.textContent = ENTITY_FRAME_COPY.factCountBadge(frame.factCount);
     factBadgeEl.hidden = frame.factCount <= 0;
     inspectBtn.hidden = !onInspectSubject || frame.factCount > 0;
-    const isMacroFolded = macroFoldedByFrame.has(frame.frameId);
-    if (pinOpenBtn) pinOpenBtn.hidden = collapsed || isMacroFolded;
+    const isMacroFolded = autoMacroFold && macroFoldedByFrame.has(frame.frameId);
+    if (pinOpenBtn) pinOpenBtn.hidden = !autoMacroFold || collapsed || isMacroFolded;
     collapseBtn.textContent = (collapsed || isMacroFolded) ? ENTITY_FRAME_COPY.expandLabel : ENTITY_FRAME_COPY.collapseLabel;
     collapseBtn.setAttribute('aria-expanded', (collapsed || isMacroFolded) ? 'false' : 'true');
 
-    summaryEl.textContent = frame.factSummary || '';
-    summaryEl.hidden = !(collapsed || isMacroFolded) || !frame.factSummary;
+    summaryEl.textContent = layerText;
+    summaryEl.hidden = !(collapsed || isMacroFolded) || !hasLayerDesc;
+    if (expandHintEl) {
+      expandHintEl.hidden = !collapsed || frame.cardIds.length === 0 || !hasLayerDesc;
+    }
 
     emptyEl.hidden = collapsed || frame.cardIds.length > 0;
+    syncHeaderZoomOffset(entry, frame, isMacroFolded);
 
     return root;
   };
@@ -2016,6 +2350,7 @@ export function createEntityFrameController(doc, options = {}) {
     lodByFrameId.delete(frameId);
     pinnedOpenIds.delete(frameId);
     lastMacroRenderKeyByFrame.delete(frameId);
+    measuredFrameSizes.delete(frameId);
     if (onCardVisibilityChange) {
       const toCheck = new Set([...(prevFolded || []), ...(prevCollapsed || [])]);
       for (const cid of toCheck) {
@@ -2062,6 +2397,9 @@ export function createEntityFrameController(doc, options = {}) {
     }
     for (const id of Array.from(collapsedHiddenByFrame.keys())) {
       if (!keepIds.has(id)) releaseRemovedFrame(id);
+    }
+    for (const id of Array.from(measuredFrameSizes.keys())) {
+      if (!keepIds.has(id)) measuredFrameSizes.delete(id);
     }
     const desiredCollapsedHidden = new Map();
     const candidateUnhide = new Set();
@@ -2169,7 +2507,7 @@ export function createEntityFrameController(doc, options = {}) {
     return activePreziFrameId;
   };
 
-  const toggleCollapse = (frameId, forceCollapsed = undefined) => {
+  const toggleCollapse = (frameId, forceCollapsed = undefined, { reason } = {}) => {
     const prevFolded = macroFoldedByFrame.get(frameId);
     const result = store.toggleFrameCollapsed(frameId, forceCollapsed);
     if (!result.frame) return result;
@@ -2205,8 +2543,9 @@ export function createEntityFrameController(doc, options = {}) {
       }
     }
     if (onToggleCollapse) {
+      const resolvedReason = cleanString(reason) || (result.collapsed ? 'action-collapse' : 'action-expand');
       try {
-        onToggleCollapse(result.frame, result.collapsed);
+        onToggleCollapse(result.frame, result.collapsed, { reason: resolvedReason });
       } catch {
         /* listener isolation */
       }
@@ -2261,7 +2600,7 @@ export function createEntityFrameController(doc, options = {}) {
     const result = store.moveFrameWithCards(dragSession.frameId, dx, dy, { cardRects });
     if (result.frame) {
       applyFrameToDom(result.frame);
-      syncFlowEdges();
+      syncFlowEdges({ skipLayoutReads: true });
     }
     if (result.moved && onFrameMove) {
       try {
@@ -2304,6 +2643,10 @@ export function createEntityFrameController(doc, options = {}) {
     flowEdgesSyncedOnce = false;
     positionFlowLabels = null;
     pillSizes.clear();
+    measuredFrameSizes.clear();
+    flowPathNodes.clear();
+    flowLabelNodes.clear();
+    lastFlowViewBoxKey = '';
     conceptLinks = [];
     flowSvg?.remove?.();
     flowSvg = null;
@@ -2400,12 +2743,21 @@ export function createEntityFrameController(doc, options = {}) {
         const pinOpen = pinnedOpenIds.has(frame.frameId);
         const hadPrevLod = lodByFrameId.has(frame.frameId);
         const prevLod = lodByFrameId.get(frame.frameId) || 'meso';
-        const nextLod = resolveConceptZoomLod(lastZoom, { currentLod: prevLod, pinOpen });
+        const nextLod = autoMacroFold
+          ? resolveConceptZoomLod(lastZoom, { currentLod: prevLod, pinOpen })
+          : 'meso';
         lodByFrameId.set(frame.frameId, nextLod);
-        const shouldMacroFold = nextLod === 'macro' && !frame.collapsed && !pinOpen && frame.cardIds.length > 0;
+        const shouldMacroFold = autoMacroFold
+          && nextLod === 'macro'
+          && !frame.collapsed
+          && !pinOpen
+          && frame.cardIds.length > 0;
         const prevFolded = macroFoldedByFrame.get(frame.frameId);
         const wasMacroFolded = Boolean(prevFolded && prevFolded.size > 0);
         const lodChanged = !hadPrevLod || prevLod !== nextLod || wasMacroFolded !== shouldMacroFold;
+        if (lodChanged) {
+          measuredFrameSizes.delete(frame.frameId);
+        }
 
         if (entry.root.getAttribute?.('data-zoom-lod') !== nextLod) {
           entry.root.setAttribute('data-zoom-lod', nextLod);
@@ -2416,7 +2768,8 @@ export function createEntityFrameController(doc, options = {}) {
         }
         entry.root.classList?.toggle?.('egd-entity-frame-macro-folded', shouldMacroFold);
         entry.pinOpenBtn?.setAttribute?.('aria-pressed', pinAttr);
-        if (entry.pinOpenBtn) entry.pinOpenBtn.hidden = frame.collapsed || shouldMacroFold;
+        if (entry.pinOpenBtn) entry.pinOpenBtn.hidden = !autoMacroFold || frame.collapsed || shouldMacroFold;
+        syncHeaderZoomOffset(entry, frame, shouldMacroFold);
 
         // Two-pass visibility reconciliation: compute desired hidden cards across ALL frames
         // so moving a card between macro-folded/collapsed frames never leaves it unhidden.
@@ -2464,11 +2817,17 @@ export function createEntityFrameController(doc, options = {}) {
           entry.collapseBtn.textContent = effectivelyFolded ? ENTITY_FRAME_COPY.expandLabel : ENTITY_FRAME_COPY.collapseLabel;
           entry.collapseBtn.setAttribute('aria-expanded', effectivelyFolded ? 'false' : 'true');
         }
+        const layerText = cleanLayerDescription(frame.layerDescription) || frame.factSummary || '';
+        const hasLayerDesc = Boolean(layerText);
         if (entry.summaryEl) {
-          entry.summaryEl.hidden = !(frame.collapsed || shouldMacroFold) || !frame.factSummary;
+          entry.summaryEl.textContent = layerText;
+          entry.summaryEl.hidden = !(frame.collapsed || shouldMacroFold) || !hasLayerDesc;
+        }
+        if (entry.expandHintEl) {
+          entry.expandHintEl.hidden = !frame.collapsed || frame.cardIds.length === 0 || !hasLayerDesc;
         }
         if (entry.macroStackEl) {
-          if (nextLod === 'macro' && !frame.collapsed) {
+          if (autoMacroFold && nextLod === 'macro' && !frame.collapsed) {
             const rawMembers = typeof resolveMemberCards === 'function'
               ? resolveMemberCards(frame)
               : frame.cardIds.map(resolveDomCardInfo);
@@ -2526,7 +2885,7 @@ export function createEntityFrameController(doc, options = {}) {
         }
       }
       if (anyLayoutOrLodChanged || !flowEdgesSyncedOnce) {
-        syncFlowEdges();
+        syncFlowEdges({ skipLayoutReads: true });
         if (anyLayoutOrLodChanged && onLayoutOrVisibilityChange) {
           try { onLayoutOrVisibilityChange({ reason: 'zoom-lod', zoom: lastZoom }); } catch {}
         }

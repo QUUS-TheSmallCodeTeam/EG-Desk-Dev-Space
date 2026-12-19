@@ -2,7 +2,8 @@
 
 > Historical exploration only. These variants predate composite-lens v2 and
 > are not the current production contract. Use
-> `apps/firefox-ui-demo/docs/ONTOLOGY_VISUAL_DESIGN_SPEC.md` for current rules.
+> [the current ontology interaction guide](../../ideas/confirmed/EGDESK_PRODUCT_INTERACTION_TRACE_ATLAS.md#atlas-visual-ontology) for current rules.
+> [Original historical specification](https://github.com/QUUS-TheSmallCodeTeam/EG-Desk-Dev-Space/blob/479f96d34da1695eaae86056415c1e08e4d77c7d/apps/firefox-ui-demo/docs/ONTOLOGY_VISUAL_DESIGN_SPEC.md).
 
 Generated variants:
 

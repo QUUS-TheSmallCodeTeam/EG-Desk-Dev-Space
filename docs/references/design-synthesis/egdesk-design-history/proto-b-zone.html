@@ -1,0 +1,275 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>시안 B · 우측 스크롤 존 (드래그 + 레일 휠)</title>
+<style>
+  :root {
+    --wood: #ece7dc;
+    --paper: #fffefa;
+    --ink: #222723;
+    --muted: #555c54;
+    --line: #cbc7bd;
+    --line-strong: #5c635a;
+    --primary: #2f5239;
+    --primary-soft: #dfebe0;
+    --blue-bg: #e4eef9;
+    --blue-ink: #1d4b82;
+    --good-bg: #e1efe4;
+    --good-ink: #1d4d2c;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0; height: 100%; overflow: hidden;
+    background: #faf9f5; color: var(--ink);
+    font-family: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Pretendard", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  .shell {
+    display: flex; flex-direction: column; height: 100vh;
+    padding: 28px 30px 26px; gap: 20px;
+  }
+  .head {
+    display: flex; align-items: center; justify-content: space-between; gap: 14px;
+  }
+  .title-wrap { display: flex; align-items: center; gap: 14px; }
+  .badge-id {
+    background: var(--primary); color: #fffefa;
+    font-size: 30px; font-weight: 800; padding: 8px 20px; border-radius: 999px;
+  }
+  .badge-rec {
+    background: #f5ead2; color: #7a4b0b; border: 2px solid #d4b06a;
+    font-size: 25px; font-weight: 800; padding: 6px 16px; border-radius: 999px;
+  }
+  h1 { margin: 0; font-size: 38px; font-weight: 800; letter-spacing: -0.02em; }
+  .live-pill {
+    font-size: 27px; font-weight: 800; padding: 10px 20px; border-radius: 999px;
+    background: var(--paper); border: 2.5px solid var(--line-strong); color: var(--muted);
+    white-space: nowrap; transition: background 0.15s, color 0.15s, border-color 0.15s;
+  }
+  .live-pill.desk { background: var(--good-bg); color: var(--good-ink); border-color: var(--primary); }
+  .live-pill.card { background: var(--blue-bg); color: var(--blue-ink); border-color: #3568a8; }
+
+  .hint-bar {
+    font-size: 28px; font-weight: 600; color: var(--muted);
+    background: var(--paper); border: 2px solid var(--line); border-radius: 16px;
+    padding: 14px 22px; display: flex; align-items: center; justify-content: space-between;
+  }
+  .hint-bar strong { color: var(--ink); }
+
+  .desk-stage {
+    flex: 1 1 auto; min-height: 0; position: relative;
+    border-radius: 22px; border: 3px solid var(--line-strong);
+    background-color: var(--wood);
+    background-image: radial-gradient(circle, rgba(90, 96, 88, 0.24) 2px, transparent 2px);
+    background-size: 42px 42px;
+    overflow: hidden;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .desk-mover {
+    display: flex; align-items: stretch; gap: 16px;
+    transform: translate(0px, 0px);
+    transition: transform 0.08s ease-out;
+  }
+  .mock-card {
+    width: 960px; height: 670px;
+    background: var(--paper); border: 3px solid var(--primary);
+    border-radius: 22px; box-shadow: 0 14px 36px rgba(34, 39, 35, 0.12);
+    display: flex; flex-direction: column; overflow: hidden;
+  }
+  .mock-card-head {
+    padding: 18px 26px; background: #f5f3ec; border-bottom: 2px solid var(--line);
+    display: flex; align-items: center; justify-content: space-between;
+    font-size: 29px; font-weight: 800; color: var(--ink);
+  }
+  .mock-card-head .tag {
+    font-size: 24px; font-weight: 700; color: var(--primary);
+    background: var(--primary-soft); padding: 5px 16px; border-radius: 999px;
+  }
+  .mock-body {
+    flex: 1 1 auto; min-height: 0; overflow: hidden; position: relative;
+    padding: 24px 30px; cursor: grab;
+  }
+  .mock-content { display: flex; flex-direction: column; gap: 20px; }
+  .doc-item {
+    background: #faf9f5; border: 2px solid #dedad0; border-radius: 16px;
+    padding: 18px 24px;
+  }
+  .doc-item h3 { margin: 0 0 8px; font-size: 30px; font-weight: 800; color: var(--ink); }
+  .doc-item p { margin: 0; font-size: 26px; line-height: 1.45; color: var(--muted); }
+
+  /* OPTION B: Hoverable Right Scroll Zone (Wheel + Drag allowed ONLY here!) */
+  .scroll-zone {
+    width: 106px; height: 670px;
+    background: rgba(223, 235, 224, 0.55);
+    border: 3px dashed var(--primary);
+    border-radius: 22px;
+    display: flex; flex-direction: column; align-items: center;
+    padding: 16px 8px; gap: 14px; user-select: none;
+    transition: background 0.15s, border-style 0.15s, box-shadow 0.15s;
+  }
+  .scroll-zone:hover, .scroll-zone.active {
+    background: #dcecdf;
+    border-style: solid;
+    box-shadow: 0 0 0 6px rgba(47, 82, 57, 0.16);
+  }
+  .zone-chip {
+    font-size: 20px; font-weight: 800; color: var(--primary);
+    background: var(--paper); border: 2px solid var(--primary);
+    border-radius: 10px; padding: 6px 8px; text-align: center; line-height: 1.25;
+  }
+  .rail-track {
+    flex: 1 1 auto; width: 32px; border-radius: 999px;
+    background: var(--paper); border: 2px solid #96b89e;
+    position: relative; cursor: pointer;
+  }
+  .rail-thumb {
+    position: absolute; left: 2px; right: 2px; top: 4px; height: 130px;
+    border-radius: 999px; background: var(--primary);
+    cursor: grab; box-shadow: 0 4px 10px rgba(47, 82, 57, 0.35);
+  }
+  .zone-pct { font-size: 22px; font-weight: 800; color: var(--primary); }
+
+  .desk-badge {
+    position: absolute; left: 20px; bottom: 18px;
+    background: rgba(255, 254, 250, 0.92); border: 2px solid var(--line-strong);
+    border-radius: 12px; padding: 8px 16px; font-size: 24px; font-weight: 700; color: var(--muted);
+  }
+  .verdict { display: flex; gap: 16px; }
+  .pill-pro, .pill-con {
+    flex: 1 1 0; padding: 14px 20px; border-radius: 14px; font-size: 27px; font-weight: 700;
+  }
+  .pill-pro { background: var(--good-bg); color: var(--good-ink); border: 2px solid #96bd9f; }
+  .pill-con { background: #f8efe4; color: #7d4517; border: 2px solid #dec2a2; }
+</style>
+</head>
+<body>
+<div class="shell">
+  <div class="head">
+    <div class="title-wrap">
+      <span class="badge-id">시안 B</span>
+      <h1>우측 스크롤 존</h1>
+      <span class="badge-rec">★ 추천</span>
+    </div>
+    <span class="live-pill" id="livePill">우측 녹색 띠 위에서 휠 체험</span>
+  </div>
+  <div class="hint-bar">
+    <span><strong>좌측 본문 휠</strong> = 캔버스 이동 (절대 안 갇힘)</span>
+    <span><strong>우측 녹색 존</strong> = 휠·드래그 둘 다 카드 스크롤</span>
+  </div>
+  <div class="desk-stage" id="deskStage">
+    <div class="desk-mover" id="deskMover">
+      <div class="mock-card" id="mockCard">
+        <div class="mock-card-head">
+          <span>📄 주간 기획 회의록 (긴 문서 예시)</span>
+          <span class="tag">본문 휠 → 책상 이동</span>
+        </div>
+        <div class="mock-body" id="mockBody">
+          <div class="mock-content" id="mockContent"></div>
+        </div>
+      </div>
+      <div class="scroll-zone" id="scrollZone">
+        <div class="zone-chip">↕ 휠<br>드래그</div>
+        <div class="rail-track" id="railTrack">
+          <div class="rail-thumb" id="railThumb"></div>
+        </div>
+        <span class="zone-pct" id="railPct">0%</span>
+      </div>
+    </div>
+    <div class="desk-badge" id="deskPos">책상 카메라 위치: (0, 0)</div>
+  </div>
+  <div class="verdict">
+    <div class="pill-pro">✓ 장점: 본문은 자유 이동 + 긴 문서도 휠로 쾌속 탐색</div>
+    <div class="pill-con">△ 고려: 마우스를 우측 녹색 띠로 살짝 이동</div>
+  </div>
+</div>
+<script>
+const ITEMS = [
+  ['1. 시안 B의 핵심 아이디어', '시안 A의 드래그 레일에 "이 구역 위에서만 휠 허용"을 결합한 하이브리드입니다.'],
+  ['2. 본문 95% 영역은 완전 자유', '문서 본문 위에서 트랙패드나 휠을 굴리면 예외 없이 캔버스가 이동합니다.'],
+  ['3. 우측 띠에 올리면 즉시 전환', '오른쪽 녹색 존으로 커서를 옮기면 테두리가 또렷해지며 휠·드래그 모두 카드만 스크롤합니다.'],
+  ['4. 긴 문서·채팅 로그에 최적', '드래그로 점프할 수도 있고, 트랙패드 두 손가락으로 쭉 훑을 수도 있습니다.'],
+  ['5. 평소 시각 방해 최소화', '커서가 멀리 있을 때는 얇은 6px 막대만 보이다가 오른쪽 가장자리에 닿으면 펼쳐집니다.'],
+  ['6. 집중 보기는 그대로 자연 휠', '집중 보기로 들어가면 화면 전체에서 일반 브라우저처럼 휠 스크롤이 동작합니다.'],
+  ['7. 오작동 방지', '본문에서 스크롤을 시작해 이동 중 우측 존을 스쳐도 캔버스 이동이 끊기지 않습니다.'],
+  ['8. 문서 끝 도달 확인', '우측 존에서 휠로 끝까지 빠르게 내려왔습니다!'],
+];
+
+const contentEl = document.getElementById('mockContent');
+for (const [t, p] of ITEMS) {
+  const d = document.createElement('div');
+  d.className = 'doc-item';
+  d.innerHTML = `<h3>${t}</h3><p>${p}</p>`;
+  contentEl.appendChild(d);
+}
+
+const deskStage = document.getElementById('deskStage');
+const deskMover = document.getElementById('deskMover');
+const mockBody = document.getElementById('mockBody');
+const scrollZone = document.getElementById('scrollZone');
+const railTrack = document.getElementById('railTrack');
+const railThumb = document.getElementById('railThumb');
+const railPct = document.getElementById('railPct');
+const livePill = document.getElementById('livePill');
+const deskPos = document.getElementById('deskPos');
+
+let panX = 0, panY = 0;
+let scrollRatio = 0;
+let pillTimer = 0;
+
+function setPill(mode, text) {
+  livePill.className = 'live-pill ' + mode;
+  livePill.textContent = text;
+  clearTimeout(pillTimer);
+  pillTimer = setTimeout(() => {
+    livePill.className = 'live-pill';
+    livePill.textContent = '우측 녹색 띠 위에서 휠 체험';
+  }, 1800);
+}
+
+function applyScroll(ratio) {
+  scrollRatio = Math.max(0, Math.min(1, ratio));
+  const maxContent = Math.max(0, contentEl.scrollHeight - mockBody.clientHeight + 48);
+  contentEl.style.transform = `translateY(${-Math.round(scrollRatio * maxContent)}px)`;
+  const maxThumb = Math.max(1, railTrack.clientHeight - railThumb.offsetHeight - 8);
+  railThumb.style.top = `${4 + Math.round(scrollRatio * maxThumb)}px`;
+  railPct.textContent = `${Math.round(scrollRatio * 100)}%`;
+}
+
+// Wheel on RIGHT ZONE -> scrolls card!
+scrollZone.addEventListener('wheel', (ev) => {
+  ev.preventDefault();
+  ev.stopPropagation();
+  scrollZone.classList.add('active');
+  setTimeout(() => scrollZone.classList.remove('active'), 260);
+  applyScroll(scrollRatio + ev.deltaY * 0.0014);
+  setPill('card', `🔵 우측 존 휠 스크롤 (${Math.round(scrollRatio * 100)}%)`);
+}, { passive: false });
+
+// Wheel anywhere else (including card body!) -> ALWAYS pans desk!
+deskStage.addEventListener('wheel', (ev) => {
+  ev.preventDefault();
+  panX = Math.max(-140, Math.min(140, panX - ev.deltaX * 0.45));
+  panY = Math.max(-90, Math.min(90, panY - ev.deltaY * 0.45));
+  deskMover.style.transform = `translate(${Math.round(panX)}px, ${Math.round(panY)}px)`;
+  deskStage.style.backgroundPosition = `${Math.round(panX)}px ${Math.round(panY)}px`;
+  deskPos.textContent = `책상 카메라 위치: (${Math.round(panX)}, ${Math.round(panY)})`;
+  setPill('desk', '🟢 책상(캔버스) 이동 중! (휠 안 갇힘)');
+}, { passive: false });
+
+let dragging = false;
+function updateFromPointer(clientY) {
+  const r = railTrack.getBoundingClientRect();
+  const ratio = (clientY - r.top - railThumb.offsetHeight / 2) / Math.max(1, r.height - railThumb.offsetHeight);
+  applyScroll(ratio);
+  setPill('card', `🔵 우측 존 드래그 (${Math.round(scrollRatio * 100)}%)`);
+}
+railThumb.addEventListener('pointerdown', (ev) => { dragging = true; railThumb.setPointerCapture(ev.pointerId); ev.stopPropagation(); });
+railThumb.addEventListener('pointermove', (ev) => { if (dragging) updateFromPointer(ev.clientY); });
+railThumb.addEventListener('pointerup', () => { dragging = false; });
+railTrack.addEventListener('pointerdown', (ev) => { if (ev.target !== railThumb) updateFromPointer(ev.clientY); });
+
+requestAnimationFrame(() => applyScroll(0.32));
+</script>
+</body>
+</html>

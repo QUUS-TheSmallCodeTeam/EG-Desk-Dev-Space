@@ -136,7 +136,7 @@ function briefingSemanticHarness({ width = 720, height = 600, zoom = .0467171717
   };
   const el = production('el', { document });
   const viewport = el('div'), layer = el('div'); viewport.appendChild(layer); document.documentElement.appendChild(viewport); viewport.focus();
-  const state = { zoom, zoomTarget: zoom, pan: { ...pan }, panTarget: { ...pan }, codex: { activeThreadId: 'room-a' },
+  const state = { zoom, zoomTarget: zoom, pan: { ...pan }, panTarget: { ...pan }, pureZoom: false, codex: { activeThreadId: 'room-a' },
     setCanvasViewportTarget: camera => {
       fits.push(camera);
       if (immediateCamera) {

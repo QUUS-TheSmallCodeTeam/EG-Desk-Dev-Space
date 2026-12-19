@@ -66,5 +66,5 @@ test('off identity: lane commit vs base, outside the marked ranges and the hook 
 });
 
 test('hygiene: no em dash, no personal path in the added parts', () => {
-  for (const text of [block, jsSection(js, 'TORNEDGE2')]) assert.doesNotMatch(text, /\u2014|\/Users\/minsoocha/);
+  for (const text of [block, jsSection(js, 'TORNEDGE2')]) assert.doesNotMatch(text, /\u2014|\/Users\/[A-Za-z0-9._-]+/);
 });

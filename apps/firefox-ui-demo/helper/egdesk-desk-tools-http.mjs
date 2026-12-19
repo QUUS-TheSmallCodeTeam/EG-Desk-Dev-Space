@@ -7,20 +7,43 @@
  *   POST /v1/desk/connect
  *   POST /v1/desk/annotate
  *   POST /v1/desk/choreograph
+ *   POST /v1/desk/visual-audit
  *   POST /v1/desk/respond   (Firefox overlay replies to pending SSE RPC waiter)
  *
  * Strictly loopback-guarded (both by codex-bridge-server.mjs and internally via guard),
  * exact-route allowlisted so existing /v1/desk/* persistence routes are never hijacked,
  * bound per SSE surface transportId, and defended with Anti-Text-Dump, No-Decorative-Arrow,
- * and offline/live PII/path redaction.
+ * Two-Layer Visual Audit, and offline/live PII/path redaction.
  */
 
 import crypto from 'node:crypto'
 import { publicText } from './codex-chat-values.mjs'
 import { extractErrorText } from './egdesk-error-text.mjs'
+import { FOREGROUND_DECISION_TIMEOUT_MS } from './egdesk-decision-client.mjs'
+import { runTwoLayerVisualAudit } from './egdesk-visual-decision-audit.mjs'
+import { VPC_FORBIDDEN_SCOPES, VPC_ID_PATTERN, VPC_MAX_LEASE_BYTES } from './egdesk-vpc-session.mjs'
 import { redactLocalPathsInSnippet, redactSensitiveText } from '../overlay/resources/EGDeskTextSanitizer.sys.mjs'
 
+let cachedCanvasLayoutModPromise = null
+function loadCanvasLayoutModule() {
+  if (!cachedCanvasLayoutModPromise) {
+    cachedCanvasLayoutModPromise = import('../overlay/resources/EGDeskCanvasLayout.sys.mjs').catch((err) => {
+      cachedCanvasLayoutModPromise = null
+      throw err
+    })
+  }
+  return cachedCanvasLayoutModPromise
+}
+
+export const VISUAL_AUDIT_DECISION_TIMEOUT_MS = Math.max(FOREGROUND_DECISION_TIMEOUT_MS, 6000)
+const VPC_FORBIDDEN_SCOPE_SET = new Set(VPC_FORBIDDEN_SCOPES)
+
 const MAX_BODY_BYTES = 128 * 1024
+const MAX_VISUAL_AUDIT_BODY_BYTES = 768 * 1024
+const MAX_LAYOUT_PHOTO_DATA_URL_BYTES = 512 * 1024
+const SAFE_LAYOUT_PHOTO_DATA_URL_RE = /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=\s]+$/i
+const DANGEROUS_LAYOUT_PHOTO_SCHEME_RE = /^(?:javascript|vbscript|file|http|https|ftp|blob|chrome|resource|about|view-source|jar|filesystem|data):/i
+const BLOCKED_SAFE_ID_NAMES = new Set(['__proto__', 'constructor', 'prototype'])
 const MAX_PENDING_RPCS = 32
 const DEFAULT_RPC_TIMEOUT_MS = 4000
 const DESK_TOOL_ROUTES = new Set([
@@ -29,6 +52,7 @@ const DESK_TOOL_ROUTES = new Set([
   '/v1/desk/connect',
   '/v1/desk/annotate',
   '/v1/desk/choreograph',
+  '/v1/desk/visual-audit',
   '/v1/desk/respond',
 ])
 const ALLOWED_WIDGET_TYPES = new Set(['compare', 'chart', 'diagram', 'approval'])
@@ -37,6 +61,11 @@ const ALLOWED_CONNECTOR_STATES = new Set(['idle', 'active', 'done', 'blocked'])
 const ALLOWED_CONNECTOR_SIDES = new Set(['left', 'right', 'top', 'bottom'])
 const ALLOWED_FRAME_ACTIONS = new Set(['create', 'bind', 'unbind', 'collapse', 'expand', 'remove'])
 const ALLOWED_ZOOM_MODES = new Set(['macro', 'meso', 'micro'])
+const ALLOWED_PLACEMENT_RELATIONS = new Set(['auto', 'explain-anchor', 'explain-beside', 'compare-with', 'extend-flow', 'annotate-near', 'update-existing', 'standalone'])
+const ALLOWED_PREFERRED_SIDES = new Set(['auto', 'right', 'below', 'left', 'above'])
+const ALLOWED_ARRANGE_MODES = new Set(['manual', 'storyline'])
+const ALLOWED_STORYLINE_TEMPLATES = new Set(['row', 'grid', 'hub-and-spoke', 'compare-pair', 'swimlane', 'hero-grid'])
+const ALLOWED_HERO_POSITIONS = new Set(['top', 'left'])
 
 function cleanText(raw, maxLen = 160) {
   if (typeof raw !== 'string') return ''
@@ -49,39 +78,58 @@ function cleanSafeId(raw, maxLen = 64) {
   if (typeof raw !== 'string') return ''
   const trimmed = raw.trim()
   if (!trimmed) return ''
-  return trimmed.replace(/[^A-Za-z0-9\uAC00-\uD7A3_.:-]/g, '').slice(0, maxLen)
+  const cleaned = trimmed.replace(/[^A-Za-z0-9\uAC00-\uD7A3_.:-]/g, '').slice(0, maxLen)
+  if (!cleaned || BLOCKED_SAFE_ID_NAMES.has(cleaned.toLowerCase())) return ''
+  return cleaned
 }
 
-function stripDangerousKeysDeep(val, depth = 0) {
-  if (depth > 8) return null
-  if (Array.isArray(val)) {
-    return val.slice(0, 64).map(item => stripDangerousKeysDeep(item, depth + 1))
-  }
-  if (isPlainObject(val)) {
-    const out = {}
-    for (const [k, v] of Object.entries(val)) {
-      if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue
-      out[k] = stripDangerousKeysDeep(v, depth + 1)
-    }
-    return out
-  }
-  if (typeof val === 'string' || typeof val === 'number' || typeof val === 'boolean' || val === null) {
+function stripDangerousKeysDeep(val, depth = 0, maxDepth = 8, seen = new Set(), budget = { nodes: 0, maxNodes: 8192 }) {
+  if (depth > maxDepth) return null
+  if (val === null || typeof val === 'string' || typeof val === 'number' || typeof val === 'boolean') {
     return val
   }
-  return undefined
+  if (typeof val !== 'object') return undefined
+  if (seen.has(val) || budget.nodes >= budget.maxNodes) return null
+  budget.nodes += 1
+  seen.add(val)
+  try {
+    if (Array.isArray(val)) {
+      const cap = Math.min(val.length, 512)
+      const out = []
+      for (let i = 0; i < cap; i += 1) {
+        if (budget.nodes >= budget.maxNodes) break
+        out.push(stripDangerousKeysDeep(val[i], depth + 1, maxDepth, seen, budget))
+      }
+      return out
+    }
+    if (isPlainObject(val)) {
+      const out = {}
+      for (const [k, v] of Object.entries(val)) {
+        if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue
+        if (budget.nodes >= budget.maxNodes) break
+        const cleaned = stripDangerousKeysDeep(v, depth + 1, maxDepth, seen, budget)
+        if (cleaned !== undefined) out[k] = cleaned
+      }
+      return out
+    }
+    return undefined
+  } finally {
+    seen.delete(val)
+  }
 }
 
-function redactLiveInspectDeep(val, depth = 0) {
-  if (depth > 8) return null
+function redactLiveInspectDeep(val, depth = 0, maxDepth = 12) {
+  if (depth > maxDepth) return null
   if (typeof val === 'string') return redactLocalPathsAndSecrets(val)
   if (Array.isArray(val)) {
-    return val.slice(0, 256).map(item => redactLiveInspectDeep(item, depth + 1))
+    return val.slice(0, 256).map(item => redactLiveInspectDeep(item, depth + 1, maxDepth))
   }
   if (isPlainObject(val)) {
     const out = {}
     for (const [k, v] of Object.entries(val)) {
       if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue
-      out[k] = redactLiveInspectDeep(v, depth + 1)
+      if (v === undefined) continue
+      out[k] = redactLiveInspectDeep(v, depth + 1, maxDepth)
     }
     return out
   }
@@ -156,11 +204,11 @@ function redactLocalPathsAndSecrets(raw) {
     s = typeof r === 'string' ? r : (typeof r?.text === 'string' ? r.text : s)
   } catch {}
   return s
-    .replace(/\b(?:sk-[A-Za-z0-9_-]{12,}|ghp_[A-Za-z0-9]{20,}|Bearer\s+[A-Za-z0-9._~+/=-]{12,})\b/g, '[redacted]')
+    .replace(/\b(?:sk-[A-Za-z0-9_-]{12,}|AIza[0-9A-Za-z_-]{20,}|ghp_[A-Za-z0-9]{20,}|Bearer\s+[A-Za-z0-9._~+/=-]{12,})\b/gi, '[redacted]')
     .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '[email]')
     .replace(/\b\d{6}-[1-4]\d{6}\b/g, '[id]')
-    .replace(/file:\/\/\/[^\s"'<>]+/gi, '[local-file]')
-    .replace(/(?:\/Users\/|\/home\/|\/private\/var\/|[A-Za-z]:\\Users\\)[^\s"'<>|]+/g, '[local-path]')
+    .replace(/file:\/\/(?:localhost)?\/[^\s"'<>]+/gi, '[local-file]')
+    .replace(/(?<![A-Za-z0-9._/])(?:\/Users\/|\/home\/|\/private\/(?:var|tmp)\/|\/tmp\/|\/var\/folders\/|[A-Za-z]:[\\/]Users[\\/])[^\s"'<>|]+/gi, '[local-path]')
 }
 
 function sanitizeOfflineContextDeep(ctx, depth = 0) {
@@ -283,6 +331,13 @@ export function validateDeskArrangePayload(body) {
       if (frameId) item.frameId = frameId
       if (cardId) item.cardId = cardId
       if (typeof raw.label === 'string' && raw.label.trim()) item.label = cleanText(raw.label, 80)
+      if (typeof raw.layerDescription === 'string' && raw.layerDescription.trim()) {
+        const safeDesc = typeof raw.layerDescription.toWellFormed === 'function'
+          ? raw.layerDescription.toWellFormed()
+          : raw.layerDescription
+        const cleanedDesc = cleanText(safeDesc, 280)
+        if (cleanedDesc) item.layerDescription = cleanedDesc
+      }
       if (Array.isArray(raw.cardIds)) {
         item.cardIds = raw.cardIds
           .slice(0, 32)
@@ -290,6 +345,17 @@ export function validateDeskArrangePayload(body) {
           .filter(Boolean)
       }
       frames.push(item)
+    }
+  }
+
+  if (Array.isArray(body.createCards)) {
+    for (const raw of body.createCards.slice(0, 8)) {
+      if (isPlainObject(raw) && raw.kind === 'browser') {
+        const rawUrl = typeof raw.url === 'string' ? raw.url.trim() : ''
+        if (!isSafeBrowserCardUrl(rawUrl)) {
+          return { ok: false, reason: 'unsafe-browser-url', error: '안전하지 않은 브라우저 카드 URL은 열 수 없습니다.' }
+        }
+      }
     }
   }
 
@@ -314,7 +380,9 @@ export function validateDeskArrangePayload(body) {
         openCards.push(entry)
       } else if (raw.kind === 'browser') {
         const rawUrl = typeof raw.url === 'string' ? raw.url.trim() : ''
-        if (!isSafeBrowserCardUrl(rawUrl)) continue
+        if (!isSafeBrowserCardUrl(rawUrl)) {
+          return { ok: false, reason: 'unsafe-browser-url', error: '안전하지 않은 브라우저 카드 URL은 열 수 없습니다.' }
+        }
         const entry = { kind: 'browser', url: rawUrl }
         const g = normalizeGeometry(raw.geometry)
         if (g) entry.geometry = g
@@ -323,7 +391,201 @@ export function validateDeskArrangePayload(body) {
     }
   }
 
-  if (!placements.length && !frames.length && !openCards.length) {
+  if (body.mode !== undefined) {
+    if (typeof body.mode !== 'string' || !ALLOWED_ARRANGE_MODES.has(body.mode)) {
+      return {
+        ok: false,
+        reason: 'invalid-arrange-mode',
+        error: `허용되지 않은 arrange mode입니다: "${publicText(String(body.mode), 40)}". manual 또는 storyline만 허용됩니다.`,
+      }
+    }
+  }
+  const mode = body.mode === 'storyline' ? 'storyline' : 'manual'
+  const hasStorylineFields = body.template !== undefined
+    || body.cardIds !== undefined
+    || body.anchor !== undefined
+    || body.gap !== undefined
+    || body.laneMap !== undefined
+    || body.heroPosition !== undefined
+    || body.columns !== undefined
+    || body.dryRun !== undefined
+    || body.items !== undefined
+  if (mode !== 'storyline' && body.template !== undefined) {
+    return {
+      ok: false,
+      reason: 'storyline-mode-required',
+      error: 'storyline template을 사용하려면 mode: "storyline"을 함께 지정하세요.',
+    }
+  }
+
+  let storylineExtras = null
+  if (mode === 'storyline') {
+    let template = 'row'
+    if (body.template !== undefined) {
+      if (typeof body.template !== 'string' || !ALLOWED_STORYLINE_TEMPLATES.has(body.template.trim().toLowerCase())) {
+        return {
+          ok: false,
+          reason: 'invalid-storyline-template',
+          error: `허용되지 않은 storyline template입니다: "${publicText(String(body.template), 40)}". row, grid, hub-and-spoke, compare-pair, swimlane, hero-grid 중 하나여야 합니다.`,
+        }
+      }
+      template = body.template.trim().toLowerCase()
+    }
+
+    const cardIds = []
+    if (body.cardIds !== undefined) {
+      if (!Array.isArray(body.cardIds) || body.cardIds.length > 32) {
+        return { ok: false, error: 'cardIds는 최대 32개의 문자열 배열이어야 합니다.' }
+      }
+      for (const rawId of body.cardIds) {
+        if (typeof rawId !== 'string' || !rawId.trim() || rawId.trim().length > 96) {
+          return { ok: false, error: 'cardIds 항목은 1~96자의 유효한 카드 ID 문자열이어야 합니다.' }
+        }
+        const cid = cleanSafeId(rawId, 96)
+        if (!cid) {
+          return { ok: false, error: 'cardIds에 유효하지 않은 카드 ID가 포함되어 있습니다.' }
+        }
+        if (!cardIds.includes(cid)) cardIds.push(cid)
+      }
+    }
+
+    let items
+    if (body.items !== undefined) {
+      if (!Array.isArray(body.items) || body.items.length > 32) {
+        return { ok: false, error: 'items는 최대 32개의 카드 사양 배열이어야 합니다.' }
+      }
+      const cleanItems = []
+      for (const rawItem of body.items) {
+        if (!isPlainObject(rawItem)) {
+          return { ok: false, error: 'items 항목은 객체여야 합니다.' }
+        }
+        const rawId = rawItem.id ?? rawItem.cardId ?? ''
+        const cid = cleanSafeId(rawId, 96)
+        if (!cid) {
+          return { ok: false, error: 'items 항목에는 유효한 id 또는 cardId가 필요합니다.' }
+        }
+        const entry = { id: cid }
+        if (rawItem.width !== undefined) {
+          const w = clampInt(rawItem.width, 120, 2400)
+          if (w === null) return { ok: false, error: 'items.width는 숫자여야 합니다.' }
+          entry.width = w
+        }
+        if (rawItem.height !== undefined) {
+          const h = clampInt(rawItem.height, 80, 2000)
+          if (h === null) return { ok: false, error: 'items.height는 숫자여야 합니다.' }
+          entry.height = h
+        }
+        const rawLane = rawItem.lane ?? rawItem.chapter
+        if (typeof rawLane === 'string' && rawLane.trim()) {
+          entry.lane = cleanText(rawLane, 64)
+        } else if (typeof rawLane === 'number' && Number.isFinite(rawLane)) {
+          entry.lane = String(rawLane)
+        }
+        if (typeof rawItem.chromeless === 'boolean') entry.chromeless = rawItem.chromeless
+        if (typeof rawItem.kind === 'string' && rawItem.kind.trim()) entry.kind = cleanSafeId(rawItem.kind, 32) || 'widget'
+        cleanItems.push(entry)
+      }
+      items = cleanItems
+    }
+
+    let anchor
+    if (body.anchor !== undefined && body.anchor !== null) {
+      if (typeof body.anchor === 'string') {
+        const cleanAnchorId = cleanSafeId(body.anchor, 96)
+        if (!cleanAnchorId) {
+          return { ok: false, error: 'anchor 문자열은 유효한 카드 또는 프레임 ID여야 합니다.' }
+        }
+        anchor = cleanAnchorId
+      } else if (isPlainObject(body.anchor)) {
+        const ax = clampInt(body.anchor.x, -20000, 20000)
+        const ay = clampInt(body.anchor.y, -20000, 20000)
+        if (ax === null || ay === null) {
+          return { ok: false, error: 'anchor 객체에는 숫자 x, y 좌표가 필요합니다.' }
+        }
+        anchor = { x: ax, y: ay }
+      } else {
+        return { ok: false, error: 'anchor는 카드/프레임 ID 문자열 또는 { x, y } 좌표 객체여야 합니다.' }
+      }
+    }
+
+    let gap
+    if (body.gap !== undefined) {
+      const parsedGap = clampInt(body.gap, 16, 240)
+      if (parsedGap === null) {
+        return { ok: false, error: 'gap은 16~240 사이의 숫자여야 합니다.' }
+      }
+      gap = parsedGap
+    }
+
+    let columns
+    if (body.columns !== undefined) {
+      const parsedCols = clampInt(body.columns, 1, 12)
+      if (parsedCols === null) {
+        return { ok: false, error: 'columns는 1~12 사이의 정수여야 합니다.' }
+      }
+      columns = parsedCols
+    }
+
+    let heroPosition
+    if (body.heroPosition !== undefined) {
+      if (typeof body.heroPosition !== 'string' || !ALLOWED_HERO_POSITIONS.has(body.heroPosition)) {
+        return { ok: false, error: 'heroPosition은 top 또는 left여야 합니다.' }
+      }
+      heroPosition = body.heroPosition
+    }
+
+    let dryRun = false
+    if (body.dryRun !== undefined) {
+      if (typeof body.dryRun !== 'boolean') {
+        return { ok: false, error: 'dryRun은 boolean이어야 합니다.' }
+      }
+      dryRun = body.dryRun
+    }
+
+    let laneMap
+    if (body.laneMap !== undefined) {
+      if (!isPlainObject(body.laneMap)) {
+        return { ok: false, error: 'laneMap은 { cardId: laneName } 객체여야 합니다.' }
+      }
+      const entries = Object.entries(body.laneMap)
+      if (entries.length > 32) {
+        return { ok: false, error: 'laneMap은 최대 32개 항목까지 허용됩니다.' }
+      }
+      const cleanMap = Object.create(null)
+      for (const [rawKey, rawVal] of entries) {
+        if (BLOCKED_SAFE_ID_NAMES.has(String(rawKey).toLowerCase())) continue
+        const ck = cleanSafeId(rawKey, 96)
+        if (!ck) continue
+        if (typeof rawVal !== 'string' && !(typeof rawVal === 'number' && Number.isFinite(rawVal))) {
+          return { ok: false, error: 'laneMap 값은 문자열 또는 숫자여야 합니다.' }
+        }
+        const cv = cleanText(String(rawVal), 64)
+        if (cv) cleanMap[ck] = cv
+      }
+      laneMap = cleanMap
+    }
+
+    const effectiveCount = cardIds.length + (items ? items.length : 0)
+    if (!effectiveCount && !placements.length && !frames.length && !openCards.length) {
+      return { ok: false, error: 'storyline 모드에는 cardIds 또는 items가 최소 1개 이상 필요합니다.' }
+    }
+
+    storylineExtras = {
+      mode: 'storyline',
+      template,
+      cardIds,
+      ...(anchor !== undefined ? { anchor } : {}),
+      ...(gap !== undefined ? { gap } : {}),
+      ...(columns !== undefined ? { columns } : {}),
+      ...(heroPosition !== undefined ? { heroPosition } : {}),
+      ...(laneMap !== undefined ? { laneMap } : {}),
+      ...(items !== undefined ? { items } : {}),
+      ...(dryRun ? { dryRun: true } : {}),
+    }
+  } else if (!placements.length && !frames.length && !openCards.length) {
+    if (hasStorylineFields) {
+      return { ok: false, error: 'storyline 배치 필드를 사용하려면 mode: "storyline"을 지정하세요.' }
+    }
     return { ok: false, error: 'placements, frames, openCards 중 유효한 항목이 최소 하나 이상 필요합니다.' }
   }
   const undoGroupId = cleanSafeId(body.undoGroupId || '', 64) || `ugrp-${crypto.randomBytes(4).toString('hex')}`
@@ -331,10 +593,126 @@ export function validateDeskArrangePayload(body) {
     ok: true,
     payload: {
       undoGroupId,
+      ...(storylineExtras || {}),
       placements,
       frames,
       openCards,
     },
+  }
+}
+
+export async function buildStorylineDryPlan(payload, { offlineContext = null } = {}) {
+  const { planStorylineSequenceLayout } = await loadCanvasLayoutModule()
+  const safeCtx = isPlainObject(offlineContext) ? offlineContext : null
+  const knownCardById = new Map()
+  if (Array.isArray(safeCtx?.cards)) {
+    for (const c of safeCtx.cards) {
+      if (c && typeof c === 'object' && typeof c.id === 'string' && c.id) {
+        knownCardById.set(c.id, c)
+      }
+    }
+  }
+
+  const laneMap = payload?.laneMap && typeof payload.laneMap === 'object' ? payload.laneMap : null
+  let planItems = []
+  if (Array.isArray(payload?.items) && payload.items.length > 0) {
+    planItems = payload.items.map((it) => {
+      const known = knownCardById.get(it.id)
+      const laneFromMap = laneMap && Object.hasOwn(laneMap, it.id) ? laneMap[it.id] : undefined
+      return {
+        id: it.id,
+        width: it.width ?? known?.geometry?.width ?? known?.rect?.width ?? known?.width ?? 380,
+        height: it.height ?? known?.geometry?.height ?? known?.rect?.height ?? known?.height ?? 240,
+        ...(it.lane ?? laneFromMap ? { lane: it.lane ?? laneFromMap } : {}),
+        ...(typeof it.chromeless === 'boolean' ? { chromeless: it.chromeless } : {}),
+        ...(it.kind ? { kind: it.kind } : {}),
+      }
+    })
+  } else if (Array.isArray(payload?.cardIds) && payload.cardIds.length > 0) {
+    planItems = payload.cardIds.map((cid) => {
+      const known = knownCardById.get(cid)
+      const laneFromMap = laneMap && Object.hasOwn(laneMap, cid) ? laneMap[cid] : undefined
+      return {
+        id: cid,
+        width: known?.geometry?.width ?? known?.rect?.width ?? known?.width ?? 380,
+        height: known?.geometry?.height ?? known?.rect?.height ?? known?.height ?? 240,
+        ...(laneFromMap ? { lane: laneFromMap } : {}),
+      }
+    })
+  }
+
+  if (planItems.length === 0 && payload?.dryRun === true) {
+    return {
+      ok: false,
+      reason: 'no-storyline-items',
+      error: 'storyline dryRun에는 cardIds 또는 items가 최소 1개 이상 필요합니다.',
+      mode: 'storyline',
+      template: payload?.template || 'row',
+      undoGroupId: payload?.undoGroupId,
+      placements: [],
+      bounds: null,
+      overlapPx2: 0,
+      hudOverlapPx2: 0,
+      anchorId: null,
+      warnings: [],
+    }
+  }
+
+  const anchorIsPoint = isPlainObject(payload?.anchor) && Number.isFinite(payload.anchor.x) && Number.isFinite(payload.anchor.y)
+  const anchorId = typeof payload?.anchor === 'string' ? payload.anchor : null
+  const topoInput = safeCtx
+    ? {
+        cards: Array.isArray(safeCtx.cards) ? safeCtx.cards : [],
+        frames: Array.isArray(safeCtx.frames) ? safeCtx.frames : [],
+        viewport: safeCtx.viewport || { width: 1440, height: 900 },
+        camera: safeCtx.camera || { pan: { x: 0, y: 0 }, zoom: 1 },
+      }
+    : {
+        cards: [],
+        frames: [],
+        viewport: { width: 1440, height: 900 },
+        camera: { pan: { x: 0, y: 0 }, zoom: 1 },
+      }
+
+  const plan = planStorylineSequenceLayout({
+    items: planItems,
+    pattern: payload?.template || 'row',
+    topography: topoInput,
+    anchorId,
+    gap: payload?.gap ?? 48,
+    columns: payload?.columns ?? null,
+    laneMap,
+    heroPosition: payload?.heroPosition || 'top',
+    excludeCardIds: planItems.map(it => it.id),
+  })
+
+  let placements = plan.placements
+  let bounds = plan.bounds
+  let lanes = plan.lanes
+  if (anchorIsPoint && placements.length > 0 && bounds) {
+    const dx = Math.round(payload.anchor.x - bounds.x)
+    const dy = Math.round(payload.anchor.y - bounds.y)
+    if (dx !== 0 || dy !== 0) {
+      placements = placements.map(p => ({ ...p, x: p.x + dx, y: p.y + dy }))
+      bounds = { ...bounds, x: bounds.x + dx, y: bounds.y + dy }
+      if (Array.isArray(lanes)) {
+        lanes = lanes.map(ln => ({ ...ln, y: ln.y + dy }))
+      }
+    }
+  }
+
+  return {
+    ok: plan.ok,
+    mode: 'storyline',
+    template: plan.pattern,
+    undoGroupId: payload?.undoGroupId,
+    placements,
+    bounds,
+    overlapPx2: plan.overlapPx2,
+    hudOverlapPx2: plan.hudOverlapPx2,
+    anchorId: plan.anchorId,
+    ...(lanes ? { lanes } : {}),
+    warnings: plan.warnings,
   }
 }
 
@@ -416,6 +794,83 @@ export function validateDeskConnectPayload(body) {
   }
 }
 
+function validatePlacementIntent(raw) {
+  if (!isPlainObject(raw)) {
+    return { ok: false, error: 'placementIntent는 객체여야 합니다.' }
+  }
+  const safeRaw = stripDangerousKeysDeep(raw, 0, 4) || {}
+  const intent = {}
+
+  if (safeRaw.anchorIds !== undefined) {
+    if (!Array.isArray(safeRaw.anchorIds)) {
+      return { ok: false, error: 'placementIntent.anchorIds는 문자열 배열이어야 합니다.' }
+    }
+    const ids = []
+    for (const item of safeRaw.anchorIds.slice(0, 16)) {
+      if (typeof item !== 'string') {
+        return { ok: false, error: 'placementIntent.anchorIds 항목은 문자열이어야 합니다.' }
+      }
+      const cleanId = cleanSafeId(item, 96)
+      if (cleanId && !ids.includes(cleanId)) ids.push(cleanId)
+    }
+    intent.anchorIds = ids
+  }
+
+  if (safeRaw.relation !== undefined) {
+    if (typeof safeRaw.relation !== 'string' || !ALLOWED_PLACEMENT_RELATIONS.has(safeRaw.relation)) {
+      return {
+        ok: false,
+        error: 'placementIntent.relation은 auto, explain-anchor, explain-beside, compare-with, extend-flow, annotate-near, update-existing, standalone 중 하나여야 합니다.',
+      }
+    }
+    intent.relation = safeRaw.relation
+  }
+
+  if (safeRaw.topic !== undefined) {
+    if (typeof safeRaw.topic !== 'string') {
+      return { ok: false, error: 'placementIntent.topic은 문자열이어야 합니다.' }
+    }
+    const topic = cleanText(safeRaw.topic, 80)
+    if (topic) intent.topic = topic
+  }
+
+  if (safeRaw.targetTitle !== undefined) {
+    if (typeof safeRaw.targetTitle !== 'string') {
+      return { ok: false, error: 'placementIntent.targetTitle은 문자열이어야 합니다.' }
+    }
+    const targetTitle = cleanText(safeRaw.targetTitle, 96)
+    if (targetTitle) intent.targetTitle = targetTitle
+  }
+
+  if (safeRaw.preferredSide !== undefined) {
+    if (typeof safeRaw.preferredSide !== 'string' || !ALLOWED_PREFERRED_SIDES.has(safeRaw.preferredSide)) {
+      return {
+        ok: false,
+        error: 'placementIntent.preferredSide는 auto, right, below, left, above 중 하나여야 합니다.',
+      }
+    }
+    intent.preferredSide = safeRaw.preferredSide
+  }
+
+  if (safeRaw.minGap !== undefined) {
+    const minGap = clampInt(safeRaw.minGap, 16, 200)
+    if (minGap === null) {
+      return { ok: false, error: 'placementIntent.minGap는 숫자여야 합니다.' }
+    }
+    intent.minGap = minGap
+  }
+
+  if (safeRaw.updateExistingCandidate !== undefined) {
+    if (typeof safeRaw.updateExistingCandidate !== 'string') {
+      return { ok: false, error: 'placementIntent.updateExistingCandidate는 문자열이어야 합니다.' }
+    }
+    const candidate = cleanSafeId(safeRaw.updateExistingCandidate, 96)
+    if (candidate) intent.updateExistingCandidate = candidate
+  }
+
+  return { ok: true, value: intent }
+}
+
 export function validateDeskAnnotatePayload(body) {
   if (!isPlainObject(body)) {
     return { ok: false, error: 'annotate 요청 본문 객체가 필요합니다.' }
@@ -442,11 +897,44 @@ export function validateDeskAnnotatePayload(body) {
     }
   }
 
+  // Optional contextual placement controls (only emitted on payload when provided to preserve backward compatibility).
+  const placementExtras = {}
+  if (body.placementIntent !== undefined) {
+    const checkedIntent = validatePlacementIntent(body.placementIntent)
+    if (!checkedIntent.ok) return checkedIntent
+    placementExtras.placementIntent = checkedIntent.value
+  }
+  if (body.autoAvoidOverlap !== undefined) {
+    if (typeof body.autoAvoidOverlap !== 'boolean') {
+      return { ok: false, error: 'autoAvoidOverlap은 boolean이어야 합니다.' }
+    }
+    placementExtras.autoAvoidOverlap = body.autoAvoidOverlap
+  }
+  if (body.skipAutoAudit !== undefined) {
+    if (typeof body.skipAutoAudit !== 'boolean') {
+      return { ok: false, error: 'skipAutoAudit은 boolean이어야 합니다.' }
+    }
+    placementExtras.skipAutoAudit = body.skipAutoAudit
+  }
+  if (body.autoSelfAudit !== undefined) {
+    if (typeof body.autoSelfAudit !== 'boolean') {
+      return { ok: false, error: 'autoSelfAudit은 boolean이어야 합니다.' }
+    }
+    placementExtras.autoSelfAudit = body.autoSelfAudit
+  }
+
   const undoGroupId = cleanSafeId(body.undoGroupId || '', 64) || `ugrp-${crypto.randomBytes(4).toString('hex')}`
 
   if (kind === 'widget') {
-    const rawSpec = isPlainObject(body.spec) ? body.spec : body
-    const spec = stripDangerousKeysDeep(rawSpec) || {}
+    const hasExplicitSpec = isPlainObject(body.spec)
+    const rawSpec = hasExplicitSpec ? body.spec : body
+    const spec = stripDangerousKeysDeep(rawSpec, 0, 28) || {}
+    if (!hasExplicitSpec) {
+      delete spec.placementIntent
+      delete spec.autoAvoidOverlap
+      delete spec.skipAutoAudit
+      delete spec.autoSelfAudit
+    }
     const rawWidgetType = (typeof spec.widgetType === 'string' ? spec.widgetType : (typeof spec.type === 'string' ? spec.type : '')).trim()
     const widgetType = rawWidgetType.toLowerCase()
     if (!ALLOWED_WIDGET_TYPES.has(widgetType)) {
@@ -467,6 +955,7 @@ export function validateDeskAnnotatePayload(body) {
         spec: { ...spec, widgetType },
         geometry,
         undoGroupId,
+        ...placementExtras,
       },
     }
   }
@@ -483,6 +972,7 @@ export function validateDeskAnnotatePayload(body) {
         text,
         geometry,
         undoGroupId,
+        ...placementExtras,
       },
     }
   }
@@ -509,6 +999,155 @@ export function validateDeskAnnotatePayload(body) {
         height: height ?? 140,
       },
       undoGroupId,
+      ...placementExtras,
+    },
+  }
+}
+
+export function validateDeskVisualAuditPayload(body) {
+  if (!isPlainObject(body)) {
+    return { ok: false, error: 'visual-audit 요청 본문 객체가 필요합니다.' }
+  }
+
+  let cardId
+  if (body.cardId !== undefined && body.cardId !== null) {
+    if (typeof body.cardId !== 'string') {
+      return { ok: false, error: 'cardId는 문자열이어야 합니다.' }
+    }
+    if (body.cardId.trim().length > 96) {
+      return { ok: false, error: 'cardId 길이는 96자를 초과할 수 없습니다.' }
+    }
+    const cleanId = cleanSafeId(body.cardId, 96)
+    if (!cleanId) {
+      return { ok: false, error: '유효한 cardId가 필요합니다.' }
+    }
+    cardId = cleanId
+  }
+
+  let cardIds
+  if (body.cardIds !== undefined && body.cardIds !== null) {
+    if (!Array.isArray(body.cardIds) || body.cardIds.length > 24) {
+      return { ok: false, error: 'cardIds는 최대 24개의 문자열 배열이어야 합니다.' }
+    }
+    const cleanIds = []
+    for (const rawId of body.cardIds) {
+      if (typeof rawId !== 'string') {
+        return { ok: false, error: 'cardIds 항목은 비어 있지 않은 문자열이어야 합니다.' }
+      }
+      if (rawId.trim().length > 96) {
+        return { ok: false, error: 'cardIds 항목 길이는 96자를 초과할 수 없습니다.' }
+      }
+      const id = cleanSafeId(rawId, 96)
+      if (!id) {
+        return { ok: false, error: 'cardIds에 유효하지 않은 카드 ID가 포함되어 있습니다.' }
+      }
+      if (!cleanIds.includes(id)) cleanIds.push(id)
+    }
+    cardIds = cleanIds
+  }
+
+  if (body.goal !== undefined && body.goal !== null && typeof body.goal !== 'string') {
+    return { ok: false, error: 'goal은 문자열이어야 합니다.' }
+  }
+  const goal = typeof body.goal === 'string' ? cleanText(body.goal, 240) : ''
+
+  const evidenceItems = []
+  if (body.evidenceItems !== undefined && body.evidenceItems !== null) {
+    if (!Array.isArray(body.evidenceItems)) {
+      return { ok: false, error: 'evidenceItems는 문자열 배열이어야 합니다.' }
+    }
+    for (const rawItem of body.evidenceItems.slice(0, 48)) {
+      if (typeof rawItem !== 'string') {
+        return { ok: false, error: 'evidenceItems 항목은 문자열이어야 합니다.' }
+      }
+      const cleanItem = cleanText(rawItem, 240)
+      if (cleanItem) evidenceItems.push(cleanItem)
+    }
+  }
+
+  let topographySummary = null
+  if (body.topographySummary !== undefined && body.topographySummary !== null) {
+    if (!isPlainObject(body.topographySummary)) {
+      return { ok: false, error: 'topographySummary는 객체여야 합니다.' }
+    }
+    topographySummary = stripDangerousKeysDeep(body.topographySummary, 0, 4) || {}
+  }
+
+  let layoutPhotoSummary = null
+  if (body.layoutPhotoSummary !== undefined && body.layoutPhotoSummary !== null) {
+    if (typeof body.layoutPhotoSummary !== 'string') {
+      return { ok: false, error: 'layoutPhotoSummary는 문자열이어야 합니다.' }
+    }
+    const trimmed = body.layoutPhotoSummary.trim()
+    if (trimmed) {
+      const schemeProbe = trimmed
+        .replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, '')
+        .trim()
+      const hasForbiddenDataUrlCtrl = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/.test(trimmed)
+      if (schemeProbe.toLowerCase().startsWith('data:')) {
+        if (hasForbiddenDataUrlCtrl || !SAFE_LAYOUT_PHOTO_DATA_URL_RE.test(trimmed)) {
+          return {
+            ok: false,
+            reason: 'unsafe-photo-url',
+            error: 'layoutPhotoSummary 이미지 데이터 URL은 안전한 PNG/JPEG/WebP/GIF base64여야 합니다.',
+          }
+        }
+        if (Buffer.byteLength(trimmed, 'utf8') > MAX_LAYOUT_PHOTO_DATA_URL_BYTES) {
+          return {
+            ok: false,
+            reason: 'photo-too-large',
+            error: 'layoutPhotoSummary 이미지 데이터 URL은 512KB 이하여야 합니다.',
+          }
+        }
+        layoutPhotoSummary = trimmed
+      } else if (DANGEROUS_LAYOUT_PHOTO_SCHEME_RE.test(schemeProbe)) {
+        return {
+          ok: false,
+          reason: 'unsafe-photo-url',
+          error: 'layoutPhotoSummary에는 외부·로컬·스크립트 URL을 넣을 수 없습니다. 512KB 이하의 PNG/JPEG/WebP/GIF data URL 또는 일반 요약 텍스트만 허용됩니다.',
+        }
+      } else {
+        layoutPhotoSummary = cleanText(trimmed, 2000)
+      }
+    }
+  }
+
+  let runDecisionAudit = true
+  if (body.runDecisionAudit !== undefined) {
+    if (typeof body.runDecisionAudit !== 'boolean') {
+      return { ok: false, error: 'runDecisionAudit은 boolean이어야 합니다.' }
+    }
+    runDecisionAudit = body.runDecisionAudit
+  }
+
+  let strictAlignment
+  if (body.strictAlignment !== undefined) {
+    if (typeof body.strictAlignment !== 'boolean') {
+      return { ok: false, error: 'strictAlignment는 boolean이어야 합니다.' }
+    }
+    strictAlignment = body.strictAlignment
+  }
+
+  let forceDecisionAudit
+  if (body.forceDecisionAudit !== undefined) {
+    if (typeof body.forceDecisionAudit !== 'boolean') {
+      return { ok: false, error: 'forceDecisionAudit은 boolean이어야 합니다.' }
+    }
+    forceDecisionAudit = body.forceDecisionAudit
+  }
+
+  return {
+    ok: true,
+    payload: {
+      ...(cardId ? { cardId } : {}),
+      ...(cardIds ? { cardIds } : {}),
+      goal,
+      evidenceItems,
+      ...(topographySummary !== null ? { topographySummary } : {}),
+      ...(layoutPhotoSummary !== null ? { layoutPhotoSummary } : {}),
+      runDecisionAudit,
+      ...(strictAlignment !== undefined ? { strictAlignment } : {}),
+      ...(forceDecisionAudit !== undefined ? { forceDecisionAudit } : {}),
     },
   }
 }
@@ -552,6 +1191,175 @@ function clampErrorStatus(raw) {
   return 400
 }
 
+function statusForVpcErrorCode(code) {
+  switch (code) {
+    case 'VPC_NOT_FOUND':
+    case 'PATH_NOT_FOUND':
+      return 404
+    case 'INVALID_VPC_ID':
+    case 'INVALID_LEASE_REVISION':
+    case 'INVALID_PATH':
+    case 'BOARD_ID_REQUIRED':
+      return 400
+    case 'PAYLOAD_TOO_LARGE':
+      return 413
+    case 'VPC_BROKER_UNAVAILABLE':
+    case 'BROKER_DEPENDENCY_UNAVAILABLE':
+      return 503
+    case 'LEASE_REVOKED':
+    case 'LEASE_REVOKED_MID_FLIGHT':
+    case 'LEASE_EXPIRED':
+    case 'LEASE_REVISION_MISMATCH':
+    case 'TOOL_NOT_PERMITTED':
+    case 'FORBIDDEN_LEASE_SCOPE':
+    case 'BOARD_NOT_PERMITTED':
+    case 'FORBIDDEN_BOARD_SCOPE':
+      return 403
+    default:
+      return 403
+  }
+}
+
+function resolveMidFlightLeaseCode(postLease) {
+  const code = postLease?.code || 'LEASE_REVOKED'
+  if (
+    code === 'LEASE_REVOKED'
+    || code === 'LEASE_EXPIRED'
+    || code === 'LEASE_REVISION_MISMATCH'
+    || code === 'VPC_NOT_FOUND'
+    || code === 'VPC_ARCHIVED'
+  ) {
+    return 'LEASE_REVOKED_MID_FLIGHT'
+  }
+  return code
+}
+
+function resolveEffectiveVpcMaxBytes(session) {
+  const rawMax = session?.lease?.maxBytes
+  const leaseMaxBytes = Number.isSafeInteger(rawMax) && rawMax > 0
+    ? rawMax
+    : VPC_MAX_LEASE_BYTES
+  return Math.min(VPC_MAX_LEASE_BYTES, leaseMaxBytes)
+}
+
+function parseVpcRequestContext(req) {
+  const headers = req?.headers && typeof req.headers === 'object' ? req.headers : {}
+  const rawVpcId = headers['x-egdesk-vpc-id']
+  const rawRev = headers['x-egdesk-vpc-lease-revision']
+  if (rawVpcId === undefined) {
+    if (rawRev !== undefined) {
+      return {
+        present: true,
+        ok: false,
+        status: 400,
+        code: 'INVALID_VPC_ID',
+        error: 'X-EGDesk-VPC-Id is required when X-EGDesk-VPC-Lease-Revision is set',
+      }
+    }
+    return { present: false }
+  }
+  if (Array.isArray(rawVpcId) || typeof rawVpcId !== 'string') {
+    return {
+      present: true,
+      ok: false,
+      status: 400,
+      code: 'INVALID_VPC_ID',
+      error: 'X-EGDesk-VPC-Id header must be a single valid Virtual PC identifier',
+    }
+  }
+  const vpcId = rawVpcId.trim()
+  if (!vpcId || !VPC_ID_PATTERN.test(vpcId)) {
+    return {
+      present: true,
+      ok: false,
+      status: 400,
+      code: 'INVALID_VPC_ID',
+      error: !vpcId && rawRev !== undefined
+        ? 'X-EGDesk-VPC-Id is required when X-EGDesk-VPC-Lease-Revision is set'
+        : 'Invalid X-EGDesk-VPC-Id header format',
+    }
+  }
+
+  let hasExplicitRevision = false
+  let leaseRevision = null
+  if (rawRev !== undefined) {
+    if (Array.isArray(rawRev) || typeof rawRev !== 'string') {
+      return {
+        present: true,
+        ok: false,
+        vpcId,
+        status: 400,
+        code: 'INVALID_LEASE_REVISION',
+        error: 'X-EGDesk-VPC-Lease-Revision header must be a non-negative integer',
+      }
+    }
+    const revTrimmed = rawRev.trim()
+    if (revTrimmed !== '') {
+      if (!/^\d+$/.test(revTrimmed)) {
+        return {
+          present: true,
+          ok: false,
+          vpcId,
+          status: 400,
+          code: 'INVALID_LEASE_REVISION',
+          error: 'X-EGDesk-VPC-Lease-Revision header must be a non-negative integer',
+        }
+      }
+      const parsed = Number(revTrimmed)
+      if (!Number.isSafeInteger(parsed) || parsed < 0) {
+        return {
+          present: true,
+          ok: false,
+          vpcId,
+          status: 400,
+          code: 'INVALID_LEASE_REVISION',
+          error: 'X-EGDesk-VPC-Lease-Revision header must be a non-negative safe integer',
+        }
+      }
+      hasExplicitRevision = true
+      leaseRevision = parsed
+    }
+  }
+
+  return {
+    present: true,
+    ok: true,
+    vpcId,
+    hasExplicitRevision,
+    leaseRevision,
+  }
+}
+
+function extractDeclaredBoardIdsFromObj(obj) {
+  if (!isPlainObject(obj)) return []
+  const out = []
+  const add = (val) => {
+    if (typeof val === 'string' && val.trim()) out.push(val.trim())
+  }
+  add(obj.boardId)
+  add(obj.activeBoardId)
+  if (isPlainObject(obj.board)) {
+    add(obj.board.id)
+    add(obj.board.boardId)
+  }
+  if (isPlainObject(obj.topographySummary)) {
+    add(obj.topographySummary.boardId)
+    if (isPlainObject(obj.topographySummary.board)) {
+      add(obj.topographySummary.board.id)
+      add(obj.topographySummary.board.boardId)
+    }
+  }
+  if (isPlainObject(obj.geometryAudit)) {
+    add(obj.geometryAudit.boardId)
+    if (Array.isArray(obj.geometryAudit.elements)) {
+      for (const el of obj.geometryAudit.elements.slice(0, 256)) {
+        if (isPlainObject(el)) add(el.boardId)
+      }
+    }
+  }
+  return [...new Set(out)]
+}
+
 export function createDeskToolsHttpHandler({
   enabled = () => true,
   port = null,
@@ -563,8 +1371,22 @@ export function createDeskToolsHttpHandler({
   clientCount = () => 0,
   getOfflineContext = () => ({}),
   rpcTimeoutMs = DEFAULT_RPC_TIMEOUT_MS,
+  decisionTimeoutMs = VISUAL_AUDIT_DECISION_TIMEOUT_MS,
+  decisionClient = null,
+  getDecisionClient = null,
+  isDecisionConfigured = null,
+  isDecisionModeOff = null,
+  vpcBroker = null,
+  vpcRegistry = null,
+  storylineDryPlanBuilder = null,
 } = {}) {
+  const runStorylineDryPlan = typeof storylineDryPlanBuilder === 'function' ? storylineDryPlanBuilder : buildStorylineDryPlan
   const pending = new Map()
+  const effectiveDecisionTimeoutMs = Number.isFinite(decisionTimeoutMs) && decisionTimeoutMs >= 1
+    ? Math.floor(decisionTimeoutMs)
+    : VISUAL_AUDIT_DECISION_TIMEOUT_MS
+  const resolveVpcBroker = () => (typeof vpcBroker === 'function' ? vpcBroker() : vpcBroker)
+  const resolveVpcRegistry = () => (typeof vpcRegistry === 'function' ? vpcRegistry() : vpcRegistry)
 
   function settleRpc(requestId, response, transportId = null) {
     const waiter = pending.get(requestId)
@@ -652,6 +1474,177 @@ export function createDeskToolsHttpHandler({
     return sanitizeOfflineContextDeep(raw)
   }
 
+  function resolveVpcDependencies() {
+    const activeBroker = resolveVpcBroker()
+    const activeRegistry = resolveVpcRegistry()
+    if (
+      !activeBroker || typeof activeBroker.executeFeed !== 'function'
+      || !activeRegistry || typeof activeRegistry.getSession !== 'function' || typeof activeRegistry.isLeaseActive !== 'function'
+    ) {
+      return {
+        ok: false,
+        status: 503,
+        code: 'VPC_BROKER_UNAVAILABLE',
+        error: 'Virtual PC resource broker is unavailable',
+      }
+    }
+    return { ok: true, activeBroker, activeRegistry }
+  }
+
+  function checkVpcBoardAllowed(boardId, allowBoardIdSet) {
+    if (!boardId) return { ok: true }
+    if (VPC_FORBIDDEN_SCOPE_SET.has(boardId.toLowerCase()) || !allowBoardIdSet.has(boardId)) {
+      return {
+        ok: false,
+        status: 403,
+        code: 'BOARD_NOT_PERMITTED',
+        error: `Board is outside leased allowBoardIds: ${boardId}`,
+      }
+    }
+    return { ok: true }
+  }
+
+  function authorizeVpcDirectRoute(vpcCtx, { requiredTools, queryBoardId = '' } = {}) {
+    if (!vpcCtx.ok) {
+      return {
+        ok: false,
+        status: vpcCtx.status,
+        code: vpcCtx.code,
+        error: vpcCtx.error,
+      }
+    }
+    const deps = resolveVpcDependencies()
+    if (!deps.ok) return deps
+    const { activeBroker, activeRegistry } = deps
+    const session = activeRegistry.getSession(vpcCtx.vpcId)
+    if (!session) {
+      return {
+        ok: false,
+        status: 404,
+        code: 'VPC_NOT_FOUND',
+        error: `Virtual PC session not found: ${vpcCtx.vpcId}`,
+      }
+    }
+    const effectiveLeaseRevision = vpcCtx.hasExplicitRevision ? vpcCtx.leaseRevision : session.leaseRevision
+    const leaseCheck = activeRegistry.isLeaseActive(vpcCtx.vpcId, { expectedRevision: effectiveLeaseRevision })
+    if (!leaseCheck.active) {
+      return {
+        ok: false,
+        status: statusForVpcErrorCode(leaseCheck.code),
+        code: leaseCheck.code || 'LEASE_REVOKED',
+        error: leaseCheck.reason || 'Virtual PC lease is not active',
+      }
+    }
+    const allowTools = Array.isArray(leaseCheck.session?.lease?.allowTools) ? leaseCheck.session.lease.allowTools : []
+    const permitted = Array.isArray(requiredTools) && requiredTools.some(tool => allowTools.includes(tool))
+    if (!permitted) {
+      return {
+        ok: false,
+        status: 403,
+        code: 'TOOL_NOT_PERMITTED',
+        error: `Virtual PC lease does not permit ${requiredTools.join(' or ')}`,
+      }
+    }
+    const allowBoardIds = Array.isArray(leaseCheck.session?.lease?.allowBoardIds) ? leaseCheck.session.lease.allowBoardIds : []
+    const allowBoardIdSet = new Set(allowBoardIds)
+    if (allowBoardIdSet.size === 0) {
+      return {
+        ok: false,
+        status: 403,
+        code: 'BOARD_NOT_PERMITTED',
+        error: 'Lease permits no board IDs',
+      }
+    }
+    if (queryBoardId) {
+      const boardRes = checkVpcBoardAllowed(queryBoardId, allowBoardIdSet)
+      if (!boardRes.ok) return boardRes
+    }
+    return {
+      ok: true,
+      activeBroker,
+      activeRegistry,
+      session: leaseCheck.session,
+      effectiveLeaseRevision,
+      allowBoardIdSet,
+    }
+  }
+
+  function recordExternalVpcReceipt(brokerOrNull, {
+    vpcId,
+    resourceHost = undefined,
+    tool,
+    ok,
+    code,
+    bytesFed = 0,
+    redacted = false,
+    targetLabel = null,
+    boardId = null,
+  }, { failClosed = false } = {}) {
+    const activeBroker = brokerOrNull || resolveVpcBroker()
+    if (!activeBroker || typeof activeBroker.recordExternalAuditReceipt !== 'function') {
+      return null
+    }
+    try {
+      return activeBroker.recordExternalAuditReceipt({
+        vpcId,
+        ...(resourceHost ? { resourceHost } : {}),
+        tool,
+        ok,
+        code,
+        bytesFed,
+        redacted,
+        targetLabel,
+        boardId,
+      })
+    } catch (err) {
+      if (failClosed) throw err
+      return null
+    }
+  }
+
+  function verifyVpcBoardScopeForObjects(
+    allowBoardIdSet,
+    objects = [],
+    { checkOfflineActive = false, requirePositive = true } = {},
+  ) {
+    if (!(allowBoardIdSet instanceof Set) || allowBoardIdSet.size === 0) {
+      return {
+        ok: false,
+        status: 403,
+        code: 'BOARD_NOT_PERMITTED',
+        error: 'Lease permits no board IDs',
+      }
+    }
+    const resolvedBoardIds = []
+    for (const obj of objects) {
+      for (const bid of extractDeclaredBoardIdsFromObj(obj)) {
+        const resCheck = checkVpcBoardAllowed(bid, allowBoardIdSet)
+        if (!resCheck.ok) return resCheck
+        resolvedBoardIds.push(bid)
+      }
+    }
+    if (checkOfflineActive) {
+      const offline = safeOfflineSnapshot()
+      const offlineBoardId = typeof offline?.board?.id === 'string'
+        ? offline.board.id.trim()
+        : (typeof offline?.boardId === 'string' ? offline.boardId.trim() : '')
+      if (offlineBoardId) {
+        const offCheck = checkVpcBoardAllowed(offlineBoardId, allowBoardIdSet)
+        if (!offCheck.ok) return offCheck
+        resolvedBoardIds.push(offlineBoardId)
+      }
+    }
+    if (requirePositive && resolvedBoardIds.length === 0) {
+      return {
+        ok: false,
+        status: 403,
+        code: 'BOARD_NOT_PERMITTED',
+        error: 'Active board scope could not be positively verified against leased allowBoardIds',
+      }
+    }
+    return { ok: true, resolvedBoardIds: [...new Set(resolvedBoardIds)] }
+  }
+
   async function handle(req, res, url) {
     const route = url.pathname
     // Exact route allowlist FIRST so existing /v1/desk/current, /v1/desk/generations,
@@ -668,9 +1661,21 @@ export function createDeskToolsHttpHandler({
       return true
     }
 
+    const vpcCtx = parseVpcRequestContext(req)
+
     if (route === '/v1/desk/respond') {
       if (req.method !== 'POST') {
         send(res, 405, { ok: false, error: 'Method Not Allowed' })
+        return true
+      }
+      if (vpcCtx.present) {
+        recordExternalVpcReceipt(null, {
+          vpcId: vpcCtx.vpcId || '<invalid>',
+          tool: 'desk_respond',
+          ok: false,
+          code: 'TOOL_NOT_PERMITTED',
+        })
+        send(res, 403, { ok: false, code: 'TOOL_NOT_PERMITTED', error: 'Virtual PC sessions cannot post to /v1/desk/respond' })
         return true
       }
       try {
@@ -683,9 +1688,13 @@ export function createDeskToolsHttpHandler({
         const transportId = typeof body?.transportId === 'string' && body.transportId.trim()
           ? body.transportId.trim()
           : (typeof body?.browserTransportId === 'string' && body.browserTransportId.trim() ? body.browserTransportId.trim() : null)
+        const replyCode = typeof body?.code === 'string' && body.code.trim()
+          ? (cleanSafeId(body.code.trim(), 64) || null)
+          : null
         const accepted = settleRpc(requestId, {
           ok: body?.ok !== false,
           status: body?.ok === false ? clampErrorStatus(body?.status) : 200,
+          code: replyCode,
           result: isPlainObject(body?.result) ? body.result : null,
           error: extractErrorText(body?.error) || null,
           reason: typeof body?.reason === 'string' ? body.reason : null,
@@ -700,6 +1709,62 @@ export function createDeskToolsHttpHandler({
     if (route === '/v1/desk/inspect') {
       if (req.method !== 'GET') {
         send(res, 405, { ok: false, error: 'Method Not Allowed' })
+        return true
+      }
+      if (vpcCtx.present) {
+        const queryBoardId = url.searchParams.get('boardId')?.trim() || ''
+        if (!vpcCtx.ok) {
+          recordExternalVpcReceipt(null, {
+            vpcId: vpcCtx.vpcId || '<invalid>',
+            tool: 'desk_inspect',
+            ok: false,
+            code: vpcCtx.code || 'INVALID_VPC_ID',
+            boardId: queryBoardId || null,
+          })
+          send(res, vpcCtx.status, { ok: false, code: vpcCtx.code, error: vpcCtx.error })
+          return true
+        }
+        const deps = resolveVpcDependencies()
+        if (!deps.ok) {
+          recordExternalVpcReceipt(null, {
+            vpcId: vpcCtx.vpcId || '<invalid>',
+            tool: 'desk_inspect',
+            ok: false,
+            code: deps.code || 'VPC_BROKER_UNAVAILABLE',
+            boardId: queryBoardId || null,
+          })
+          send(res, deps.status, { ok: false, code: deps.code, error: deps.error })
+          return true
+        }
+        const { activeBroker, activeRegistry } = deps
+        const session = activeRegistry.getSession(vpcCtx.vpcId)
+        const effectiveLeaseRevision = vpcCtx.hasExplicitRevision
+          ? vpcCtx.leaseRevision
+          : (session ? session.leaseRevision : 0)
+        const feedRes = await activeBroker.executeFeed({
+          vpcId: vpcCtx.vpcId,
+          leaseRevision: effectiveLeaseRevision,
+          tool: 'desk_inspect',
+          params: queryBoardId ? { boardId: queryBoardId } : {},
+        })
+        if (!feedRes.ok) {
+          send(res, statusForVpcErrorCode(feedRes.code), {
+            ok: false,
+            code: feedRes.code || 'TOOL_NOT_PERMITTED',
+            error: redactLocalPathsAndSecrets(feedRes.error || 'Virtual PC desk inspect denied'),
+            ...(feedRes.receipt ? { receipt: feedRes.receipt } : {}),
+          })
+          return true
+        }
+        const safeData = isPlainObject(feedRes.data) ? redactLiveInspectDeep(feedRes.data) : {}
+        send(res, 200, {
+          ...safeData,
+          ok: true,
+          live: false,
+          vpcBrokered: true,
+          vpcId: vpcCtx.vpcId,
+          vpcBrokerReceipt: feedRes.receipt,
+        })
         return true
       }
       if (clientCount() <= 0) {
@@ -718,21 +1783,489 @@ export function createDeskToolsHttpHandler({
       return true
     }
 
+    if (route === '/v1/desk/visual-audit') {
+      if (req.method !== 'POST') {
+        send(res, 405, { ok: false, error: 'Method Not Allowed' })
+        return true
+      }
+
+      const queryBoardId = url.searchParams.get('boardId')?.trim() || ''
+      let vpcAuth = null
+      if (vpcCtx.present) {
+        vpcAuth = authorizeVpcDirectRoute(vpcCtx, {
+          requiredTools: ['desk_inspect', 'board_read'],
+          queryBoardId,
+        })
+        if (!vpcAuth.ok) {
+          recordExternalVpcReceipt(null, {
+            vpcId: vpcCtx.vpcId || '<invalid>',
+            tool: 'desk_audit_visual',
+            ok: false,
+            code: vpcAuth.code || 'TOOL_NOT_PERMITTED',
+            boardId: queryBoardId || null,
+          })
+          send(res, vpcAuth.status, {
+            ok: false,
+            code: vpcAuth.code,
+            error: redactLocalPathsAndSecrets(vpcAuth.error),
+          })
+          return true
+        }
+      }
+
+      let body
+      try {
+        body = await readBody(req, { maxBytes: MAX_VISUAL_AUDIT_BODY_BYTES })
+      } catch (err) {
+        if (vpcAuth) {
+          recordExternalVpcReceipt(vpcAuth.activeBroker, {
+            vpcId: vpcCtx.vpcId,
+            resourceHost: vpcAuth.session?.resourceHost,
+            tool: 'desk_audit_visual',
+            ok: false,
+            code: err?.code || 'INVALID_JSON',
+            boardId: queryBoardId || null,
+          })
+        }
+        send(res, clampErrorStatus(err?.httpStatus), { ok: false, error: publicText(extractErrorText(err), 2000) || 'Invalid JSON body' })
+        return true
+      }
+
+      if (vpcAuth) {
+        const preBoardScope = verifyVpcBoardScopeForObjects(
+          vpcAuth.allowBoardIdSet,
+          [body],
+          { checkOfflineActive: true, requirePositive: false },
+        )
+        if (!preBoardScope.ok) {
+          recordExternalVpcReceipt(vpcAuth.activeBroker, {
+            vpcId: vpcCtx.vpcId,
+            resourceHost: vpcAuth.session?.resourceHost,
+            tool: 'desk_audit_visual',
+            ok: false,
+            code: preBoardScope.code || 'BOARD_NOT_PERMITTED',
+            boardId: queryBoardId || null,
+          })
+          send(res, preBoardScope.status, {
+            ok: false,
+            code: preBoardScope.code,
+            error: redactLocalPathsAndSecrets(preBoardScope.error),
+          })
+          return true
+        }
+        const recheckLease = vpcAuth.activeRegistry.isLeaseActive(vpcCtx.vpcId, {
+          expectedRevision: vpcAuth.effectiveLeaseRevision,
+        })
+        if (!recheckLease.active) {
+          const denyCode = recheckLease.code || 'LEASE_REVOKED'
+          recordExternalVpcReceipt(vpcAuth.activeBroker, {
+            vpcId: vpcCtx.vpcId,
+            resourceHost: vpcAuth.session?.resourceHost,
+            tool: 'desk_audit_visual',
+            ok: false,
+            code: denyCode,
+            boardId: queryBoardId || null,
+          })
+          send(res, statusForVpcErrorCode(denyCode), {
+            ok: false,
+            code: denyCode,
+            error: redactLocalPathsAndSecrets(recheckLease.reason || 'Virtual PC lease is not active'),
+          })
+          return true
+        }
+      }
+
+      const checked = validateDeskVisualAuditPayload(body)
+      if (!checked.ok) {
+        if (vpcAuth) {
+          recordExternalVpcReceipt(vpcAuth.activeBroker, {
+            vpcId: vpcCtx.vpcId,
+            resourceHost: vpcAuth.session?.resourceHost,
+            tool: 'desk_audit_visual',
+            ok: false,
+            code: 'VALIDATION_ERROR',
+            boardId: queryBoardId || null,
+          })
+        }
+        send(res, 400, { ok: false, reason: checked.reason || 'validation-error', error: checked.error })
+        return true
+      }
+
+      if (vpcAuth && checked.payload.forceDecisionAudit === true) {
+        recordExternalVpcReceipt(vpcAuth.activeBroker, {
+          vpcId: vpcCtx.vpcId,
+          resourceHost: vpcAuth.session?.resourceHost,
+          tool: 'desk_audit_visual',
+          ok: false,
+          code: 'TOOL_NOT_PERMITTED',
+          boardId: queryBoardId || null,
+        })
+        send(res, 403, {
+          ok: false,
+          code: 'TOOL_NOT_PERMITTED',
+          error: 'Virtual PC sessions are not permitted to set forceDecisionAudit',
+        })
+        return true
+      }
+
+      if (clientCount() <= 0) {
+        if (vpcAuth) {
+          recordExternalVpcReceipt(vpcAuth.activeBroker, {
+            vpcId: vpcCtx.vpcId,
+            resourceHost: vpcAuth.session?.resourceHost,
+            tool: 'desk_audit_visual',
+            ok: false,
+            code: 'DESK_SURFACE_OFFLINE',
+            boardId: queryBoardId || null,
+          })
+        }
+        send(res, 503, {
+          ok: false,
+          code: 'DESK_SURFACE_OFFLINE',
+          error: '열려 있는 EG-Desk 캔버스 창이 없어 명령을 실행할 수 없습니다.',
+        })
+        return true
+      }
+
+      const rpcPayload = {}
+      if (checked.payload.cardId) rpcPayload.cardId = checked.payload.cardId
+      if (checked.payload.cardIds) rpcPayload.cardIds = checked.payload.cardIds
+      if (checked.payload.strictAlignment !== undefined) rpcPayload.strictAlignment = checked.payload.strictAlignment
+      if (vpcAuth) {
+        rpcPayload.vpcMode = true
+        rpcPayload.vpcAllowedBoardIds = [...vpcAuth.allowBoardIdSet]
+      }
+
+      const reply = await dispatchSurfaceRpc('audit_visual', rpcPayload)
+      if (!reply.ok) {
+        const replyStatus = (reply.code === 'BOARD_NOT_PERMITTED' || reply.code === 'FORBIDDEN_BOARD_SCOPE')
+          ? 403
+          : clampErrorStatus(reply.status)
+        if (vpcAuth) {
+          recordExternalVpcReceipt(vpcAuth.activeBroker, {
+            vpcId: vpcCtx.vpcId,
+            resourceHost: vpcAuth.session?.resourceHost,
+            tool: 'desk_audit_visual',
+            ok: false,
+            code: reply.code || 'DESK_RPC_FAILED',
+            boardId: queryBoardId || null,
+          })
+        }
+        send(res, replyStatus, {
+          ok: false,
+          code: reply.code || undefined,
+          reason: reply.reason || undefined,
+          error: reply.error ? redactLocalPathsAndSecrets(reply.error) : 'Desk visual audit failed',
+        })
+        return true
+      }
+
+      let resolvedVisualBoardId = queryBoardId || null
+      if (vpcAuth) {
+        const postLease = vpcAuth.activeRegistry.isLeaseActive(vpcCtx.vpcId, {
+          expectedRevision: vpcAuth.effectiveLeaseRevision,
+        })
+        if (!postLease.active) {
+          const midFlightCode = resolveMidFlightLeaseCode(postLease)
+          recordExternalVpcReceipt(vpcAuth.activeBroker, {
+            vpcId: vpcCtx.vpcId,
+            resourceHost: vpcAuth.session?.resourceHost,
+            tool: 'desk_audit_visual',
+            ok: false,
+            code: midFlightCode,
+            boardId: resolvedVisualBoardId,
+          })
+          send(res, statusForVpcErrorCode(midFlightCode), {
+            ok: false,
+            code: midFlightCode,
+            error: 'Lease invalidated mid-flight; visual audit payload dropped',
+          })
+          return true
+        }
+        const postBoardScope = verifyVpcBoardScopeForObjects(
+          vpcAuth.allowBoardIdSet,
+          [reply.result],
+          { checkOfflineActive: false, requirePositive: true },
+        )
+        if (!postBoardScope.ok) {
+          recordExternalVpcReceipt(vpcAuth.activeBroker, {
+            vpcId: vpcCtx.vpcId,
+            resourceHost: vpcAuth.session?.resourceHost,
+            tool: 'desk_audit_visual',
+            ok: false,
+            code: postBoardScope.code || 'BOARD_NOT_PERMITTED',
+            boardId: resolvedVisualBoardId,
+          })
+          send(res, postBoardScope.status, {
+            ok: false,
+            code: postBoardScope.code,
+            error: redactLocalPathsAndSecrets(postBoardScope.error),
+          })
+          return true
+        }
+        resolvedVisualBoardId = postBoardScope.resolvedBoardIds[0] || resolvedVisualBoardId
+      }
+
+      const geometryAudit = isPlainObject(reply.result?.geometryAudit) ? reply.result.geometryAudit : null
+      const topographySummary = checked.payload.topographySummary
+        || (isPlainObject(reply.result?.topographySummary) ? reply.result.topographySummary : null)
+      const auditedCardIds = Array.isArray(reply.result?.auditedCardIds) ? reply.result.auditedCardIds : []
+      const repairSuggestions = Array.isArray(geometryAudit?.repairSuggestions)
+        ? geometryAudit.repairSuggestions
+        : (Array.isArray(reply.result?.repairSuggestions) ? reply.result.repairSuggestions : [])
+
+      let rawAudit
+      if (checked.payload.runDecisionAudit === false) {
+        if (!geometryAudit?.ok) {
+          rawAudit = await runTwoLayerVisualAudit({
+            geometryAudit,
+            decisionClient: null,
+          })
+        } else {
+          rawAudit = {
+            ok: true,
+            pass: true,
+            status: 'layer_a_only',
+            stage: 'layer_a_geometry',
+            geometryAudit,
+            decisionAudit: null,
+            failedElements: [],
+            boardIssues: [],
+            revisionHints: [],
+            usage: null,
+            latencyMs: 0,
+            decisionCalls: 0,
+          }
+        }
+      } else {
+        const forceDecision = !vpcAuth && (
+          checked.payload.forceDecisionAudit === true
+          || process.env.EGDESK_VISUAL_AUDIT_FORCE_DECISION === 'on'
+        )
+        const decisionModeOff = !forceDecision
+          && typeof isDecisionModeOff === 'function'
+          && Boolean(isDecisionModeOff())
+        if (decisionModeOff && geometryAudit?.ok === true) {
+          rawAudit = {
+            ok: false,
+            pass: false,
+            status: 'decision_unavailable',
+            stage: 'layer_b_decision',
+            geometryAudit,
+            decisionAudit: null,
+            failedElements: [],
+            boardIssues: [],
+            revisionHints: ['Decision model mode is explicitly turned off in bridge settings (decision_mode_off); enable decision context or pass runDecisionAudit: false for Layer A only.'],
+            decisionError: {
+              code: 'decision_mode_off',
+              message: 'Decision model mode is explicitly turned off in bridge settings',
+              retryable: false,
+            },
+            usage: null,
+            latencyMs: 0,
+            decisionCalls: 0,
+          }
+        } else {
+          const activeDecision = typeof getDecisionClient === 'function'
+            ? getDecisionClient({ force: forceDecision })
+            : decisionClient
+          const configured = typeof isDecisionConfigured === 'function'
+            ? Boolean(isDecisionConfigured({ force: forceDecision }))
+            : Boolean(activeDecision)
+          const effectiveClient = configured ? activeDecision : null
+          const layoutPhotoArg = typeof checked.payload.layoutPhotoSummary === 'string'
+            && /^data:image\//i.test(checked.payload.layoutPhotoSummary)
+            ? { dataUrl: checked.payload.layoutPhotoSummary, detail: 'low' }
+            : (checked.payload.layoutPhotoSummary ?? null)
+          rawAudit = await runTwoLayerVisualAudit({
+            geometryAudit,
+            goal: checked.payload.goal,
+            evidenceItems: checked.payload.evidenceItems,
+            topographySummary,
+            layoutPhotoSummary: layoutPhotoArg,
+            decisionClient: effectiveClient,
+            timeoutMs: effectiveDecisionTimeoutMs,
+          })
+        }
+      }
+
+      let effectiveVisualSession = vpcAuth?.session || null
+      if (vpcAuth) {
+        const finalLease = vpcAuth.activeRegistry.isLeaseActive(vpcCtx.vpcId, {
+          expectedRevision: vpcAuth.effectiveLeaseRevision,
+        })
+        if (!finalLease.active) {
+          const midFlightCode = resolveMidFlightLeaseCode(finalLease)
+          recordExternalVpcReceipt(vpcAuth.activeBroker, {
+            vpcId: vpcCtx.vpcId,
+            resourceHost: vpcAuth.session?.resourceHost,
+            tool: 'desk_audit_visual',
+            ok: false,
+            code: midFlightCode,
+            boardId: resolvedVisualBoardId,
+          })
+          send(res, statusForVpcErrorCode(midFlightCode), {
+            ok: false,
+            code: midFlightCode,
+            error: 'Lease invalidated mid-flight during visual audit; result dropped',
+          })
+          return true
+        }
+        effectiveVisualSession = finalLease.session || effectiveVisualSession
+      }
+
+      if (isPlainObject(rawAudit) && !Array.isArray(rawAudit.repairSuggestions)) {
+        rawAudit = { ...rawAudit, repairSuggestions }
+      }
+
+      const safeAudit = redactLiveInspectDeep(rawAudit)
+      const safeAuditedCardIds = redactLiveInspectDeep(auditedCardIds)
+      const responsePayload = {
+        ok: true,
+        auditedCardIds: Array.isArray(safeAuditedCardIds) ? safeAuditedCardIds : [],
+        audit: safeAudit,
+      }
+      if (vpcAuth) {
+        try {
+          const bytesFed = Buffer.byteLength(JSON.stringify(responsePayload), 'utf8')
+          const effectiveMaxBytes = resolveEffectiveVpcMaxBytes(effectiveVisualSession)
+          if (bytesFed > effectiveMaxBytes) {
+            const deniedReceipt = recordExternalVpcReceipt(vpcAuth.activeBroker, {
+              vpcId: vpcCtx.vpcId,
+              resourceHost: effectiveVisualSession?.resourceHost,
+              tool: 'desk_audit_visual',
+              ok: false,
+              code: 'PAYLOAD_TOO_LARGE',
+              bytesFed: 0,
+              redacted: false,
+              boardId: resolvedVisualBoardId,
+            }, { failClosed: true })
+            send(res, 413, {
+              ok: false,
+              code: 'PAYLOAD_TOO_LARGE',
+              error: `Visual audit response exceeds VPC lease maxBytes cap (${effectiveMaxBytes})`,
+              ...(deniedReceipt ? { receipt: deniedReceipt } : {}),
+            })
+            return true
+          }
+          const receipt = recordExternalVpcReceipt(vpcAuth.activeBroker, {
+            vpcId: vpcCtx.vpcId,
+            resourceHost: effectiveVisualSession?.resourceHost,
+            tool: 'desk_audit_visual',
+            ok: true,
+            code: 'OK',
+            bytesFed,
+            redacted: true,
+            boardId: resolvedVisualBoardId,
+          }, { failClosed: true })
+          if (receipt) responsePayload.vpcBrokerReceipt = receipt
+        } catch (err) {
+          send(res, err?.code === 'INVALID_STORE_SCOPE' ? 403 : 500, {
+            ok: false,
+            code: err?.code || 'AUDIT_RECEIPT_FAILED',
+            error: 'Failed to persist Virtual PC visual audit receipt',
+          })
+          return true
+        }
+      }
+      send(res, 200, responsePayload)
+      return true
+    }
+
     // Mutating routes: arrange | connect | annotate | choreograph
     if (req.method !== 'POST') {
       send(res, 405, { ok: false, error: 'Method Not Allowed' })
       return true
     }
 
+    const op = route.slice('/v1/desk/'.length)
+    const auditTool = `desk_${op}`
+    const queryBoardId = url.searchParams.get('boardId')?.trim() || ''
+    let vpcAuth = null
+    if (vpcCtx.present) {
+      vpcAuth = authorizeVpcDirectRoute(vpcCtx, {
+        requiredTools: ['desk_write', auditTool],
+        queryBoardId,
+      })
+      if (!vpcAuth.ok) {
+        recordExternalVpcReceipt(null, {
+          vpcId: vpcCtx.vpcId || '<invalid>',
+          tool: auditTool,
+          ok: false,
+          code: vpcAuth.code || 'TOOL_NOT_PERMITTED',
+          boardId: queryBoardId || null,
+        })
+        send(res, vpcAuth.status, {
+          ok: false,
+          code: vpcAuth.code,
+          error: redactLocalPathsAndSecrets(vpcAuth.error),
+        })
+        return true
+      }
+    }
+
     let body
     try {
       body = await readBody(req, { maxBytes: MAX_BODY_BYTES })
     } catch (err) {
+      if (vpcAuth) {
+        recordExternalVpcReceipt(vpcAuth.activeBroker, {
+          vpcId: vpcCtx.vpcId,
+          resourceHost: vpcAuth.session?.resourceHost,
+          tool: auditTool,
+          ok: false,
+          code: err?.code || 'INVALID_JSON',
+          boardId: queryBoardId || null,
+        })
+      }
       send(res, clampErrorStatus(err?.httpStatus), { ok: false, error: publicText(extractErrorText(err), 2000) || 'Invalid JSON body' })
       return true
     }
 
-    const op = route.slice('/v1/desk/'.length)
+    if (vpcAuth) {
+      const preBoardScope = verifyVpcBoardScopeForObjects(
+        vpcAuth.allowBoardIdSet,
+        [body],
+        { checkOfflineActive: true, requirePositive: false },
+      )
+      if (!preBoardScope.ok) {
+        recordExternalVpcReceipt(vpcAuth.activeBroker, {
+          vpcId: vpcCtx.vpcId,
+          resourceHost: vpcAuth.session?.resourceHost,
+          tool: auditTool,
+          ok: false,
+          code: preBoardScope.code || 'BOARD_NOT_PERMITTED',
+          boardId: queryBoardId || null,
+        })
+        send(res, preBoardScope.status, {
+          ok: false,
+          code: preBoardScope.code,
+          error: redactLocalPathsAndSecrets(preBoardScope.error),
+        })
+        return true
+      }
+      const recheckLease = vpcAuth.activeRegistry.isLeaseActive(vpcCtx.vpcId, {
+        expectedRevision: vpcAuth.effectiveLeaseRevision,
+      })
+      if (!recheckLease.active) {
+        const denyCode = recheckLease.code || 'LEASE_REVOKED'
+        recordExternalVpcReceipt(vpcAuth.activeBroker, {
+          vpcId: vpcCtx.vpcId,
+          resourceHost: vpcAuth.session?.resourceHost,
+          tool: auditTool,
+          ok: false,
+          code: denyCode,
+          boardId: queryBoardId || null,
+        })
+        send(res, statusForVpcErrorCode(denyCode), {
+          ok: false,
+          code: denyCode,
+          error: redactLocalPathsAndSecrets(recheckLease.reason || 'Virtual PC lease is not active'),
+        })
+        return true
+      }
+    }
+
     const checked = op === 'arrange'
       ? validateDeskArrangePayload(body)
       : op === 'connect'
@@ -742,22 +2275,143 @@ export function createDeskToolsHttpHandler({
           : validateDeskChoreographPayload(body)
 
     if (!checked.ok) {
+      if (vpcAuth) {
+        recordExternalVpcReceipt(vpcAuth.activeBroker, {
+          vpcId: vpcCtx.vpcId,
+          resourceHost: vpcAuth.session?.resourceHost,
+          tool: auditTool,
+          ok: false,
+          code: 'VALIDATION_ERROR',
+          boardId: queryBoardId || null,
+        })
+      }
       send(res, 400, { ok: false, reason: checked.reason || 'validation-error', error: checked.error })
       return true
     }
 
+    if (op === 'arrange' && checked.payload.mode === 'storyline' && checked.payload.dryRun === true) {
+      const dryPlan = await runStorylineDryPlan(checked.payload, {
+        offlineContext: vpcAuth ? null : safeOfflineSnapshot(),
+      })
+      const safeDryPlan = redactLiveInspectDeep(dryPlan)
+      const dryPlanOk = Boolean(safeDryPlan?.ok)
+      const responsePayload = {
+        ...safeDryPlan,
+        ok: dryPlanOk,
+        dryRun: true,
+        live: false,
+      }
+      if (vpcAuth) {
+        try {
+          const bytesFed = Buffer.byteLength(JSON.stringify(responsePayload), 'utf8')
+          const effectiveMaxBytes = resolveEffectiveVpcMaxBytes(vpcAuth.session)
+          if (bytesFed > effectiveMaxBytes) {
+            const deniedReceipt = recordExternalVpcReceipt(vpcAuth.activeBroker, {
+              vpcId: vpcCtx.vpcId,
+              resourceHost: vpcAuth.session?.resourceHost,
+              tool: auditTool,
+              ok: false,
+              code: 'PAYLOAD_TOO_LARGE',
+              bytesFed: 0,
+              redacted: false,
+              boardId: queryBoardId || null,
+            }, { failClosed: true })
+            send(res, 413, {
+              ok: false,
+              code: 'PAYLOAD_TOO_LARGE',
+              error: `Desk command response exceeds VPC lease maxBytes cap (${effectiveMaxBytes})`,
+              ...(deniedReceipt ? { receipt: deniedReceipt } : {}),
+            })
+            return true
+          }
+          const receipt = recordExternalVpcReceipt(vpcAuth.activeBroker, {
+            vpcId: vpcCtx.vpcId,
+            resourceHost: vpcAuth.session?.resourceHost,
+            tool: auditTool,
+            ok: dryPlanOk,
+            code: dryPlanOk ? 'OK' : 'DRY_PLAN_FAILED',
+            bytesFed,
+            redacted: true,
+            boardId: queryBoardId || null,
+          }, { failClosed: true })
+          if (receipt) responsePayload.vpcBrokerReceipt = receipt
+        } catch (err) {
+          send(res, err?.code === 'INVALID_STORE_SCOPE' ? 403 : 500, {
+            ok: false,
+            code: err?.code || 'AUDIT_RECEIPT_FAILED',
+            error: 'Failed to persist Virtual PC desk command receipt',
+          })
+          return true
+        }
+      }
+      send(res, dryPlanOk ? 200 : 400, responsePayload)
+      return true
+    }
+
     if (clientCount() <= 0) {
+      if (vpcAuth) {
+        recordExternalVpcReceipt(vpcAuth.activeBroker, {
+          vpcId: vpcCtx.vpcId,
+          resourceHost: vpcAuth.session?.resourceHost,
+          tool: auditTool,
+          ok: false,
+          code: 'DESK_SURFACE_OFFLINE',
+          boardId: queryBoardId || null,
+        })
+      }
+      const offlineExtra = op === 'arrange' && checked.payload.mode === 'storyline'
+        ? {
+            dryPlan: redactLiveInspectDeep(
+              await buildStorylineDryPlan(checked.payload, {
+                offlineContext: vpcAuth ? null : safeOfflineSnapshot(),
+              }),
+            ),
+          }
+        : {}
       send(res, 503, {
         ok: false,
         code: 'DESK_SURFACE_OFFLINE',
         error: '열려 있는 EG-Desk 캔버스 창이 없어 명령을 실행할 수 없습니다.',
+        ...offlineExtra,
       })
       return true
     }
 
-    const reply = await dispatchSurfaceRpc(op, checked.payload)
+    let forwardPayload = checked.payload
+    if (
+      op === 'arrange'
+      && checked.payload.mode === 'storyline'
+      && (!Array.isArray(checked.payload.placements) || checked.payload.placements.length === 0)
+      && ((checked.payload.cardIds?.length || 0) > 0 || (checked.payload.items?.length || 0) > 0)
+    ) {
+      const computedPlan = await buildStorylineDryPlan(checked.payload, {
+        offlineContext: vpcAuth ? null : safeOfflineSnapshot(),
+      })
+      forwardPayload = {
+        ...checked.payload,
+        placements: computedPlan.placements,
+      }
+    }
+
+    const rpcPayload = vpcAuth
+      ? { ...forwardPayload, vpcMode: true, vpcAllowedBoardIds: [...vpcAuth.allowBoardIdSet] }
+      : forwardPayload
+    const reply = await dispatchSurfaceRpc(op, rpcPayload)
     if (!reply.ok) {
-      send(res, clampErrorStatus(reply.status), {
+      const replyStatus = (reply.code === 'BOARD_NOT_PERMITTED' || reply.code === 'FORBIDDEN_BOARD_SCOPE')
+        ? 403
+        : clampErrorStatus(reply.status)
+      if (vpcAuth) {
+        recordExternalVpcReceipt(vpcAuth.activeBroker, {
+          vpcId: vpcCtx.vpcId,
+          resourceHost: vpcAuth.session?.resourceHost,
+          tool: auditTool,
+          ok: false,
+          code: reply.code || 'DESK_RPC_FAILED',
+          boardId: queryBoardId || null,
+        })
+      }
+      send(res, replyStatus, {
         ok: false,
         code: reply.code || undefined,
         reason: reply.reason || undefined,
@@ -765,8 +2419,101 @@ export function createDeskToolsHttpHandler({
       })
       return true
     }
+
+    let resolvedMutBoardId = queryBoardId || null
+    let effectiveMutSession = vpcAuth?.session || null
+    if (vpcAuth) {
+      const postLease = vpcAuth.activeRegistry.isLeaseActive(vpcCtx.vpcId, {
+        expectedRevision: vpcAuth.effectiveLeaseRevision,
+      })
+      if (!postLease.active) {
+        const midFlightCode = resolveMidFlightLeaseCode(postLease)
+        recordExternalVpcReceipt(vpcAuth.activeBroker, {
+          vpcId: vpcCtx.vpcId,
+          resourceHost: vpcAuth.session?.resourceHost,
+          tool: auditTool,
+          ok: false,
+          code: midFlightCode,
+          boardId: resolvedMutBoardId,
+        })
+        send(res, statusForVpcErrorCode(midFlightCode), {
+          ok: false,
+          code: midFlightCode,
+          error: 'Lease invalidated mid-flight; desk command response dropped',
+        })
+        return true
+      }
+      effectiveMutSession = postLease.session || effectiveMutSession
+      const postBoardScope = verifyVpcBoardScopeForObjects(
+        vpcAuth.allowBoardIdSet,
+        [reply.result],
+        { checkOfflineActive: false, requirePositive: true },
+      )
+      if (!postBoardScope.ok) {
+        recordExternalVpcReceipt(vpcAuth.activeBroker, {
+          vpcId: vpcCtx.vpcId,
+          resourceHost: effectiveMutSession?.resourceHost,
+          tool: auditTool,
+          ok: false,
+          code: postBoardScope.code || 'BOARD_NOT_PERMITTED',
+          boardId: resolvedMutBoardId,
+        })
+        send(res, postBoardScope.status, {
+          ok: false,
+          code: postBoardScope.code,
+          error: redactLocalPathsAndSecrets(postBoardScope.error),
+        })
+        return true
+      }
+      resolvedMutBoardId = postBoardScope.resolvedBoardIds[0] || resolvedMutBoardId
+    }
+
     const safeResult = isPlainObject(reply.result) ? redactLiveInspectDeep(reply.result) : {}
-    send(res, 200, { ...safeResult, ok: true })
+    const responsePayload = { ...safeResult, ok: true }
+    if (vpcAuth) {
+      try {
+        const bytesFed = Buffer.byteLength(JSON.stringify(responsePayload), 'utf8')
+        const effectiveMaxBytes = resolveEffectiveVpcMaxBytes(effectiveMutSession)
+        if (bytesFed > effectiveMaxBytes) {
+          const deniedReceipt = recordExternalVpcReceipt(vpcAuth.activeBroker, {
+            vpcId: vpcCtx.vpcId,
+            resourceHost: effectiveMutSession?.resourceHost,
+            tool: auditTool,
+            ok: false,
+            code: 'PAYLOAD_TOO_LARGE',
+            bytesFed: 0,
+            redacted: false,
+            boardId: resolvedMutBoardId,
+          }, { failClosed: true })
+          send(res, 413, {
+            ok: false,
+            code: 'PAYLOAD_TOO_LARGE',
+            error: `Desk command response exceeds VPC lease maxBytes cap (${effectiveMaxBytes})`,
+            ...(deniedReceipt ? { receipt: deniedReceipt } : {}),
+          })
+          return true
+        }
+        const receipt = recordExternalVpcReceipt(vpcAuth.activeBroker, {
+          vpcId: vpcCtx.vpcId,
+          resourceHost: effectiveMutSession?.resourceHost,
+          tool: auditTool,
+          ok: true,
+          code: 'OK',
+          bytesFed,
+          redacted: true,
+          boardId: resolvedMutBoardId,
+        }, { failClosed: true })
+        if (receipt) responsePayload.vpcBrokerReceipt = receipt
+      } catch (err) {
+        send(res, err?.code === 'INVALID_STORE_SCOPE' ? 403 : 500, {
+          ok: false,
+          code: err?.code || 'AUDIT_RECEIPT_FAILED',
+          error: 'Failed to persist Virtual PC desk command receipt',
+        })
+        return true
+      }
+    }
+    send(res, 200, responsePayload)
     return true
   }
 

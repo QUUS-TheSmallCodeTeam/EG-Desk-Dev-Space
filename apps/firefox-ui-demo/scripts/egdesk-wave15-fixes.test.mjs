@@ -637,7 +637,7 @@ test('W15-05 [P1]: restoreDeskSession calls syncZoomLod, persists expandedSpatia
     cardIds: ['c-chat', 'c-file'], bounds: { x: 100, y: 100, width: 900, height: 420 },
   });
   const ctrl = EntityFrames.createEntityFrameController(docStub, {
-    store, container,
+    store, container, autoMacroFold: true,
     onCardVisibilityChange: (cid, hidden) => {
       hiddenEvents.push([cid, hidden]);
       const el = domById.get(cid);

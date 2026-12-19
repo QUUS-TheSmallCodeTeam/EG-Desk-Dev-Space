@@ -63,7 +63,7 @@ test('Desk HTTP validators enforce Anti-Text-Dump and No-Decorative-Arrow contra
   assert.equal(okWgt.payload.spec.widgetType, 'compare')
 })
 
-test('Desk HTTP handler + MCP server: full live RPC round-trip across all 6 desk_* tools and offline/timeout safety', async () => {
+test('Desk HTTP handler + MCP server: full live RPC round-trip across all 7 desk_* tools and offline/timeout safety', async () => {
   let online = true
   const broadcasted = []
   let respondUrl = ''
@@ -77,7 +77,7 @@ test('Desk HTTP handler + MCP server: full live RPC round-trip across all 6 desk
     rpcTimeoutMs: 250,
     broadcast(event) {
       broadcasted.push(event)
-      if (event.op === 'inspect' || event.op === 'arrange' || event.op === 'connect' || event.op === 'annotate' || event.op === 'choreograph') {
+      if (event.op === 'inspect' || event.op === 'arrange' || event.op === 'connect' || event.op === 'annotate' || event.op === 'choreograph' || event.op === 'audit_visual') {
         if (event.payload?.undoGroupId === 'force-timeout') return
         setImmediate(() => {
           void fetch(`${respondUrl}/v1/desk/respond`, {
@@ -90,7 +90,9 @@ test('Desk HTTP handler + MCP server: full live RPC round-trip across all 6 desk
                 ? { camera: { pan: { x: 0, y: 0 }, zoom: 1 }, cards: [{ id: 'card-1', kind: 'file', title: '정산.xlsx' }], frames: [], connectors: [] }
                 : event.op === 'choreograph'
                   ? { storyline: event.payload, cameraMoved: false, entryChipLabel: `[${event.payload.title} · 흐름 따라가기 ▶]` }
-                  : { undoGroupId: event.payload.undoGroupId, op: event.op, createdId: 'wgt-99' },
+                  : event.op === 'audit_visual'
+                    ? { auditedCardIds: [event.payload?.cardId || 'card-1'], geometryAudit: { ok: true, defectCount: 0, defects: [], elements: [{ id: 'E1', role: 'heading', text: '정산 요약' }] } }
+                    : { undoGroupId: event.payload.undoGroupId, op: event.op, createdId: 'wgt-99' },
             }),
           })
         })
@@ -115,17 +117,17 @@ test('Desk HTTP handler + MCP server: full live RPC round-trip across all 6 desk
   try {
     const mcp = createDeskMcpServer({ baseUrl: respondUrl })
 
-    // 1) MCP initialize & tools/list expose exact 6 desk_* tools
+    // 1) MCP initialize & tools/list expose exact 7 desk_* tools
     const init = await mcp.handleMessage({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} })
     assert.equal(init.result.serverInfo.name, 'egdesk-desk')
 
     const list = await mcp.handleMessage({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} })
-    assert.equal(list.result.tools.length, 6)
+    assert.equal(list.result.tools.length, 7)
     assert.deepEqual(
       list.result.tools.map(t => t.name),
-      ['desk_inspect', 'desk_arrange', 'desk_connect', 'desk_annotate', 'desk_choreograph', 'desk_resource_posture']
+      ['desk_inspect', 'desk_arrange', 'desk_connect', 'desk_annotate', 'desk_choreograph', 'desk_resource_posture', 'desk_audit_visual']
     )
-    assert.equal(DESK_MCP_TOOLS.length, 6)
+    assert.equal(DESK_MCP_TOOLS.length, 7)
 
     // 2) desk_inspect live RPC
     const inspectRes = await mcp.handleMessage({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'desk_inspect', arguments: {} } })
@@ -195,6 +197,20 @@ test('Desk HTTP handler + MCP server: full live RPC round-trip across all 6 desk
     // 7) desk_resource_posture hits /v1/resource-utilization cleanly
     const posture = await mcp.handleMessage({ jsonrpc: '2.0', id: 9, method: 'tools/call', params: { name: 'desk_resource_posture', arguments: {} } })
     assert.equal(JSON.parse(posture.result.content[0].text).paidCreditHarvest, false)
+
+    // 7b) desk_audit_visual hits /v1/desk/visual-audit cleanly (Layer A only mode)
+    const auditRes = await mcp.handleMessage({
+      jsonrpc: '2.0',
+      id: 90,
+      method: 'tools/call',
+      params: { name: 'desk_audit_visual', arguments: { cardId: 'card-1', runDecisionAudit: false } },
+    })
+    assert.equal(auditRes.result.isError, undefined)
+    const auditBody = JSON.parse(auditRes.result.content[0].text)
+    assert.equal(auditBody.ok, true)
+    assert.deepEqual(auditBody.auditedCardIds, ['card-1'])
+    assert.equal(auditBody.audit.status, 'layer_a_only')
+    assert.equal(auditBody.audit.pass, true)
 
     // 8) RPC timeout returns clean 504
     const timeoutRes = await mcp.handleMessage({

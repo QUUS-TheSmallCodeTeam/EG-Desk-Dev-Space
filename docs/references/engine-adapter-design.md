@@ -18,7 +18,7 @@
 3. **어댑터 인터페이스는 "의미 단위 메서드 + Codex 형태 이벤트"로 정한다**(§4). Codex 어댑터는 처음에 기존 `request()`를 그대로 통과시킨다. 그래서 기존 테스트가 확인하는 호출 이름·인자·순서가 바뀌지 않는다. [제안]
 4. **저장은 2단계로 바꾼다.** 1단계는 스키마를 바꾸지 않고 기존 `native.thread.bound` 기록과 Run 기록(`run.engine`)에 엔진·버전·계정 슬롯을 넣는다. 2단계에서 `threads.engine_id` 등을 더하는 v2 이전(추가만)을 한다. 이름 충돌을 막기 위해 **Agent Profile(성격·지침, 이미 `run.profileBinding`에 기록)** 과 **엔진 계정 슬롯(`engineProfileId`)** 을 구분한다(§6). [제안]
 5. **Claude 쪽은 결정에 따라 "전송 모듈" 하나만 달라진다.** CLI stream-json을 직접 쓰든 Agent SDK를 쓰든 나오는 메시지 형태가 같으므로(SDKMessage 계열 [공식]), 번역 계층은 공통으로 둔다. API 키 경로는 둘 중 하나에서 인증 환경변수만 바꾸면 된다(§10). [제안]
-6. **RAM 정책은 다음과 같다.** Codex는 지금처럼 app-server 1개를 공유하고, 계정이 여러 개가 되면 활성 계정의 것만 상주시킨다. Claude는 대화당 프로세스 1개를 두고, idle이면 종료하며, 동시 상주는 기본 2개로 제한한다. EG-Desk 도구는 helper 안에서 MCP로 제공해 대화마다 추가 프로세스가 생기지 않게 하고, 사용자 MCP 서버 상속은 막는다. 참고로 이 Mac에서 관찰한 stream-json `claude` 프로세스 RSS는 148·153·590MB였다 [런타임](§9).
+6. **RAM 정책은 다음과 같다.** Codex는 지금처럼 app-server 1개를 공유하고, 계정이 여러 개가 되면 활성 계정의 것만 상주시킨다. Claude는 대화당 프로세스 1개를 두고, idle이면 종료하며, 동시 상주는 기본 2개로 제한한다. EG-Desk 도구는 helper 안에서 MCP로 제공해 대화마다 추가 프로세스가 생기지 않게 하고, 사용자 MCP 서버 상속은 막는다. 참고로 이 Mac에서 관찰한 stream-json `claude` 프로세스 RSS는 148·153·590MB였다 [런타임](#engine-ram-evidence).
 7. **대표님 결정이 필요한 것은 5가지다**(§11). (D1) Claude 연결 방식, (D2) `~/.claude` 설정 상속, (D3) 대화 중 엔진 전환 정책, (D4) 기본 엔진을 기억할 범위, (D5) EG-Desk 전용 로그인 저장소. 이 중 D1·D2만 Claude 구현을 막는다. 엔진 계층(§8의 1~7단계)은 결정 없이 진행할 수 있다.
 8. **첫 구현 묶음(결정과 무관)**: §8의 1~4단계. 어댑터 모듈 → 런타임 호출 교체 → 엔진 기록 → `/v1/state engines[]` 순서이며, Claude는 이 단계에서 '연결 방식 결정 대기'로만 표시된다.
 
@@ -398,6 +398,8 @@ PRAGMA user_version = 2;
 | 9 (선택) Codex 기동 코드 이동 | app-server 기동·재연결·preflight를 `helper/codex-engine-process.mjs`로 이동(SUB-11 다계정에 필요) | 동작 | 원문 단언 테스트 3개를 **같은 커밋에서** 새 파일을 읽도록 수정 | 기존 결과 동일 |
 
 ---
+
+<a id="engine-ram-evidence"></a>
 
 ## 9. 엔진별 RAM 대책
 

@@ -7,7 +7,7 @@
 // Every string is length-bounded and control-character stripped so downstream
 // renderers using `textContent` / `createElement` stay 100% XSS-safe.
 
-import { redactSensitiveText } from './EGDeskTextSanitizer.sys.mjs';
+import { redactSensitiveText, sanitizeCanvasContext } from './EGDeskTextSanitizer.sys.mjs';
 
 export const VISUAL_BRIEF_SCHEMA_VERSION = 2;
 
@@ -3193,108 +3193,7 @@ function markdownToVisualBriefInner(markdown, {
 
 export const parseMarkdownToBrief = markdownToVisualBrief;
 
-const SENSITIVE_HOST_RE = /(?:^|\.)(?:accounts\.google\.com|login\.|signin\.|auth\.|sso\.|oauth\.|vault\.)/i;
-const ALLOWED_CONTEXT_KINDS = Object.freeze(['browser', 'file', 'terminal', 'memo', 'ontology', 'chat', 'brief', 'result', 'card']);
-
-function sanitizeContextTitle(raw, maxLen = 120) {
-  if (typeof raw !== 'string') return '';
-  const bounded = clipWellFormed(raw, 4096);
-  const redacted = redactSensitiveText(
-    bounded,
-    {
-      placeholder: '[redacted]',
-      includePrivateKeys: true,
-      includeKeyValues: true,
-      strictBareKeyValues: true,
-      includePii: false,
-      preserveBearerPrefix: false,
-    },
-  );
-  return cleanSingleLine(maskBriefExtendedSecrets(redacted, '[redacted]'), maxLen);
-}
-
-function safePublicHost(rawUrlOrHost) {
-  if (typeof rawUrlOrHost !== 'string') return '';
-  if (/[\u0000-\u001f\u007f]/.test(rawUrlOrHost)) return '';
-  const trimmed = rawUrlOrHost.trim();
-  if (!trimmed) return '';
-  let hostname = '';
-  if (trimmed.includes('://')) {
-    try {
-      const parsed = new URL(trimmed);
-      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
-      hostname = parsed.hostname.toLowerCase();
-    } catch {
-      return '';
-    }
-  } else {
-    const authority = trimmed.split(/[/?#]/)[0].trim();
-    if (!authority || authority.includes('@')) return '';
-    if (authority.includes(':')) {
-      const parts = authority.split(':');
-      if (parts.length !== 2 || !/^\d{1,5}$/.test(parts[1])) return '';
-      const portNum = Number(parts[1]);
-      if (!(portNum >= 1 && portNum <= 65535)) return '';
-      hostname = parts[0].toLowerCase().trim();
-    } else {
-      hostname = authority.toLowerCase();
-    }
-  }
-  if (!hostname || hostname.length > 120 || !/^[a-z0-9.-]+$/.test(hostname)) return '';
-  if (SENSITIVE_HOST_RE.test(hostname)) return '';
-  return hostname;
-}
-
-/**
- * Pure allowlist sanitizer for GET /v1/brief/context.
- * Keeps ONLY active board title/id and open card metadata (cardId, kind, title, public host, pinned).
- * Never returns private file bodies, URL paths/queries, cookies, emails, or secrets.
- */
-export function sanitizeCanvasContext(raw) {
-  try {
-    if (!PLAIN_OBJ(raw)) {
-      return { ok: true, available: false, board: null, cards: [], capturedAt: null };
-    }
-    let board = null;
-    if (PLAIN_OBJ(raw.board)) {
-      const title = sanitizeContextTitle(raw.board.title ?? raw.board.name, 120);
-      const id = cleanToken(raw.board.id);
-      if (title || id) {
-        board = { ...(id ? { id } : {}), title: title || id };
-      }
-    } else if (typeof raw.boardTitle === 'string' && raw.boardTitle.trim()) {
-      const title = sanitizeContextTitle(raw.boardTitle, 120);
-      if (title) board = { title };
-    }
-
-    const cards = [];
-    const seen = new Set();
-    for (const item of (Array.isArray(raw.cards) ? raw.cards : []).slice(0, VISUAL_BRIEF_LIMITS.maxContextCards)) {
-      if (!PLAIN_OBJ(item)) continue;
-      const cardId = cleanToken(item.cardId ?? item.id);
-      if (!cardId || seen.has(cardId)) continue;
-      seen.add(cardId);
-      const rawKind = safePrimitiveString(item.kind ?? item.type ?? 'card').toLowerCase().trim();
-      const kind = ALLOWED_CONTEXT_KINDS.includes(rawKind) ? rawKind : 'card';
-      const title = sanitizeContextTitle(item.title ?? item.label, 120) || cardId;
-      const host = safePublicHost(item.host ?? item.url ?? '');
-      const entry = {
-        cardId,
-        kind,
-        title,
-        ...(host ? { host } : {}),
-        ...(item.pinned === true ? { pinned: true } : {}),
-      };
-      cards.push(entry);
-    }
-
-    const capturedAt = Number.isSafeInteger(raw.capturedAt) && raw.capturedAt > 0 ? raw.capturedAt : null;
-    const available = raw.available !== false && (board !== null || cards.length > 0 || capturedAt !== null);
-    return { ok: true, available, board, cards, capturedAt };
-  } catch {
-    return { ok: false, available: false, board: null, cards: [], capturedAt: null };
-  }
-}
+export { sanitizeCanvasContext };
 
 /**
  * Pure deterministic serializer converting a Visual Brief v2/v2.5 object into clean GitHub-Flavored Markdown.

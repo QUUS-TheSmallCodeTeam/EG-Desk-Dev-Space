@@ -421,6 +421,7 @@ test('Macro-Fold connector sync & Storyline playback auto-pin-open from 0.42x Ma
   const frameCtrl = createEntityFrameController(doc, {
     store,
     container,
+    autoMacroFold: true,
     onCardVisibilityChange: (cid, hidden) => {
       hiddenByCard.set(cid, Boolean(hidden));
     },
@@ -721,7 +722,7 @@ test('Card Minimize recognizes 1st-class Visual Widgets, connectors/frames use c
   const store = EntityFrames.createEntityFrameStore({
     getCardRect: () => ({ x: 100, y: 100, width: 320, height: 220 }),
   });
-  const ctrl = EntityFrames.createEntityFrameController(doc, { store, container });
+  const ctrl = EntityFrames.createEntityFrameController(doc, { store, container, autoMacroFold: true });
   const promoted = store.promoteSubjectToFrame({
     subjectId: 'subj-macro-btn',
     label: '거시 버튼 테스트',

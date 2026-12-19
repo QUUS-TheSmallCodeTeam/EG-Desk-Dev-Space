@@ -327,6 +327,7 @@ test('Wave 9 MINOR-1 + MINOR-2 + Visual #1: two-pass macro-frame transfer keeps 
   const ctrl = createEntityFrameController(doc, {
     container: root,
     store,
+    autoMacroFold: true,
     onCardVisibilityChange: (cid, hidden) => { hiddenByCard.set(cid, hidden); },
   });
   const fB = store.promoteSubjectToFrame({ subjectId: 'sub-b', label: '먼저 만든 프레임 B', cardIds: ['c-b1'], bounds: { x: 0, y: 0, width: 400, height: 300 } }).frame;

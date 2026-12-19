@@ -273,6 +273,7 @@ export function createDeskCardScrollRailController({
   // 마지막 값을 화면 투영으로만 옮긴 뒤 정착 후 1회 재측정한다.
   initialCameraDefer = false,
   isCameraMoving = null,
+  isRailSuperseded = null,
 } = {}) {
   if (!document || !layer) return null;
 
@@ -1139,6 +1140,7 @@ export function createDeskCardScrollRailController({
 
   function cardEligibleForRail(card) {
     if (!isEnabled()) return false;
+    if (typeof isRailSuperseded === 'function' && isRailSuperseded()) return false;
     if (!lookOn()) return false; // 임시 이름 (Lane P1F-d, R2-M2)
     if (!card || !card.isConnected) return false;
     if (!card.classList?.contains?.('egd-canvas-card')) return false;

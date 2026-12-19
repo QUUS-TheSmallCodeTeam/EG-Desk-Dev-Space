@@ -434,4 +434,4 @@ OpenAI 코드는 복사하지 않는다. OpenAI 쪽은 REA 주장 ID 수준으�
 
 **참고**
 - 웹1~웹10은 브라우저 조사 보고의 M1~M10, 맥1~맥11은 Mac 조사 보고의 M1~M11과 같은 순서다.
-- 조사에 쓴 clone은 세션 임시 폴더 `/private/tmp/claude-501/-Users-minsoocha-Projects-EG-Desk-Dev-Space/dac7ff27-92ee-4567-9d7f-546e39ec2742/scratchpad/refs/`에 있다. 세션이 끝나면 사라질 수 있으므로 위 고정 커밋 링크가 정본이다.
+- 조사에 쓴 사본은 별도 임시 폴더에 있었다. 세션이 끝나면 사라질 수 있으므로 위 고정 커밋 링크가 정본이다.

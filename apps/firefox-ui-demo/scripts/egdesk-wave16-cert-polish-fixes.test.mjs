@@ -373,6 +373,7 @@ test('W16-P1-1 [P1]: EGDESK_CARD_CHROME_SUBBAR=on clamps bar + subbar cleanly be
       getCamera: () => camera,
       initialEnabled: true,
       initialCardChromeSubbar: true,
+      initialHudTopClamp: true,
     });
     ctrl.syncNow();
 
@@ -442,6 +443,7 @@ test('W16-P1-1 [M2 pre-rAF + Dim + Minimized Tile]: 0.0px pre-rAF alignment with
     initialEnabled: true,
     initialCardChromeSubbar: true,
     initialOccludedBarDim: true,
+    initialHudTopClamp: true,
   });
   ctrl.syncNow();
 

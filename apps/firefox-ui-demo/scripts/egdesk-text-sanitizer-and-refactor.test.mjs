@@ -243,3 +243,38 @@ test('P2 #4 & Ontology nit: Spatial Brief prompt preserves benign token/key note
   assert.equal(ontoV2Js.includes('other.y + other.radius + 15'), false, 'no hardcoded 15 for neighbor subject label offset');
   assert.ok(ontoV2Js.includes('other.y + other.radius + M.subjectLabelOffset'), 'uses M.subjectLabelOffset');
 });
+
+test('#SOAK-1: SENSITIVE_CARD_NUMBER_RE / Korean PII regexes never corrupt RFC-4122 UUIDs or hyphenated machine IDs while still redacting real card/phone/RRN numbers', () => {
+  // Synthetic UUID reproducing the Wave 55 numeric-prefix case (first 3 groups all decimal digits)
+  const uuidSamples = [
+    'msg-13579024-2468-4123-8ab1-90c456d1234e',
+    '13579024-2468-4123-8ab1-90c456d1234e',
+    '11111111-1111-4111-8111-111111111111',
+    'msg-11111111-1111-4111-8111-111111111111',
+    'req-4111-1111-1111-1111-rev2',
+    'job-900101-1234567-ok',
+    'evt-010-1234-5678-trace',
+  ];
+  for (const id of uuidSamples) {
+    assert.equal(TextSanitizer.redactSensitiveText(id), id, `must preserve machine ID / UUID verbatim: ${id}`);
+    assert.equal(TextSanitizer.redactSensitiveText(`id=${id} ok`), `id=${id} ok`, `must preserve inline ID verbatim: ${id}`);
+  }
+
+  // Real credit card numbers (hyphen, space, contiguous 16 digits, Korean/punctuation-adjacent) MUST still be redacted
+  const realCardSamples = [
+    ['4111-1111-1111-1111', '4111-1111-1111-1111'],
+    ['4111 1111 1111 1111', '4111 1111 1111 1111'],
+    ['4111111111111111', '4111111111111111'],
+    ['카드:4111-1111-1111-1111', '4111-1111-1111-1111'],
+    ['카드4111111111111111', '4111111111111111'],
+    ['"card":"4111-1111-1111-1111"', '4111-1111-1111-1111'],
+    ['연락처:010-1234-5678', '010-1234-5678'],
+    ['전화 01012345678', '01012345678'],
+    ['주민번호:900101-1234567', '900101-1234567'],
+  ];
+  for (const [input, secret] of realCardSamples) {
+    const out = TextSanitizer.redactSensitiveText(input);
+    assert.equal(out.includes(secret), false, `must redact real PII in: ${input} -> ${out}`);
+    assert.ok(out.includes('[REDACTED]'), `must insert [REDACTED] for: ${input} -> ${out}`);
+  }
+});

@@ -211,3 +211,49 @@
   - `validateVisualWidgetSpec`를 거치지 않고 `sanitizeArtboardSvg`만 직접 호출하면 `scopeArtboardSvg`는 실행되지 않는다.
 - **대표님 결정 대기 항목**:
   - `scopeArtboardSvg`, `nextArtboardIdScope`, `ARTBOARD_SVG_REF_ATTRS`, `MAX_ARTBOARD_WARNINGS`, `widgetWarnings`, `DESKTAIL` 등 내부 식별자(`임시 이름(승인 전)`) 유지 여부.
+
+---
+
+## 10. Round 2026-12-17 구현 보강: 내부·외부 통합 공간 설계, 보드 전체 맥락 배치 및 2계층 자가검수
+
+- **무엇이 바뀌었나** (Round 2026-12-17 통합 레인 `a1`, `a2`, `b1`, `w2a`, `w2b`, `fx1`, `fx2`, `d3a`, `d3b`):
+  1. **내부 위젯 공간 디자인 시스템 (`overlay/resources/EGDeskVisualWidgets.sys.mjs`, `overlay/CSS/eg-desk-surface.uc.css` `EGD-DESIGN-V9-VISQAFIX`)**:
+     - **내부 공간 토큰 (`INNER_SPATIAL_TOKENS`) 및 CJK 폭 메트릭 (`estimateVisualTextWidthPx`)**: 위젯 내부 패딩·노드 간격·최소 글꼴 하한(`11px`)·엣지 라벨 간격을 단일 토큰으로 통합하고, 한글·CJK 전각 폭을 반영한 텍스트 폭 추산으로 노드·표·도식 크기를 계산한다.
+     - **충돌 `0px²` 엣지 라벨 및 2×2 사분면 배치**: `placeEdgeLabelsWithoutOverlap`이 플로우/도식 엣지 라벨 pill이 노드나 인접 라벨과 겹치지 않게(`0px²`) 배치하며, 2×2 사분면(`compare` `variant: 'quadrant'`)은 모든 점·라벨·네 모서리 사분면 제목 간 충돌을 회피하도록 좌표를 선계산한다.
+     - **권장 크기 산정 및 렌더 전 기하 점검**: `computeWidgetRecommendedSize`가 위젯 유형·CJK 길이·4-rank 도식 높이를 반영해 `1440×900` 화면 도크 여유까지 고려한 권장 크기를 계산하고, `auditWidgetInnerSpecGeometry`가 렌더 전에 사분면 라벨 충돌(`quadrant-label-overlap`) 등 내부 스펙 기하 결함을 사전 검출한다.
+     - **좁은 카드 보호·연속 타임라인·WCAG 1.4.11 토큰 경계 대비**: 좁은 카드에서 표·도식이 잘리지 않도록 `.egd-widget-compare-table-wrap` / `.egd-widget-matrix-wrap` / `.egd-widget-flow-wrap` 가로 스크롤 래퍼(`overflow-x: auto; max-width: 100%`)와 `.egd-widget-card` / `.egd-widget-bar-track` `border-box` 정합성을 적용했고, `.egd-widget-timeline-item` `::before`/`::after` 돌출 없는 연속 타임라인 커넥터를 구현했다. 엣지 라벨 pill 및 VPC 전환/출처 칩 경계는 토큰 조합(`var(--egd-on-surface-variant)`, `var(--egd-primary)`, `var(--egd-warning-ink)`, `color-mix(...)`)으로 보강해 라이트·다크·고대비 모드 전반에서 WCAG 1.4.11 기준(`>= 3.0:1`)을 상회하는 `>= 3.8:1`~`6.54:1` 대비를 충족한다.
+  2. **보드 전체 맥락 배치 솔버 (`overlay/resources/EGDeskCanvasLayout.sys.mjs` + `overlay/JS/eg-desk-surface.uc.js`)**:
+     - 전용 브리프 구역을 두지 않고, `computeBoardTopography`가 보드 전체의 카드·프레임·앵커 분포와 실측된 `safeViewportRect()` HUD 인셋(이중 차감 제거)을 함께 읽어 배치 공간을 계산한다.
+     - `resolveContextualPlacement`는 기존 카드를 함부로 밀어내지 않고 앵커 인접·가시 HUD 안전 포켓을 우선 탐색해 `0px²` 충돌로 배치한다. 동일 주제·앵커에 대한 반복 갱신은 새 카드를 늘리지 않고 제자리 갱신(`action: 'update-existing'`)을 수행하며 `undoGroupId` 기반 1스텝 `⌘Z` 원자적 Undo/Redo를 유지한다(사람 드래그 뮤텍스 등으로 제자리 갱신이 불가하면 인접 빈 포켓으로 폴백).
+     - `validateExplicitGeometry`는 명시 좌표가 전달된 경우에도 `32px` 크롬바(`BOARD_CHROME_BAR_HEIGHT_PX = 32`)·기존 카드·HUD 충돌을 검사하고, 충돌 시 빈 포켓 복구안(`repairSuggestion`)을 산출한다.
+  3. **2계층 요소별 자가검수 게이트 (`overlay/resources/EGDeskVisualAudit.sys.mjs` + `helper/egdesk-visual-decision-audit.mjs` + `helper/egdesk-desk-tools-http.mjs` + `helper/egdesk-desk-mcp-core.mjs`)**:
+     - 브리지 경로 `POST /v1/desk/visual-audit`과 MCP 7번째 네이티브 도구 `desk_audit_visual`로 연결된다.
+     - **Layer A (결정론적 Gecko DOM/SVG 기하 측정, `EGDeskVisualAudit.sys.mjs`)**: `extractVisualElementInventory` / `auditVisualRegionGeometry`가 실제 Gecko DOM/SVG 요소 `E1..En`(다중 카드 ID·HUD ID 보존)에 대해 요소 겹침(`>= 0.5px²`), 부모 클리핑/오버플로(`> 1px`), 글꼴 하한(`VISUAL_AUDIT_MIN_FONT_PX = 11px`), 플레이스홀더 문구(`isPlaceholderText`), HUD 가림을 결정론적으로 측정한다. **Layer A가 실패하면 외부 결정 모델 API를 0회 호출하고 즉시 중단**해 요소별 수정 힌트를 반환한다.
+     - **Layer B (단일 배치 블라인드 결정 모델 비평, `egdesk-visual-decision-audit.mjs`)**: Layer A 통과 시에만 `EGDeskTextSanitizer`로 살균한 목표·근거·`E1..En` 인벤토리·토폴로지 요약을 작성자 변명/자기합리화 필드 없이 `gemini-decision-2` 결정 모델(OpenAI Decisions 공용 계약, `helper/egdesk-decision-egress.mjs` 등록)에 단일 배치 `<= 400`문항(`VISUAL_AUDIT_DECISION_LIMIT = 400`, 최대 120요소 × 3문항 + 보드 2문항 = 최대 362문항)으로 전송해 요소별 근거성·효용·시각적합성을 평가한다. 결정 클라이언트가 미설정이거나 오류/무응답이면 P7 정직 보고(`{ ok: false, pass: false, status: 'decision_unavailable' }`)를 반환하며 가짜 통과를 만들지 않는다.
+  4. **Phase 3 레거시 Brief 삭제 게이트 유지**:
+     - 기존 14,109줄 레거시 Brief 서브시스템(`EGDeskBriefSpatialCanvas.sys.mjs` 등) 삭제는 본 보강과 별개로 **소유자의 명시적 승인(sign-off) 대기 상태**를 그대로 유지한다.
+- **관련 모듈·시험 파일**:
+  - 모듈: `overlay/resources/EGDeskVisualWidgets.sys.mjs`, `overlay/resources/EGDeskCanvasLayout.sys.mjs`, `overlay/resources/EGDeskVisualAudit.sys.mjs`, `overlay/JS/eg-desk-surface.uc.js`, `overlay/CSS/eg-desk-surface.uc.css`(`EGD-DESIGN-V9-VISQAFIX`), `helper/egdesk-visual-decision-audit.mjs`, `helper/egdesk-decision-egress.mjs`, `helper/egdesk-desk-tools-http.mjs`, `helper/egdesk-desk-mcp-core.mjs`.
+  - 시험: `scripts/egdesk-visual-widgets-inner-spatial.test.mjs`, `scripts/egdesk-board-aware-placement.test.mjs`, `scripts/egdesk-visual-audit-two-layer.test.mjs`, `scripts/egdesk-wave2-spatial-audit-vpc-http.test.mjs`, `scripts/egdesk-wave2-overlay-spatial-audit-vpc.test.mjs`, `scripts/egdesk-live-gecko-wave20-spatial-visual-cert.test.mjs`, `scripts/egdesk-live-gecko-wave23-all-widgets-gallery.test.mjs`, `scripts/egdesk-live-gecko-wave24-wcag-a11y-cert.test.mjs`, `scripts/egdesk-live-wave24-real-firefox-bridge-mcp-e2e.test.mjs`, `helper/egdesk-desk-tools-mcp.test.mjs`.
+
+---
+
+## 11. Round 2026-12-17 Part II 보강: 위젯 정밀화, 보드 단위 감사, 스토리라인 배치 및 6초 실시간 결정 모델
+
+- **무엇이 바뀌었나** (Round 2026-12-17 Part II, 위젯·보드 배치와 검사 보강):
+  1. **공용 시각 위젯 4종 정밀화 (`overlay/resources/EGDeskVisualWidgets.sys.mjs`, `overlay/CSS/eg-desk-surface.uc.css` `EGD-DESIGN-V9-VISQAFIX`)**:
+     - **`chart:kpi` 별칭 및 동적 다중 줄 높이**: `CHART_METRICS_VARIANTS`가 `metrics` 외에 `kpi`, `metric`, `kpi-grid` 별칭을 정규 수용하고, `computeWidgetRecommendedSize`가 각 KPI 타일의 라벨·값·증감 텍스트 줄바꿈 수(`wrapVisualTextLines`)를 반영해 동적 높이를 산출한다.
+     - **`compare:matrix` 긴 한글 헤더 줄바꿈**: 열 폭 산정(`computeMatrixColumnWidths`)과 셀 줄바꿈 규칙을 정합화해 긴 한글 열 제목이 잘리거나 인접 셀과 겹치지 않는다.
+     - **5+ 랭크 도식 분기 (선형 서펜타인 vs 다중 분기 계층형)**: `assignFlowDiagramRows`가 5개 이상 위상 랭크 그래프 중 선형·준선형(`branchingRankCount <= 1 && maxRankWidth <= 2`)은 좌->우·우->좌 서펜타인(serpentine) 가로 띠로 접어 뷰포트 안전 높이를 확보하고, 다중 분기(`branchingRankCount >= 2 || maxRankWidth >= 3`) 또는 `variant: 'layered'`는 계층형 랭크 행을 유지한다.
+     - **P7 정직 비동기 `approval` 카드 및 `decidedAt`**: 승인/거절 동작이 비동기 결과 확정 후에만 상태를 갱신하고 `<time>` 요소에 `decidedAt` ISO 시각을 기록하며, 실패 시 낙관적 가짜 승인을 남기지 않고 대기 상태로 복원한다.
+  2. **보드 단위 `desk_audit_visual` 및 1-샷 `repairSuggestions` (`overlay/resources/EGDeskVisualAudit.sys.mjs`, `overlay/JS/eg-desk-surface.uc.js`)**:
+     - 기존 카드 내부 검사에 보드 전체 기하 결함 3종을 추가했다: `connector_pill_collision`(비끝점 카드와 커넥터 라벨 pill 충돌 `> 1px²`), `frame_header_overlap`(Entity Frame 헤더와 멤버 카드 본문·크롬바 겹침 `> 1px²`), 줌 불변 월드 좌표 기준 `card_misalignment`(`cardWorldRects` 우선, 부재 시 `1 / rectScale` 정규화로 인접 형제 카드 `4px..28px` 어긋남 검출; `strictAlignment: true` 시 결함 승격).
+     - 각 결함에 대응하는 기계 판독 가능 1-샷 복구안 `repairSuggestions`(`resize_card`, `move_card`, `align_cards`)을 함께 반환한다.
+  3. **스토리라인 시퀀스 배치 및 `desk_annotate` 배치 후 자동 미세 조정 (`overlay/resources/EGDeskCanvasLayout.sys.mjs`, `overlay/JS/eg-desk-surface.uc.js`)**:
+     - `planStorylineSequenceLayout`이 `row`, `grid`, `hub-and-spoke`, `compare-pair` 4가지 패턴(`STORYLINE_LAYOUT_PATTERNS`)으로 다중 카드 스토리라인 배치를 계산한다.
+     - `desk_annotate`는 배치 직후 자체 Layer A 점검을 실행해 경미한 넘침(`<= 240px`)이나 HUD 스침(`hud_occlusion`)이 있을 때 `validateExplicitGeometry`와 프레임 충돌 검증을 통과하는 범위에서 1회 자동 미세 조정(auto-nudge/resize)을 적용하며, 전체화면 카드(`isCardFullscreen`)와 사람 잠금 카드(`isCardHumanLocked`)는 건드리지 않는다.
+  4. **실시간 `gemini-decision-2` 6초 포그라운드 타임아웃 및 키 자동 해석 (`helper/egdesk-desk-tools-http.mjs`, `helper/codex-bridge-server.mjs`)**:
+     - `POST /v1/desk/visual-audit` 포그라운드 결정 모델 호출에 `VISUAL_AUDIT_DECISION_TIMEOUT_MS = Math.max(FOREGROUND_DECISION_TIMEOUT_MS, 6000)`(최소 `6s`) 타임아웃을 적용한다.
+     - `resolveVisualAuditDecisionClient`가 전역 기본 꺼짐 플래그를 변경하지 않고 `<dataDir>/settings/gemini-decision-key.txt` 또는 `GEMINI_API_KEY`에서 `gemini-decision-2` 키를 지연 자동 해석한다(명시적 `decisionContext.mode === 'off'` 저장 상태는 존중).
+  5. **Phase 3 사전 분리 완료 (무삭제)**: `codex-bridge-server.mjs`의 `sanitizeCanvasContext`는 순수 ESM `overlay/resources/EGDeskTextSanitizer.sys.mjs`에서 직접 가져오고, 오버레이 `handleDeskCommandBridgeEvent`·`state.vpcHost`는 독립 `deskBridgeFetchJson`을 사용한다. 레거시 Visual Brief 삭제는 여전히 소유자 승인 대기 상태다.
+- **관련 Part II 시험 파일**: `scripts/egdesk-wave43-perf-and-rail-fit.test.mjs`, `scripts/egdesk-wave44-widgets-board-audit-and-repair.test.mjs`, `scripts/egdesk-wave46-bridge-vpc-broker-and-gemini-audit.test.mjs`, `scripts/egdesk-live-wave50-part2-perf-widgets-repair-e2e.test.mjs`, `scripts/egdesk-live-wave54-4hop-mcp-stdio-vpc-broker-e2e.test.mjs`.
