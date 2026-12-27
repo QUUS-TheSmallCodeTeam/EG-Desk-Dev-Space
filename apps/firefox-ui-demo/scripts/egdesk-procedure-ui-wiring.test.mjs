@@ -47,6 +47,17 @@ test('run: the message goes through setDraft + sendMessage of the active room, n
   assert.match(run, /threadBusy\(thread\)/)
 })
 
+test('run: the notice says it went only when it was taken', async () => {
+  for (const [result, told] of [[{ accepted: true, requestId: 'r' }, ['보냄']], [{ accepted: false, status: 'failed' }, []], [{ accepted: false, status: 'unconfirmed' }, []], [undefined, []]]) {
+    const notices = [], drafts = []
+    const bridge = new Function('state', 'getActiveCodexThread', 'threadBusy', 'getCodexThreadDraft', 'ProcedureView', 'boardDoneNotice', 'emit', `let procedureUiState = null; return ({ ${slice('async procedureRun(', '// a1 (L1): a folded Browser task')} })`)(
+      { codex: { proceduresUi: true } }, () => ({ id: 'dm' }), () => false, () => '', { COPY: { runSent: '보냄' }, procedureRunMessage: () => '실행해 주세요' }, text => notices.push(text), () => {})
+    Object.assign(bridge, { setDraft: (...args) => drafts.push(args), procedureSet() {}, sendMessage: async () => result })
+    await bridge.procedureRun({}, {})
+    assert.deepEqual([notices, drafts], [told, [['실행해 주세요', 'dm']]])
+  }
+})
+
 test('toolbar: the 절차 control is added and removed by the gate; the panel is removed when off', () => {
   const sync = slice('const syncChatFrameTitle = (codex) => {', 'const title =')
   assert.match(sync, /codex\.proceduresUi === true && !existing/)

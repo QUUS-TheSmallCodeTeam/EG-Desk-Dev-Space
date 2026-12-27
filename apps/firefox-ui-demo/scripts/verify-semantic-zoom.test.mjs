@@ -1478,7 +1478,11 @@ test('native small Browser focus at 35% uses uninflated fit, keeps toolbar reach
   const focusSource = overlay.match(/    const focusProjection = \(entry, \{ revealHeader = false \} = \{\}\) => \{([^]*?)\n    \};/)?.[1];
   assert.ok(fitStart > 0 && fitEnd > fitStart && focusSource, 'compile the actual layout and complete focus function');
   let zoom = 1, inverse = 1, target = null, focused = null;
-  let evidence = { ...metric, fontPx: 13, viewportHeight: 888 };
+  // The page is laid out for the card: card width / 0.75, at most 1440, and as high as the card shows at that width.
+  const pageWidth = Math.min(1440, Math.round(448 / .75)), pageHeight = Math.round((343 - 67 - 1) * pageWidth / (448 - 2));
+  // Text so small on this page that the card's width stops the focus before the reading size.
+  const smallText = 13 * pageWidth / 1440;
+  let evidence = { ...metric, fontPx: smallText, viewportWidth: pageWidth, viewportHeight: pageHeight };
   const world = { x: 155, y: 130, width: 448, height: 343 };
   const style = { left: '155px', top: '130px', width: '448px', height: '343px' };
   const browser = Object.freeze({ context: 15, innerWindowId: 17179869185, fullZoom: 1, textZoom: 1 });
@@ -1498,9 +1502,10 @@ test('native small Browser focus at 35% uses uninflated fit, keeps toolbar reach
     production('browserPresentationFit'), production('browserPresentationFont'),
     () => {}, { slots: { topbar: {} }, boardMetadata: {} }, {}, {}, {});
   update();
-  assert.equal(wrap.style.height, '888px', 'the existing real-size layout establishes the logical page height');
+  assert.deepEqual([wrap.style.width, wrap.style.height], [`${pageWidth}px`, `${pageHeight}px`], 'the real card size establishes the logical page size');
+  assert.deepEqual([pageWidth, pageHeight], [597, 368]);
   const nominal = presentation.nominalWorldFont();
-  assert.ok(Math.abs(nominal - 4.02594) < .001, '13px page font at the uninflated real Card fit');
+  assert.ok(Math.abs(nominal - 4.02594) < .001, 'small page font at the uninflated real Card fit');
   zoom = .35; update();
   assert.equal(presentation.nominalWorldFont(), nominal, 'compact toolbar fit cannot shrink the focus font');
   const snapshot = JSON.stringify({ style, wrap: wrap.style, browser });
@@ -1538,6 +1543,14 @@ test('native small Browser focus at 35% uses uninflated fit, keeps toolbar reach
     assert.equal(target.zoom, 10.6 / 11, `${kind} keeps its existing reading policy`);
     assert.ok(target.pan.y + world.y * target.zoom > safe.top, `${kind} keeps its existing centered placement`);
   }
+  // Ordinary 13px text now stands at about three quarters of its size and is readable where the small text was not.
+  evidence = { ...evidence, fontPx: 13 };
+  safe = { left: 102, top: 76, right: 1256, bottom: 738, width: 1154, height: 662 };
+  assert.ok(Math.abs(presentation.nominalWorldFont() - 13 * 446 / pageWidth) < 1e-9);
+  assert.ok(presentation.nominalWorldFont() > 9.7);
+  focus(entry);
+  assert.ok(presentation.nominalWorldFont() * target.zoom >= 10.6 - 1e-9, 'ordinary text reaches the reading target');
+  assert.ok(target.zoom < safe.width / card.offsetWidth, 'without filling the whole width');
   evidence = null;
   assert.equal(presentation.nominalWorldFont(), null, 'missing or stale cache cannot fabricate a nominal page font');
 });

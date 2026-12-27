@@ -27,6 +27,7 @@
 import { publicText, safeSlice } from './codex-chat-values.mjs'
 import { extractErrorText } from './egdesk-error-text.mjs'
 import { CLAUDE_MCP_OUTPUT_LIMIT_TOKENS, claudeToolResultBound } from './egdesk-claude-limits.mjs'
+import { fitToolResultText } from './egdesk-tool-result-size.mjs'
 
 export const EGDESK_MCP_SERVER_NAME = 'egdesk'
 // Newest first. The CLI's requested version is echoed when listed here.
@@ -172,6 +173,25 @@ export function callToolResultFromResponse(result, error) {
 }
 
 /**
+ * A result over the limit whose length is a file change or a command's output
+ * (JSON text with diff, stdout or stderr) keeps every other field: the work is
+ * already done, or a person must be asked, and the model has to learn that.
+ * With anyField the long texts and lists of any other JSON result give way too,
+ * each named in the result. What cannot be shortened is returned as it is, for
+ * boundedCallToolResult to judge.
+ */
+export function fitCallToolResult(result, limitTokens = CLAUDE_MCP_OUTPUT_LIMIT_TOKENS, { anyField = false } = {}) {
+  if (!Array.isArray(result?.content) || claudeToolResultBound(result) <= limitTokens) return result
+  for (const [index, block] of result.content.entries()) {
+    if (block?.type !== 'text' || typeof block.text !== 'string') continue
+    const others = claudeToolResultBound({ ...result, content: result.content.filter((_, i) => i !== index) })
+    const text = limitTokens > others ? fitToolResultText(block.text, 'claude', limitTokens - others, { anyField }) : null
+    if (text !== null && text !== block.text) return { ...result, content: result.content.map((item, i) => (i === index ? { ...item, text } : item)) }
+  }
+  return result
+}
+
+/**
  * SUB-09 MCP output limit: a result whose token upper bound
  * (claudeToolResultBound) exceeds the MAX_MCP_OUTPUT_TOKENS EG-Desk gave the
  * process is replaced by a tool error. Nothing is clipped; the model reads
@@ -185,6 +205,9 @@ export function boundedCallToolResult(result, limitTokens = CLAUDE_MCP_OUTPUT_LI
     message: `The tool result (upper bound ${bound} tokens) exceeds the ${limitTokens} token tool-output limit; nothing was clipped. Request a narrower range or use a source Reader.` } })
   return { result: { content: [{ type: 'text', text }], isError: true }, bound, limited: true }
 }
+
+// The text of a source is read in ranges and the screen checks the range that was read: it comes whole or as an error.
+const READ_IN_RANGES = new Set(['egdesk_read_source'])
 
 /**
  * createEgdeskClaudeMcp({ threadId, tools, serverName?, serverVersion?, nextRpcId?, limits?, outputLimitTokens? })
@@ -231,7 +254,7 @@ export function createEgdeskClaudeMcp(options = {}) {
     }
     // [추정] Claude names the calling tool_use in _meta; otherwise a local id.
     const callId = idText(plainObject(p._meta)?.['claudecode/toolUseId']) || `mcp-${rpcId}`
-    pending.set(rpcId, { requestId, jsonId: id, cancelled: false })
+    pending.set(rpcId, { requestId, jsonId: id, cancelled: false, tool: route.tool })
     byRequest.set(requestId, rpcId)
     return { serverRequest: { id: rpcId, method: 'item/tool/call', params: {
       threadId, turnId: idText(turnId), callId, tool: route.tool, namespace: route.namespace, arguments: p.arguments ?? {},
@@ -287,7 +310,7 @@ export function createEgdeskClaudeMcp(options = {}) {
       pending.delete(rpcId)
       byRequest.delete(entry.requestId)
       if (entry.cancelled) return { write: fail(entry.requestId, entry.jsonId, REQUEST_CANCELLED, 'Request cancelled') }
-      const bounded = boundedCallToolResult(callToolResultFromResponse(result, error), outputLimitTokens)
+      const bounded = boundedCallToolResult(fitCallToolResult(callToolResultFromResponse(result, error), outputLimitTokens, { anyField: !READ_IN_RANGES.has(entry.tool) }), outputLimitTokens)
       if (bounded.limited) stats.outputLimited++
       return { write: ok(entry.requestId, entry.jsonId, bounded.result) }
     },

@@ -149,6 +149,21 @@ const sampleCss = `
 .wrap .egd-profile-avatar-tone-0 { background: #f00; }
 `;
 
+test('audits can inspect panel widths inside media without applying panel colours to the whole window', () => {
+  const style = `@media (forced-colors: active) {
+    @container egd-reader (max-width: 440px) {
+      :root { --only-here: Canvas; }
+      @container egd-reader-activity (width < 20em) { .child { color: LinkText; } }
+    }
+  }`;
+  const rules = readCssRules(style, { includeContainers: true });
+  assert.deepEqual(rules.map(r => r.selectors), [[':root'], ['.child']]);
+  assert.deepEqual(rules[1].containers, ['egd-reader (max-width: 440px)', 'egd-reader-activity (width < 20em)']);
+  assert.deepEqual(rules[1].media, ['(forced-colors: active)']);
+  assert.deepEqual(readCssRules(style), []);
+  assert.equal(readRootProperties(style, { forcedColors: true })['--only-here'], undefined);
+});
+
 test('readCssRules skips comments and quoted braces and keeps the wrapping media', () => {
   const rules = readCssRules(sampleCss);
   const roots = rules.filter(rule => rule.selectors.includes(':root'));

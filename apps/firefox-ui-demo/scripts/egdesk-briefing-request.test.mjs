@@ -72,6 +72,6 @@ test('no 브리핑 요청 for an answer that has a briefing, a held room, or a C
 });
 
 test('the answer row shows 브리핑 보기 when there is a briefing and 브리핑 요청 otherwise', () => {
-  assert.match(surfaceSource, /const briefingRequest = briefingControl \? null : buildBriefingRequestControl\(activeThread, message\);/);
+  assert.match(surfaceSource, /const briefingRequest = briefingControl \? null : buildBriefingRequestControl\(thread, message\);/);
   assert.match(surfaceSource, /if \(briefingRequest\) messageStack\.insertBefore\(briefingRequest, meta\?\.parentNode === messageStack \? meta : null\);/);
 });

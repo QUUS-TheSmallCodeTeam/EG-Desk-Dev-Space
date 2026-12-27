@@ -313,7 +313,7 @@ function upsertHistory(list, entry, maxItems = 20) {
 export function createVisualBriefHost({
   document: doc,
   window: win = null,
-  getSideDock = () => null,
+  getSideDock = null,
   spawnCanvasBriefCard = null,
   closeCanvasCard = null,
   listCanvasCards = () => [],
@@ -369,6 +369,8 @@ export function createVisualBriefHost({
   let tourEndCallback = null;
   let presenterActive = false;
   let presenterReturnMode = null;
+  let latestIsNone = false; // the bridge answered the last read, and it holds no brief
+  let presenterPressed = false; // '발표' itself was pressed, so the focus goes back to it
   let spatialExpandedBriefId = null;
   let lastNonBriefDockTabId = null;
   let boundTourViewEl = null;
@@ -380,10 +382,19 @@ export function createVisualBriefHost({
   // A presentation starts a new lifetime; sequenced updates to it share one cursor.
   const approvalVersions = new WeakMap();
   const syncLifetimes = new WeakMap();
+  const checklistSyncState = new WeakMap();
+  const resolveExactOrMatch = (ref, descriptors) => {
+    const explicitId = typeof ref?.cardId === 'string' && ref.cardId.trim() ? ref.cardId.trim() : '';
+    if (explicitId) {
+      return descriptors.find(d => d && (d.id === explicitId || d.cardId === explicitId)) || null;
+    }
+    return resolveTarget(ref, descriptors);
+  };
   const pendingSyncs = new Set();
   const pendingSelects = new Set();
   let selectRequestSeq = 0;
   const pendingDismissals = new Set();
+  const pendingNoteActions = new Set(); // 임시 이름: 메모 저장 응답이 dismiss 뒤에 브리프를 부활시키지 않게 추적
   const dismissedReads = new Map();
   // Server presentations share a choice epoch. An explicit selection, even of
   // the same id, invalidates pending activation intents without losing data.
@@ -538,6 +549,8 @@ export function createVisualBriefHost({
     try {
       if (typeof closeCanvasCard === 'function') closeCanvasCard(card);
       else card.remove?.();
+    } catch {
+      try { card.remove?.(); } catch {}
     } finally {
       switchingHost = prev;
     }
@@ -624,13 +637,15 @@ export function createVisualBriefHost({
   }
 
   function restoreSideDockOnSpatialCollapse() {
-    if (disposed || !enabled || hostMode !== 'side-dock' || !sideDockAvailable()) return;
-    const dock = getSideDock?.();
-    if (!dock || !dock.isPinned?.(VISUAL_BRIEF_TAB_ID)) return;
-    dock.setTabHidden?.(VISUAL_BRIEF_TAB_ID, false);
-    dock.setStackItemCollapsed?.(VISUAL_BRIEF_TAB_ID, false, { persist: false });
-    dock.setCollapsed?.(false);
-    dock.selectTab?.(VISUAL_BRIEF_TAB_ID);
+    try {
+      if (disposed || !enabled || hostMode !== 'side-dock' || !sideDockAvailable()) return;
+      const dock = getSideDock?.();
+      if (!dock || !dock.isPinned?.(VISUAL_BRIEF_TAB_ID)) return;
+      dock.setTabHidden?.(VISUAL_BRIEF_TAB_ID, false);
+      dock.setStackItemCollapsed?.(VISUAL_BRIEF_TAB_ID, false, { persist: false });
+      dock.setCollapsed?.(false);
+      dock.selectTab?.(VISUAL_BRIEF_TAB_ID);
+    } catch {}
     scheduleScrollCueSync();
   }
 
@@ -638,11 +653,26 @@ export function createVisualBriefHost({
     if (disposed || !enabled) return false;
     const target = briefArg || activeBrief;
     if (!target) return false;
+    const prevExpandedId = spatialExpandedBriefId;
     spatialExpandedBriefId = target.id || null;
     try { view?.setSpatialExpanded?.(true); } catch {}
     syncSideDockForSpatialExpand();
     if (typeof onSpatialExpand === 'function') {
-      try { onSpatialExpand(target, getSpatialHostCtx(extra)); } catch {}
+      let expandOk = true;
+      try {
+        const res = onSpatialExpand(target, getSpatialHostCtx(extra));
+        if (res === false || res === null) expandOk = false;
+      } catch {
+        expandOk = false;
+      }
+      if (!expandOk) {
+        spatialExpandedBriefId = prevExpandedId;
+        try { view?.setSpatialExpanded?.(Boolean(prevExpandedId)); } catch {}
+        if (!prevExpandedId) {
+          restoreSideDockOnSpatialCollapse();
+        }
+        return false;
+      }
     }
     return true;
   }
@@ -747,7 +777,7 @@ export function createVisualBriefHost({
     if (disposed || !enabled) return;
     const active = ev?.detail?.active === true;
     if (active) {
-      if (!presenterActive) presentInFocus();
+      if (!presenterActive) presentInFocus(null, { pressed: true });
     } else if (presenterActive) {
       exitPresentFocus({ fromFocusExit: false });
     }
@@ -941,7 +971,7 @@ export function createVisualBriefHost({
 
     const rawCards = listCanvasCards?.() || [];
     const descriptors = collectBriefCardDescriptors(rawCards, { getGeometry: getCardGeometry });
-    const matched = resolveTarget(target, descriptors);
+    const matched = resolveExactOrMatch(target, descriptors);
     if (matched?.element) {
       const card = matched.element;
       const dock = getSideDock?.();
@@ -988,111 +1018,136 @@ export function createVisualBriefHost({
     return true;
   }
 
-  function ensureView(brief, targetMode) {
-    if (view) {
-      if (view.getHostMode?.() !== targetMode) {
-        view.setHostMode(targetMode);
-      }
-      const res = view.updateBrief(brief, { history });
-      if (!res?.ok) return res;
-      return { ok: true, brief: res.brief };
-    }
+  function buildCandidateView(brief, targetMode, candidateHistory) {
+    let created = null;
+    const isLive = () => Boolean(created && view === created);
     try {
-      view = createView({
+      created = createView({
         document: doc,
         window: win,
         brief,
         hostMode: targetMode,
-        history,
-        onSpotlight: (target, meta) => handleSpotlight(target, meta),
-        onJumpBack: () => handleJumpBack(),
-        onPinToSideDock: () => pinToSideDock(),
-        onUnpinToCanvas: () => unpinToCanvas(),
-        onDismiss: (id) => { void dismiss(id, { remote: true }); },
-        onSelectBrief: (id) => { void selectBrief(id); },
-        ...(typeof onPresentFocus === 'function' ? { onPresentFocus: (b) => presentInFocus(b) } : {}),
-        ...(typeof onSaveAsMemo === 'function' ? { onSaveAsMemo: (b, md) => saveAsMemo(b, md) } : {}),
-        ...(typeof onAskAboutBrief === 'function' ? { onAskAboutBrief: (b, prompt) => askAboutBrief(b, prompt) } : {}),
-        ...(typeof onOpenUrl === 'function' ? { onOpenUrl: (url, meta) => triggerAction({ type: 'open-url', url, ...(meta || {}) }) } : {}),
-        ...(typeof onOpenFile === 'function' ? { onOpenFile: (filePath, meta) => triggerAction({ type: 'open-file', path: filePath, ...(meta || {}) }) } : {}),
-        onAction: (action, ctx) => triggerAction(action, ctx),
-        onChecklistChange: (...args) => { void handleChecklistChange(...args); },
+        history: candidateHistory,
+        onSpotlight: (target, meta) => { if (isLive()) handleSpotlight(target, meta); },
+        onJumpBack: () => { if (isLive()) handleJumpBack(); },
+        onPinToSideDock: () => (isLive() ? pinToSideDock() : false),
+        onUnpinToCanvas: () => (isLive() ? unpinToCanvas() : false),
+        onDismiss: (id) => { if (isLive()) void dismiss(id, { remote: true }); },
+        onSelectBrief: (id) => { if (isLive()) void selectBrief(id); },
+        ...(typeof onPresentFocus === 'function' ? { onPresentFocus: (b) => (isLive() ? presentInFocus(b, { pressed: true }) : false) } : {}),
+        ...(typeof onSaveAsMemo === 'function' ? { onSaveAsMemo: (b, md) => (isLive() ? saveAsMemo(b, md) : false) } : {}),
+        ...(typeof onAskAboutBrief === 'function' ? { onAskAboutBrief: (b, prompt) => (isLive() ? askAboutBrief(b, prompt) : false) } : {}),
+        ...(typeof onOpenUrl === 'function' ? { onOpenUrl: (url, meta) => (isLive() ? triggerAction({ type: 'open-url', url, ...(meta || {}) }) : false) } : {}),
+        ...(typeof onOpenFile === 'function' ? { onOpenFile: (filePath, meta) => (isLive() ? triggerAction({ type: 'open-file', path: filePath, ...(meta || {}) }) : false) } : {}),
+        onAction: (action, ctx) => (isLive() ? triggerAction(action, ctx) : false),
+        onChecklistChange: (...args) => { if (isLive()) void handleChecklistChange(...args); },
       });
-      if (view?.element) bindTourListeners(view.element);
-      return { ok: true, brief: view.getBrief?.() || brief };
+      return { ok: true, view: created, brief: created?.getBrief?.() || brief };
     } catch (error) {
+      try { created?.destroy?.(); } catch {}
       return { ok: false, errors: [extractErrorText(error) || 'Failed to render Visual Brief'] };
     }
   }
 
-  function mountInHost(targetMode, brief, { spatialAutoExpand = false, passive = false } = {}) {
-    if (!view?.element) return false;
-    hostMode = targetMode;
+  function mountInHost(targetMode, brief, { spatialAutoExpand = false, passive = false, targetView = view } = {}) {
+    const mountView = targetView || view;
+    if (!mountView?.element) return false;
 
     if (targetMode === 'side-dock' && sideDockAvailable()) {
-      detachCanvasCard({ silent: true });
       const dock = getSideDock();
       const prevActiveId = typeof dock.activeEntry === 'function' ? (dock.activeEntry()?.id || null) : null;
-      if (prevActiveId && prevActiveId !== VISUAL_BRIEF_TAB_ID) {
-        lastNonBriefDockTabId = prevActiveId;
-      }
       const prevCollapsed = typeof dock.isCollapsed === 'function' ? Boolean(dock.isCollapsed()) : false;
       const existingEntries = readSideDockEntries(dock);
       const hasOtherTabs = Array.isArray(existingEntries)
         && existingEntries.some(e => e && typeof e.id === 'string' && e.id && e.id !== VISUAL_BRIEF_TAB_ID);
-      const ok = dock.mountCustomTab({
-        id: VISUAL_BRIEF_TAB_ID,
-        kind: 'brief',
-        label: brief?.title ? `${VISUAL_BRIEF_HOST_TEXT.tabLabel}: ${safeSliceText(brief.title, 18)}` : VISUAL_BRIEF_HOST_TEXT.tabLabel,
-        node: view.element,
-        activate: !(spatialAutoExpand && hasOtherTabs),
-        hidden: spatialAutoExpand === true,
-        onRemove: () => {
-          if (switchingHost) return;
-          clearActivePresentation();
-        },
-      });
-      if (!spatialAutoExpand) {
-        dock.setCollapsed?.(false);
-      } else if (prevCollapsed && hasOtherTabs) {
-        dock.setCollapsed?.(true);
+      let ok = false;
+      const prevSwitching = switchingHost;
+      switchingHost = true;
+      try {
+        ok = dock.mountCustomTab({
+          id: VISUAL_BRIEF_TAB_ID,
+          kind: 'brief',
+          label: brief?.title ? `${VISUAL_BRIEF_HOST_TEXT.tabLabel}: ${safeSliceText(brief.title, 18)}` : VISUAL_BRIEF_HOST_TEXT.tabLabel,
+          node: mountView.element,
+          activate: !(spatialAutoExpand && hasOtherTabs),
+          hidden: spatialAutoExpand === true,
+          onRemove: () => {
+            if (switchingHost || view !== mountView) return;
+            clearActivePresentation();
+          },
+        }) === true;
+      } catch {
+        ok = false;
+      } finally {
+        switchingHost = prevSwitching;
       }
-      if (ok) scheduleScrollCueSync();
-      return ok;
+      if (!ok) return false;
+      try { if (mountView.getHostMode?.() !== 'side-dock') mountView.setHostMode?.('side-dock'); } catch {}
+      hostMode = 'side-dock';
+      if (prevActiveId && prevActiveId !== VISUAL_BRIEF_TAB_ID) {
+        lastNonBriefDockTabId = prevActiveId;
+      }
+      try {
+        if (!spatialAutoExpand) {
+          dock.setCollapsed?.(false);
+        } else if (prevCollapsed && hasOtherTabs) {
+          dock.setCollapsed?.(true);
+        }
+      } catch {}
+      detachCanvasCard({ silent: true });
+      if (view === mountView) scheduleScrollCueSync();
+      return true;
     }
 
     // Canvas card host
-    hostMode = 'canvas';
-    if (view.getHostMode?.() !== 'canvas') view.setHostMode('canvas');
-    detachSideDockTab({ silent: true });
-
     if (canvasCard && canvasCard.isConnected !== false) {
       const content = canvasCard._deskWindowShell?.slots?.content || canvasCard;
-      if (view.element.parentNode !== content) {
-        content.replaceChildren?.(view.element);
+      if (mountView.element.parentNode !== content) {
+        try {
+          content.replaceChildren?.(mountView.element);
+        } catch {
+          return false;
+        }
       }
+      try { if (mountView.getHostMode?.() !== 'canvas') mountView.setHostMode?.('canvas'); } catch {}
+      hostMode = 'canvas';
+      detachSideDockTab({ silent: true });
       try { canvasCard._deskWindowShell?.setTitle?.(brief?.title || VISUAL_BRIEF_HOST_TEXT.cardTitle); } catch {}
       if (!passive) {
         try { focusCard?.(canvasCard); } catch {}
       }
-      scheduleScrollCueSync();
+      if (view === mountView) scheduleScrollCueSync();
       return true;
     }
 
     if (typeof spawnCanvasBriefCard === 'function') {
-      canvasCard = spawnCanvasBriefCard(brief, view.element, {
-        cardId: VISUAL_BRIEF_CARD_ID,
-        passive,
-        activate: !passive,
-        reveal: !passive,
-        onClose: () => {
-          if (switchingHost) return;
-          canvasCard = null;
-          clearActivePresentation();
-        },
-      });
-      if (canvasCard) scheduleScrollCueSync();
-      return Boolean(canvasCard);
+      let spawnedCard = null;
+      const prevSwitching = switchingHost;
+      switchingHost = true;
+      try {
+        spawnedCard = spawnCanvasBriefCard(brief, mountView.element, {
+          cardId: VISUAL_BRIEF_CARD_ID,
+          passive,
+          activate: !passive,
+          reveal: !passive,
+          onClose: () => {
+            if (switchingHost || view !== mountView) return;
+            if (canvasCard === spawnedCard) canvasCard = null;
+            clearActivePresentation();
+          },
+        });
+      } catch {
+        return false;
+      } finally {
+        switchingHost = prevSwitching;
+      }
+      if (!spawnedCard) return false;
+      try { if (mountView.getHostMode?.() !== 'canvas') mountView.setHostMode?.('canvas'); } catch {}
+      canvasCard = spawnedCard;
+      hostMode = 'canvas';
+      detachSideDockTab({ silent: true });
+      if (view === mountView) scheduleScrollCueSync();
+      return true;
     }
     return false;
   }
@@ -1106,17 +1161,18 @@ export function createVisualBriefHost({
       return { ok: false, reason: disposed ? 'disposed' : !enabled ? 'disabled' : 'invalid' };
     }
     const replaceActive = options.replaceActive !== false;
-    if (Array.isArray(options.history)) {
-      history = options.history
+    const baseHistory = Array.isArray(options.history)
+      ? options.history
         .filter(item => item && typeof item === 'object' && typeof item.id === 'string' && item.id)
-        .map(item => ({ id: item.id, title: item.title || VISUAL_BRIEF_HOST_TEXT.cardTitle, updatedAt: item.updatedAt || null }));
-    }
+        .map(item => ({ id: item.id, title: item.title || VISUAL_BRIEF_HOST_TEXT.cardTitle, updatedAt: item.updatedAt || null }))
+      : history;
 
     const desiredMode = options.hostMode === 'canvas' || options.hostMode === 'side-dock'
       ? options.hostMode
       : resolveBriefHostMode(rawBrief, { preferSideDock: sideDockAvailable() });
 
     if (!replaceActive && activeBrief && rawBrief.id && activeBrief.id !== rawBrief.id) {
+      history = baseHistory;
       setBriefCache(rawBrief.id, rawBrief);
       history = upsertHistory(history, summarizeBrief(rawBrief));
       if (view && activeBrief) {
@@ -1126,34 +1182,128 @@ export function createVisualBriefHost({
       return { ok: true, brief: rawBrief, deferred: true };
     }
 
-    const tempBriefSummary = rawBrief.id ? summarizeBrief(rawBrief) : null;
-    if (tempBriefSummary) history = upsertHistory(history, tempBriefSummary);
+    const provisionalHistory = rawBrief.id
+      ? upsertHistory(baseHistory, summarizeBrief(rawBrief))
+      : baseHistory.slice();
+    const hasMountHost = sideDockAvailable()
+      || Boolean(canvasCard && canvasCard.isConnected !== false)
+      || typeof spawnCanvasBriefCard === 'function';
+    const mountHostConfigured = typeof getSideDock === 'function'
+      || typeof spawnCanvasBriefCard === 'function'
+      || Boolean(canvasCard && canvasCard.isConnected !== false);
+    const hasDomOrRenderer = Boolean(doc) || typeof renderer?.createVisualBriefView === 'function';
+    const effectiveMode = (desiredMode === 'side-dock' && sideDockAvailable()) ? 'side-dock' : 'canvas';
+    const isPassive = Boolean(fromBridge || options?.passive || options?.fromBridge);
 
-    const updated = ensureView(rawBrief, desiredMode);
-    if (!updated?.ok) return updated || { ok: false, errors: ['Failed to render Visual Brief'] };
+    if (!mountHostConfigured && !hasDomOrRenderer) {
+      const checked = typeof validateVisualBrief === 'function' ? validateVisualBrief(rawBrief) : { ok: true, brief: rawBrief };
+      if (!checked?.ok || !checked.brief) {
+        return { ok: false, errors: checked?.errors || ['Invalid Visual Brief'] };
+      }
+      const normalized = checked.brief;
+      const isSameExpandedBrief = Boolean(spatialExpandedBriefId && spatialExpandedBriefId === normalized.id);
+      const isSpatialAutoExpand = normalized.displayMode === 'spatial-canvas';
+      activeBrief = normalized;
+      history = normalized.id
+        ? upsertHistory(baseHistory, summarizeBrief(normalized))
+        : baseHistory.slice();
+      if (!fromBridge) selection = {};
+      if (normalized.id) {
+        if (rawBrief === briefCache.get(normalized.id)) carryApprovalVersion(rawBrief, normalized);
+        setBriefCache(normalized.id, normalized);
+      }
+      if (spatialExpandedBriefId && !isSameExpandedBrief) {
+        collapseFromSpatialCanvas(spatialExpandedBriefId, { restoreSideDock: false });
+      }
+      if (isSpatialAutoExpand) {
+        const expandExtra = {
+          ...(isSameExpandedBrief ? { isUpdate: true } : {}),
+          ...(options?.skipCamera || isPassive ? { skipCamera: true } : {}),
+          ...(isPassive ? { passive: true, fromBridge: true } : {}),
+          ...(options?.isHydrate ? { isHydrate: true } : {}),
+        };
+        expandToSpatialCanvas(normalized, Object.keys(expandExtra).length ? expandExtra : null);
+      }
+      return {
+        ok: true,
+        headless: true,
+        brief: normalized,
+        hostMode,
+        spatialExpanded: Boolean(spatialExpandedBriefId && spatialExpandedBriefId === normalized.id),
+      };
+    }
 
-    const normalized = updated.brief || rawBrief;
+    const built = buildCandidateView(rawBrief, effectiveMode, provisionalHistory);
+    if (!built?.ok || !built.view) {
+      return { ok: false, errors: built?.errors || ['Failed to render Visual Brief'] };
+    }
+    const candidateView = built.view;
+    const normalized = built.brief || rawBrief;
+    const candidateHistory = normalized.id
+      ? upsertHistory(baseHistory, summarizeBrief(normalized))
+      : baseHistory.slice();
+    if (!rawBrief.id && normalized.id && typeof candidateView.updateBrief === 'function') {
+      try { candidateView.updateBrief(normalized, { history: candidateHistory }); } catch {}
+    }
+    const isSameBrief = Boolean(activeBrief && activeBrief.id === normalized.id);
+    const prevView = view;
+    const prevHostMode = hostMode;
+    const prevScrollTop = isSameBrief && typeof prevView?.element?.scrollTop === 'number' ? prevView.element.scrollTop : 0;
+    if (isSameBrief && prevView) {
+      const prevStep = typeof prevView.getStepIndex === 'function' ? prevView.getStepIndex() : 0;
+      if (prevStep > 0 && Array.isArray(normalized.steps) && normalized.steps.length > 0 && typeof candidateView.selectStep === 'function') {
+        try { candidateView.selectStep(Math.min(prevStep, normalized.steps.length - 1), { fireSpotlight: false }); } catch {}
+      }
+    }
+
+    const isSpatialAutoExpand = normalized.displayMode === 'spatial-canvas';
+    const isSameExpandedBrief = Boolean(spatialExpandedBriefId && spatialExpandedBriefId === normalized.id);
+    const mounted = hasMountHost
+      ? mountInHost(effectiveMode, normalized, {
+          spatialAutoExpand: isSpatialAutoExpand,
+          passive: isPassive,
+          targetView: candidateView,
+        })
+      : false;
+    if (mountHostConfigured && !mounted) {
+      try { candidateView.endCanvasTour?.({ silent: true }); } catch {}
+      try { candidateView.destroy?.(); } catch {}
+      return {
+        ok: false,
+        brief: normalized,
+        hostMode: prevHostMode,
+        spatialExpanded: Boolean(spatialExpandedBriefId && spatialExpandedBriefId === activeBrief?.id),
+      };
+    }
+
+    if (prevView && prevView !== candidateView) {
+      if (!isSameBrief) endActiveTour({ silent: true });
+      unbindTourListeners();
+      try { prevView.endCanvasTour?.({ silent: true }); } catch {}
+      try { prevView.destroy?.(); } catch {}
+    }
+
+    view = candidateView;
     activeBrief = normalized;
+    history = candidateHistory;
     if (!fromBridge) selection = {};
     if (normalized.id) {
       if (rawBrief === briefCache.get(normalized.id)) carryApprovalVersion(rawBrief, normalized);
       setBriefCache(normalized.id, normalized);
-      history = upsertHistory(history, summarizeBrief(normalized));
-      // Sync history into rendered view if new id was assigned during validation
-      if (!tempBriefSummary) view.updateBrief(normalized, { history });
     }
     jumpBackCamera = null;
     clearRing();
     clearCallout();
+    if (isSameBrief && prevScrollTop > 0 && typeof view.element?.scrollTop === 'number') {
+      try { view.element.scrollTop = prevScrollTop; } catch {}
+    }
+    if (view?.element) bindTourListeners(view.element);
+    scheduleScrollCueSync();
 
-    const isPassive = Boolean(fromBridge || options?.passive || options?.fromBridge);
-    const isSpatialAutoExpand = normalized.displayMode === 'spatial-canvas';
-    const isSameExpandedBrief = Boolean(spatialExpandedBriefId && spatialExpandedBriefId === normalized.id);
-    const mounted = mountInHost(desiredMode, normalized, { spatialAutoExpand: isSpatialAutoExpand, passive: isPassive });
     if (spatialExpandedBriefId && !isSameExpandedBrief) {
       collapseFromSpatialCanvas(spatialExpandedBriefId, { restoreSideDock: false });
     }
-    if (mounted && isSpatialAutoExpand) {
+    if (isSpatialAutoExpand) {
       const expandExtra = {
         ...(isSameExpandedBrief ? { isUpdate: true } : {}),
         ...(options?.skipCamera || isPassive ? { skipCamera: true } : {}),
@@ -1166,7 +1316,13 @@ export function createVisualBriefHost({
     } else {
       try { view?.setSpatialExpanded?.(false); } catch {}
     }
-    return { ok: mounted, brief: normalized, hostMode, spatialExpanded: Boolean(spatialExpandedBriefId && spatialExpandedBriefId === normalized.id) };
+    return {
+      ok: true,
+      ...(!hasMountHost ? { headless: true } : {}),
+      brief: normalized,
+      hostMode,
+      spatialExpanded: Boolean(spatialExpandedBriefId && spatialExpandedBriefId === normalized.id),
+    };
   }
 
   function presentLocal(markdownOrBrief, options = {}) {
@@ -1213,7 +1369,11 @@ export function createVisualBriefHost({
       const built = BriefSchema.buildAgentConnectGuideBrief({ port: safePort });
       const guideBrief = built?.brief || built;
       if (guideBrief && typeof guideBrief === 'object') {
-        return presentLocal(guideBrief, { hostMode: targetHost });
+        const shown = presentLocal(guideBrief, { hostMode: targetHost });
+        // The button promises the latest brief: that there is none comes first, and how to connect one under it. A read that failed does not know.
+        // Only this showing says so. The guide keeps its name in the tab, on the desk and in the list, where the sentence would outlive the first brief.
+        if (shown.ok && latestIsNone) view?.setLeadLine?.('표시할 최신 Visual Brief가 아직 없습니다.');
+        return shown;
       }
     }
     const fallbackMd = [
@@ -1233,21 +1393,22 @@ export function createVisualBriefHost({
   function pinToSideDock(briefArg = null) {
     if (disposed || !enabled) return false;
     const target = briefArg || activeBrief;
-    if (!target || !sideDockAvailable()) return false;
-    if (spatialExpandedBriefId && (!target.id || spatialExpandedBriefId === target.id)) {
-      collapseFromSpatialCanvas(spatialExpandedBriefId, { restoreSideDock: false });
-    }
-    if (hostMode === 'side-dock' && getSideDock?.()?.isPinned?.(VISUAL_BRIEF_TAB_ID)) {
-      getSideDock()?.setTabHidden?.(VISUAL_BRIEF_TAB_ID, false);
-      getSideDock()?.setStackItemCollapsed?.(VISUAL_BRIEF_TAB_ID, false, { persist: false });
-      getSideDock()?.setCollapsed?.(false);
-      getSideDock()?.selectTab?.(VISUAL_BRIEF_TAB_ID);
-      scheduleScrollCueSync();
-      return true;
-    }
+    try {
+      if (!target || !sideDockAvailable()) return false;
+      if (spatialExpandedBriefId && (!target.id || spatialExpandedBriefId === target.id)) {
+        collapseFromSpatialCanvas(spatialExpandedBriefId, { restoreSideDock: false });
+      }
+      if (hostMode === 'side-dock' && getSideDock?.()?.isPinned?.(VISUAL_BRIEF_TAB_ID)) {
+        getSideDock()?.setTabHidden?.(VISUAL_BRIEF_TAB_ID, false);
+        getSideDock()?.setStackItemCollapsed?.(VISUAL_BRIEF_TAB_ID, false, { persist: false });
+        try { getSideDock()?.setCollapsed?.(false); } catch {}
+        getSideDock()?.selectTab?.(VISUAL_BRIEF_TAB_ID);
+        scheduleScrollCueSync();
+        return true;
+      }
+    } catch { return false; }
     switchingHost = true;
     try {
-      view?.setHostMode?.('side-dock');
       return mountInHost('side-dock', target);
     } finally {
       switchingHost = false;
@@ -1260,19 +1421,19 @@ export function createVisualBriefHost({
     if (!target) return false;
     switchingHost = true;
     try {
-      view?.setHostMode?.('canvas');
       return mountInHost('canvas', target);
     } finally {
       switchingHost = false;
     }
   }
 
-  function presentInFocus(briefArg = null) {
+  function presentInFocus(briefArg = null, { pressed = false } = {}) {
     if (disposed || !enabled) return false;
     const target = briefArg || activeBrief;
     if (!target || typeof onPresentFocus !== 'function') return false;
     if (!presenterActive) {
       presenterReturnMode = hostMode;
+      presenterPressed = pressed;
     }
     presenterActive = true;
     try { view?.setPresenterMode?.(true, { silent: true }); } catch {}
@@ -1290,7 +1451,7 @@ export function createVisualBriefHost({
       return false;
     }
     try {
-      onPresentFocus(canvasCard, target);
+      onPresentFocus(canvasCard, target, { pressed });
       return true;
     } catch {
       presenterActive = false;
@@ -1313,6 +1474,19 @@ export function createVisualBriefHost({
     }
     if (returnMode === 'side-dock' && briefRef && sideDockAvailable()) {
       pinToSideDock(briefRef);
+    }
+    if (presenterPressed) {
+      presenterPressed = false;
+      // Words being written elsewhere keep the keys.
+      const at = doc?.activeElement;
+      if (!at?.matches?.('input, textarea, [contenteditable], browser, iframe') || view?.element?.contains?.(at)) {
+        const button = view?.element?.querySelector?.('[data-testid="vbrief-present-focus"]');
+        try {
+          button?.focus?.({ preventScroll: true });
+          // The brief stays where it was read to; only someone on the keys has to see where they are.
+          if (button?.matches?.(':focus-visible')) button.scrollIntoView?.({ block: 'center' });
+        } catch {}
+      }
     }
     return true;
   }
@@ -1403,11 +1577,11 @@ export function createVisualBriefHost({
       }
       const rawCards = listCanvasCards?.() || [];
       const descriptors = collectBriefCardDescriptors(rawCards, { getGeometry: getCardGeometry });
-      const primaryMatch = resolveTarget(primaryRef, descriptors);
+      const primaryMatch = resolveExactOrMatch(primaryRef, descriptors);
       const remaining = primaryMatch?.element
         ? descriptors.filter(d => d.element !== primaryMatch.element)
         : descriptors;
-      const secondaryMatch = resolveTarget(secondaryRef, remaining);
+      const secondaryMatch = resolveExactOrMatch(secondaryRef, remaining);
       if (!primaryMatch?.element || !secondaryMatch?.element || primaryMatch.element === secondaryMatch.element) {
         try { notify?.(VISUAL_BRIEF_HOST_TEXT.focusSplitMissing); } catch {}
         return false;
@@ -1444,24 +1618,40 @@ export function createVisualBriefHost({
     } else {
       briefId = typeof arg0 === 'string' && arg0 ? arg0 : briefId;
       blockId = typeof arg1 === 'string' ? arg1 : null;
-      if (typeof arg2 === 'number') itemIndex = arg2;
+      if (typeof arg2 === 'number') itemIndex = Number.isInteger(arg2) ? arg2 : -1;
       else if (typeof arg2 === 'string') itemId = arg2;
       status = typeof arg3 === 'string' ? arg3 : null;
     }
     if (!briefId || !blockId || !status) return false;
+    if (itemIndex < 0 && !itemId) return false;
 
+    let targetItem = null;
+    let itemState = null;
+    let reqSeq = 0;
     const cached = briefCache.get(briefId) || (activeBrief?.id === briefId ? activeBrief : null);
     if (cached && Array.isArray(cached.blocks)) {
       const block = cached.blocks.find(b => b && b.id === blockId && b.type === 'checklist');
-      if (block && Array.isArray(block.items)) {
-        const item = itemIndex >= 0
-          ? block.items[itemIndex]
-          : (itemId ? block.items.find(it => it && it.id === itemId) : null);
-        if (item) {
-          item.status = status;
-          if (!itemId && item.id) itemId = item.id;
-        }
+      if (!block || !Array.isArray(block.items)) return false;
+      const item = itemIndex >= 0
+        ? block.items[itemIndex]
+        : (itemId ? block.items.find(it => it && it.id === itemId) : null);
+      if (!item) return false;
+      if (item && itemId && item.id && item.id !== itemId) return false;
+      targetItem = item;
+      itemState = checklistSyncState.get(item);
+      if (!itemState) {
+        itemState = { confirmedStatus: item.status, confirmedSeq: 0, latestSeq: 0, inFlight: new Set() };
+        checklistSyncState.set(item, itemState);
       }
+      reqSeq = ++itemState.latestSeq;
+      if (typeof fetchJson === 'function') {
+        itemState.inFlight.add(reqSeq);
+      } else {
+        itemState.confirmedStatus = status;
+        itemState.confirmedSeq = reqSeq;
+      }
+      item.status = status;
+      if (!itemId && item.id) itemId = item.id;
     }
 
     if (typeof onChecklistChange === 'function') {
@@ -1469,8 +1659,20 @@ export function createVisualBriefHost({
     }
 
     if (typeof fetchJson === 'function') {
+      const resyncIfNoNewerInFlight = () => {
+        if (!targetItem || !itemState) return;
+        for (const seq of itemState.inFlight) {
+          if (seq > reqSeq) return;
+        }
+        if (targetItem.status !== itemState.confirmedStatus) {
+          targetItem.status = itemState.confirmedStatus;
+          if (typeof onChecklistChange === 'function') {
+            try { onChecklistChange({ briefId, blockId, itemIndex, itemId, status: itemState.confirmedStatus }); } catch {}
+          }
+        }
+      };
       try {
-        await fetchJson(`/v1/brief/${encodeURIComponent(briefId)}/checklist`, {
+        const res = await fetchJson(`/v1/brief/${encodeURIComponent(briefId)}/checklist`, {
           method: 'POST',
           body: {
             blockId,
@@ -1479,7 +1681,22 @@ export function createVisualBriefHost({
             status,
           },
         });
-      } catch {}
+        if (!res || res.ok === false) {
+          itemState?.inFlight?.delete(reqSeq);
+          resyncIfNoNewerInFlight();
+          return false;
+        }
+        itemState?.inFlight?.delete(reqSeq);
+        if (itemState && reqSeq >= itemState.confirmedSeq) {
+          itemState.confirmedStatus = status;
+          itemState.confirmedSeq = reqSeq;
+        }
+        resyncIfNoNewerInFlight();
+      } catch {
+        itemState?.inFlight?.delete(reqSeq);
+        resyncIfNoNewerInFlight();
+        return false;
+      }
     }
     return true;
   }
@@ -1666,7 +1883,7 @@ export function createVisualBriefHost({
     return true;
   }
 
-  function applyInPlaceBriefUpdate(nextBrief, { seq = null, autoEditNodeId = null, approvalOnly = false, passive = false } = {}) {
+  function applyInPlaceBriefUpdate(nextBrief, { seq = null, autoEditNodeId = null, approvalOnly = false, noteOnly = false, passive = false } = {}) {
     if (!nextBrief || typeof nextBrief !== 'object') return false;
     const previous = approvalVersions.get(briefCache.get(nextBrief.id));
     if (Number.isSafeInteger(seq) && (previous || hasReceipt(nextBrief))) {
@@ -1733,7 +1950,7 @@ export function createVisualBriefHost({
             if (typeof onSpatialExpand === 'function') {
               try { onSpatialExpand(res.brief, getSpatialHostCtx(spatialExtra)); } catch {}
             }
-          } else if (!approvalOnly && res.brief.displayMode === 'spatial-canvas') {
+          } else if (!approvalOnly && !noteOnly && res.brief.displayMode === 'spatial-canvas') {
             expandToSpatialCanvas(res.brief, spatialExtra);
           }
           return true;
@@ -1761,16 +1978,35 @@ export function createVisualBriefHost({
     return { ok: true, briefId, payload };
   }
 
-  async function postSpatialNoteAction(briefId, body, { getUpdateOpts } = {}) {
-    if (typeof fetchJson !== 'function') return null;
+  // Register before callbacks can dismiss the brief. Keep the request pending until
+  // the caller resumes and can commit the result without another await.
+  function beginSpatialNoteAction(briefId) {
+    const reqToken = { id: briefId, dismissed: false };
+    pendingNoteActions.add(reqToken);
+    return reqToken;
+  }
+
+  function noteActionInvalid(reqToken) {
+    return disposed || !enabled || reqToken.dismissed;
+  }
+
+  function finishSpatialNoteAction(reqToken, remote) {
+    pendingNoteActions.delete(reqToken);
+    return noteActionInvalid(reqToken) ? { ok: false, reason: 'brief-not-found' } : remote;
+  }
+
+  async function postSpatialNoteAction(reqToken, body, { getUpdateOpts } = {}) {
+    const briefId = reqToken.id;
     try {
+      if (noteActionInvalid(reqToken) || typeof fetchJson !== 'function') return null;
       const res = await fetchJson(`/v1/brief/${encodeURIComponent(briefId)}/note`, {
         method: 'POST',
         body,
       });
+      if (noteActionInvalid(reqToken)) return null;
       if (res?.ok && res.brief) {
         const extraOpts = typeof getUpdateOpts === 'function' ? getUpdateOpts(res) : null;
-        applyInPlaceBriefUpdate(res.brief, { seq: res.seq, ...(extraOpts || {}) });
+        applyInPlaceBriefUpdate(res.brief, { seq: res.seq, noteOnly: true, ...(extraOpts || {}) });
         const finalBrief = activeBrief?.id === briefId ? activeBrief : res.brief;
         return { ok: true, res, brief: finalBrief };
       }
@@ -1804,19 +2040,21 @@ export function createVisualBriefHost({
     if (!nodeId && blockIndex === null) return { ok: false, reason: 'invalid-note-target' };
     const cleanText = sanitizeBriefUserNoteText(typeof payload.text === 'string' ? payload.text : '');
 
+    const reqToken = beginSpatialNoteAction(briefId);
     if (typeof onSpatialNodeNoteSave === 'function') {
       try {
         onSpatialNodeNoteSave({ briefId, nodeId, blockIndex, blockId, text: cleanText });
       } catch {}
     }
 
-    const remote = await postSpatialNoteAction(briefId, {
+    const remote = finishSpatialNoteAction(reqToken, await postSpatialNoteAction(reqToken, {
       action: 'upsert-note',
       ...(nodeId ? { nodeId } : {}),
       ...(blockIndex !== null ? { blockIndex } : {}),
       ...(blockId ? { blockId } : {}),
       text: cleanText,
-    });
+    }));
+    if (remote?.reason === 'brief-not-found') return remote;
     const outcome = remote?.ok
       ? { ok: true, persisted: true, brief: remote.brief }
       : commitLocalBriefCandidate(briefId, (existing, ts) => {
@@ -1829,10 +2067,17 @@ export function createVisualBriefHost({
           if (!targetBlock && blockIndex !== null && nextBlocks[blockIndex]) targetBlock = nextBlocks[blockIndex];
           const isUserNoteCardTarget = Boolean(targetBlock && targetBlock.type === 'callout' && isUserNoteBlockId(targetBlock.id));
 
-          let matchIdx = nodeId
-            ? list.findIndex(n => n.nodeId === nodeId || (!n.nodeId && blockIndex !== null && n.blockIndex === blockIndex))
-            : list.findIndex(n => !n.nodeId && n.blockIndex === blockIndex);
-          if (matchIdx < 0 && !nodeId && blockIndex !== null) matchIdx = list.findIndex(n => n.blockIndex === blockIndex);
+          const blockIdCompat = n => !n.blockId || !blockId || n.blockId === blockId;
+          let matchIdx = -1;
+          if (nodeId) {
+            matchIdx = list.findIndex(n => n.nodeId === nodeId);
+            if (matchIdx < 0 && blockIndex !== null) {
+              matchIdx = list.findIndex(n => !n.nodeId && n.blockIndex === blockIndex && blockIdCompat(n));
+            }
+          } else if (blockIndex !== null) {
+            matchIdx = list.findIndex(n => !n.nodeId && n.blockIndex === blockIndex && blockIdCompat(n));
+            if (matchIdx < 0 && blockId) matchIdx = list.findIndex(n => n.blockIndex === blockIndex && n.blockId === blockId);
+          }
 
           if (!cleanText) {
             if (matchIdx >= 0) {
@@ -1874,6 +2119,7 @@ export function createVisualBriefHost({
     const cleanBody = sanitizeBriefUserNoteText(typeof payload.body === 'string' ? payload.body : '', 600) || '새 메모';
     const requestedBlockId = typeof payload.blockId === 'string' && payload.blockId.trim() ? payload.blockId.trim() : null;
 
+    const reqToken = beginSpatialNoteAction(briefId);
     if (typeof onSpatialAddUserNote === 'function') {
       try {
         onSpatialAddUserNote({ briefId, blockId: requestedBlockId, title: cleanTitle, body: cleanBody });
@@ -1881,8 +2127,8 @@ export function createVisualBriefHost({
     }
 
     let remoteAddedNodeId = null;
-    const remote = await postSpatialNoteAction(
-      briefId,
+    const remote = finishSpatialNoteAction(reqToken, await postSpatialNoteAction(
+      reqToken,
       { action: 'add-card', ...(requestedBlockId ? { blockId: requestedBlockId } : {}), title: cleanTitle, body: cleanBody },
       {
         getUpdateOpts: (res) => {
@@ -1891,7 +2137,8 @@ export function createVisualBriefHost({
           return { autoEditNodeId: remoteAddedNodeId };
         },
       },
-    );
+    ));
+    if (remote?.reason === 'brief-not-found') return remote;
     if (remote?.ok) {
       return {
         ok: true, persisted: true, brief: remote.brief,
@@ -1945,13 +2192,15 @@ export function createVisualBriefHost({
       };
     }
 
+    const reqToken = beginSpatialNoteAction(briefId);
     if (typeof onSpatialRemoveUserNoteCard === 'function') {
       try {
         onSpatialRemoveUserNoteCard({ briefId, blockId: cleanBlockId });
       } catch {}
     }
 
-    const remote = await postSpatialNoteAction(briefId, { action: 'remove-card', blockId: cleanBlockId });
+    const remote = finishSpatialNoteAction(reqToken, await postSpatialNoteAction(reqToken, { action: 'remove-card', blockId: cleanBlockId }));
+    if (remote?.reason === 'brief-not-found') return remote;
     if (remote?.ok) {
       return {
         ok: true, persisted: true, brief: remote.brief,
@@ -2078,6 +2327,9 @@ export function createVisualBriefHost({
     // Only already pending reads expire; null cannot match a live or absent token.
     for (const pending of pendingSyncs) pending.set(targetId, null);
     for (const req of pendingSelects) {
+      if (req.id === targetId) req.dismissed = true;
+    }
+    for (const req of pendingNoteActions) {
       if (req.id === targetId) req.dismissed = true;
     }
     briefCache.delete(targetId);
@@ -2427,6 +2679,7 @@ export function createVisualBriefHost({
     const ordinaryAtStart = new Map();
     const foreground = selection;
     const readAfter = lastSyncedSeq;
+    latestIsNone = false;
     try {
       // The latest response can outlive a dismissal or a new presentation of the same id.
       for (const [id, brief] of briefCache) {
@@ -2438,6 +2691,7 @@ export function createVisualBriefHost({
       pendingSyncs.add(requested);
       const res = await fetchJson('/v1/brief/latest?includeHistory=1', { method: 'GET' });
       if (!res?.ok || disposed || !enabled) return false;
+      latestIsNone = !res.brief;
       const replaced = id => {
         const current = briefCache.get(id);
         return requested.has(id) ? requested.get(id) !== syncLifetimes.get(current) : hasReceipt(current);
@@ -2528,6 +2782,7 @@ export function createVisualBriefHost({
       const prev = enabled;
       enabled = capabilities.visualBrief;
       if (prev && !enabled) {
+        for (const req of pendingNoteActions) req.dismissed = true;
         detachAllHostsAndClear();
       }
     }
@@ -2541,6 +2796,7 @@ export function createVisualBriefHost({
     briefCache.clear();
     pendingSyncs.clear();
     pendingSelects.clear();
+    pendingNoteActions.clear();
     pendingDismissals.clear();
     dismissedApprovals.clear();
     dismissedReads.clear();

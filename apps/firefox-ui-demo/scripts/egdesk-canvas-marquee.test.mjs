@@ -874,14 +874,14 @@ test('P1 card chrome layer resolves cards via data-card-id for group drag, prese
   assert.equal(dirty.some(([reason, id]) => reason === 'move-group-member' && id === 'card-b'), true);
   assert.equal(dirty.some(([reason, id]) => reason === 'move-group-member' && id === 'card-c'), true);
 
-  // 3) Board-region header / menu-button right-click does NOT overlap with placement menu; empty board-region right-click without selection also does not open it.
+  // 3) Board-region header / menu-button right-click does NOT overlap with placement menu; an empty board-region without selection opens the Desk's own rows.
   viewport.fire('contextmenu', { target: regionHead, clientX: 150, clientY: 60 });
   assert.equal(root.children.find(n => n.id === 'egd-placement-menu'), undefined, 'board-region header does not open placement menu');
   viewport.fire('contextmenu', { target: regionMenuBtn, clientX: 180, clientY: 60 });
   assert.equal(root.children.find(n => n.id === 'egd-placement-menu'), undefined, 'board-region menu button does not open placement menu');
 
-  // Clear selection -> right-clicking empty board-region must NOT open placement menu.
+  // Clear selection -> right-clicking empty board-region speaks of the Desk only.
   for (const card of allCards) card.classList.remove('egd-entity-selected');
   viewport.fire('contextmenu', { target: region, clientX: 200, clientY: 200 });
-  assert.equal(root.children.find(n => n.id === 'egd-placement-menu'), undefined, 'empty board-region without selection does not open placement menu');
+  assert.deepEqual(root.children.find(n => n.id === 'egd-placement-menu')?.children.map(n => n.dataset.testid), ['placement-snap-toggle', 'placement-undo'], 'empty board-region without selection offers what is done to the Desk');
 });

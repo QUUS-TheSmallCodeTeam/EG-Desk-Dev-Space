@@ -52,8 +52,31 @@ const BRIEF_MAX_RESPONSE_BYTES = 4 * 1024 * 1024
 const ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,95}$/
 
 function clonePlainSafe(value) {
+  // JSON.stringify invokes toJSON before its replacer and silently drops symbol
+  // keys and extra array properties. Copy only actual JSON data.
+  const active = new Set()
+  function copy(item) {
+    if (item === null || typeof item === 'string' || typeof item === 'boolean' || Number.isFinite(item)) return item
+    if (typeof item !== 'object' || active.has(item)) throw new TypeError()
+    const array = Array.isArray(item)
+    const proto = Object.getPrototypeOf(item)
+    if (array ? proto !== Array.prototype : proto !== Object.prototype && proto !== null) throw new TypeError()
+    const keys = Reflect.ownKeys(item)
+    if (array && keys.length !== item.length + 1) throw new TypeError()
+    active.add(item)
+    const result = array ? [] : {}
+    for (const key of keys) {
+      if (array && key === 'length') continue
+      const field = Object.getOwnPropertyDescriptor(item, key)
+      if (typeof key !== 'string' || !field?.enumerable || !Object.hasOwn(field, 'value')) throw new TypeError()
+      if (array && key !== String(result.length)) throw new TypeError()
+      Object.defineProperty(result, key, { ...field, value: copy(field.value) })
+    }
+    active.delete(item)
+    return result
+  }
   try {
-    return JSON.parse(JSON.stringify(value))
+    return copy(value)
   } catch {
     return null
   }
@@ -553,6 +576,7 @@ async function readBoundedBriefText(response, maxBytes, signal) {
   const cap = Number.isSafeInteger(maxBytes) && maxBytes > 0 ? maxBytes : BRIEF_MAX_RESPONSE_BYTES
   const body = response?.body
   if (typeof body?.getReader !== 'function') {
+    signal?.throwIfAborted?.()
     const text = await response.text()
     if (Buffer.byteLength(text, 'utf8') > cap) return { tooLarge: true, text: '' }
     return { tooLarge: false, text }
@@ -584,7 +608,8 @@ async function readBoundedBriefText(response, maxBytes, signal) {
     if (!complete) cancel()
     reader.releaseLock()
   }
-  return { tooLarge: false, text: Buffer.concat(chunks, size).toString('utf8') }
+  try { return { tooLarge: false, text: new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks, size)) } }
+  catch { return { invalidEncoding: true } }
 }
 
 async function bridgeJsonFetch({
@@ -599,13 +624,15 @@ async function bridgeJsonFetch({
 }) {
   const url = `${origin}${pathname}`
   const safeTimeoutMs = Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.floor(timeoutMs) : DEFAULT_TIMEOUT_MS
-  const signals = [AbortSignal.timeout(safeTimeoutMs)]
+  const timeoutSignal = AbortSignal.timeout(safeTimeoutMs)
+  const signals = [timeoutSignal]
   if (signal) signals.push(signal)
   const combined = signals.length === 1 ? signals[0] : AbortSignal.any(signals)
 
   let response
   let text = ''
   try {
+    combined.throwIfAborted()
     response = await fetchImpl(url, {
       method,
       redirect: 'error',
@@ -614,6 +641,8 @@ async function bridgeJsonFetch({
       signal: combined,
     })
     const bounded = await readBoundedBriefText(response, maxResponseBytes, combined)
+    combined.throwIfAborted()
+    if (bounded.invalidEncoding) return { ok: false, status: response.status, code: 'EGDESK_BRIDGE_INVALID_ENCODING', message: 'Invalid UTF-8' }
     if (bounded.tooLarge) {
       return {
         ok: false,
@@ -624,20 +653,29 @@ async function bridgeJsonFetch({
     }
     text = bounded.text
   } catch (error) {
-    const timedOut = error?.name === 'TimeoutError' || error?.name === 'AbortError'
+    const timedOutByTimer = timeoutSignal.aborted && (!signal?.aborted || combined.reason === timeoutSignal.reason)
+    const externalAborted = Boolean(signal?.aborted) && !timedOutByTimer
+    const timedOut = timedOutByTimer || (!externalAborted && (error?.name === 'TimeoutError' || error?.name === 'AbortError'))
     return {
       ok: false,
       networkError: true,
-      code: timedOut ? 'EGDESK_BRIDGE_TIMEOUT' : 'EGDESK_BRIDGE_UNREACHABLE',
-      message: timedOut
-        ? `Timed out reaching EG-Desk bridge at ${origin} after ${timeoutMs}ms.`
-        : `Could not connect to EG-Desk bridge at ${origin}. Make sure EG-Desk is running (or set EGDESK_BRIDGE_PORT).`,
+      code: externalAborted
+        ? 'REQUEST_ABORTED'
+        : timedOut
+          ? 'EGDESK_BRIDGE_TIMEOUT'
+          : 'EGDESK_BRIDGE_UNREACHABLE',
+      message: externalAborted
+        ? `Request to EG-Desk bridge at ${origin} was aborted.`
+        : timedOut
+          ? `Timed out reaching EG-Desk bridge at ${origin} after ${safeTimeoutMs}ms.`
+          : `Could not connect to EG-Desk bridge at ${origin}. Make sure EG-Desk is running (or set EGDESK_BRIDGE_PORT).`,
     }
   }
 
   let data = null
+  let parseFailed = false
   if (text) {
-    try { data = JSON.parse(text) } catch { data = null }
+    try { data = JSON.parse(text) } catch { parseFailed = true; data = null }
   }
   if (!response.ok) {
     return {
@@ -646,6 +684,14 @@ async function bridgeJsonFetch({
       code: extractErrorCode(data) || `HTTP_${response.status}`,
       message: sanitizePublicText(extractErrorText(data?.error), 300) || `EG-Desk bridge returned HTTP ${response.status}`,
       details: data?.errors || null,
+    }
+  }
+  if (parseFailed || !plainObject(data)) {
+    return {
+      ok: false,
+      status: response.status,
+      code: 'EGDESK_BRIDGE_INVALID_JSON',
+      message: `EG-Desk bridge returned an invalid JSON object from ${pathname}.`,
     }
   }
   return { ok: true, status: response.status, data }
@@ -665,7 +711,9 @@ export function createBriefMcpServer({
     bridgeJsonFetch({ origin, pathname, method, body, fetchImpl, timeoutMs: effectiveTimeoutMs, signal })
 
   async function callTool(name, rawArgs, { signal = null } = {}) {
-    const args = plainObject(rawArgs) ? rawArgs : {}
+    if (signal?.aborted) return toolError('REQUEST_ABORTED', `Request to EG-Desk bridge at ${origin} was aborted.`)
+    const args = clonePlainSafe(rawArgs ?? {})
+    if (!plainObject(args)) return toolError('INVALID_PARAMS', 'Brief arguments must be JSON-serializable.')
 
     if (name === 'egdesk_brief_templates') {
       if (typeof args.name === 'string' && args.name.trim()) {
@@ -693,8 +741,10 @@ export function createBriefMcpServer({
     }
 
     if (name === 'egdesk_present_brief') {
-      const { replaceActive = true, dryRun = false, markdown = null, ...rawBriefFields } = args
-      const briefFields = clonePlainSafe(rawBriefFields) || {}
+      if (args.id !== undefined && (typeof args.id !== 'string' || !ID_RE.test(args.id.trim()))) {
+        return toolError('INVALID_BRIEF_ID', 'Valid brief id is required')
+      }
+      const { replaceActive = true, dryRun = false, markdown = null, ...briefFields } = args
       if (hasForgedApprovalReceiptStatus(briefFields.blocks)) {
         return toolError(
           'APPROVAL_STATUS_FORBIDDEN',
@@ -782,9 +832,16 @@ export function createBriefMcpServer({
     }
 
     if (name === 'egdesk_brief_get') {
-      const id = typeof args.id === 'string' && args.id.trim() ? args.id.trim() : null
-      if (id && !ID_RE.test(id)) {
-        return toolError('INVALID_BRIEF_ID', 'id must match ^[A-Za-z0-9][A-Za-z0-9_.:-]{0,95}$')
+      let id = null
+      if (args.id !== undefined) {
+        if (typeof args.id !== 'string') {
+          return toolError('INVALID_BRIEF_ID', 'id must match ^[A-Za-z0-9][A-Za-z0-9_.:-]{0,95}$')
+        }
+        const trimmed = args.id.trim()
+        if (!ID_RE.test(trimmed)) {
+          return toolError('INVALID_BRIEF_ID', 'id must match ^[A-Za-z0-9][A-Za-z0-9_.:-]{0,95}$')
+        }
+        id = trimmed
       }
       const pathname = id ? `/v1/brief/${encodeURIComponent(id)}` : '/v1/brief/latest'
       const res = await fetchBridge(pathname, { signal })
@@ -826,9 +883,14 @@ export function createBriefMcpServer({
       if (!ID_RE.test(id)) {
         return toolError('INVALID_BRIEF_ID', 'Valid brief id is required')
       }
-      const { id: _ignore, ...rawPatch } = args
-      const patch = clonePlainSafe(rawPatch) || {}
-      if (hasForgedApprovalReceiptStatus(patch.blocks) || hasForgedApprovalReceiptStatus(patch.appendBlocks)) {
+      const { id: _ignore, ...patch } = args
+      const nestedBrief = plainObject(patch.brief) ? patch.brief : null
+      if (
+        hasForgedApprovalReceiptStatus(patch.blocks)
+        || hasForgedApprovalReceiptStatus(patch.appendBlocks)
+        || hasForgedApprovalReceiptStatus(nestedBrief?.blocks)
+        || hasForgedApprovalReceiptStatus(nestedBrief?.appendBlocks)
+      ) {
         return toolError(
           'APPROVAL_STATUS_FORBIDDEN',
           'approval-receipt blocks cannot set a non-pending status or decidedAt via egdesk_update_brief; only user actions settle approvals.',
@@ -867,7 +929,8 @@ export function createBriefMcpServer({
       let briefData = null
       if (includeBriefSummary) {
         const briefRes = await fetchBridge('/v1/resource-utilization/brief', { signal })
-        if (briefRes.ok) briefData = briefRes.data
+        if (!briefRes.ok) return toolError(briefRes.code, briefRes.message, { bridgeOrigin: origin })
+        briefData = briefRes.data
       }
 
       return toolOk(

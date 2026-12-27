@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 
 import * as Chat from '../overlay/resources/EGDeskChatState.sys.mjs';
 import { BRIDGE_COMPOSITION } from '../helper/egdesk-real-engine-check.mjs';
+import { normalizePlanArgs } from '../helper/egdesk-task-plans.mjs';
 import {
   PLAN_SINGLE_APPROVAL_FLAG,
   PLAN_SINGLE_APPROVAL_CAPABILITY,
@@ -491,4 +492,17 @@ test('copy compliance: all user-facing messages use D1 polite Korean (합니다�
     assert.equal(text.includes('\u2014'), false, `${key} must not contain em-dash`);
     assert.equal(/plan-|graph-|board-|EGDESK_/i.test(text), false, `${key} must not leak internal IDs`);
   }
+});
+
+test('why the default stays off: a plan made the way Agents make plans carries no risk mark, so the guards have nothing to stop', () => {
+  const step = { taskId: 'pay', title: '거래처에 송금하고 원본 삭제', instructions: '송금한 뒤 원본 폴더를 지운다', dependsOn: [] };
+  for (const mark of ['risk', 'effect', 'safety', 'kind', 'destructive', 'permission']) {
+    assert.throws(() => normalizePlanArgs({ title: '정산', tasks: [{ ...step, [mark]: 'payment' }] }), /unknown field/, `the plan tool has no ${mark} field`);
+  }
+  const { title, tasks } = normalizePlanArgs({ title: '정산', tasks: [step] });
+  const store = Chat.planProposalsWithPlan(null, makePlanRow({ title, tasks: tasks.map(({ instructions, ...task }) => ({ ...task, status: 'queued' })) }));
+  const entry = Chat.planProposalEntry(store, 'plan-1');
+  // One press would start this plan. When plans carry risk marks (and an unmarked one asks again), change this line and the default together.
+  assert.equal(evaluatePlanSafetyGuards(entry).safeForSingleApproval, true);
+  assert.ok(BRIDGE_SOURCE.includes("process.env.EGDESK_PLAN_SINGLE_APPROVAL === 'on'"), 'so the second question stays');
 });

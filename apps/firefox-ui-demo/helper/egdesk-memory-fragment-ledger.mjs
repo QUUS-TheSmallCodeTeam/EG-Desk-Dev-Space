@@ -64,7 +64,10 @@ function toIsoTimestamp(value) {
 }
 
 function isValidIsoTimestamp(value) {
-  return typeof value === 'string' && ISO_TIMESTAMP_RE.test(value) && !Number.isNaN(Date.parse(value))
+  if (typeof value !== 'string' || !ISO_TIMESTAMP_RE.test(value) || Number.isNaN(Date.parse(value))) return false
+  // Date.parse moves a day that does not exist (02-30) into the next month.
+  const day = value.slice(0, 10)
+  return new Date(day).toISOString().startsWith(day)
 }
 
 function canonicalJson(value, errorCode = 'MEMORY_FRAGMENT_INVALID_INPUT', label = 'value') {
@@ -268,7 +271,7 @@ function validateConsent(raw, expectedScopeId) {
   if (raw.granted !== true) {
     throw ledgerError('MEMORY_FRAGMENT_CONSENT_REQUIRED', 'Explicit consent.granted === true is required')
   }
-  if (raw.revoked === true || (raw.revokedAt !== undefined && raw.revokedAt !== null)) {
+  if (![undefined, null, false].includes(raw.revoked) || (raw.revokedAt !== undefined && raw.revokedAt !== null)) {
     throw ledgerError('MEMORY_FRAGMENT_CONSENT_REQUIRED', 'Revoked consent cannot authorize a write')
   }
   if (!isValidIsoTimestamp(raw.grantedAt)) {
@@ -618,29 +621,36 @@ export function openMemoryFragmentLedger(options = {}) {
     LEFT JOIN memory_fragment_edges e_in
       ON e_in.scope_id = f.scope_id AND e_in.relation = 'supersedes' AND e_in.to_fragment_id = f.fragment_id`
 
+  // A table that lacks a column shows only here: say so as for any other damage, and let go of the file.
+  const prepare = sql => {
+    try { return db.prepare(sql) } catch (error) {
+      try { db.close() } catch { /* preserve original error */ }
+      throw ledgerError('MEMORY_FRAGMENT_CORRUPT', 'Memory fragment ledger schema is incomplete; it was not reset', error)
+    }
+  }
   const q = {
-    getFragment: db.prepare(`${fragmentSelect} WHERE f.scope_id = ? AND f.fragment_id = ?`),
-    listActive: db.prepare(`${fragmentSelect} WHERE f.scope_id = ? AND e_in.edge_id IS NULL ORDER BY f.created_at ASC, f.fragment_id ASC`),
-    listActiveByKind: db.prepare(`${fragmentSelect} WHERE f.scope_id = ? AND f.kind = ? AND e_in.edge_id IS NULL ORDER BY f.created_at ASC, f.fragment_id ASC`),
-    listAll: db.prepare(`${fragmentSelect} WHERE f.scope_id = ? ORDER BY f.created_at ASC, f.fragment_id ASC`),
-    countAll: db.prepare('SELECT COUNT(*) AS n FROM memory_fragments WHERE scope_id = ?'),
-    countActive: db.prepare(`SELECT COUNT(*) AS n FROM memory_fragments f
+    getFragment: prepare(`${fragmentSelect} WHERE f.scope_id = ? AND f.fragment_id = ?`),
+    listActive: prepare(`${fragmentSelect} WHERE f.scope_id = ? AND e_in.edge_id IS NULL ORDER BY f.created_at ASC, f.rowid ASC`),
+    listActiveByKind: prepare(`${fragmentSelect} WHERE f.scope_id = ? AND f.kind = ? AND e_in.edge_id IS NULL ORDER BY f.created_at ASC, f.rowid ASC`),
+    listAll: prepare(`${fragmentSelect} WHERE f.scope_id = ? ORDER BY f.created_at ASC, f.rowid ASC`),
+    countAll: prepare('SELECT COUNT(*) AS n FROM memory_fragments WHERE scope_id = ?'),
+    countActive: prepare(`SELECT COUNT(*) AS n FROM memory_fragments f
       LEFT JOIN memory_fragment_edges e_in
         ON e_in.scope_id = f.scope_id AND e_in.relation = 'supersedes' AND e_in.to_fragment_id = f.fragment_id
       WHERE f.scope_id = ? AND e_in.edge_id IS NULL`),
-    countReceipts: db.prepare('SELECT COUNT(*) AS n FROM memory_fragment_receipts WHERE scope_id = ?'),
-    countEdges: db.prepare('SELECT COUNT(*) AS n FROM memory_fragment_edges WHERE scope_id = ?'),
-    receiptByKey: db.prepare('SELECT * FROM memory_fragment_receipts WHERE scope_id = ? AND idempotency_key = ?'),
-    receiptById: db.prepare('SELECT * FROM memory_fragment_receipts WHERE scope_id = ? AND receipt_id = ?'),
-    edgeFrom: db.prepare("SELECT * FROM memory_fragment_edges WHERE scope_id = ? AND relation = 'supersedes' AND from_fragment_id = ?"),
-    edgeTo: db.prepare("SELECT * FROM memory_fragment_edges WHERE scope_id = ? AND relation = 'supersedes' AND to_fragment_id = ?"),
-    insertFragment: db.prepare(`INSERT INTO memory_fragments
+    countReceipts: prepare('SELECT COUNT(*) AS n FROM memory_fragment_receipts WHERE scope_id = ?'),
+    countEdges: prepare('SELECT COUNT(*) AS n FROM memory_fragment_edges WHERE scope_id = ?'),
+    receiptByKey: prepare('SELECT * FROM memory_fragment_receipts WHERE scope_id = ? AND idempotency_key = ?'),
+    receiptById: prepare('SELECT * FROM memory_fragment_receipts WHERE scope_id = ? AND receipt_id = ?'),
+    edgeFrom: prepare("SELECT * FROM memory_fragment_edges WHERE scope_id = ? AND relation = 'supersedes' AND from_fragment_id = ?"),
+    edgeTo: prepare("SELECT * FROM memory_fragment_edges WHERE scope_id = ? AND relation = 'supersedes' AND to_fragment_id = ?"),
+    insertFragment: prepare(`INSERT INTO memory_fragments
       (scope_id, fragment_id, receipt_id, idempotency_key, kind, title, content, source_ref_json, source_ref_canonical, consent_json, metadata_json, created_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
-    insertReceipt: db.prepare(`INSERT INTO memory_fragment_receipts
+    insertReceipt: prepare(`INSERT INTO memory_fragment_receipts
       (scope_id, receipt_id, fragment_id, idempotency_key, operation, request_hash, target_fragment_id, recorded_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`),
-    insertEdge: db.prepare(`INSERT INTO memory_fragment_edges
+    insertEdge: prepare(`INSERT INTO memory_fragment_edges
       (scope_id, edge_id, from_fragment_id, to_fragment_id, relation, reason, created_at)
       VALUES (?, ?, ?, ?, 'supersedes', ?, ?)`),
   }
@@ -719,6 +729,7 @@ export function openMemoryFragmentLedger(options = {}) {
           )
         }
         const existingFragment = q.getFragment.get(clean.scopeId, existingReceipt.fragment_id)
+        if (!existingFragment) throw ledgerError('MEMORY_FRAGMENT_CORRUPT', 'The recorded fragment is missing; database was not reset')
         return buildWriteResult(existingReceipt, existingFragment, null, true)
       }
 
@@ -800,6 +811,9 @@ export function openMemoryFragmentLedger(options = {}) {
         }
         const existingFragment = q.getFragment.get(clean.scopeId, existingReceipt.fragment_id)
         const existingEdge = q.edgeFrom.get(clean.scopeId, existingReceipt.fragment_id)
+        if (!existingFragment || existingEdge?.to_fragment_id !== targetFragmentId) {
+          throw ledgerError('MEMORY_FRAGMENT_CORRUPT', 'The recorded fragment or its correction link is missing; database was not reset')
+        }
         return buildWriteResult(existingReceipt, existingFragment, existingEdge, true)
       }
 

@@ -86,5 +86,7 @@ test('bridge lists placeContext only with EGDESK_PLACE_CONTEXT=on; the screen re
   const surface = read('../overlay/JS/eg-desk-surface.uc.js')
   assert.match(surface, /function bridgePlaceContextField\(bridgeState\) \{\s+return \{ placeContextUi: bridgeState\?\.capabilities\?\.placeContext === true \};/)
   assert.equal(surface.split('...bridgePlaceContextField(bridgeState),').length - 1, 2)
-  assert.match(surface, /if \(state\.codex\.placeContextUi === true\) \{[^\n]*\n\s+const placeBoardId = ChatState\.placeBoardIdForChat\(\{ on: true/)
+  assert.match(surface, /function boardUnderChat\(\) \{\s+return state\.codex\.placeContextUi === true \? ChatState\.placeBoardIdForChat\(\{ on: true[\s\S]{0,260}?\}\) : null;/)
+  assert.match(surface, /const placeBoardId = options\.noPlaceBoard \? null : \(pressed \? pressed\.placeBoardId : typeof boardUnderChat === 'function' \? boardUnderChat\(\) : null\);/)
+  assert.match(surface, /if \(placeBoardId\) runtimeConfig\.placeBoardId = placeBoardId;/)
 })

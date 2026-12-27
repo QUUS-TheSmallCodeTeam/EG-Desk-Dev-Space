@@ -639,7 +639,14 @@ test('7. source wiring: temp-name markers, default off, blur hook, no new dblcli
   assert.match(block, /let pendingLeftPan = null; \/\/ 임시 이름/);
   assert.match(block, /const leftDragPanOn = \(\) => !!canvasMarquee\?\.isLeftDragPanEnabled\?\.\(\{ \/\/ 임시 이름/);
   assert.match(block, /\/\/ 임시 이름 \(Lane LEFTDRAG, 기본 꺼짐\): [^\n]*\n {10}leftDragPan: leftDragPanOn\(\) && !state\.cardFullscreen\?\.cardId,/);
-  assert.doesNotMatch(block, /dblclick/);
+  // The only one: two presses from afar brought the card near, and the double click they make opens nothing else.
+  const spent = "      window.addEventListener('dblclick', again => { again.preventDefault(); again.stopImmediatePropagation(); pressed.abort(); }, on);\n";
+  assert.equal(block.split(spent).length, 2);
+  // And the memo two presses put on the empty Desk: it starts no pan and no marquee.
+  const memo = block.slice(block.indexOf('    let firstPressOnDesk = false;'), block.indexOf('    const wantLeftDragShiftCursor = () => {'));
+  assert.match(memo, /spawnMemoAt\(ev\.clientX, ev\.clientY\);/);
+  assert.doesNotMatch(memo, /beginCanvasPan|pendingLeftPan|marquee/i);
+  assert.doesNotMatch(block.replace(spent, '').replace(memo, ''), /dblclick/);
   // 기존 이동·선택 사각형 코드는 그대로 남아 있다.
   assert.match(block, /if \(ev\.button === 1\) \{   \/\/ 휠클릭\(중버튼\) 드래그 = 팬 \(Miro\/Figma 관습\)\n        beginCanvasPan\(ev\);\n        return;\n      \}/);
   assert.match(block, /if \(canvasAction === 'pan'\) \{\n        beginCanvasPan\(ev\);\n        return;\n      \}/);

@@ -190,7 +190,7 @@ export function createProcedureTalk({ enabled = () => false, procedures, client,
     const service = svc()
     if (!service) return { status: 'none' }
     const revision = revisionOf(procedure) + 1
-    const saved = await service.update(procedure.id, { ...edited, revision })
+    const saved = await service.update(procedure.id, { ...edited, revision }, { expectedUpdatedAt: procedure.updatedAt })
     if (saved?.ok !== true || !record(saved.procedure)) return { status: 'none' }
     state.procedureId = procedure.id
     state.undo = change === 'undone' ? null : { procedureId: procedure.id, before: procedure, updatedAt: saved.procedure.updatedAt, change, turns: PROCEDURE_TALK_TURNS + 1 }

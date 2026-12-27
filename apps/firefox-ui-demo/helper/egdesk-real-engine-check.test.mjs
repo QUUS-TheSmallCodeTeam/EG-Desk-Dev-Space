@@ -1,4 +1,4 @@
-// c22: the real-engine check, end to end against a FAKE app-server that speaks the 0.171 protocol (scripts/real-engine/fake-app-server.mjs,
+// c22: the real-engine check, end to end against a FAKE app-server that speaks the 0.180 protocol (scripts/real-engine/fake-app-server.mjs,
 // every message of it checked against the schema subset). The app-server child, the command runner and the Decision provider are all
 // injected fakes living in this process; no Codex binary runs and nothing is sent anywhere.
 import test from 'node:test'
@@ -8,7 +8,7 @@ import { PassThrough } from 'node:stream'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { runFakeAppServer } from '../scripts/real-engine/fake-app-server.mjs'
+import { FAKE_VERSION, runFakeAppServer } from '../scripts/real-engine/fake-app-server.mjs'
 import { validateMessage } from './egdesk-app-server-protocol.mjs'
 import { stallLine } from './egdesk-engine-stall.mjs'
 import { BRIDGE_COMPOSITION, DECISION_KEY_ENV, HELP, stallFlag, LEDGER_FILE, appServerArgs, assertCleanupGuaranteed, childEnv, cleanupLeftovers, closedRow, closedRateLimits, createGroupKiller, createLedger, formatPlan, leftoverThreads, loadScripts, parseArgs, planRun, preflight, runCheck } from './egdesk-real-engine-check.mjs'
@@ -212,7 +212,7 @@ test('starter (a): the model reads a file through EG-Desk\'s tool and answers; o
   // the engine side: one app-server, a small environment, the person's own home, ephemeral thread in the EG-Desk empty folder, own tools' switches
   assert.equal(w.spawns.length, 1); assert.deepEqual(Object.keys(w.spawns[0].options.env).sort(), ['HOME', 'PATH']); assert.equal(w.spawns[0].options.detached, true)
   noSchemaErrors(w)
-  assert.equal(rec.engine.version, '0.171.0-alpha.13'); assert.equal(rec.engine.homeMode, 'person')
+  assert.equal(rec.engine.version, FAKE_VERSION); assert.equal(rec.engine.homeMode, 'person')
   const names = rec.requests.map(r => r.method)
   assert.ok(names.includes('thread/start') && names.includes('turn/start'))
   assert.ok(rec.phases.initializeMs >= 0 && rec.phases.spawnMs >= 0 && rec.phases.killed === 'SIGTERM')

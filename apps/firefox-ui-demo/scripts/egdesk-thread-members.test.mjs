@@ -151,7 +151,7 @@ function memberBridge({ catalog = { status: 'ready', profiles: CATALOG }, thread
   const state = { codex: { activeThreadId: 'room-1', threads: threads || [room()], memberMenu: null, threadMenu: { threadId: 'room-1' },
     engineMenu: { threadId: 'room-1' }, messageMenu: {}, agentPeek: {} } };
   const calls = { emit: 0, catalogLoads: 0, saved: [] };
-  const source = `return { ${cut('      toggleInviteMenu(threadId, anchorEl = null) {', '      toggleEngineMenu(threadId, anchorEl = null) {')}
+  const source = `return { ${cut('      toggleInviteMenu(threadId, anchorEl = null, ', '      toggleEngineMenu(threadId, anchorEl = null) {')}
     ${cut('      removeFromThread(threadId, memberName) {', '      async refreshAuthStatus() {')} };`;
   const bridge = compileFunction(source, ['state', 'getCodexThreadById', 'updateThreadById', 'emit', 'resolveFloatingMenuPlacement',
     'loadProfileCatalog', 'ThreadMembers', 'codexProfileCatalog', 'SELF_MEMBER', 'buildThreadSubtitle', 'saveBoardMembers'])(
@@ -351,4 +351,15 @@ test('B02 스타일: 역할 글자 11px 이상, 상태 점은 토큰 색, 누를
   assert.match(surfaceCss, /\.egd-codex-thread-member-clickable:active \{/);
   assert.match(surfaceCss, /\.egd-codex-thread-member-clickable:focus-visible,\n\.egd-codex-thread-invite-trigger:focus-visible,\n\.egd-codex-thread-member-menu-item:focus-visible \{[^}]*outline: var\(--egd-focus-outline\);/);
   assert.match(rule('.egd-codex-thread-invite-menu'), /max-height: 300px;\s*overflow-y: auto;/);
+});
+
+test('the engine that answers in the room is the one offered without an Agent', () => {
+  const claudeRoom = { id: 'c', type: 'group', participants: ['나', 'Claude'], participantRoles: { 나: 'owner', Claude: 'member' } };
+  assert.deepEqual(inviteMenuView(claudeRoom, { profiles: CATALOG, baseName: 'Claude' }).choices.map(choice => choice.name), ['디자인 리뷰어', '검증 담당'], 'already in, and no Codex that would never answer here');
+  const left = { ...claudeRoom, participants: ['나', '디자인 리뷰어'], participantRoles: {} };
+  const choice = inviteMenuView(left, { profiles: CATALOG, baseName: 'Claude' }).choices[0];
+  assert.deepEqual([choice.key, choice.name, choice.role], ['claude', 'Claude', '기본 Claude']);
+  assert.deepEqual(invitedThreadFields(left, choice).participants, ['나', '디자인 리뷰어', 'Claude']);
+  assert.equal(invitedThreadFields(left, { ...choice, name: '아무나' }), null);
+  assert.equal(inviteMenuView(left, { baseName: '모르는 엔진' }).choices[0].name, BASE_AGENT_NAME);
 });

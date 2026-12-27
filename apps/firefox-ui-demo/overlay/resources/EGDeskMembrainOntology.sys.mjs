@@ -12,6 +12,7 @@ import { explicitBridgePort, rebaseBridgeUrl } from './EGDeskBridgePort.sys.mjs'
 export const MEMBRAIN_TEXT = Object.freeze({
   confirm: '확인',
   dismiss: '닫기',
+  decline: '아니요',                                  // existing wording (EGDeskBoardMembership: '넣기' / '아니요')
   undo: '되돌리기',
   running: '반영 중…',                                // [new] (pattern of '로그인 중…')
   done: '반영했습니다',                                // [new]
@@ -119,7 +120,9 @@ export function proposeRequest({ run, messages, create = false } = {}) {
 
 // Flag EGDESK_MEMBRAIN_AUTO: the bridge already confirmed (result.auto) or reverted by the person's words; the chip is a one-line receipt, never a question.
 const receiptText = result => sanitizeMbText(result?.receiptText);
-export const MEMBRAIN_FAIL_TEXT = Object.freeze({ line: '기억하려 했지만 남기지 못했습니다' });
+export const MEMBRAIN_FAIL_TEXT = Object.freeze({ line: '기억하려 했지만 남기지 못했습니다',
+  // Antigravity never writes the words of a new memory, so there it is not a failure that may pass: the person is told where to say it.
+  antigravity: '기억하려 했지만 남기지 못했습니다. Antigravity 대화에서는 새 기억을 만들 수 없으니 Codex나 Claude 대화에서 말해 주세요.' });
 export const MEMBRAIN_UNSURE_TEXT = Object.freeze({ line: '기억할 내용인지 확실하지 않아 남기지 않았습니다', keep: '기록하기' });
 export const entryFromPropose = (result, unsure = false) => {
   if (!result || typeof result !== 'object' || isProhibitedRecord(result)) return { status: 'none' };
@@ -136,6 +139,14 @@ export const entryFromPropose = (result, unsure = false) => {
   return { status: 'none' };
 };
 
+/** The same chip as one quiet record line: what is already written carries only its undo. A question keeps a way to say no, and a failure a way to put it away. */
+export function quietChipView(entry) {
+  const view = chipView(entry);
+  if (!view) return null;
+  if (view.tone === 'ask') return { ...view, buttons: view.buttons.map(button => button.id === 'dismiss' ? { ...button, label: MEMBRAIN_TEXT.decline } : button) };
+  return view.tone === 'done' ? { ...view, buttons: view.buttons.filter(button => button.id !== 'dismiss') } : view;
+}
+
 /** The chip's content for an entry: { text, tone, buttons: [{ id, label }] } or null when nothing is shown. */
 export function chipView(entry) {
   switch (entry?.status) {
@@ -143,7 +154,8 @@ export function chipView(entry) {
     case 'receipt': return { text: entry.text, tone: 'done', buttons: [] };
     case 'running': return { text: MEMBRAIN_TEXT.running, tone: 'working', buttons: [] };
     case 'done': return { text: typeof entry.doneText === 'string' && entry.doneText ? entry.doneText : MEMBRAIN_TEXT.done, tone: 'done', buttons: entry.changeId ? [{ id: 'undo', label: MEMBRAIN_TEXT.undo }, { id: 'dismiss', label: MEMBRAIN_TEXT.dismiss }] : [{ id: 'dismiss', label: MEMBRAIN_TEXT.dismiss }] };
-    case 'failed': return { text: MEMBRAIN_TEXT.failed, tone: 'error', buttons: [{ id: 'dismiss', label: MEMBRAIN_TEXT.dismiss }] };
+    // '기록하기' that can no longer be pressed again (no token left) does not say to try again.
+    case 'failed': return { text: entry.kept && !entry.token ? MEMBRAIN_FAIL_TEXT.line : MEMBRAIN_TEXT.failed, tone: 'error', buttons: [{ id: 'dismiss', label: MEMBRAIN_TEXT.dismiss }] };
     default: return null;
   }
 }
@@ -282,10 +294,27 @@ export function placeReceipts(stack, lines, { el, after = null, answerId = '' } 
   return block;
 }
 
+/** The stored record line of an answer carries its own undo. A line already taken back, or a question, has none. */
+export function placeReceiptUndo(block, stored, { el, undo } = {}) {
+  if (!block || typeof el !== 'function' || typeof undo !== 'function' || stored?.state !== 'recorded' || !stored.changeId) return null;
+  const line = Array.from(block.children || []).find(node => node?.dataset?.testid === 'chat-membrain-receipt' && node.dataset.state === 'recorded');
+  if (!line) return null;
+  if (stored.undoFailed) line.appendChild(el('span', { role: 'alert' }, MEMBRAIN_TEXT.failed));
+  const button = el('button', { class: 'egd-codex-receipt-undo', type: 'button', disabled: stored.undoing ? 'true' : null,
+    data: { testid: 'chat-membrain-receipt-undo', changeId: stored.changeId, focusKey: `memory-undo-${stored.changeId}` },
+    onclick: ev => { ev?.stopPropagation?.(); undo(); } }, MEMBRAIN_TEXT.undo);
+  line.appendChild(button);
+  return button;
+}
+
 // A job failure is not a stored receipt; this line belongs to the answer in this window only.
 export function placeFailLine(stack, block, { el, after, answerId, entry }) {
   if (entry?.status !== 'autoFailed') return block;
-  const item = { testid: 'chat-membrain-fail-line', state: entry.status, text: MEMBRAIN_FAIL_TEXT.line };
+  return placeLine(stack, block, { testid: 'chat-membrain-fail-line', state: entry.status, text: entry.text || MEMBRAIN_FAIL_TEXT.line }, { el, after, answerId });
+}
+
+/** One quiet line under an answer: first in the block that is already there, or a block of its own. */
+export function placeLine(stack, block, item, { el, after, answerId }) {
   if (!block) return placeReceipts(stack, [item], { el, after, answerId });
   const line = el('div', { class: 'egd-codex-run-status', role: 'status', data: { testid: item.testid, answerId, state: item.state } }, el('span', {}, item.text));
   block.insertBefore(line, block.firstChild); block.dataset.count = String(block.children.length);
@@ -298,15 +327,18 @@ export function placeUnsure(stack, block, { el, after, answerId, entry, keep, di
   const view = chipView(entry);
   const offered = entry.status === 'unsure';
   if (!offered && !view) return block;
-  const data = { testid: 'chat-membrain-unsure', answerId, state: entry.status };
-  const line = el('div', { class: view?.tone === 'error' ? 'egd-codex-error egd-codex-run-error' : 'egd-codex-run-status', role: view?.tone === 'error' ? 'alert' : 'status', data }, el('span', {}, offered ? MEMBRAIN_UNSURE_TEXT.line : view.text));
-  if (offered) {
-    const link = el('span', { class: 'egd-codex-receipt-link', role: 'link', tabindex: '0' }, MEMBRAIN_UNSURE_TEXT.keep);
+  // While it is being kept there is nothing to press: the line holds the keys that were on '기록하기', which has them again if it can be pressed again.
+  const focusKey = `memory-keep-${answerId}`, keeping = entry.status === 'running';
+  const data = { testid: 'chat-membrain-unsure', answerId, state: entry.status, ...(keeping ? { focusKey } : {}) };
+  const line = el('div', { class: 'egd-codex-run-status', role: view?.tone === 'error' ? 'alert' : 'status', ...(keeping ? { tabindex: '-1' } : {}), data }, el('span', {}, offered ? MEMBRAIN_UNSURE_TEXT.line : view.text));
+  if (entry.status === 'failed' && typeof dismiss === 'function') line.appendChild(el('button', { type: 'button', onclick: dismiss }, MEMBRAIN_TEXT.dismiss));
+  if (offered || (entry.status === 'failed' && entry.token)) { // a failure that can be pressed again keeps the same words at the same end of the line
+    const link = el('span', { class: 'egd-codex-receipt-link', role: 'link', tabindex: '0', data: { focusKey } }, MEMBRAIN_UNSURE_TEXT.keep);
     const act = ev => { try { ev?.stopPropagation?.(); ev?.preventDefault?.(); } catch { /* plain call */ } try { if (typeof keep === 'function') keep(); } catch { /* best effort */ } };
     link.addEventListener('click', act);
-    link.addEventListener('keydown', ev => { if (ev?.isComposing || ev?.keyCode === 229 || ev?.which === 229) return; if (ev?.key === 'Enter' || ev?.key === ' ') act(ev); });
+    link.addEventListener('keydown', ev => { if (ev?.isComposing || ev?.keyCode === 229 || ev?.which === 229) return; if (ev?.key !== 'Enter' && ev?.key !== ' ') return; if (ev.repeat) ev.preventDefault?.(); else act(ev); }); // still held down since the press before: nothing is asked for again
     line.appendChild(link);
-  } else if (entry.status === 'failed') line.appendChild(el('button', { class: 'egd-codex-chip', onclick: dismiss }, MEMBRAIN_TEXT.dismiss));
+  }
   if (!block) {
     block = el('div', { class: 'egd-codex-receipts', data: { testid: 'chat-receipts', answerId } });
     stack.insertBefore(block, after?.parentNode === stack ? after.nextSibling : stack.firstChild);
@@ -387,7 +419,7 @@ export function receiptAlreadyDrawn(entry, drawn, { key = '', conversationId = '
 
 // changed(kind, { key, conversationId }) (lane ONTOFX): told right before the redraw of an automatic record that was written ('recorded') or taken
 // back by the person's words ('reverted'), both only with EGDESK_MEMBRAIN_AUTO. It draws nothing itself and may fail without any effect here.
-export function createMembrainController({ unsureOn = () => false, failLineOn = () => false, fetch: doFetch, invalidate = () => {}, refreshOntology = () => {}, sleep = makeSleep(), now = Date.now, changed = null } = {}) {
+export function createMembrainController({ unsureOn = () => false, failLineOn = () => false, antigravityRoom = () => false, fetch: doFetch, invalidate = () => {}, refreshOntology = () => {}, sleep = makeSleep(), now = Date.now, changed = null } = {}) {
   let disposed = false;
   const entries = new Map();
   const watched = new Set(); // lane MBSEEN: runs this window saw unfinished (not from local history); only those are proposed once finished
@@ -429,16 +461,18 @@ export function createMembrainController({ unsureOn = () => false, failLineOn = 
     async keep(key, conversationId) {
       if (disposed) return;
       const entry = entries.get(key);
-      if (entry?.status !== 'unsure' || !unsureOn()) return;
+      if (!['unsure', 'failed'].includes(entry?.status) || !entry.token || !unsureOn()) return;
       set(key, { status: 'running', kept: true });
+      let again = false; // the token is kept only while the bridge still holds the offer
       try {
-        const next = entryFromPropose(await call('POST', 'keep', { token: entry.token }));
+        const result = await call('POST', 'keep', { token: entry.token }), next = entryFromPropose(result);
         if (disposed) return;
-        if (next.status === 'auto') return await this.waitAuto(key, next, conversationId, true);
-      } catch { /* expired or unreachable */ }
-      if (!disposed) set(key, { status: 'failed', kept: true });
+        if (next.status === 'auto') return await this.waitAuto(key, next, conversationId, entry.token);
+        again = result?.retry === true;
+      } catch (error) { again = ![403, 404, 409].includes(error?.status); /* refused or expired; an answer that never came leaves the offer where it was */ }
+      if (!disposed) set(key, { status: 'failed', kept: true, ...(again ? { token: entry.token } : {}) });
     },
-    // The bridge is writing on its own: nothing shows until the job is done, then one receipt line without buttons; failure stays silent by default.
+    // The bridge is writing on its own: nothing shows until the job is done, then one receipt line without buttons; failure stays silent by default. kept: the token of a pressed '기록하기'.
     async waitAuto(key, entry, conversationId, kept = false) {
       try {
         for (let i = 0; i < JOB_POLL_MAX; i++) {
@@ -458,8 +492,10 @@ export function createMembrainController({ unsureOn = () => false, failLineOn = 
             void this.loadReceipts(conversationId);
             return;
           }
+          if (job?.status === 'failed' && job.reason === 'taken_back') return set(key, { status: 'none' }); // the person took it back before it was written: not a failure
+          if (job?.status === 'failed' && !kept && job.reason === 'engine_unavailable' && watched.has(key) && antigravityRoom(conversationId)) return set(key, { status: 'autoFailed', text: MEMBRAIN_FAIL_TEXT.antigravity });
           if (job?.status === 'failed' && !kept && failLineOn() && watched.has(key)) return set(key, { status: 'autoFailed' });
-          if (job?.status === 'failed') return set(key, kept ? { status: 'failed', kept: true } : { status: 'none' });
+          if (job?.status === 'failed') return set(key, kept ? { status: 'failed', kept: true, ...(job.retry === true ? { token: kept } : {}) } : { status: 'none' });
         }
       } catch { /* silent */ }
       if (!disposed) set(key, kept ? { status: 'failed', kept: true } : { status: 'none' });
@@ -537,6 +573,22 @@ export function createMembrainController({ unsureOn = () => false, failLineOn = 
         if (result?.status !== 'reverted') return set(key, { status: 'failed', reason: result?.reason || 'revert' });
         set(key, { status: 'dismissed' }); try { refreshOntology(); } catch { /* later */ }
       } catch { if (!disposed) set(key, { status: 'failed', reason: 'bridge' }); }
+    },
+    /** Takes back the stored automatic record of one answer, by the same route as a confirmed one. */
+    async undoReceipt(conversationId, answerId) {
+      const row = receiptSlots.get(conversationId)?.byAnswer.get(answerId);
+      if (disposed || row?.state !== 'recorded' || !row.changeId || row.undoing) return;
+      const mark = patch => { if (disposed) return; Object.assign(row, patch); try { invalidate(); } catch { /* drawing only */ } };
+      mark({ undoing: true, undoFailed: false });
+      try {
+        const result = await call('POST', 'revert', { changeId: row.changeId });
+        if (disposed) return;
+        if (result?.status !== 'reverted') return mark({ undoing: false, undoFailed: true });
+        tell('reverted', `${conversationId}/${answerId}`, conversationId);
+        try { refreshOntology(); } catch { /* later */ }
+        await this.loadReceipts(conversationId);
+        if (receiptSlots.get(conversationId)?.byAnswer.get(answerId) === row) mark({ undoing: false, state: 'reverted' });
+      } catch { mark({ undoing: false, undoFailed: true }); }
     },
     dismiss(key) { set(key, { status: 'dismissed' }); },
     dispose() {
@@ -705,17 +757,17 @@ export function createBoardBindTalkController({ fetch: doFetch, apply = () => {}
 }
 
 // Flag EGDESK_RUN_PROJECT_BY_TALK (bridge capability runProjectTalk, default off): the person does not configure the run project, they say it.
-// (1) While a Board's or the room's default decides the run project, the project chip and its panel are replaced by one quiet origin line.
+// (1) On or off: while a Board's or the room's default decides the run project, or nothing does, the composer shows no project; the room's '···' menu names it and opens the panel.
 // (2) Right before a send, the bridge asks the decision model once (run_project_pick: at most 8 other projects, or none) whether the message asks to do
-//     this request in one of them. A pick becomes this request's run project through the same verified per-request target the panel sets, and one
-//     receipt line stays under that answer (no buttons). The run folder is a permission scope: it changes only on the person's own words.
+//     this request in one of them. A room without a run project takes the pick at once; one that has a project asks the person once, with both folders in sight.
+//     It becomes this request's run project through the same verified per-request target the panel sets, and one receipt line stays under that answer (no buttons). The run folder is a permission scope: it changes only on the person's own words.
 // (3) Nothing here opens the existing send block: a room whose project cannot be confirmed stays blocked exactly as before.
 // Every new person-facing sentence of this flow (one place; not approved yet). The bridge helper (helper/egdesk-run-project-talk.mjs) reads the same constant.
 export const RUN_PROJECT_TALK_TEXT = Object.freeze({
-  /** The one quiet line in place of the project chip while a Board or room default decides the run project. */
-  origin: name => `${name} 폴더에서 실행`,
   /** The receipt under the answer of a request whose run project was changed by talk. */
   receipt: name => `이 요청은 ${name}에서 실행합니다`,
+  /** Asked once, before the send, when the room has a run project already; under it each choice shows its folder's whole location. */
+  ask: name => `이 요청은 ${name}에서 실행할까요?`,
   /** The line a room keeps when the request whose question was open was not sent because the person had left the room (same room: the existing 'input changed' line). */
   unsent: '확인하던 요청은 보내지 않았습니다. 초안은 그대로입니다.',
 });
@@ -724,19 +776,6 @@ export const RUN_PROJECT_MAX_CANDIDATES = 8;
 export const RUN_PROJECT_READ_MAX = 16;
 export const runProjectTalkEnabled = bridgeState => bridgeState?.capabilities?.runProjectTalk === true;
 const runProjectName = value => (typeof value === 'string' && value.trim() && value.length <= 120 && !MB_UNSAFE_CTRL_RE.test(value) && !MB_LONE_SURROGATE_RE.test(value) ? value.trim() : null);
-
-/**
- * The origin line: { source: 'board'|'room', name, text, path } while the run project is decided by Board inheritance or the room default and this draft has
- * no per-request choice; otherwise null (the chip and panel stay: nothing decided, loading, reconnect needed, or a per-request choice the person can remove).
- */
-export function runProjectOriginView({ on, requestSelected, room } = {}) {
-  if (on !== true || requestSelected || room?.status !== 'ready') return null;
-  const value = room.value;
-  if (value?.status !== 'connected' || (value.source !== 'board' && value.source !== 'room')) return null;
-  const name = runProjectName(value.project?.title);
-  if (!name) return null;
-  return { source: value.source, name, text: RUN_PROJECT_TALK_TEXT.origin(name), path: sanitizeMbText(value.project.displayPath) };
-}
 
 /**
  * Whether this send is asked at all, from facts only: an ordinary DM send with text, no per-request choice yet, a room whose default is confirmed
@@ -789,6 +828,7 @@ export function createRunProjectTalkController({ fetch: doFetch, invalidate = ()
   let disposed = false;
   const asking = new Set();
   const held = new Map();
+  const questions = new Map();
   const byRequest = new Map();
   const slots = new Map();
   let markerPromise = null;
@@ -807,6 +847,9 @@ export function createRunProjectTalkController({ fetch: doFetch, invalidate = ()
     hold(threadId, entry) { if (!disposed) setBoundedMap(held, threadId, entry, 64); },
     held: threadId => (disposed ? null : held.get(threadId) || null),
     drop(threadId) { held.delete(threadId); },
+    /** The question a room's send waits on, and what it needs once answered; null closes it. */
+    ask(threadId, entry) { if (!disposed && entry) setBoundedMap(questions, threadId, entry, 64); else questions.delete(threadId); },
+    question: threadId => (disposed ? null : questions.get(threadId) || null),
     /** → { index, pickId, text } for an accepted pick of one of the listed candidates, otherwise null (not asked, none, unsure, failed). */
     async pick({ message, current, candidates } = {}) {
       if (disposed || !Array.isArray(candidates) || !candidates.length || candidates.length > RUN_PROJECT_MAX_CANDIDATES) return null;
@@ -823,7 +866,7 @@ export function createRunProjectTalkController({ fetch: doFetch, invalidate = ()
     },
     attach(requestId, entry) {
       if (disposed || typeof requestId !== 'string' || !requestId || !entry) return;
-      setBoundedMap(byRequest, requestId, { pickId: entry.pickId, text: sanitizeMbText(entry.text), recorded: false }, 50);
+      setBoundedMap(byRequest, requestId, { pickId: entry.pickId, text: sanitizeMbText(entry.text), folder: sanitizeMbText(entry.target?.displayPath) || '', recorded: false }, 50);
       redraw();
     },
     liveFor: requestId => (!disposed && typeof requestId === 'string' ? byRequest.get(requestId) || null : null),
@@ -856,7 +899,7 @@ export function createRunProjectTalkController({ fetch: doFetch, invalidate = ()
         const found = await response.json();
         for (const row of Array.isArray(found?.receipts) ? found.receipts : []) {
           const cleanText = sanitizeMbText(row?.text);
-          if (typeof row?.answerId === 'string' && row.answerId && cleanText) slot.byAnswer.set(row.answerId, { text: cleanText });
+          if (typeof row?.answerId === 'string' && row.answerId && cleanText) slot.byAnswer.set(row.answerId, { text: cleanText, runId: typeof row.runId === 'string' ? row.runId : null });
         }
         if (slot.byAnswer.size) redraw();
       } catch { slot.failedAt = now() || 1; }
@@ -865,6 +908,7 @@ export function createRunProjectTalkController({ fetch: doFetch, invalidate = ()
       disposed = true;
       asking.clear();
       held.clear();
+      questions.clear();
       byRequest.clear();
       slots.clear();
       markerPromise = null;

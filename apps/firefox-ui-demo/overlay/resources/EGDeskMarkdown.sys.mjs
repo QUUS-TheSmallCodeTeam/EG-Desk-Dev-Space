@@ -195,15 +195,26 @@ function protectedInline(text, allowLinks) {
   return tokens;
 }
 
-export function inlineMarkdown(text, allowLinks = true) {
+const ascii = value => typeof value === 'string' && /[A-Za-z0-9]/.test(value);
+export function inlineMarkdown(text, allowLinks = true, keepNames = false) {
   const units = protectedInline(String(text || ''), allowLinks).flatMap(token => token.type === 'text' ? [...token.value] : [token]);
   const closers = { '*': [], '**': [], '_': [], '__': [] };
   const runLength = i => units[i + 1] === units[i] ? 2 : 1;
+  // `src/*.js`, `2**3` and `__init__.py` carry the mark as part of the name or the sum.
+  const partOfName = (i, length, opening) => {
+    if (!keepNames) return false;
+    const before = units[i - 1], after = units[i + length];
+    // In `**yes**/**no**` and `**10%**/**(b)**` the slash stands between two bold words. In `src/**`, `src/**.js` and `src/**, lib` it is a path.
+    const inner = opening ? after : before;
+    if (length === 2 && units[i] === '*' && (opening ? before : after) === '/' && !space(inner)
+        && !(typeof inner === 'string' && (opening ? /[/*.,;:!?)\]}]/ : /[/*]/).test(inner))) return false;
+    return before === '/' || after === '/' || ascii(before) && ascii(after) || after === '.' && ascii(units[i + length + 1]);
+  };
   for (let i = 0; i < units.length; i++) {
     const marker = units[i];
     if (!['*', '_'].includes(marker) || units[i - 1] === marker) continue;
     const length = runLength(i);
-    if (!space(units[i - 1]) && (marker !== '_' || !word(units[i + length]))) closers[marker.repeat(length)].push(i);
+    if (!space(units[i - 1]) && (marker !== '_' || !word(units[i + length])) && !partOfName(i, length, false)) closers[marker.repeat(length)].push(i);
   }
   const closingAfter = (list, minimum, end) => {
     let lo = 0, hi = list.length;
@@ -217,7 +228,8 @@ export function inlineMarkdown(text, allowLinks = true) {
       if (typeof unit !== 'string') { tokens.push(unit); i++; continue; }
       const length = runLength(i);
       if (depth < 8 && ['*', '_'].includes(unit) && units[i - 1] !== unit
-          && !space(units[i + length]) && (unit !== '_' || !word(units[i - 1]))) {
+          && !space(units[i + length]) && (unit !== '_' || !word(units[i - 1])) && !partOfName(i, length, true)
+          && !(keepNames && unit === '*' && length === 1 && ascii(units[i - 1]))) {
         const close = closingAfter(closers[unit.repeat(length)], i + length + 1, end);
         if (close >= 0 && close + length <= end) {
           tokens.push({ type: length === 2 ? 'strong' : 'em', children: parse(i + length, close, depth + 1) });
@@ -394,6 +406,29 @@ export function appendMarkdown(container, text, context = {}) {
     last = close + 3;
   }
   render(container, inlineMarkdown(text.slice(last)));
+}
+
+// Shows a brief's text with its marks drawn; the text itself stays as it was written.
+export function setInlineMarkdown(node, text) {
+  const tokens = inlineMarkdown(text, true, true);
+  const marked = list => list.some(token => token.children || token.type === 'code' || token.type === 'link' && token.label !== token.destination);
+  node.textContent = marked(tokens) ? '' : String(text ?? '');
+  if (!marked(tokens)) return node;
+  const doc = node.ownerDocument;
+  const make = tag => node.namespaceURI && typeof doc.createElementNS === 'function' ? doc.createElementNS(node.namespaceURI, tag) : doc.createElement(tag);
+  const draw = (parent, list) => {
+    for (const token of list) {
+      if (token.children) draw(parent.appendChild(make(token.type)), token.children);
+      else if (token.type === 'code') parent.appendChild(make('code')).textContent = token.value;
+      else if (token.type === 'link') {
+        const label = parent.appendChild(make('span'));
+        label.setAttribute('title', token.destination);
+        draw(label, inlineMarkdown(token.label, false, true));
+      } else parent.appendChild(doc.createTextNode(token.value));
+    }
+  };
+  draw(node, tokens);
+  return node;
 }
 
 export function plainMarkdownText(text) {

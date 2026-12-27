@@ -8,6 +8,7 @@ import {
   contentMatchRanges, contentSnippet, createEGDeskGitReview, egdeskGitEnv, newFilePatch,
   parseGitGrep, parseNumstat, parsePorcelainV2Status, unifiedPatchToHunks,
 } from './egdesk-git-review.mjs'
+import { writeText } from './egdesk-file-encoding.mjs'
 
 // Each repository gets its own HOME and empty global config so the user's git
 // settings never change results. Only temp folders are touched.
@@ -243,6 +244,27 @@ test('repository config cannot run fsmonitor, and a bare-repository layout in th
   const isolated = createEGDeskGitReview({ env: { ...env, GIT_CEILING_DIRECTORIES: base } })
   assert.equal((await isolated.status(bare)).isRepo, false)
   await assert.rejects(fs.access(path.join(bare, 'fsmonitor-runs')))
+})
+
+test('a file saved in the older Korean encoding (CP949) is shown in Korean, also when it was turned into UTF-8', async t => {
+  const { root, git, review } = await repository(t)
+  const rows = ['거래처,품목,금액', '한빛상사,복사용지,12000', '대성물산,볼펜,3500', '우리문구,공책,8000', '서울상회,파일철,4200', '']
+  const before = rows.join('\r\n'), after = before.replace('볼펜,3500', '볼펜,3900')
+  await write(root, '거래.csv', writeText(before, 'cp949').bytes)
+  git('add', '-A'); git('commit', '-qm', 'base')
+  await write(root, '거래.csv', writeText(after, 'cp949').bytes)
+  const edited = await review.fileDiff(root, { relativePath: '거래.csv' })
+  assert.deepEqual(edited.hunks, [{ baseStartLine: 3, baseLines: ['대성물산,볼펜,3500\r'], currentStartLine: 3, currentLines: ['대성물산,볼펜,3900\r'] }])
+  assert.match(edited.patch, /^\+\+\+ b\/거래\.csv$/m)
+  assert.match(edited.patch, /^ 한빛상사,복사용지,12000\r$/m)
+  assert.doesNotMatch(edited.patch, /\ufffd/)
+  await write(root, '거래.csv', writeText(after, 'utf-8').bytes)
+  const turned = await review.fileDiff(root, { relativePath: '거래.csv' })
+  assert.deepEqual(turned.hunks[0].baseLines, before.split('\n').slice(0, -1))
+  assert.deepEqual(turned.hunks[0].currentLines, after.split('\n').slice(0, -1))
+  // neither encoding: shown as before, broken, not guessed
+  await write(root, '거래.csv', Buffer.from([0xff, 0xfe, 0x41, 0x0a]))
+  assert.match((await review.fileDiff(root, { relativePath: '거래.csv' })).hunks[0].currentLines[0], /\ufffd/)
 })
 
 test('git grep searches tracked and untracked text, skips ignored files, and honors case', async t => {

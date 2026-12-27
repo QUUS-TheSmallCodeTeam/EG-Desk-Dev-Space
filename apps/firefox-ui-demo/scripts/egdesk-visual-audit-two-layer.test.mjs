@@ -1056,3 +1056,120 @@ test('Layer A rectScale normalizes zoomed canvas inner rects (0.50x / 1.35x / 2.
   assert.ok(codes05.has('text_overflow_parent'), 'must catch real 2px parent overflow at 0.50x zoom');
   assert.ok(codes05.has('inner_element_overlap'), 'must catch real 2px² inner overlap at 0.50x zoom');
 });
+
+// ---------------------------------------------------------------------------
+// Text kept only for screen readers is not drawn, so it cannot be cut off.
+// ---------------------------------------------------------------------------
+const SCREEN_READER_ONLY_STYLE = {
+  position: 'absolute', width: '1px', height: '1px', overflow: 'hidden', clip: 'auto', clipPath: 'inset(50%)', whiteSpace: 'nowrap',
+};
+const DRAWN_STYLE = { position: 'static', overflow: 'hidden', clip: 'auto', clipPath: 'none', whiteSpace: 'nowrap' };
+
+function makeCrushedText(opts = {}) {
+  return makeEl('p', {
+    rect: { left: 24, top: 60, width: 1, height: 1 },
+    text: '이번 주 배송 요약', scrollWidth: 84, clientWidth: 1, scrollHeight: 18, clientHeight: 1, fontSizePx: 13,
+    ...opts,
+  });
+}
+
+function makeMemoCard({ title = {}, body = {} } = {}) {
+  return makeEl('section', { className: 'egd-memo-card egd-canvas-card', attrs: { 'data-card-id': 'memo-1' }, rect: { left: 0, top: 0, width: 260, height: 180 } }, [
+    makeEl('header', { className: 'egd-card-header', rect: { left: 0, top: 0, width: 260, height: 32 } }, [
+      makeEl('strong', { className: 'egd-memo-title', text: '이번 주 배송 요약', fontSizePx: 13, ...title }),
+    ]),
+    makeEl('textarea', {
+      className: 'egd-memo-text', rect: { left: 12, top: 40, width: 236, height: 128 }, text: '이번 주 배송 요약',
+      scrollWidth: 236, clientWidth: 236, scrollHeight: 128, clientHeight: 128, fontSizePx: 14, ...body,
+    }),
+  ]);
+}
+
+const HIDDEN_MEMO_TITLE = {
+  attrs: { 'data-egd-said-below': '' }, rect: { left: 12, top: 8, width: 1, height: 1 },
+  scrollWidth: 84, clientWidth: 1, scrollHeight: 18, clientHeight: 1, computedStyle: SCREEN_READER_ONLY_STYLE,
+};
+
+function auditTextClipping(root, options) {
+  const inv = extractVisualElementInventory(root, options);
+  return { inv, clipped: auditVisualRegionGeometry(inv).defects.filter((d) => d.code === 'text_clipping') };
+}
+
+function auditOne(node) {
+  return auditTextClipping(makeEl('div', { rect: { left: 0, top: 0, width: 400, height: 200 } }, [node]));
+}
+
+test('Layer A leaves out a memo title that is said by the text right below, and still audits that text', () => {
+  const quiet = auditTextClipping(makeMemoCard({ title: HIDDEN_MEMO_TITLE }));
+  assert.deepEqual(quiet.inv.elements.map((e) => e.role), ['memo-body']);
+  assert.deepEqual(quiet.clipped, []);
+
+  const cutBody = auditTextClipping(makeMemoCard({ title: HIDDEN_MEMO_TITLE, body: { scrollHeight: 300 } }));
+  assert.deepEqual(cutBody.clipped.map((d) => d.elementId), [cutBody.inv.elements.find((e) => e.role === 'memo-body').id]);
+});
+
+test('Layer A leaves out text under the screen-reader-only classes', () => {
+  for (const className of ['sr-only', 'egd-visually-hidden', 'egd-chat-sr-only', 'egdesk-file-visually-hidden', 'egd-switcher-calm-sr-only']) {
+    for (const computedStyle of [SCREEN_READER_ONLY_STYLE, undefined]) {
+      const { inv, clipped } = auditOne(makeCrushedText({ className, computedStyle }));
+      assert.equal(inv.elements.length, 0, className);
+      assert.deepEqual(clipped, [], className);
+    }
+  }
+});
+
+test('Layer A leaves out text whose clip draws nothing, in every spelling of that clip', () => {
+  const emptyClips = [
+    { clipPath: 'inset(50%)' }, { clipPath: 'inset(50% 50% 50% 50%)' }, { clipPath: 'inset(100%)' },
+    { clip: 'rect(0px, 0px, 0px, 0px)' }, { clip: 'rect(0, 0, 0, 0)' }, { clip: 'rect(0 0 0 0)' }, { clip: 'rect(1px, 1px, 1px, 1px)' },
+    { clip: 'rect(0px, 0px, 0px, 0px)', position: 'fixed' },
+  ];
+  for (const clip of emptyClips) {
+    const { inv, clipped } = auditOne(makeCrushedText({ computedStyle: { ...SCREEN_READER_ONLY_STYLE, clipPath: 'none', ...clip } }));
+    assert.equal(inv.elements.length, 0, JSON.stringify(clip));
+    assert.deepEqual(clipped, [], JSON.stringify(clip));
+  }
+});
+
+test('Layer A still catches a drawn memo title that is cut off', () => {
+  const { inv, clipped } = auditTextClipping(makeMemoCard({
+    title: { rect: { left: 12, top: 8, width: 60, height: 18 }, scrollWidth: 130, clientWidth: 60, scrollHeight: 18, clientHeight: 18, computedStyle: DRAWN_STYLE },
+  }));
+  assert.deepEqual(clipped.map((d) => d.elementId), [inv.elements.find((e) => e.role === 'card-title').id]);
+  assert.equal(clipped[0].overflowWidthPx, 70);
+});
+
+test('Layer A still catches a drawn element crushed to 1x1', () => {
+  for (const computedStyle of [undefined, DRAWN_STYLE, { ...DRAWN_STYLE, position: 'absolute', width: '1px', height: '1px' }]) {
+    assert.equal(auditOne(makeCrushedText({ computedStyle })).clipped.length, 1, JSON.stringify(computedStyle));
+  }
+  // The name alone hides nothing: where the stylesheet does not reach, the words are drawn.
+  const named = { className: 'egd-switcher-calm-sr-only', computedStyle: { ...DRAWN_STYLE, overflow: 'visible' } };
+  assert.equal(auditOne(makeCrushedText(named)).clipped.length, 1);
+});
+
+test('Layer A still catches cut text under a clip that leaves something drawn', () => {
+  const drawnClips = [
+    { clipPath: 'inset(3px 8px round 12px)' }, { clipPath: 'inset(0px)' }, { clipPath: 'inset(5%)' }, { clipPath: 'inset(49.9%)' }, { clipPath: 'inset(5px)' },
+    { clipPath: 'inset(50% 0px 0px)' }, { clipPath: 'inset(0px 50% 0px 0px)' }, { clipPath: 'inset(50% 0% 0% 0%)' }, { clipPath: 'circle(50%)' }, { clipPath: 'none' },
+    { clip: 'rect(0px, 60px, 18px, 0px)' }, { clip: 'rect(1px, 60px, 18px, 1px)' }, { clip: 'rect(0px, 10px, 10px, 0px)' }, { clip: 'auto' },
+    { clip: 'rect(0px, 0px, 0px, 0px)', position: 'static' }, { clip: 'rect(0px, 0px, 0px, 0px)', position: 'relative' }, // clip works on absolute and fixed boxes only
+  ];
+  for (const clip of drawnClips) {
+    const { clipped } = auditOne(makeCrushedText({
+      rect: { left: 24, top: 60, width: 60, height: 18 }, scrollWidth: 130, clientWidth: 60, scrollHeight: 18, clientHeight: 18,
+      computedStyle: { ...DRAWN_STYLE, position: 'absolute', ...clip },
+    }));
+    assert.equal(clipped.length, 1, JSON.stringify(clip));
+  }
+});
+
+test('Layer A keeps screen-reader-only text in the list when hidden elements are asked for', () => {
+  const { inv } = auditTextClipping(makeMemoCard({ title: HIDDEN_MEMO_TITLE }), { includeHidden: true });
+  assert.deepEqual(inv.elements.map((e) => e.role), ['card-title', 'memo-body']);
+  const classed = extractVisualElementInventory(
+    makeEl('div', { rect: { left: 0, top: 0, width: 400, height: 200 } }, [makeCrushedText({ className: 'egd-visually-hidden', computedStyle: SCREEN_READER_ONLY_STYLE })]),
+    { includeHidden: true },
+  );
+  assert.equal(classed.elements.length, 1);
+});

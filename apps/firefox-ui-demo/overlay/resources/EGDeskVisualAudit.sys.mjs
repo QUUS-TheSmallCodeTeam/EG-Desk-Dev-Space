@@ -109,22 +109,28 @@ function safeGetAttr(node, name) {
       if (val !== null && val !== undefined) return String(val);
     }
   } catch {}
-  if (node.attrs && typeof node.attrs === 'object' && Object.hasOwn(node.attrs, name)) {
-    const val = node.attrs[name];
-    return val === null || val === undefined ? null : String(val);
-  }
-  if (node.attributes && typeof node.attributes === 'object' && !Array.isArray(node.attributes)) {
-    const raw = node.attributes[name];
-    if (raw !== null && raw !== undefined) {
-      return typeof raw === 'object' && 'value' in raw ? String(raw.value) : String(raw);
+  try {
+    if (node.attrs && typeof node.attrs === 'object' && Object.hasOwn(node.attrs, name)) {
+      const val = node.attrs[name];
+      return val === null || val === undefined ? null : String(val);
     }
-  }
-  if (name.startsWith('data-') && node.dataset && typeof node.dataset === 'object') {
-    const camel = name.slice(5).replace(/-([a-z])/g, (_, ch) => ch.toUpperCase());
-    if (Object.hasOwn(node.dataset, camel) && node.dataset[camel] !== undefined) {
-      return String(node.dataset[camel]);
+  } catch {}
+  try {
+    if (node.attributes && typeof node.attributes === 'object' && !Array.isArray(node.attributes)) {
+      const raw = node.attributes[name];
+      if (raw !== null && raw !== undefined) {
+        return typeof raw === 'object' && 'value' in raw ? String(raw.value) : String(raw);
+      }
     }
-  }
+  } catch {}
+  try {
+    if (name.startsWith('data-') && node.dataset && typeof node.dataset === 'object') {
+      const camel = name.slice(5).replace(/-([a-z])/g, (_, ch) => ch.toUpperCase());
+      if (Object.hasOwn(node.dataset, camel) && node.dataset[camel] !== undefined) {
+        return String(node.dataset[camel]);
+      }
+    }
+  } catch {}
   return null;
 }
 
@@ -315,6 +321,32 @@ function isZeroOpacity(opacity) {
   if (typeof opacity !== 'string') return false;
   const trimmed = opacity.trim();
   return trimmed !== '' && Number(trimmed) === 0;
+}
+
+const SR_ONLY_CLASSES = [
+  'sr-only',
+  'egd-visually-hidden',
+  'egd-chat-sr-only',
+  'egdesk-file-visually-hidden',
+  'egd-switcher-calm-sr-only',
+];
+// Only clips that draw nothing at all. One side at 50% or inset(3px 8px round ...) still draws, so it must not match.
+const EMPTY_CLIP_PATH_RE = /^inset\(\s*(50|100)%(?:\s+\1%){0,3}\s*\)$/i;
+const EMPTY_CLIP_RECT_RE = /^rect\(\s*(?:0(?:px)?(?:\s*,\s*|\s+)){3}0(?:px)?\s*\)$|^rect\(\s*(?:1px(?:\s*,\s*|\s+)){3}1px\s*\)$/i;
+
+/**
+ * Text kept for screen readers only, never drawn. Size is no evidence: a drawn element
+ * crushed to 1x1 is a real defect and stays in the audit.
+ */
+function isScreenReaderOnly(css, classes) {
+  const overflow = String(css?.overflow || '').trim().toLowerCase();
+  // The class hides nothing where its stylesheet does not reach, so a known other overflow wins over the name.
+  if (hasAnyClass(classes, SR_ONLY_CLASSES) && (overflow === '' || overflow === 'hidden')) return true;
+  if (overflow !== 'hidden') return false;
+  if (EMPTY_CLIP_PATH_RE.test(String(css.clipPath || '').trim())) return true;
+  // `clip` works on absolute and fixed boxes only.
+  return /^(?:absolute|fixed)$/i.test(String(css.position || '').trim())
+    && EMPTY_CLIP_RECT_RE.test(String(css.clip || '').trim());
 }
 
 function parseFontSizePx(node, css) {
@@ -971,15 +1003,34 @@ export function selectBalancedVisualElements(input, options = {}) {
       return;
     }
     const idMap = new Map();
-    const mapped = slice.map((item) => {
+    const mapped = slice.map((item, itemIdx) => {
       const nextId = `E${seq++}`;
-      if (typeof item.id === 'string' && item.id) idMap.set(item.id, nextId);
-      return { item, nextId };
+      if (typeof item.id === 'string' && item.id) {
+        let list = idMap.get(item.id);
+        if (!list) {
+          list = [];
+          idMap.set(item.id, list);
+        }
+        list.push({ itemIdx, nextId });
+      }
+      return { item, itemIdx, nextId };
     });
-    for (const { item, nextId } of mapped) {
-      const nextParent = item.parentId && idMap.has(item.parentId) ? idMap.get(item.parentId) : null;
+    const resolveMappedId = (refId, childItemIdx) => {
+      if (typeof refId !== 'string' || !refId) return null;
+      const list = idMap.get(refId);
+      if (!list || list.length === 0) return null;
+      let chosen = null;
+      for (const cand of list) {
+        if (cand.itemIdx === childItemIdx) continue;
+        if (cand.itemIdx < childItemIdx || chosen === null) chosen = cand;
+        else break;
+      }
+      return chosen ? chosen.nextId : null;
+    };
+    for (const { item, itemIdx, nextId } of mapped) {
+      const nextParent = resolveMappedId(item.parentId, itemIdx);
       const nextAncestors = Array.isArray(item.ancestors)
-        ? item.ancestors.map((a) => idMap.get(a)).filter(Boolean)
+        ? item.ancestors.map((a) => resolveMappedId(a, itemIdx)).filter(Boolean)
         : (nextParent ? [nextParent] : []);
       rawSelected.push({
         ...item,
@@ -1030,7 +1081,7 @@ export function extractVisualElementInventory(rootEl, options = {}) {
     (typeof opts.cardId === 'string' && opts.cardId.trim() ? opts.cardId.trim() : null) ??
     resolveCardId(rootEl, null);
   const explicitCardRect = normalizeRect(opts.cardRect);
-  const cardRect = explicitCardRect || readNodeRect(rootEl, invRectScale);
+  const cardRect = explicitCardRect || readNodeRect(rootEl, 1);
 
   if (!rootEl || typeof rootEl !== 'object') {
     return {
@@ -1070,9 +1121,10 @@ export function extractVisualElementInventory(rootEl, options = {}) {
     if (!includeHidden) {
       if (node.hidden === true || safeGetAttr(node, 'hidden') !== null) return;
       if (css?.display === 'none' || isZeroOpacity(css?.opacity)) return;
+      if (isScreenReaderOnly(css, classes)) return;
       if (
         classes.has('egd-desk-connector-pill')
-        && (safeGetAttr(node, 'data-pill-occluded') === '1' || safeGetAttr(node, 'data-connector-occluded') === 'true')
+        && (safeGetAttr(node, 'data-pill-occluded') === '1' || safeGetAttr(node, 'data-connector-occluded') === 'true' || safeGetAttr(node, 'data-connector-quiet') === 'true')
       ) {
         return;
       }
@@ -1321,23 +1373,67 @@ function normalizeElementInput(raw, index) {
 }
 
 function buildAncestorSets(elements) {
-  const byId = new Map(elements.map((el) => [el.id, el]));
-  const ancestorMap = new Map();
-  for (const el of elements) {
-    const set = new Set(el.ancestors);
-    let cur = el.parentId;
+  const indicesById = new Map();
+  elements.forEach((el, idx) => {
+    let list = indicesById.get(el.id);
+    if (!list) {
+      list = [];
+      indicesById.set(el.id, list);
+    }
+    list.push(idx);
+  });
+  const resolveRefIndex = (refId, childIdx) => {
+    const candidates = indicesById.get(refId);
+    if (!candidates || candidates.length === 0) return -1;
+    const childCardId = elements[childIdx].cardId;
+    const compatible = candidates.filter((idx) => {
+      if (idx === childIdx) return false;
+      const candCardId = elements[idx].cardId;
+      if (childCardId && candCardId && candCardId !== childCardId) return false;
+      return true;
+    });
+    if (compatible.length === 0) return -1;
+    const exactCard = compatible.filter((idx) => elements[idx].cardId === childCardId);
+    const pool = exactCard.length > 0 ? exactCard : compatible;
+    let chosen = -1;
+    for (const idx of pool) {
+      if (idx < childIdx || chosen === -1) chosen = idx;
+      else break;
+    }
+    return chosen;
+  };
+  const parentIndexByIdx = new Array(elements.length).fill(-1);
+  const ancestorMap = new Array(elements.length);
+  for (let i = 0; i < elements.length; i += 1) {
+    const el = elements[i];
+    const set = new Set();
+    for (const ancId of el.ancestors) {
+      const ancIdx = resolveRefIndex(ancId, i);
+      if (ancIdx >= 0) set.add(ancIdx);
+    }
+    let curIdx = el.parentId ? resolveRefIndex(el.parentId, i) : -1;
+    parentIndexByIdx[i] = curIdx;
     let hops = 0;
-    while (cur && hops < MAX_TRAVERSAL_DEPTH && !set.has(cur) && cur !== el.id) {
-      set.add(cur);
-      cur = byId.get(cur)?.parentId ?? null;
+    const walked = new Set();
+    while (curIdx >= 0 && hops < MAX_TRAVERSAL_DEPTH && !walked.has(curIdx) && curIdx !== i) {
+      walked.add(curIdx);
+      set.add(curIdx);
+      const nextParentId = elements[curIdx].parentId;
+      curIdx = nextParentId ? resolveRefIndex(nextParentId, curIdx) : -1;
       hops += 1;
     }
-    ancestorMap.set(el.id, set);
+    ancestorMap[i] = set;
   }
-  return { byId, ancestorMap };
+  return { parentIndexByIdx, ancestorMap };
 }
 
 function readWorldGeomForCard(cid, fallbackRect, cardWorldRect, cardWorldRects, rootCardId) {
+  const isValidRawGeom = (g) => Boolean(
+    g && typeof g === 'object'
+    && Number.isFinite(g.x) && Number.isFinite(g.y)
+    && Number.isFinite(g.width) && g.width > 0
+    && Number.isFinite(g.height) && g.height > 0,
+  );
   let raw = null;
   if (cid && cardWorldRects) {
     try {
@@ -1345,10 +1441,10 @@ function readWorldGeomForCard(cid, fallbackRect, cardWorldRect, cardWorldRects, 
       else if (typeof cardWorldRects === 'object' && Object.hasOwn(cardWorldRects, cid)) raw = cardWorldRects[cid];
     } catch {}
   }
-  if (!raw && cardWorldRect && (!cid || cid === rootCardId || cid === 'CARD')) {
+  if (!isValidRawGeom(raw) && cardWorldRect && (!cid || cid === rootCardId || cid === 'CARD')) {
     raw = cardWorldRect;
   }
-  if (raw && typeof raw === 'object' && Number.isFinite(raw.x) && Number.isFinite(raw.y) && Number.isFinite(raw.width) && Number.isFinite(raw.height)) {
+  if (isValidRawGeom(raw)) {
     return {
       x: Math.round(raw.x),
       y: Math.round(raw.y),
@@ -1367,11 +1463,24 @@ function readWorldGeomForCard(cid, fallbackRect, cardWorldRect, cardWorldRects, 
   return { x: 180, y: 140, width: 460, height: 280 };
 }
 
-function findCollisionFreeScreenShift(baseRect, blockers, gap = 36) {
+function findCollisionFreeScreenShift(baseRect, blockers, gap = 36, overlapThresholdPx2 = VISUAL_AUDIT_OVERLAP_MIN_PX2) {
   if (!hasPositiveArea(baseRect)) return { dx: 0, dy: 0 };
-  const activeBlockers = (Array.isArray(blockers) ? blockers : []).filter(hasPositiveArea);
+  const minOverlap = Number.isFinite(overlapThresholdPx2) && overlapThresholdPx2 >= 0
+    ? overlapThresholdPx2
+    : VISUAL_AUDIT_OVERLAP_MIN_PX2;
+  const activeBlockers = (Array.isArray(blockers) ? blockers : [])
+    .map((b) => {
+      if (b && typeof b === 'object' && b.rect && hasPositiveArea(b.rect)) {
+        const thresh = Number.isFinite(b.thresholdPx2) && b.thresholdPx2 >= 0 ? b.thresholdPx2 : minOverlap;
+        return { rect: b.rect, thresholdPx2: thresh };
+      }
+      return hasPositiveArea(b) ? { rect: b, thresholdPx2: minOverlap } : null;
+    })
+    .filter(Boolean);
   if (!activeBlockers.length) return { dx: 0, dy: 0 };
-  const collidesAny = (cand) => activeBlockers.some((b) => rectIntersectionArea(cand, b) > 0.5);
+  const collidingBlockers = activeBlockers.filter((b) => rectIntersectionArea(baseRect, b.rect) > b.thresholdPx2);
+  if (!collidingBlockers.length) return { dx: 0, dy: 0 };
+  const collidesAny = (cand) => activeBlockers.some((b) => rectIntersectionArea(cand, b.rect) > b.thresholdPx2);
   const candidates = [];
   const pushShift = (dx, dy) => {
     const rdx = Math.round(dx);
@@ -1389,8 +1498,7 @@ function findCollisionFreeScreenShift(baseRect, blockers, gap = 36) {
     }
   };
 
-  for (const b of activeBlockers) {
-    if (rectIntersectionArea(baseRect, b) <= 0.5) continue;
+  for (const { rect: b } of collidingBlockers) {
     pushShift((b.right + gap) - baseRect.left, 0);
     pushShift(0, (b.bottom + gap) - baseRect.top);
     pushShift((b.left - gap - baseRect.width) - baseRect.left, 0);
@@ -1403,7 +1511,7 @@ function findCollisionFreeScreenShift(baseRect, blockers, gap = 36) {
   // Guaranteed exterior fallback clearing all known blockers
   let maxRight = baseRect.right;
   let maxBottom = baseRect.bottom;
-  for (const b of activeBlockers) {
+  for (const { rect: b } of activeBlockers) {
     if (b.right > maxRight) maxRight = b.right;
     if (b.bottom > maxBottom) maxBottom = b.bottom;
   }
@@ -1420,10 +1528,13 @@ function buildVisualAuditRepairSuggestions({
   allBoardCards,
   hudRectsNorm,
   frameHeaderRectsNorm,
+  frameMemberRectById = null,
   connectorPillRectsNorm = [],
   cardWorldRect,
   cardWorldRects,
+  useWorldRectsForBoard = true,
   rectScale,
+  overlapThresholdPx2 = VISUAL_AUDIT_OVERLAP_MIN_PX2,
 }) {
   const suggestions = [];
   const cardRectById = new Map(allBoardCards.map((c) => [c.id, c.rect]));
@@ -1502,20 +1613,31 @@ function buildVisualAuditRepairSuggestions({
     entry.codes.add(d.code);
   }
   for (const entry of moveGroups.values()) {
-    const screenRect = cardRectById.get(entry.cardId) || (entry.cardId === (cardId || 'CARD') ? cardRect : null);
+    const screenRect = cardRectById.get(entry.cardId)
+      || (frameMemberRectById ? frameMemberRectById.get(entry.cardId) : null)
+      || (entry.cardId === (cardId || 'CARD') ? cardRect : null);
     const baseGeom = readWorldGeomForCard(entry.cardId, screenRect, cardWorldRect, cardWorldRects, cardId);
     const nonEndpointPillRects = Array.isArray(connectorPillRectsNorm)
       ? connectorPillRectsNorm
           .filter((p) => p && p.rect && !(p.endpoints && p.endpoints.has(entry.cardId)))
           .map((p) => p.rect)
       : [];
+    const fixedOnePxThreshold = Math.min(overlapThresholdPx2, 1);
+    const siblingFrameMemberRects = [];
+    if (frameMemberRectById) {
+      for (const [mid, mrect] of frameMemberRectById.entries()) {
+        if (mid === entry.cardId || cardRectById.has(mid)) continue;
+        siblingFrameMemberRects.push(mrect);
+      }
+    }
     const blockers = [
       ...allBoardCards.filter((c) => c.id !== entry.cardId).map((c) => c.rect),
+      ...siblingFrameMemberRects,
       ...hudRectsNorm.map((h) => h.rect),
-      ...frameHeaderRectsNorm.map((fh) => fh.rect),
-      ...nonEndpointPillRects,
+      ...frameHeaderRectsNorm.map((fh) => ({ rect: fh.rect, thresholdPx2: fixedOnePxThreshold })),
+      ...nonEndpointPillRects.map((rect) => ({ rect, thresholdPx2: fixedOnePxThreshold })),
     ];
-    const shift = findCollisionFreeScreenShift(screenRect, blockers, 36);
+    const shift = findCollisionFreeScreenShift(screenRect, blockers, 36, overlapThresholdPx2);
     const worldDx = Math.round(shift.dx / scale);
     const worldDy = Math.round(shift.dy / scale);
     const suggestedGeometry = {
@@ -1539,14 +1661,30 @@ function buildVisualAuditRepairSuggestions({
 
   // 3. align_cards (for card_misalignment warnings/defects)
   const seenAlignPairs = new Set();
+  const scaleFallbackRect = (r) => {
+    if (!hasPositiveArea(r) || !(scale > 0 && scale !== 1)) return r;
+    const inv = 1 / scale;
+    return {
+      left: r.left * inv,
+      top: r.top * inv,
+      right: r.right * inv,
+      bottom: r.bottom * inv,
+      width: r.width * inv,
+      height: r.height * inv,
+    };
+  };
   for (const finding of warnings) {
     if (finding.code !== 'card_misalignment' || !Array.isArray(finding.cardIds) || finding.cardIds.length < 2) continue;
     const pairKey = `${finding.cardIds[0]}|${finding.cardIds[1]}|${finding.axis}`;
     if (seenAlignPairs.has(pairKey)) continue;
     seenAlignPairs.add(pairKey);
     const [anchorId, shiftedId] = finding.cardIds;
-    const anchorGeom = readWorldGeomForCard(anchorId, cardRectById.get(anchorId), cardWorldRect, cardWorldRects, cardId);
-    const shiftedGeom = readWorldGeomForCard(shiftedId, cardRectById.get(shiftedId), cardWorldRect, cardWorldRects, cardId);
+    const anchorGeom = useWorldRectsForBoard
+      ? readWorldGeomForCard(anchorId, cardRectById.get(anchorId), cardWorldRect, cardWorldRects, cardId)
+      : readWorldGeomForCard(anchorId, scaleFallbackRect(cardRectById.get(anchorId)), null, null, cardId);
+    const shiftedGeom = useWorldRectsForBoard
+      ? readWorldGeomForCard(shiftedId, cardRectById.get(shiftedId), cardWorldRect, cardWorldRects, cardId)
+      : readWorldGeomForCard(shiftedId, scaleFallbackRect(cardRectById.get(shiftedId)), null, null, cardId);
     const targetCoord = finding.axis === 'x' ? anchorGeom.x : anchorGeom.y;
     const alignedPlacement = {
       cardId: shiftedId,
@@ -1658,15 +1796,24 @@ function pointInsideRectInterior(pt, rect) {
     && pt.y < rect.bottom - inset;
 }
 
+function parseFiniteCoord(val) {
+  if (typeof val === 'number') return Number.isFinite(val) ? val : NaN;
+  if (typeof val === 'string' && val.trim() !== '') {
+    const n = Number(val);
+    return Number.isFinite(n) ? n : NaN;
+  }
+  return NaN;
+}
+
 function normalizeSamplePoint(raw) {
   if (!raw || typeof raw !== 'object') return null;
   if (Array.isArray(raw) && raw.length >= 2) {
-    const x = Number(raw[0]);
-    const y = Number(raw[1]);
+    const x = parseFiniteCoord(raw[0]);
+    const y = parseFiniteCoord(raw[1]);
     return Number.isFinite(x) && Number.isFinite(y) ? { x, y } : null;
   }
-  const x = Number(raw.x);
-  const y = Number(raw.y);
+  const x = parseFiniteCoord(raw.x);
+  const y = parseFiniteCoord(raw.y);
   return Number.isFinite(x) && Number.isFinite(y) ? { x, y } : null;
 }
 
@@ -1675,8 +1822,12 @@ function extractConnectorSamplePoints(conn, boardCardMap) {
     ? conn.pathPoints
     : (Array.isArray(conn.sampledPoints) ? conn.sampledPoints : (Array.isArray(conn.points) ? conn.points : null));
   if (rawPts && rawPts.length >= 2) {
-    const pts = rawPts.map(normalizeSamplePoint).filter(Boolean);
-    if (pts.length >= 2) return pts;
+    const pts = rawPts.map(normalizeSamplePoint);
+    let validCount = 0;
+    for (const p of pts) {
+      if (p) validCount += 1;
+    }
+    if (validCount >= 2) return pts;
   }
 
   const fromId = typeof conn.fromId === 'string'
@@ -1739,13 +1890,23 @@ function extractConnectorSamplePoints(conn, boardCardMap) {
 
 function isOccludedPillEntry(rawPill) {
   if (!rawPill || typeof rawPill !== 'object') return false;
-  if (rawPill.occluded === true || rawPill.pillOccluded === true) return true;
-  if (rawPill['data-pill-occluded'] === '1' || rawPill['data-connector-occluded'] === 'true') return true;
-  if (rawPill.attrs && (rawPill.attrs['data-pill-occluded'] === '1' || rawPill.attrs['data-connector-occluded'] === 'true')) return true;
-  if (rawPill.dataset && (rawPill.dataset.pillOccluded === '1' || rawPill.dataset.connectorOccluded === 'true')) return true;
-  if (rawPill.el && typeof rawPill.el.getAttribute === 'function') {
-    if (rawPill.el.getAttribute('data-pill-occluded') === '1' || rawPill.el.getAttribute('data-connector-occluded') === 'true') return true;
-  }
+  const safeMatch = (fn) => {
+    try { return fn() === true; } catch { return false; }
+  };
+  if (safeMatch(() => rawPill.occluded === true)) return true;
+  if (safeMatch(() => rawPill.pillOccluded === true)) return true;
+  if (safeMatch(() => rawPill['data-pill-occluded'] === '1')) return true;
+  if (safeMatch(() => rawPill['data-connector-occluded'] === 'true')) return true;
+  if (safeMatch(() => Boolean(rawPill.attrs && rawPill.attrs['data-pill-occluded'] === '1'))) return true;
+  if (safeMatch(() => Boolean(rawPill.attrs && rawPill.attrs['data-connector-occluded'] === 'true'))) return true;
+  if (safeMatch(() => Boolean(rawPill.dataset && rawPill.dataset.pillOccluded === '1'))) return true;
+  if (safeMatch(() => Boolean(rawPill.dataset && rawPill.dataset.connectorOccluded === 'true'))) return true;
+  if (safeMatch(() => {
+    const el = rawPill.el;
+    if (!el) return false;
+    return safeGetAttr(el, 'data-pill-occluded') === '1'
+      || safeGetAttr(el, 'data-connector-occluded') === 'true';
+  })) return true;
   return false;
 }
 
@@ -1840,16 +2001,17 @@ export function auditVisualRegionGeometry(inventory, options = {}) {
     ? overlapThresholdPx2
     : VISUAL_AUDIT_OVERLAP_MIN_PX2;
 
-  const { byId, ancestorMap } = buildAncestorSets(elements);
+  const { parentIndexByIdx, ancestorMap } = buildAncestorSets(elements);
 
   // Track which elements have at least one tracked descendant (and whether any descendant bears text).
   const hasTrackedChild = new Set();
   const hasTrackedTextChild = new Set();
-  for (const el of elements) {
-    const ancestors = ancestorMap.get(el.id);
-    for (const ancId of ancestors) {
-      hasTrackedChild.add(ancId);
-      if (el.text.length > 0) hasTrackedTextChild.add(ancId);
+  for (let i = 0; i < elements.length; i += 1) {
+    const el = elements[i];
+    const ancestors = ancestorMap[i];
+    for (const ancIdx of ancestors) {
+      hasTrackedChild.add(ancIdx);
+      if (el.text.length > 0) hasTrackedTextChild.add(ancIdx);
     }
   }
 
@@ -1863,15 +2025,17 @@ export function auditVisualRegionGeometry(inventory, options = {}) {
 
   const defects = [];
   const warnings = [];
+  const seenCollapsedKey = new Set();
+  const seenBodyOverflowKey = new Set();
 
   // 1. Pairwise inner leaf overlap check (skipping ancestor-descendant pairs).
   for (let i = 0; i < elements.length; i++) {
     const a = elements[i];
-    const aAncestors = ancestorMap.get(a.id);
+    const aAncestors = ancestorMap[i];
     for (let j = i + 1; j < elements.length; j++) {
       const b = elements[j];
-      const bAncestors = ancestorMap.get(b.id);
-      if (aAncestors.has(b.id) || bAncestors.has(a.id)) continue;
+      const bAncestors = ancestorMap[j];
+      if (aAncestors.has(j) || bAncestors.has(i)) continue;
 
       if (!hasPositiveArea(a.rect) || !hasPositiveArea(b.rect)) continue;
       const overlapW = Math.min(a.rect.right, b.rect.right) - Math.max(a.rect.left, b.rect.left);
@@ -1894,13 +2058,15 @@ export function auditVisualRegionGeometry(inventory, options = {}) {
   }
 
   // 2. Per-element checks: parent overflow, text clipping, unreadable font, empty/placeholder text.
-  for (const el of elements) {
-    const isLeaf = !hasTrackedChild.has(el.id);
-    const hasTextDescendant = hasTrackedTextChild.has(el.id);
+  for (let elIdx = 0; elIdx < elements.length; elIdx += 1) {
+    const el = elements[elIdx];
+    const isLeaf = !hasTrackedChild.has(elIdx);
+    const hasTextDescendant = hasTrackedTextChild.has(elIdx);
 
     // 2a. Child text overflowing its parent node/cell box by > parentOverflowTolerancePx.
-    if (el.parentId && byId.has(el.parentId)) {
-      const parent = byId.get(el.parentId);
+    const parentIdx = parentIndexByIdx[elIdx];
+    if (parentIdx >= 0) {
+      const parent = elements[parentIdx];
       if (hasPositiveArea(parent.rect) && hasPositiveArea(el.rect) && (el.text.length > 0 || TEXT_EXPECTED_LEAF_ROLES.has(el.role))) {
         const leftOver = parent.rect.left - el.rect.left;
         const topOver = parent.rect.top - el.rect.top;
@@ -2067,31 +2233,40 @@ export function auditVisualRegionGeometry(inventory, options = {}) {
 
     // 2f-inline. Explicit widget container elements passed in elements[] with zero area or zero items.
     if (EXPLICIT_WIDGET_CONTAINER_ROLES.has(el.role)) {
+      const cid = el.cardId || cardId || null;
       const collapsed = el.rect.width <= 0 || el.rect.height <= 0;
       const emptyItems = el.contentItemCount === 0;
       if (collapsed || emptyItems) {
-        defects.push({
-          code: 'empty_or_collapsed_widget',
-          severity: 'high',
-          elementId: el.id,
-          ...(el.cardId || cardId ? { cardId: el.cardId || cardId } : {}),
-          detail: collapsed
-            ? `Widget container ${el.id} (${el.role}) collapsed to ${el.rect.width}x${el.rect.height}px`
-            : `Widget container ${el.id} (${el.role}) rendered 0 content items`,
-        });
+        const dedupKey = `${cid || ''}|${el.role}|${el.id}`;
+        if (!seenCollapsedKey.has(dedupKey)) {
+          seenCollapsedKey.add(dedupKey);
+          defects.push({
+            code: 'empty_or_collapsed_widget',
+            severity: 'high',
+            elementId: el.id,
+            ...(cid ? { cardId: cid } : {}),
+            detail: collapsed
+              ? `Widget container ${el.id} (${el.role}) collapsed to ${el.rect.width}x${el.rect.height}px`
+              : `Widget container ${el.id} (${el.role}) rendered 0 content items`,
+          });
+        }
       }
-      if (el.role === 'widget-body' && el.clientHeight > 0 && el.scrollHeight > el.clientHeight + 2) {
-        const overflowHeightPx = round2(el.scrollHeight - el.clientHeight);
-        defects.push({
-          code: 'widget_body_scroll_overflow',
-          severity: 'high',
-          elementId: el.id,
-          ...(el.cardId || cardId ? { cardId: el.cardId || cardId } : {}),
-          overflowHeightPx,
-          scrollHeight: el.scrollHeight,
-          clientHeight: el.clientHeight,
-          detail: `Widget body ${el.id} overflows vertically: scrollHeight ${el.scrollHeight} > clientHeight ${el.clientHeight} (+${overflowHeightPx}px)`,
-        });
+      if (checkWidgetBodyScrollOverflow !== false && el.role === 'widget-body' && el.clientHeight > 0 && el.scrollHeight > el.clientHeight + 2) {
+        const ovKey = `${cid || ''}|${el.id}`;
+        if (!seenBodyOverflowKey.has(ovKey)) {
+          seenBodyOverflowKey.add(ovKey);
+          const overflowHeightPx = round2(el.scrollHeight - el.clientHeight);
+          defects.push({
+            code: 'widget_body_scroll_overflow',
+            severity: 'high',
+            elementId: el.id,
+            ...(cid ? { cardId: cid } : {}),
+            overflowHeightPx,
+            scrollHeight: el.scrollHeight,
+            clientHeight: el.clientHeight,
+            detail: `Widget body ${el.id} overflows vertically: scrollHeight ${el.scrollHeight} > clientHeight ${el.clientHeight} (+${overflowHeightPx}px)`,
+          });
+        }
       }
     }
   }
@@ -2103,8 +2278,6 @@ export function auditVisualRegionGeometry(inventory, options = {}) {
     ...(Array.isArray(optWidgetBodies) ? optWidgetBodies.map((c, idx) => normalizeWidgetContainerInput({ ...c, isWidgetCardBody: true, kind: 'widget-body' }, idx, true)) : []),
   ].filter(Boolean);
 
-  const seenCollapsedKey = new Set();
-  const seenBodyOverflowKey = new Set();
   for (const container of rawContainers) {
     const cid = container.cardId || cardId || null;
     const w = container.rect ? container.rect.width : 0;
@@ -2280,6 +2453,7 @@ export function auditVisualRegionGeometry(inventory, options = {}) {
 
   // 4b. Board-level check: frame_header_overlap (> 1px² overlap against member card bodies/chrome bars).
   const frameHeaderRectsNorm = [];
+  const frameMemberRectById = new Map();
   if (Array.isArray(frameHeaders) && frameHeaders.length > 0) {
     frameHeaders.forEach((rawFh, idx) => {
       if (!rawFh || typeof rawFh !== 'object') return;
@@ -2304,8 +2478,10 @@ export function auditVisualRegionGeometry(inventory, options = {}) {
         }
       }
       for (const member of memberMap.values()) {
+        if (!frameMemberRectById.has(member.id)) frameMemberRectById.set(member.id, member.rect);
         const area = rectIntersectionArea(fh.rect, member.rect);
         if (area > 1) {
+          frameMemberRectById.set(member.id, member.rect);
           defects.push({
             code: 'frame_header_overlap',
             severity: 'high',
@@ -2321,6 +2497,55 @@ export function auditVisualRegionGeometry(inventory, options = {}) {
     });
   }
 
+  // Shared zoom-invariant world-rect resolver for board-level alignment & reading-order checks.
+  const rootWorldCardKey = cardId || 'CARD';
+  const lookupWorldRect = (id) => {
+    if (!id || !cardWorldRects) return null;
+    try {
+      if (typeof cardWorldRects.get === 'function') return cardWorldRects.get(id) ?? null;
+      if (typeof cardWorldRects === 'object' && Object.hasOwn(cardWorldRects, id)) return cardWorldRects[id];
+    } catch {}
+    return null;
+  };
+  const isValidWorldRect = (wg) => Boolean(
+    wg && typeof wg === 'object'
+    && Number.isFinite(wg.x) && Number.isFinite(wg.y)
+    && Number.isFinite(wg.width) && wg.width > 0
+    && Number.isFinite(wg.height) && wg.height > 0,
+  );
+  const getWorldRectForCard = (id) => {
+    const fromMap = lookupWorldRect(id);
+    if (isValidWorldRect(fromMap)) return fromMap;
+    return cardWorldRect && id === rootWorldCardKey && isValidWorldRect(cardWorldRect) ? cardWorldRect : null;
+  };
+  const allBoardCardsHaveWorldRects = allBoardCards.length > 0
+    && allBoardCards.every((c) => getWorldRectForCard(c.id) !== null);
+  const resolveWorldOrScaledRect = (entry) => {
+    const wg = allBoardCardsHaveWorldRects ? getWorldRectForCard(entry.id) : null;
+    if (wg) {
+      return {
+        left: wg.x,
+        top: wg.y,
+        right: wg.x + wg.width,
+        bottom: wg.y + wg.height,
+        width: wg.width,
+        height: wg.height,
+      };
+    }
+    if (rectScale > 0 && rectScale !== 1) {
+      const inv = 1 / rectScale;
+      return {
+        left: entry.rect.left * inv,
+        top: entry.rect.top * inv,
+        right: entry.rect.right * inv,
+        bottom: entry.rect.bottom * inv,
+        width: entry.rect.width * inv,
+        height: entry.rect.height * inv,
+      };
+    }
+    return entry.rect;
+  };
+
   // 4c. Board-level check: card_misalignment (near-aligned sibling cards off by 4px..28px).
   // Evaluate in zoom-invariant world space (preferring cardWorldRects when available, else normalizing
   // screen rects by 1 / rectScale) so zoomed views (< 1.0x Fit-to-Screen or > 1.0x) report exact world
@@ -2329,48 +2554,9 @@ export function auditVisualRegionGeometry(inventory, options = {}) {
     const MISALIGN_MIN_PX = 4;
     const MISALIGN_MAX_PX = 28;
     const NEIGHBOR_MAX_GAP_PX = 400;
-    const resolveAlignmentRect = (entry) => {
-      let wg = null;
-      if (entry.id && cardWorldRects) {
-        try {
-          if (typeof cardWorldRects.get === 'function') wg = cardWorldRects.get(entry.id) ?? null;
-          else if (typeof cardWorldRects === 'object' && Object.hasOwn(cardWorldRects, entry.id)) wg = cardWorldRects[entry.id];
-        } catch {}
-      }
-      if (!wg && cardWorldRect && entry.id === (cardId || 'CARD')) {
-        wg = cardWorldRect;
-      }
-      if (
-        wg && typeof wg === 'object'
-        && Number.isFinite(wg.x) && Number.isFinite(wg.y)
-        && Number.isFinite(wg.width) && wg.width > 0
-        && Number.isFinite(wg.height) && wg.height > 0
-      ) {
-        return {
-          left: wg.x,
-          top: wg.y,
-          right: wg.x + wg.width,
-          bottom: wg.y + wg.height,
-          width: wg.width,
-          height: wg.height,
-        };
-      }
-      if (rectScale > 0 && rectScale !== 1) {
-        const inv = 1 / rectScale;
-        return {
-          left: entry.rect.left * inv,
-          top: entry.rect.top * inv,
-          right: entry.rect.right * inv,
-          bottom: entry.rect.bottom * inv,
-          width: entry.rect.width * inv,
-          height: entry.rect.height * inv,
-        };
-      }
-      return entry.rect;
-    };
     const alignedCards = allBoardCards.map((entry) => ({
       id: entry.id,
-      rect: resolveAlignmentRect(entry),
+      rect: resolveWorldOrScaledRect(entry),
     }));
     for (let i = 0; i < alignedCards.length; i += 1) {
       const a = alignedCards[i];
@@ -2458,11 +2644,16 @@ export function auditVisualRegionGeometry(inventory, options = {}) {
       for (const boardCard of allBoardCards) {
         if (endpoints.has(boardCard.id)) continue;
         let crosses = false;
-        for (let k = 0; k < pts.length - 1; k += 1) {
+        for (let k = 0; k < pts.length; k += 1) {
+          if (pts[k] && pointInsideRectInterior(pts[k], boardCard.rect)) {
+            crosses = true;
+            break;
+          }
           if (
-            pointInsideRectInterior(pts[k], boardCard.rect)
-            || pointInsideRectInterior(pts[k + 1], boardCard.rect)
-            || segmentIntersectsRectInterior(pts[k].x, pts[k].y, pts[k + 1].x, pts[k + 1].y, boardCard.rect)
+            k + 1 < pts.length
+            && pts[k]
+            && pts[k + 1]
+            && segmentIntersectsRectInterior(pts[k].x, pts[k].y, pts[k + 1].x, pts[k + 1].y, boardCard.rect)
           ) {
             crosses = true;
             break;
@@ -2486,18 +2677,7 @@ export function auditVisualRegionGeometry(inventory, options = {}) {
   if (rawConnectors.length >= 2 && allBoardCards.length >= 3) {
     const worldRectByCardId = new Map();
     for (const c of allBoardCards) {
-      let wg = null;
-      if (cardWorldRects) {
-        try {
-          if (typeof cardWorldRects.get === 'function') wg = cardWorldRects.get(c.id) ?? null;
-          else if (typeof cardWorldRects === 'object' && Object.hasOwn(cardWorldRects, c.id)) wg = cardWorldRects[c.id];
-        } catch {}
-      }
-      if (wg && Number.isFinite(wg.x) && Number.isFinite(wg.y) && wg.width > 0 && wg.height > 0) {
-        worldRectByCardId.set(c.id, { left: wg.x, top: wg.y, right: wg.x + wg.width, bottom: wg.y + wg.height, width: wg.width, height: wg.height });
-      } else {
-        worldRectByCardId.set(c.id, c.rect);
-      }
+      worldRectByCardId.set(c.id, resolveWorldOrScaledRect(c));
     }
     const directedEdges = [];
     const incomingByCard = new Map();
@@ -2597,10 +2777,13 @@ export function auditVisualRegionGeometry(inventory, options = {}) {
     allBoardCards,
     hudRectsNorm,
     frameHeaderRectsNorm,
+    frameMemberRectById,
     connectorPillRectsNorm,
     cardWorldRect,
     cardWorldRects,
+    useWorldRectsForBoard: allBoardCardsHaveWorldRects,
     rectScale,
+    overlapThresholdPx2: safeOverlapMin,
   });
 
   const byCode = Object.create(null);

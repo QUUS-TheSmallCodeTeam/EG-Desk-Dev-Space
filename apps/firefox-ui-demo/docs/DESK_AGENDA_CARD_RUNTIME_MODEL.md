@@ -240,7 +240,7 @@ plain rows and the store only feeds them:
 - `autosaveWindowMerges`: autosaves within one 60-second window replace that
   window's head autosave, so continuous editing leaves one recovery point per
   window. An explicit save, a restore and an import always add a generation,
-  and a head another window collided with is never replaced.
+  and a head another window collided with or has loaded is never replaced.
 - `planDeskRetention`: keep the newest 200 generations plus the newest one of
   each local day for the last 30 days, within 512 MiB on disk (shared chat
   messages counted once). The head is never removed. D-R1 calls these numbers

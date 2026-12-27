@@ -29,6 +29,7 @@ zen-browser
 # ─── AI & Agents ───
 gemini-cli
 claude-code
+t3code
 memori
 memvid
 mirofish

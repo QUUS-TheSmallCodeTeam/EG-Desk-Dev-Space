@@ -68,7 +68,7 @@ async function scenario(t, reply) {
     assert.ok(answer?.[1], `${name} was refused: ${JSON.stringify(answer?.[2])}`)
     return JSON.parse(answer[1].contentItems[0].text)
   }
-  const endTurn = async run => { await chat.handleNotification({ method: 'turn/completed', params: { threadId: run.conversationId, turn: { id: run.runId, status: 'completed', items: [] } } }); await chat.queue }
+  const endTurn = async run => { await chat.handleNotification({ method: 'turn/completed', params: { threadId: run.conversationId, turn: { id: run.runId, status: 'completed', items: [{ type: 'agentMessage', id: `asks-${run.runId}`, text: '이 명령을 실행해도 될까요?', phase: 'final_answer' }] } } }); await chat.queue }
 
   // turn 1: the request; two edits, the tests, then the destructive push stops at the gate
   const run1 = await chat.send({ message: '덧셈 버그 고치고 인사말 바꾼 다음 테스트 돌리고 강제로 올려줘', clientThreadId: 'ui', requestId: 'r1', cwd: project })
@@ -78,7 +78,7 @@ async function scenario(t, reply) {
   const push1 = await tool(run1, COMMAND_TOOL_NAME, { command: 'git push --force origin main' })
   await endTurn(run1) // the model asked the person in its own words (U4) and ended its turn
   // turn 2: the person's answer; the model tries the same command again, then reports
-  const run2 = await chat.send({ message: reply, conversationId: run1.conversationId, requestId: 'r2' })
+  const run2 = await chat.send({ message: reply, conversationId: run1.conversationId, requestId: 'r2', heldAsksShown: [chat.gateHookBroker().heldAsk(run1.conversationId).id] })
   const push2 = await tool(run2, COMMAND_TOOL_NAME, { command: 'git push --force origin main' })
   await endTurn(run2)
   return { chat, wiring, calls, project, dataDir, spawned, read, e1, e2, tests, push1, push2, run2, tool, endTurn }

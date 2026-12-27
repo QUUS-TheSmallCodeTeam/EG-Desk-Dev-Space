@@ -9,15 +9,15 @@ export const DISPLAY_DEFAULTS = Object.freeze({ theme: 'system', motion: 'system
 export const CHAT_INPUT_HINT = 'Enter로 보내기 · Shift+Enter 줄바꿈';
 const trimLabel = value => (typeof value === 'string' ? value.trim() : '');
 export const DISPLAY_FEEDBACK_TEXT = Object.freeze({
-  themeSaved: label => (trimLabel(label) ? `화면 모드를 '${trimLabel(label)}' 상태로 적용했습니다.` : '화면 모드를 적용했습니다.'),
   motionSaved: label => (trimLabel(label) ? `동작 줄이기를 '${trimLabel(label)}' 상태로 적용했습니다.` : '동작 줄이기 설정을 적용했습니다.'),
   resetDone: '화면·입력 설정을 초기 상태로 되돌렸습니다.',
 });
 
+// Only '시스템' needs a sentence: nobody asks what '밝게' or '어둡게' does.
 const THEMES = Object.freeze([
   { id: 'system', label: '시스템 따라가기', note: '이 컴퓨터의 밝게·어둡게 설정을 따릅니다.' },
-  { id: 'light', label: '밝게', note: '이 컴퓨터가 어두운 화면이어도 밝게 봅니다.' },
-  { id: 'dark', label: '어둡게', note: '이 컴퓨터가 밝은 화면이어도 어둡게 봅니다.' },
+  { id: 'light', label: '밝게' },
+  { id: 'dark', label: '어둡게' },
 ]);
 const MOTIONS = Object.freeze([
   { id: 'system', label: '시스템 따라가기', note: '이 컴퓨터의 동작 줄이기 설정을 따릅니다.' },
@@ -95,10 +95,10 @@ export function dataCategories() {
       resetNote: '아래 [화면 설정 초기화]로 되돌립니다. 다른 항목은 그대로 남습니다.' },
     { id: 'account', title: '계정 연결', holds: 'ChatGPT·Claude 로그인',
       where: '각 AI 프로그램의 로그인 보관소 (EG-Desk는 로그인 정보를 따로 보관하지 않습니다)', reset: 'elsewhere',
-      resetNote: '[계정] 탭에서 연결을 확인하고 로그아웃합니다.', tab: 'account', tabLabel: '계정 탭 열기' },
+      resetNote: '[계정] 탭에서 연결을 확인하고 로그아웃합니다.' },
     { id: 'agents', title: 'Agent 정의', holds: 'Agent 이름·맡길 일·말투와 변경 기록',
       where: '이 컴퓨터의 EG-Desk 데이터 폴더', reset: 'elsewhere',
-      resetNote: '[Agent 관리] 탭에서 Agent마다 고치거나 내보냅니다. 여기서는 삭제하지 않습니다.', tab: 'agents', tabLabel: 'Agent 관리 탭 열기' },
+      resetNote: '[Agent 관리] 탭에서 Agent마다 고치거나 내보냅니다. 여기서는 삭제하지 않습니다.' },
     { id: 'records', title: '업무 기록', holds: '책상과 보드의 카드 배치·메모, 대화 기록',
       where: '이 컴퓨터의 EG-Desk 데이터 폴더', reset: 'none',
       resetNote: '여기서는 삭제하지 않습니다. 되돌릴 수 없는 삭제는 아직 제공하지 않습니다.' },

@@ -228,13 +228,13 @@ function harness({ codex = { connected: false, authStatus: { isLoggedIn: false }
   const quits = [], copied = [];
   const clipboard = { works: true };
   const Ci = { nsIAppStartup: { eAttemptQuit: 2, eRestart: 16 } };
-  const { install, showStartFailure } = compileFunction(`${firstRunBlock()}\nreturn { install: installFirstRunDeskEntry, showStartFailure };`,
+  const { install, showStartFailure, syncFirstRunDeskButton } = compileFunction(`${firstRunBlock()}\nreturn { install: installFirstRunDeskEntry, showStartFailure, syncFirstRunDeskButton };`,
     ['ChromeUtils', 'state', 'document', 'window', 'MutationObserver', 'el', 'deskIcon', 'enterLocalDesk', 'spawnSettingsCard', 'EGDESK_START_URI',
       'servicesRef', 'Ci', 'copyTextToClipboard'])(
     { importESModule: () => FirstRun }, state, document, window, MutationObserver, el, name => ({ icon: name, children: [] }),
     enterLocalDesk, options => { settings.push(options); }, START_URI,
     () => ({ startup: { quit: flags => { quits.push(flags); } } }), Ci, text => { copied.push(text); return clipboard.works; });
-  return { install, showStartFailure, quits, copied, clipboard, state, card, toolbar, startDoc, otherDoc, webDoc, root, rootClasses, windowListeners, byId,
+  return { install, showStartFailure, syncFirstRunDeskButton, quits, copied, clipboard, state, card, toolbar, startDoc, otherDoc, webDoc, root, rootClasses, windowListeners, byId,
     observed: () => observed, themeObserved: () => themeObserved, entered: () => entered, logins: () => logins, settings, unsubscribed: () => unsubscribed,
     codexChanged: () => codexListener?.(), hasCodexListener: () => !!codexListener,
     notice: () => document.getElementById('egd-first-entry-notice') };
@@ -254,6 +254,12 @@ test('first run puts a labelled Desk button on the Browser header and Desk ì‹œìž
   assert.equal(h.webDoc.documentElement.attributes['data-desk-entry'], undefined, 'a web page is never marked');
   assert.deepEqual(h.observed().options, { attributes: true, attributeFilter: ['class'] });
   assert.equal(h.observed().target, h.root);
+  assert.equal(button.hidden, true, 'the start page shows its own button, so the header does not repeat it');
+  const startPage = h.card._xulBrowser.contentDocument;
+  h.card._xulBrowser.contentDocument = h.webDoc;
+  h.syncFirstRunDeskButton(h.card);
+  assert.equal(button.hidden, false, 'a web page has no button of its own, so the header has one');
+  h.card._xulBrowser.contentDocument = startPage;
   h.install();
   assert.equal(h.toolbar.children.filter(child => child.className === 'egd-first-run-desk').length, 1, 'never a second button');
 

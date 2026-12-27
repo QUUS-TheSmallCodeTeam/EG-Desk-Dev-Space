@@ -19,8 +19,12 @@ const SECURITY_LABELS = Object.freeze({
 
 const SECURITY_ICONS = Object.freeze({ secure: 'lock', insecure: 'alert', local: 'file', internal: 'browser', site: 'browser' });
 
-/** 'secure' | 'insecure' | 'local' | 'internal' | 'site' for an address. */
-export function browserSecurityKind(url) {
+/**
+ * 'secure' | 'insecure' | 'local' | 'internal' | 'site' for an address. documentUrl: what the window shows, when known.
+ * Firefox's own page about a failed load or a certificate it does not trust keeps the address: no connection was made to speak of.
+ */
+export function browserSecurityKind(url, documentUrl = '') {
+  if (/^about:(?:neterror|certerror|httpsonlyerror|blocked)(?:[?#]|$)/i.test(String(documentUrl || ''))) return 'site';
   let protocol = '';
   try { protocol = new URL(String(url || '')).protocol; } catch { return 'site'; }
   if (protocol === 'https:') return 'secure';

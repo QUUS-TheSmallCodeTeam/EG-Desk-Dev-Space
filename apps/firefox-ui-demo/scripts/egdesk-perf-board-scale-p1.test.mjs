@@ -431,12 +431,13 @@ function createRailSearchHarness(surfaceSrc, { storeObj, projections = {}, canva
     'SurfaceState', 'BoardLifecycle', 'RailSearchView',
     'currentViewportAgendaLabel', 'agendaCardCountForSnapshot', 'normalizeBrowserUri',
     'cardLabelForViewportRail', 'cardSubtitleForRailSearch', 'codexThreadMatchesQuery',
-    'codexThreadLongLabel', 'codexThreadSessionLabel', 'codexThreadPreview',
+    'codexThreadLongLabel', 'railSearchThreadState', 'codexThreadPreview',
     'railSearchPathToFileUrl', 'spawnBrowserCard', 'switchAgenda', 'syncViewportAgendaRail',
     'focusCanvasCard', 'isCardFullscreen', 'moveCameraToMinimapNode',
     'openCodexThreadFromRailSearch', 'draftRailSearchAsk', 'scanRailSearchFiles',
     'scheduleHudRouting', 'onRenderPanel', 'builderCalls', 'console',
-    `${v9P0Block}
+    `const ChatState = {};
+     ${v9P0Block}
      ${v9P1Block}
      ${fns}
      const _origAgenda = buildRailSearchAgendaResults;
@@ -472,7 +473,7 @@ function createRailSearchHarness(surfaceSrc, { storeObj, projections = {}, canva
     () => '현재 보드', snap => (Array.isArray(snap?.cards) ? snap.cards.length : 0), normalizeBrowserUri,
     card => card.title || card.id, card => card.subtitle || 'Canvas 카드',
     (thread, q) => String(thread.title || '').toLowerCase().includes(String(q || '').toLowerCase()),
-    () => 'Agent', () => 'Active', () => 'preview',
+    () => 'Agent', () => ' · Active', () => 'preview',
     p => `file://${p}`, () => {}, () => {}, () => {},
     () => {}, () => false, () => {},
     () => {}, () => true, () => [...fileResults],

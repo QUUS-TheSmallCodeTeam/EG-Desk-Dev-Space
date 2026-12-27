@@ -1,4 +1,4 @@
-import { BROWSER_INPUT_DENIED_REASONS, BROWSER_INTERACTION_TOOL_NAMES, BROWSER_READ_TOOL_NAMES, BROWSER_STALE_REASONS, BROWSER_TARGET_REASONS, BROWSER_TOOL_SPECS, createBrowserToolService } from './egdesk-browser-tool-runtime.mjs'
+import { BROWSER_INPUT_DENIED_REASONS, BROWSER_INTERACTION_TOOL_NAMES, BROWSER_READ_TOOL_NAMES, BROWSER_STALE_REASONS, BROWSER_TARGET_REASONS, BROWSER_TOOL_SPECS, closesOwnCard, createBrowserToolService } from './egdesk-browser-tool-runtime.mjs'
 import { createEgressGate, modelDataPermissions } from './egdesk-decision-egress.mjs'
 import { chatError } from './codex-chat-values.mjs'
 import { classifyPublicToolError } from './codex-tool-errors.mjs'
@@ -169,7 +169,7 @@ export function createCodexBrowserToolProvider({ transport, getOwnerKey, ownerKe
       return reflexEnabled(decision) ? [...BROWSER_TOOL_SPECS, BROWSER_REFLEX_TOOL_SPEC] : BROWSER_TOOL_SPECS
     },
     requireThread(threadId, prepared) {
-      if (prepared && !this.runtime.browserRegisteredThreads.has(threadId)) {
+      if (prepared && !this.runtime.browserRegisteredThreads.has(threadId) && this.runtime.takesNewTools?.(threadId) !== true) {
         throw chatError('BROWSER_TOOLS_UNAVAILABLE', 'This native thread predates Browser tools; keep its history and choose an explicit new conversation', 409)
       }
     },
@@ -227,7 +227,7 @@ export function createCodexBrowserToolProvider({ transport, getOwnerKey, ownerKe
           const card = run.browserBinding?.cards?.find(item => item.cardId === event.arguments?.cardId)
           if (!card) throw chatError('BROWSER_CARD_NOT_SELECTED', 'This run has no grant for that Browser Card', 403)
           if (!BOUNDED_READ_TOOLS.has(event.tool)
-            && !(BOUNDED_INTERACTION_TOOLS.has(event.tool) && card.permission === 'interact')) {
+            && !(BOUNDED_INTERACTION_TOOLS.has(event.tool) && card.permission === 'interact') && !closesOwnCard(event.tool, card)) {
             throw chatError('BROWSER_INTERACTION_NOT_GRANTED', 'This run permits only its selected Browser observation or granted guarded interaction', 403)
           }
         }

@@ -207,6 +207,11 @@ test('geminiTier routes: independent paid/free save & delete, manual switch, fai
   assert.equal((await call('DELETE', '/decision/gemini-tier')).status, 405)
   assert.equal((await call('POST', '/decision/credential', { apiKey: PAID_KEY, provider: 'bogus' })).data.code, 'DECISION_PROVIDER_INVALID')
 
+  // An OpenAI key in a Gemini slot is not sent to Gemini; the slot stays as it was
+  const verifiedBefore = verified.length
+  for (const provider of ['gemini_paid', 'gemini_free']) assert.equal((await call('POST', '/decision/credential', { apiKey: KEY, provider })).data.code, 'DECISION_KEY_IS_OPENAI')
+  assert.equal(verified.length, verifiedBefore); assert.equal(paidStore.getApiKey(), null); assert.equal(freeStore.getApiKey(), FREE_KEY)
+
   // Switch to free → immediately configured with free key; board invalidated & settings notified
   const invBefore = invalidations, chgBefore = changes
   const toFree = await call('POST', '/decision/gemini-tier', { tier: 'free' })

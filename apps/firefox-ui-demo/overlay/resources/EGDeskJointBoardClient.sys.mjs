@@ -84,6 +84,8 @@ function checkedCard(raw, scope) {
     }
   }
   if(scope==='board'&&raw.layoutPhotoGrant)c.layoutPhotoGrant=ident(raw.layoutPhotoGrant);
+  // The companies whose layout photo this card may be in, one permission each; layoutPhotoGrant is the OpenAI one (all a service from before this knows).
+  if(scope==='board'&&!c.own)c.layoutPhotoGrants={...(c.layoutPhotoGrant?{openai:c.layoutPhotoGrant}:{}),...(raw.layoutPhotoGrants?.gemini?{gemini:ident(raw.layoutPhotoGrants.gemini)}:{})};
   if(raw.app){const a=obj(raw.app);const aType=a.type,aState=a.state,aRef=a.ref,aRev=a.rev,aAvail=a.available===true,aMayEdit=a.mayEdit===true&&scope==='board',aStamp=a.editStamp;if(!teamAppTypes.includes(aType)||!isAppState(aType,aState)||!isAppRef(aRef)||!Number.isSafeInteger(aRev)||aRev<1)bad();c.app={type:aType,state:aState,ref:aRef,rev:aRev,available:aAvail,mayEdit:aMayEdit,...(aStamp&&scope==='board'?{editStamp:ident(aStamp)}:{})};}
   if (c.own) {
     c.grants = list(raw.grants).map((g) => {
@@ -91,7 +93,7 @@ function checkedCard(raw, scope) {
       return {
         id: ident(g.id),
         person: user(g.person),
-        scope: g.scope === 'single' ? 'single' : 'board',photo:g.photo===true,...(c.app?{appEdit:g.appEdit===true}:{}),
+        scope: g.scope === 'single' ? 'single' : 'board',photo:g.photo===true,photos:[...(g.photo===true?['openai']:[]),...(Array.isArray(g.photos)&&g.photos.includes('gemini')?['gemini']:[])],...(c.app?{appEdit:g.appEdit===true}:{}),
       };
     });
     c.replies = list(raw.replies, 5000).map((r) => {

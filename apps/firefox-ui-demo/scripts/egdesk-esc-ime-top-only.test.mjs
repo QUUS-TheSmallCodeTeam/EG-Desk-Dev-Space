@@ -312,12 +312,12 @@ function buildMarquee(slice, { topOnly = false } = {}) {
   const listeners = [];
   const calls = { cancel: 0 };
   new Function(
-    'servicesRef', 'document', 'state', 'window', 'canvasMarquee', 'cancelActiveMarquee',
+    'servicesRef', 'document', 'state', 'window', 'canvasMarquee', 'cancelActiveMarquee', 'viewport',
     `let marqueeSel = { startX: 0, startY: 0 };\n${topOnlyHelperSlice}\n${slice}`,
   )(
     () => ({ prefs: prefsWith({ topOnly }) }), { activeElement: plainNode }, {},
     { addEventListener: (type, fn, capture) => listeners.push({ type, fn, capture: !!capture }) },
-    CanvasMarquee, () => { calls.cancel += 1; },
+    CanvasMarquee, () => { calls.cancel += 1; }, { addEventListener() {} },
   );
   const keydown = listeners.find(l => l.type === 'keydown' && l.capture);
   assert.ok(keydown, 'marquee capture keydown listener registered');

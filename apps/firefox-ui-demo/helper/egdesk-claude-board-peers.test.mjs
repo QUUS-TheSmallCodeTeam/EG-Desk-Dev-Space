@@ -135,3 +135,13 @@ test('flag off: three mentioned members behave as before (two start, the third w
     assert.deepEqual(out.recipients.map(r => [r.status, r.code ?? null]), [['started', null], ['started', null], ['deferred', 'BOARD_CONCURRENCY_LIMIT']])
   })
 })
+
+test('a member that starts late is given words written before its own last question: they are not read as the answer to it', async () => {
+  await flags('on', 'on', async () => {
+    const h = harness(), out = await send(h, '@솔빛 @물결 이번 주 정리 진행해 주세요')
+    await answer(h, out.recipients[0], '솔빛의 답')
+    const late = lateRow(h, 'water')[0], run = h.chat.runs.get(`${late.conversationId}/${late.runId}`) ?? [...h.chat.runs.values()].find(r => r.runId === late.runId)
+    assert.equal(h.chat.isOwnWords(run.requestId), true)
+    assert.equal(h.chat.isOwnWords(out.recipients[0].requestId), false)
+  })
+})

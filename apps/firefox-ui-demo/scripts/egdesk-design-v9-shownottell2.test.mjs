@@ -45,7 +45,7 @@ test('A: hint is hidden by the attribute only; fade is reduced-motion aware; the
   assert.match(bare, /@media \(prefers-reduced-motion: no-preference\) \{\s*:root\.egd-design-virtual:not\(\[data-egd-motion="reduce"\]\)[^{]*\{ transition: color/);
   assert.doesNotMatch(bare, /prefers-reduced-motion: reduce|opacity|visibility/, 'the look keeps its one system rule for reduce; no resting opacity rule outside the reveal table');
   assert.equal(bare.split('transition').length - 1, 1, 'the only transition sits under no-preference and not the Desk reduce setting');
-  assert.match(onto, /class: 'egd-ontology-stage-hint',\s*'aria-hidden': 'true',\s*\}, '드래그 이동  ·  휠 스크롤  ·  ⌘\/Ctrl \+ 휠 확대'\)/, 'the words stay in the DOM');
+  assert.match(onto, /class: 'egd-ontology-stage-hint',\s*'aria-hidden': 'true',\s*\}, '드래그 이동  ·  휠 스크롤  ·  ⌘ \+ 휠 확대'\)/, 'the words stay in the DOM');
 });
 
 test('A: the attribute is written on the first gesture only, never before, never with the look off', () => {

@@ -77,8 +77,8 @@ test('look on: suggestions rest unseen only under an older answer; pointing at t
   assert.ok(OLD.endsWith('> :is(.egd-codex-result-chip-card, [data-testid="briefing-request"])'), 'only the two suggestions; result links stay');
   assert.doesNotMatch(OLD, /chat-output|chip-file|chip-memo|briefing-open/);
   // The surface draws the answer rows as siblings in one list with these classes and ids.
-  assert.ok(js.includes("'egd-codex-message-row',\n                `egd-codex-message-row-${message.role || 'assistant'}`,"));
-  assert.ok(js.includes("class: 'egd-codex-result-chip egd-codex-result-chip-card', type: 'button',"));
+  assert.ok(js.includes("'egd-codex-message-row',\n                  `egd-codex-message-row-${message.role || 'assistant'}`,"));
+  assert.ok(!js.includes('egd-codex-result-chip-card'), 'making a card moved to the hand and the menu of the answer; the request for a briefing is the one suggestion left');
   assert.ok(js.includes("data: { testid: 'briefing-request', answerId: message.answerId || '', messageId: message.id || '' },"));
   // More contrast or forced colours: nothing rests unseen.
   const contrast = rules.filter(rule => rule.media.join(' ').includes('prefers-contrast: more'));

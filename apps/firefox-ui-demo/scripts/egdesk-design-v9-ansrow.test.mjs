@@ -122,14 +122,14 @@ test('a line with a result link, a line not followed by the time line, or no lin
     assert.deepEqual(lines(children), children.map(c => [c.kind]));
   }
   // What the selector leans on in the surface script: the class and test ids of the two suggestions, the place row's test id, the time line's class.
-  assert.ok(js.includes("class: 'egd-codex-result-chip egd-codex-result-chip-card', type: 'button',"));
+  assert.ok(!js.includes('egd-codex-result-chip-card'), 'making a card moved to the hand and the menu of the answer; the request for a briefing is the one suggestion left');
   assert.ok(js.includes("data: { testid: 'briefing-request', answerId: message.answerId || '', messageId: message.id || '' },"));
   assert.ok(js.includes("return el('div', { class: `egd-codex-message-meta${onOpenActivity ? ' egd-codex-message-meta-foot' : ''}` }, ...children);"));
   assert.match(css, /\.egd-codex-result-chips\[data-testid="chat-place-nav-row"\]/);
 });
 
 test('document order is the base one: bubble, fold, receipts, button line, time line (Tab: suggestions, then record)', () => {
-  assert.ok(js.includes("const messageStack = el('div', { class: 'egd-codex-message-stack' }, roleLabel, messageLine, answerFold, computerLine, resultRow, briefingControl, meta);"));
+  assert.ok(js.includes("const messageStack = el('div', { class: 'egd-codex-message-stack' }, roleLabel, replyProjectNode, messageLine, answerFold, computerLine, resultRow, briefingControl, meta);"));
   assert.ok(js.includes("{ el, after: answerFold?.parentNode === messageStack ? answerFold : messageLine, answerId: message.answerId });"), 'the receipts go right after the bubble (or its fold)');
   assert.ok(membrain.includes('stack.insertBefore(block, after && after.parentNode === stack ? after.nextSibling : stack.firstChild);'));
   assert.ok(membrain.includes("class: 'egd-codex-receipts'"));
@@ -137,14 +137,19 @@ test('document order is the base one: bubble, fold, receipts, button line, time 
   const base = baseFile('overlay/JS/eg-desk-surface.uc.js');
   if (base === null) return;
   // Range compare: the answer stack assembly (from the stack's creation to the resend button) is the base text.
-  const range = src => { const from = src.indexOf("            const messageStack = el('div', { class: 'egd-codex-message-stack' }"), to = src.indexOf('const resend = buildCodexResendButton', from); assert.ok(from > 0 && to > from); return src.slice(from, to); };
+  const range = src => { const at = src.indexOf("const messageStack = el('div', { class: 'egd-codex-message-stack' }"), from = src.lastIndexOf('\n', at) + 1, to = src.indexOf('const resend = buildCodexResendButton', from); assert.ok(at > 0 && to > from); return src.slice(from, to); };
   // Later lanes may add single typeof-guarded hook lines inside the range (rules: hooks outside a lane's section are one guarded line); the base order of the stack's own children must stay.
   // Round p (Main): lane MBUNSURE's one guarded hook keeps its receipt slot (receiptBlock = …) and runs only without an automatic receipt.
-  const unhooked = text => text.replace('membrain: quietMemory ? null : autoReceipt, talk: talkReceipt, liveMembrain: quietMemory ? null : liveMembrain, liveTalk', 'membrain: autoReceipt, talk: talkReceipt, liveMembrain, liveTalk').split('\n').filter(line => !/^\s*if \(typeof [A-Za-z]+ === 'function'\) [A-Za-z]+\(/.test(line) && !/^\s*if \(!autoReceipt && typeof drawMembrainUnsure === 'function'\) receiptBlock = drawMembrainUnsure\(/.test(line)).join('\n');
+  // The project receipt keeps its slot; its line now also says the whole folder it ran in (runProjectReceiptLine).
+  const projectLine = "runProjectReceiptLine(activeThread.id, projectReceipt.text, { answerId: message.answerId }, { conversationId: message.conversationId, runId: projectReceipt.runId });";
+  const projectLineThen = "el('div', { class: 'egd-codex-run-status', role: 'status', data: { testid: 'chat-run-project-receipt', answerId: message.answerId } }, el('span', {}, projectReceipt.text));";
+  const normalizeStreamRange = text => text.replace(/^  /gm, '').replace('roleLabel, replyProjectNode, messageLine', 'roleLabel, messageLine').replaceAll('BoardThread.isBoardRoom(thread)', 'BoardThread.isBoardRoom(activeThread)').replaceAll('ChatState.localClientThreadId(thread)', 'ChatState.localClientThreadId(activeThread)').replace('runProjectReceiptLine(thread.id,', 'runProjectReceiptLine(activeThread.id,');
+  const unhooked = text => text.replace(projectLine, projectLineThen).replace('membrain: quietMemory ? null : autoReceipt, talk: talkReceipt, liveMembrain: quietMemory ? null : liveMembrain, liveTalk', 'membrain: autoReceipt, talk: talkReceipt, liveMembrain, liveTalk').split('\n').filter(line => !/^\s*if \(typeof [A-Za-z]+ === 'function'\) [A-Za-z]+\(/.test(line) && !/^\s*if \(!autoReceipt && typeof drawMembrainUnsure === 'function'\) receiptBlock = drawMembrainUnsure\(/.test(line)).join('\n');
   // S11 counts a stored or live memory receipt here without adding a stack child.
   const memoryEvent = "              if ((autoReceipt || liveMembrain) && typeof progressiveDisclosureNoteMemoryEvent === 'function') progressiveDisclosureNoteMemoryEvent(`receipt/${message.conversationId || ''}/${message.answerId || ''}`); // EGDESK_PROGRESSIVE_DISCLOSURE (default off)\n";
-  assert.equal(range(js).split(memoryEvent).length, 2);
-  assert.equal(unhooked(range(js).replace(memoryEvent, '')), unhooked(range(base)));
+  const normalizedJsRange = normalizeStreamRange(range(js));
+  assert.equal(normalizedJsRange.split(memoryEvent).length, 2);
+  assert.equal(unhooked(normalizedJsRange.replace(memoryEvent, '')), unhooked(range(base)));
   const helper = src => src.slice(src.indexOf('  function joinAnswerChipRow(messageStack, resultRow, button) {'), src.indexOf('  function buildCodexResultChips(message, thread, links) {'));
   assert.equal(helper(js), helper(base));
 });

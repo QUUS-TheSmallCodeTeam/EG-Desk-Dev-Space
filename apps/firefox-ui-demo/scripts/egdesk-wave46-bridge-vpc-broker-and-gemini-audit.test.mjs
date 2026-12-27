@@ -16,8 +16,8 @@
  *      - `resolveVisualAuditDecisionClient()` in `codex-bridge-server.mjs` lazily resolves
  *        Gemini Decision 2 (`gemini-decision-2`) from `gemini-decision-key.txt` or `GEMINI_API_KEY`
  *        when default provider has no key (without flipping default-off global flags), respects
- *        dual-tier fail-closed isolation, and honors explicit `bridgeSettings.decisionContext === 'off'`
- *        with honest `decision_mode_off` (`0` API calls, never fakes pass).
+ *        dual-tier fail-closed isolation, and sends nothing while `bridgeSettings.decisionContext` is 'off'
+ *        (chosen, or never chosen; no request can force it) with honest `decision_mode_off` (never fakes pass).
  *   3. Deliverable 3 (VPC Broker Routing & Fail-Closed Lease Enforcement in Desk HTTP & MCP):
  *      - Owner direct calls (no `X-EGDesk-VPC-Id`) retain 100% existing parity.
  *      - `GET /v1/desk/inspect` with `X-EGDesk-VPC-Id` routes strictly through `vpcBroker.executeFeed`
@@ -244,7 +244,7 @@ async function spawnIsolatedBridge(t, { dataDir, firefoxProfile = null, extraEnv
   env.EGDESK_APP_SERVER_PORT = String(appServerPort)
   env.EGDESK_CODEX_BIN = '/nonexistent/egdesk-w46-codex'
   env.EGDESK_CLAUDE_BIN = '/nonexistent/egdesk-w46-claude'
-  env.EGDESK_ANTIGRAVITY = 'off'
+  env.EGDESK_ENGINE_ANTIGRAVITY = 'off'
   env.EGDESK_GRACEFUL_EXIT = 'on'
   env.EGDESK_PERF_FAST_BRIDGE_BOOT = 'on'
   env.EGDESK_DESK_TOOLS = 'on'
@@ -362,9 +362,9 @@ test('W46-1: codex-bridge-server.mjs Phase 3 prep wiring, CORS VPC headers, onto
 
   // Deliverable 2 & 3 wiring into createDeskToolsHttpHandler
   assert.match(bridgeSrc, /function resolveVisualAuditDecisionClient\(/)
-  assert.match(bridgeSrc, /getDecisionClient:\s*opts\s*=>\s*resolveVisualAuditDecisionClient\(opts\)/)
-  assert.match(bridgeSrc, /isDecisionConfigured:\s*opts\s*=>\s*Boolean\(resolveVisualAuditDecisionClient\(opts\)\)/)
-  assert.match(bridgeSrc, /isDecisionModeOff:\s*\(\)\s*=>\s*isVisualAuditDecisionExplicitlyOff\(\)/)
+  assert.match(bridgeSrc, /getDecisionClient:\s*\(\)\s*=>\s*resolveVisualAuditDecisionClient\(\)/)
+  assert.match(bridgeSrc, /isDecisionConfigured:\s*\(\)\s*=>\s*Boolean\(resolveVisualAuditDecisionClient\(\)\)/)
+  assert.match(bridgeSrc, /isDecisionModeOff:\s*\(\)\s*=>\s*isVisualAuditDecisionOff\(\)/)
   assert.match(bridgeSrc, /vpcBroker,\s*\n\s*vpcRegistry,/)
 
   // Timeout constant & frozen 7-tool MCP contract
@@ -375,10 +375,10 @@ test('W46-1: codex-bridge-server.mjs Phase 3 prep wiring, CORS VPC headers, onto
 
 // ============================================================================
 // 2. Deliverable 2: Foreground 6000ms Timeout + Gemini Decision 2 Key Auto-Resolution
-//    + Explicit `decisionContext === 'off'` Respect
+//    + `decisionContext === 'off'` sends nothing, whoever asks
 // ============================================================================
 
-test('W46-2a: POST /v1/desk/visual-audit passes timeoutMs >= 6000 into runTwoLayerVisualAudit and honors decision_mode_off vs forceDecisionAudit', async (t) => {
+test('W46-2a: POST /v1/desk/visual-audit passes timeoutMs >= 6000 into runTwoLayerVisualAudit and sends nothing while the mode is off, forceDecisionAudit or not', async (t) => {
   // Validate forceDecisionAudit validator rule
   assert.equal(validateDeskVisualAuditPayload({ forceDecisionAudit: 'yes' }).ok, false)
   assert.equal(validateDeskVisualAuditPayload({ forceDecisionAudit: true }).payload.forceDecisionAudit, true)
@@ -429,8 +429,8 @@ test('W46-2a: POST /v1/desk/visual-audit passes timeoutMs >= 6000 into runTwoLay
 
   const srv = await startDeskHandlerServer(t, (baseUrl) => ({
     clientCount: () => 1,
-    getDecisionClient: ({ force } = {}) => ((decisionModeOff && !force) ? null : spyClient),
-    isDecisionConfigured: ({ force } = {}) => configured && (!decisionModeOff || Boolean(force)),
+    getDecisionClient: () => spyClient,
+    isDecisionConfigured: () => configured,
     isDecisionModeOff: () => decisionModeOff,
     rpcTimeoutMs: 1000,
     broadcast(event) {
@@ -511,16 +511,33 @@ test('W46-2a: POST /v1/desk/visual-audit passes timeoutMs >= 6000 into runTwoLay
   assert.equal(geomFailRes.json.audit.decisionCalls, 0)
   nextGeometryOk = true
 
-  // (4) Explicit forceDecisionAudit: true overrides decision_mode_off cleanly
-  const forcedRes = await srv.request('POST', '/v1/desk/visual-audit', {
-    cardId: 'card-visual-1',
-    goal: 'Q4 정산 비교',
-    evidenceItems: ['Q4 매출 120억 확정'],
-    forceDecisionAudit: true,
-  })
-  assert.equal(forcedRes.status, 200)
-  assert.equal(forcedRes.json.audit.pass, true)
-  assert.equal(forcedRes.json.audit.status, 'pass')
+  // (4) forceDecisionAudit: true from an Agent, or the old developer variable, does not pass '끔': 0 API calls, and never a pass
+  const forceEnv = process.env.EGDESK_VISUAL_AUDIT_FORCE_DECISION
+  t.after(() => { if (forceEnv === undefined) delete process.env.EGDESK_VISUAL_AUDIT_FORCE_DECISION; else process.env.EGDESK_VISUAL_AUDIT_FORCE_DECISION = forceEnv })
+  for (const env of ['', 'on']) {
+    process.env.EGDESK_VISUAL_AUDIT_FORCE_DECISION = env
+    for (const geometryOk of [true, false]) {
+      nextGeometryOk = geometryOk
+      const forcedRes = await srv.request('POST', '/v1/desk/visual-audit', {
+        cardId: 'card-visual-1',
+        goal: 'Q4 정산 비교',
+        evidenceItems: ['Q4 매출 120억 확정'],
+        forceDecisionAudit: true,
+      })
+      assert.equal(forcedRes.status, 200)
+      assert.equal(forcedRes.json.audit.pass, false)
+      assert.equal(forcedRes.json.audit.status, geometryOk ? 'decision_unavailable' : 'geometry_failed', 'overlap and clipping are still seen on this computer')
+      if (geometryOk) assert.equal(forcedRes.json.audit.decisionError.code, 'decision_mode_off')
+      assert.equal(forcedRes.json.audit.decisionCalls, 0)
+    }
+  }
+  nextGeometryOk = true
+  assert.equal(capturedCalls.length, callsBeforeOff)
+
+  // (5) The mode is on again: the same request is asked, with or without the word
+  decisionModeOff = false
+  const onRes = await srv.request('POST', '/v1/desk/visual-audit', { cardId: 'card-visual-1', goal: 'Q4 정산 비교', evidenceItems: ['Q4 매출 120억 확정'], forceDecisionAudit: true })
+  assert.equal(onRes.json.audit.status, 'pass')
   assert.equal(capturedCalls.length, callsBeforeOff + 1)
 })
 
@@ -542,11 +559,13 @@ test('W46-2b: resolveVisualAuditDecisionClient() in codex-bridge-server.mjs auto
     env = {},
     saveDecisionContextOff = false,
     saveDecisionContextOn = false,
+    saveDecisionContextAdvisory = false,
   }) {
     const settingsDir = path.join(dataDir, 'settings')
     fs.mkdirSync(settingsDir, { recursive: true, mode: 0o700 })
     const bridgeSettings = openBridgeSettings({ dataDir: settingsDir })
     if (saveDecisionContextOff) bridgeSettings.decisionContext.save('off')
+    if (saveDecisionContextAdvisory) bridgeSettings.decisionContext.save('advisory')
     if (saveDecisionContextOn) bridgeSettings.decisionContext.save('on')
 
     const mainKey = hasMainKey ? makeSyntheticOpenAiKey('MainConfigured') : null
@@ -581,7 +600,7 @@ test('W46-2b: resolveVisualAuditDecisionClient() in codex-bridge-server.mjs auto
       validDecisionApiKey,
     })
     vm.runInContext(
-      `${resolverBlock}\nthis.resolve = resolveVisualAuditDecisionClient; this.isOff = isVisualAuditDecisionExplicitlyOff; this.readGeminiKey = readVisualAuditGeminiKey;`,
+      `${resolverBlock}\nthis.resolve = resolveVisualAuditDecisionClient; this.isOff = isVisualAuditDecisionOff; this.readGeminiKey = readVisualAuditGeminiKey;`,
       sandbox,
     )
     return {
@@ -592,13 +611,23 @@ test('W46-2b: resolveVisualAuditDecisionClient() in codex-bridge-server.mjs auto
     }
   }
 
-  // Case 1: Default openai provider, NO OpenAI key, gemini-decision-key.txt present, unsaved bridgeSettings -> resolves gemini-decision-2!
+  // Case 0: installed and nothing chosen yet (shown as '끔'): nothing is resolved, whatever key is on this computer and whoever asks
+  const dir0 = makePrivateTmpDir(t, 'egdesk-w46-res0-')
+  fs.mkdirSync(path.join(dir0, 'settings'), { recursive: true, mode: 0o700 })
+  fs.writeFileSync(path.join(dir0, 'settings', 'gemini-decision-key.txt'), `GEMINI_API_KEY=${makeSyntheticGeminiKey('NothingChosen')}\n`, { mode: 0o600 })
+  for (const h0 of [buildResolverHarness({ dataDir: dir0 }), buildResolverHarness({ dataDir: dir0, hasMainKey: true, env: { GEMINI_API_KEY: makeSyntheticGeminiKey('NothingChosenEnv') } })]) {
+    assert.equal(h0.isOff(), true, "'끔' that was never touched is still '끔'")
+    assert.equal(h0.resolve(), null)
+    assert.equal(h0.resolve({ force: true }), null)
+  }
+
+  // Case 1: Default openai provider, NO OpenAI key, gemini-decision-key.txt present, mode '사용' -> resolves gemini-decision-2!
   const dir1 = makePrivateTmpDir(t, 'egdesk-w46-res1-')
   fs.mkdirSync(path.join(dir1, 'settings'), { recursive: true, mode: 0o700 })
   const fileGeminiKey = makeSyntheticGeminiKey('FromKeyFile')
   fs.writeFileSync(path.join(dir1, 'settings', 'gemini-decision-key.txt'), `GEMINI_API_KEY=${fileGeminiKey}\n`, { mode: 0o600 })
-  const h1 = buildResolverHarness({ dataDir: dir1 })
-  assert.equal(h1.isOff(), false, 'unsaved default bridgeSettings must not count as explicitly turned off')
+  const h1 = buildResolverHarness({ dataDir: dir1, saveDecisionContextOn: true })
+  assert.equal(h1.isOff(), false)
   const client1 = h1.resolve()
   assert.ok(client1, 'must auto-resolve Gemini Decision 2 client from gemini-decision-key.txt')
   assert.equal(client1.provider, 'gemini')
@@ -608,7 +637,7 @@ test('W46-2b: resolveVisualAuditDecisionClient() in codex-bridge-server.mjs auto
   // Case 2: No key file, valid GEMINI_API_KEY in env -> resolves gemini-decision-2!
   const dir2 = makePrivateTmpDir(t, 'egdesk-w46-res2-')
   const envGeminiKey = makeSyntheticGeminiKey('FromEnvVar')
-  const h2 = buildResolverHarness({ dataDir: dir2, env: { GEMINI_API_KEY: envGeminiKey } })
+  const h2 = buildResolverHarness({ dataDir: dir2, saveDecisionContextOn: true, env: { GEMINI_API_KEY: envGeminiKey } })
   const client2 = h2.resolve()
   assert.ok(client2)
   assert.equal(client2.provider, 'gemini')
@@ -617,29 +646,41 @@ test('W46-2b: resolveVisualAuditDecisionClient() in codex-bridge-server.mjs auto
 
   // Case 3: Current configured provider has a key -> returns main decisionClient!
   const dir3 = makePrivateTmpDir(t, 'egdesk-w46-res3-')
-  const h3 = buildResolverHarness({ dataDir: dir3, hasMainKey: true, env: { GEMINI_API_KEY: envGeminiKey } })
+  const h3 = buildResolverHarness({ dataDir: dir3, saveDecisionContextOn: true, hasMainKey: true, env: { GEMINI_API_KEY: envGeminiKey } })
   assert.equal(h3.resolve(), h3.decisionMainClient)
 
-  // Case 4: User EXPLICITLY saved decisionContext: 'off' -> returns null unless force: true
+  // Case 4: User EXPLICITLY saved decisionContext: 'off' -> returns null, also with force: true
   const dir4 = makePrivateTmpDir(t, 'egdesk-w46-res4-')
   fs.mkdirSync(path.join(dir4, 'settings'), { recursive: true, mode: 0o700 })
   fs.writeFileSync(path.join(dir4, 'settings', 'gemini-decision-key.txt'), `GEMINI_API_KEY=${fileGeminiKey}\n`, { mode: 0o600 })
   const h4 = buildResolverHarness({ dataDir: dir4, saveDecisionContextOff: true })
   assert.equal(h4.isOff(), true)
   assert.equal(h4.resolve(), null)
-  const forced4 = h4.resolve({ force: true })
-  assert.ok(forced4 && forced4.model === 'gemini-decision-2')
+  assert.equal(h4.resolve({ force: true }), null)
+
+  // Case 4b: decisionContext: 'advisory' ('기록만') -> visual audit must NOT ask outside or return a decision answer to the Agent; only 'on' ('사용') asks
+  const dir4b = makePrivateTmpDir(t, 'egdesk-w46-res4b-')
+  fs.mkdirSync(path.join(dir4b, 'settings'), { recursive: true, mode: 0o700 })
+  fs.writeFileSync(path.join(dir4b, 'settings', 'gemini-decision-key.txt'), `GEMINI_API_KEY=${fileGeminiKey}\n`, { mode: 0o600 })
+  for (const h4b of [
+    buildResolverHarness({ dataDir: dir4b, saveDecisionContextAdvisory: true }),
+    buildResolverHarness({ dataDir: dir4b, saveDecisionContextAdvisory: true, hasMainKey: true, env: { GEMINI_API_KEY: envGeminiKey } }),
+  ]) {
+    assert.equal(h4b.isOff(), true, "'기록만' mode must keep visual audit off")
+    assert.equal(h4b.resolve(), null)
+    assert.equal(h4b.resolve({ force: true }), null)
+  }
 
   // Case 5: Dual-tier Gemini enabled with empty active paid slot -> fail-closed null even if free key/env exists
   const dir5 = makePrivateTmpDir(t, 'egdesk-w46-res5-')
   fs.mkdirSync(path.join(dir5, 'settings'), { recursive: true, mode: 0o700 })
   fs.writeFileSync(path.join(dir5, 'settings', 'gemini-decision-key.txt'), `GEMINI_API_KEY=${fileGeminiKey}\n`, { mode: 0o600 })
-  const h5 = buildResolverHarness({ dataDir: dir5, decisionGeminiTierOn: true, geminiTierKey: null, env: { GEMINI_API_KEY: envGeminiKey } })
+  const h5 = buildResolverHarness({ dataDir: dir5, saveDecisionContextOn: true, decisionGeminiTierOn: true, geminiTierKey: null, env: { GEMINI_API_KEY: envGeminiKey } })
   assert.equal(h5.resolve(), null, 'dual-tier fail-closed isolation must never leak free key when active tier slot is empty')
 
   // Case 6: No OpenAI key and no Gemini key -> returns null
   const dir6 = makePrivateTmpDir(t, 'egdesk-w46-res6-')
-  const h6 = buildResolverHarness({ dataDir: dir6 })
+  const h6 = buildResolverHarness({ dataDir: dir6, saveDecisionContextOn: true })
   assert.equal(h6.resolve(), null)
 })
 
@@ -1392,6 +1433,24 @@ test('W46-5: real live isolated codex-bridge-server.mjs enforces CORS VPC header
   assert.equal(liveAuditOff.json.audit.status, 'decision_unavailable')
   assert.equal(liveAuditOff.json.audit.decisionError.code, 'decision_mode_off')
   assert.equal(liveAuditOff.json.audit.decisionCalls, 0)
+
+  // Mode 'advisory' ('기록만'): visual audit must also ask nothing outside and return no decision answer to the Agent
+  const setAdvisory = await bridge.request('POST', '/decision/mode', { mode: 'advisory' })
+  assert.equal(setAdvisory.status, 200)
+  assert.equal(setAdvisory.json.mode, 'advisory')
+  const liveAuditAdvisory = await bridge.request('POST', '/v1/desk/visual-audit', {
+    cardId: 'card-alpha-1',
+    goal: 'Advisory mode must not send visual audit outside',
+    forceDecisionAudit: true,
+  })
+  assert.equal(liveAuditAdvisory.status, 200)
+  assert.equal(liveAuditAdvisory.json.ok, true)
+  assert.equal(liveAuditAdvisory.json.audit.ok, false)
+  assert.equal(liveAuditAdvisory.json.audit.pass, false)
+  assert.equal(liveAuditAdvisory.json.audit.status, 'decision_unavailable')
+  assert.equal(liveAuditAdvisory.json.audit.decisionError.code, 'decision_mode_off')
+  assert.equal(liveAuditAdvisory.json.audit.decisionAudit, null)
+  assert.equal(liveAuditAdvisory.json.audit.decisionCalls, 0)
 
   sseController.abort()
   await pumpSse

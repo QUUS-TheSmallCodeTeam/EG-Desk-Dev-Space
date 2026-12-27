@@ -273,6 +273,29 @@ for (const phase of ['page_state', 'field_0']) {
   })
 }
 
+test('the person\'s permission ended in the middle of a browser task: it stops at the first refusal and the model hears why', async () => {
+  const { createBrowserTaskTool } = await import('./egdesk-browser-task-tool.mjs')
+  const observed = tools([LIST_PAGE]), acts = []
+  const { client } = decisions(question => (question.name === 'page_state' ? choice('content') : question.name === 'next_step' ? choice('[L1] 2026 3분기 보고서') : { type: 'predicate', probability: 0.1 }))
+  const callTool = async (name, args) => {
+    if (name === 'egdesk_browser_observe') return observed.callTool(name, args)
+    acts.push(name)
+    throw Object.assign(new Error('over'), { code: 'BROWSER_INTERACTION_NOT_GRANTED', endedBy: 'idle' })
+  }
+  const result = await runBrowserReflex({ cardId: 'c', goal: '3분기 보고서 열어 줘', callTool, client, maxSteps: 6 })
+  assert.equal(acts.length, 1, JSON.stringify([acts, result.outcome, result.reason]))
+  assert.deepEqual([result.outcome, result.code, result.endedBy], ['escalated', 'BROWSER_INTERACTION_NOT_GRANTED', 'idle'])
+  const told = JSON.parse(reflexResultForModel(result)), why = /not used for 30 minutes: say so, stop operating it, and do not retry/
+  assert.equal(told.endedBy, 'idle')
+  assert.match(told.forYouOnly, why)
+  assert.equal(JSON.parse(reflexResultForModel({ outcome: 'done', steps: [] })).forYouOnly, undefined)
+  const tool = createBrowserTaskTool({ messageOf: () => '3분기 보고서 열어 줘', browser: { directEntryEnabled: () => true, reflexScope: () => ({}), runDirectTask: async () => result } })
+  const answer = await tool.handle({ runId: 'r', answerId: 'a', conversationId: 'conv', clientThreadId: 't', status: 'inProgress', browserBinding: { cards: [{ cardId: 'c', permission: 'interact' }] } }, { arguments: { goal: '3분기 보고서 열어 줘' } })
+  const body = JSON.parse(answer.contentItems[0].text)
+  assert.deepEqual([body.status, body.detail, body.endedBy], ['cannot', 'BROWSER_INTERACTION_NOT_GRANTED', 'idle'])
+  assert.match(body.forYouOnly, why)
+})
+
 test('a stale guarded fill is refused and not retried against another observation', async () => {
   const snap = page('https://example.invalid/form', [element('f_1', 'email', 'Email')])
   const observed = tools([snap]), attempts = [], effects = []

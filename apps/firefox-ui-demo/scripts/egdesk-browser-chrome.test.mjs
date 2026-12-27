@@ -17,6 +17,15 @@ test('Browser status separates the security kind from the Korean text it shows',
   assert.equal(browserSecurityKind('chrome://userchrome/content/egdesk-start.html'), 'site');
   assert.equal(browserSecurityKind('not a url'), 'site');
   assert.equal(browserSecurityKind(''), 'site');
+  // Firefox's own page about a failed load, or a certificate it does not trust, keeps the address: no lock beside "경고: 보안 위험".
+  for (const page of ['about:certerror?e=nssBadCert&u=https%3A//a.test/', 'about:neterror?e=dnsNotFound&u=https%3A//a.test/', 'about:httpsonlyerror']) {
+    assert.equal(browserSecurityKind('https://a.test/', page), 'site', page);
+    assert.equal(browserSecurityKind('http://a.test/', page), 'site', page);
+  }
+  assert.equal(browserSecurityKind('https://a.test/', 'https://a.test/about:neterror'), 'secure');
+  assert.equal(browserSecurityKind('https://a.test/', 'about:reader?url=https%3A//a.test/'), 'secure');
+  assert.match(surfaceSource, /browserState\.security = browserSecurityKind\(browserState\.uri, xulBrowser\?\.documentURI\?\.spec\);/, 'the Card tells what the window shows');
+  assert.match(surfaceSource, /securityIcon\.replaceChildren\(browserSecurityGlyph\(browserState\.uri, browserState\.security\)\);/, 'the picture says the same as the words');
 
   assert.equal(browserSecurityLabel('secure'), '보안 연결');
   assert.equal(browserSecurityLabel('insecure'), '보안되지 않음');
@@ -105,7 +114,7 @@ test('Browser window wires the toolbar pattern, names every icon button and inst
   assert.match(factory, /type: 'button'/);
   assert.match(factory, /applyBrowserToolbarButton\(button, action\)/);
   // One Tab stop, arrows inside; a turned-off Back keeps the focus (aria-disabled, not disabled).
-  assert.match(spawn, /BrowserToolbarFocus\.bindToolbar\(deskWindow\.slots\.toolbar, \{ label: '브라우저 도구',\n\s+items: root => root\.querySelectorAll\('\.egd-card-nav-btn, \.egd-card-url, \.egd-card-menu'\) \}\)/);
+  assert.match(spawn, /BrowserToolbarFocus\.bindToolbar\(deskWindow\.slots\.toolbar, \{ label: '브라우저 도구',\n\s+items: root => \[\.\.\.root\.querySelectorAll\('\.egd-card-nav-btn, \.egd-card-url, \.egd-card-menu'\)\][^\n]*\n\s+\.sort\(\(a, b\) => a\.getBoundingClientRect\(\)\.left - b\.getBoundingClientRect\(\)\.left\) \}\)/);
   assert.doesNotMatch(spawn, /backButton\.disabled =|forwardButton\.disabled =/);
   assert.doesNotMatch(spawn, /el\('button', \{\s*class: 'egd-card-(?:nav-btn|menu)/, 'no toolbar button bypasses the named factory');
 

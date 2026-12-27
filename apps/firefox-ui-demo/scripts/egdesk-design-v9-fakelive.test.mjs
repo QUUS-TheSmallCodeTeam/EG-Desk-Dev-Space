@@ -60,6 +60,7 @@ const ANIMATED = new Map([
   ['egdv-longtask-breathe', '[data-egd-judging="wait"]'], // round p (LONGTASK): the dots under an answer while a talk judgment for it is in flight
   ['egdv-connector-pulse', '[data-connector-state="active"]'], // Phase 1-2 CANVASTOOLS: magnetic connector stroke pulse only when data-connector-state="active"
   ['egdv-longwait-in', '.egd-longwait-line'], // round p batch 2 (LONGWAIT): the line a File or Terminal card shows after 10 seconds of waiting (one fade-in, not infinite)
+  ['egdv-onsite-leave', '[data-egd-onsite-state="done"]'], // the mark that the Agent works on this card goes once, when it is done
 ]);
 
 test('the V9-FAKELIVE block: one marked block inside the look, before REVEAL, root class, tokens, paint only', () => {

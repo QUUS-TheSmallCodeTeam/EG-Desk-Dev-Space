@@ -4,6 +4,7 @@
 // action ordering across Desk, Card, and Brief handlers.
 //
 // Environment:
+//   EGDESK_BRIDGE_URL                      : optional loopback bridge address, http://127.0.0.1:<port> (wins over the port)
 //   EGDESK_BRIDGE_PORT / EGDESK_BRIEF_PORT : optional loopback port override (default 39218)
 //   EGDESK_AGENT / EGDESK_BRIEF_AGENT      : default source agent badge (e.g. 'antigravity', 'claude-code')
 //
@@ -13,7 +14,16 @@ import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { attachStdioMcpBridge, MAX_LINE_BYTES } from './antigravity-card-mcp-stdio.mjs'
 import { endStdioProcessGracefully, gracefulExitOn } from './egdesk-graceful-exit.mjs' // 임시 이름 (round 20261215 EXITFIX), flag default off
+import { isLoopbackOrigin } from './egdesk-brief-mcp-core.mjs'
 import { createEgdeskMcpServer } from './egdesk-mcp-core.mjs'
+
+/** EGDESK_BRIDGE_URL, as the other EG-Desk MCP servers read it. The refusal does not repeat the address: it may hold a password. */
+function envBridgeUrl(env) {
+  const url = env?.EGDESK_BRIDGE_URL?.trim().replace(/\/+$/, '')
+  if (!url) return null
+  if (!isLoopbackOrigin(`${url}/`)) throw new TypeError('EGDESK_BRIDGE_URL must be a loopback address, http://127.0.0.1:<port>')
+  return url
+}
 
 export function startEgdeskStdioMcp({ // 임시 이름
   input = process.stdin,
@@ -30,7 +40,7 @@ export function startEgdeskStdioMcp({ // 임시 이름
 } = {}) {
   const defaultAgent = env?.EGDESK_AGENT || env?.EGDESK_BRIEF_AGENT || 'external'
   const server = createEgdeskMcpServer({
-    baseUrl,
+    baseUrl: baseUrl ?? (port === null ? envBridgeUrl(env) : null),
     port,
     env,
     fetchImpl,
@@ -50,14 +60,25 @@ export function startEgdeskStdioMcp({ // 임시 이름
   return { server, bridge }
 }
 
-const isMain = process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href
-if (isMain) {
-  const { bridge } = startEgdeskStdioMcp()
+/** The whole process: serve on standard input and output until the input ends or a stop signal comes. Also run by `egdesk-dev-wiki desk` (the dev-wiki plugin). */
+export function runEgdeskStdioMcp() {
+  let bridge = null
+  try {
+    bridge = startEgdeskStdioMcp().bridge
+  } catch (error) {
+    process.stderr.write(`[egdesk-mcp-stdio] ${error.message}\n`)
+    process.exitCode = 2
+  }
   const shutdown = () => {
     bridge.close()
     if (gracefulExitOn()) return endStdioProcessGracefully({ code: 0, label: 'egdesk-mcp-stdio' }) // EGDESK_GRACEFUL_EXIT=on only: stdin stops holding the loop, natural exit
     process.exit(0)
   }
-  process.on('SIGINT', shutdown)
-  process.on('SIGTERM', shutdown)
+  if (bridge) {
+    process.on('SIGINT', shutdown)
+    process.on('SIGTERM', shutdown)
+  }
 }
+
+const isMain = process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href
+if (isMain) runEgdeskStdioMcp()

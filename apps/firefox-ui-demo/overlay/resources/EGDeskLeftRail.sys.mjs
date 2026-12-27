@@ -133,14 +133,14 @@ export function boardListEmptyState({ total = 0, query = '', filter = 'all', can
   return { kind: 'no-match', message: BOARD_LIST_EMPTY_COPY.noMatch, actions: [] };
 }
 
-// The three cues of an empty Canvas. Visible only while the Canvas holds no
+// The cues of an empty Canvas; the left one only while a saved Board stands there to open. Visible only while the Canvas holds no
 // View, no drawing, no Board region and no mounted Spatial Brief.
 export function emptyCanvasHint({ cards = 0, shapes = 0, boards = 0, spatialBriefs = 0, savedBoards = 0, shortcut = '⌘K' } = {}) {
   return {
     visible: countOf(cards) + countOf(shapes) + countOf(boards) + countOf(spatialBriefs) === 0,
     cues: [
       { id: 'search', direction: 'up', text: `${shortcut} 검색 또는 AI에게 요청` },
-      { id: 'board', direction: 'left', text: countOf(savedBoards) > 0 ? '왼쪽에서 저장한 보드 열기' : '왼쪽 +에서 새 보드 만들기' },
+      ...(countOf(savedBoards) > 0 ? [{ id: 'board', direction: 'left', text: '왼쪽에서 저장한 보드 열기' }] : []),
       { id: 'dock', direction: 'down', text: '아래 Dock에서 대화와 카드 열기' },
     ],
   };

@@ -8,7 +8,7 @@ import { compileFunction, runInNewContext } from 'node:vm';
 import { originCommandSelector, chatOriginFileOptions, assertChatOriginFilePeer, assertOriginReadWindow,
   assertCurrentOriginFileUi, assertOriginActiveRoom, observeChatOriginFileUi, originEditorVisible,
   readOriginEditorGeometry, observeOriginDesk, observeOriginProjectUi, assertOriginRoomProjectReview,
-  prepareOriginRoomForSend, originNewRoomReady, enterOriginNewRoom, clickOriginPoint } from './verify-firefox-mcp-chat-origin-file-flow.mjs';
+  prepareOriginRoomForSend, originNewRoomReady, enterOriginNewRoom, clickOriginPoint, ORIGIN_ROOM_MENU } from './verify-firefox-mcp-chat-origin-file-flow.mjs';
 import { CHAT_ORIGIN_FILE_TEXT, CHAT_ORIGIN_FILE_OUTPUT, CHAT_ORIGIN_FILE_BOARDS } from './egdesk-chat-origin-file-fixture.mjs';
 import { readSurfaceSource } from './egdesk-surface-source.mjs';
 import * as ChatState from '../overlay/resources/EGDeskChatState.sys.mjs';
@@ -82,7 +82,7 @@ function preparation(status = 'none') {
   peer.requests = [{ sequence: connected ? 2 : 1, path: '/v1/files/projects/room-default', method: 'POST', status: 200,
     delegated: true, query: {}, request: { roomId: initialRoom.clientThreadId }, response: { ok: true, result: value } }];
   const view = { thread: { ...initialRoom, conversationId: null, messages: 0, requestProjectTarget: null, sendError: null },
-    panelCount: 1, panelThreadId: initialRoom.id, chip: { count: 1, source, text: connected ? 'Board 상속 · QA Original Project' : '실행 프로젝트' },
+    panelCount: 1, panelThreadId: initialRoom.id, chip: { count: 0 },
     effective: { source, title: connected ? 'Board 상속 · QA Original Project' : undefined,
       path: connected ? peer.folders.original : undefined, geometry: readOriginEditorGeometry(editorNode()) },
     summary: { status, source } };
@@ -110,18 +110,19 @@ function productRoomControls(source = readSurfaceSource()) {
     chatRequestProjectSelection: () => ({ target: null, invalid: false }),
     chatRoomProjectState: () => ({ status: 'ready', value: { status: 'none' } }),
     openChatRequestProjectPanel: id => opened.push(id) };
-  const functions = ['el', 'createCodexThread', 'buildChatRequestProjectControl', 'buildChatInputTray'];
+  const functions = ['el', 'createCodexThread', 'buildChatRequestProjectControl', 'buildRunProjectMenuItem', 'buildChatInputTray'];
   const method = source.match(/^      createThread\([^]*?^      \},/m); assert.ok(method);
-  const api = compileFunction(functions.map(declaration).join('\n') + `\nreturn { el, buildChatInputTray, bridge: { ${method[0].slice(0, -1)} } };`,
+  const api = compileFunction(functions.map(declaration).join('\n') + `\nreturn { el, buildChatInputTray, buildRunProjectMenuItem, bridge: { ${method[0].slice(0, -1)} } };`,
     Object.keys(deps))(...Object.values(deps));
   const start = source.indexOf('      if (isHudListView) {\n        threadTop.appendChild');
   const end = source.indexOf('\n      const threadSearch = ', start);
   assert.ok(start >= 0 && end > start, 'missing the product HUD list header');
-  const renderTop = compileFunction(source.slice(start, end), ['isHudListView', 'threadTop', 'el', 'codexBridge']);
+  const renderTop = compileFunction(source.slice(start, end), ['isHudListView', 'threadTop', 'el', 'codexBridge', 'openNewRoom']);
   const top = new Element('div'), hiddenTop = new Element('div');
-  renderTop(true, top, api.el, api.bridge);
-  renderTop(false, hiddenTop, api.el, api.bridge);
-  return { state, opened, top, hiddenTop, tray: () => api.buildChatInputTray(state.codex.threads[0], { ensureRoomProjectDefault() {} }) };
+  renderTop(true, top, api.el, api.bridge, make => make());
+  renderTop(false, hiddenTop, api.el, api.bridge, make => make());
+  return { state, opened, top, hiddenTop, tray: () => api.buildChatInputTray(state.codex.threads[0], { ensureRoomProjectDefault() {} }),
+    menuItem: () => api.buildRunProjectMenuItem(state.codex.threads[0], { closeThreadMenu() {} }) };
 }
 
 test('origin verifier: real product new-room handler and real tray DOM own the exact selectors and active-room binding', () => {
@@ -134,14 +135,14 @@ test('origin verifier: real product new-room handler and real tray DOM own the e
     assert.equal(product.state.codex.activeThreadId, thread.id); assert.equal(thread.type, 'dm');
     assert.equal(thread.profileEnabled, false); assert.equal(thread.conversationId, null);
     assert.equal(tray.dataset.testid, 'chat-attachments'); assert.equal(tray.dataset.threadId, thread.id);
-    const openers = tray.querySelectorAll('[data-testid="chat-project-open"]'); assert.equal(openers.length, 1);
-    assert.equal(tray.querySelectorAll('[data-testid="chat-project-target"]').length, 1);
-    openers[0].events.click(); assert.deepEqual(product.opened, [thread.id]);
+    assert.equal(tray.querySelectorAll('[data-testid="chat-project-target"]').length, 0, 'nothing chosen: no line in the composer');
+    const opener = product.menuItem(); assert.equal(opener.dataset.testid, 'chat-thread-project');
+    opener.events.click(); assert.deepEqual(product.opened, [thread.id]);
   };
   const source = readSurfaceSource(); verify(source);
-  assert.throws(() => verify(source.replace("testid: 'chat-project-open'", "testid: 'renamed-project-open'")), /0 !== 1/);
+  assert.throws(() => verify(source.replace("testid: 'chat-thread-project'", "testid: 'renamed-thread-project'")), /renamed-thread-project/);
   assert.throws(() => verify(source.replace("class: 'egd-codex-thread-home-new'", "class: 'renamed-new-room'")), /0 !== 1/);
-  const openHandler = "onclick: () => codexBridge.createThread('dm', { openConversation: true }),";
+  const openHandler = "onclick: () => openNewRoom(() => codexBridge.createThread('dm', { openConversation: true })),";
   assert.ok(source.includes(openHandler));
   assert.throws(() => verify(source.replace(openHandler, openHandler.replace('openConversation: true', 'openConversation: false'))),
     error => error instanceof assert.AssertionError && error.actual === 'list' && error.expected === 'conversation');
@@ -151,7 +152,7 @@ test('origin verifier: real product new-room handler and real tray DOM own the e
     error => error instanceof assert.AssertionError && error.actual === null && /^thread-dm-/.test(error.expected));
   const reference = readFileSync(new URL('./verify-firefox-mcp-project-file-flow.mjs', import.meta.url), 'utf8');
   assert.match(reference, /newRoomAction = await click\('\.egd-codex-thread-home-new'/);
-  assert.match(reference, /openerCount === 1 && value\.composerBox\?\.visible && value\.composerThreadId === value\.threadId/);
+  assert.match(reference, /openerCount === 0 && value\.composerBox\?\.visible && value\.composerThreadId === value\.threadId/);
 });
 
 test('origin verifier: acknowledged new-room click cannot promote the old list room or an unrelated composer', async () => {
@@ -219,7 +220,7 @@ test('origin verifier: native review binds full path and six real HTTP identity 
     pair => { pair.view.thread.id = 'other-ui-room'; }, pair => { pair.view.thread.clientThreadId = 'other-room'; },
     pair => { pair.view.thread.requestProjectTarget = { projectId: 'override' }; }, pair => { pair.view.thread.messages = 1; },
     pair => { pair.view.panelThreadId = 'stale-panel'; }, pair => { pair.view.summary.status = 'loading'; },
-    pair => { pair.view.chip.count = 2; }, pair => { pair.view.chip.source = 'request'; },
+    pair => { pair.view.chip.count = 1; },
     pair => { pair.view.effective.path = '/owned/orig…'; }, pair => { pair.view.effective.title = 'Board 상속 · Other'; },
     pair => { pair.view.effective.geometry.hits[4] = false; }, pair => { pair.view.effective.geometry.rect = rectangle(0, 5000); },
     pair => { pair.peer.preparedRoom = 'other-room'; }, pair => { pair.peer.fakeRpc.push({ method: 'thread/start' }); },
@@ -241,7 +242,7 @@ test('origin verifier: settles initial none then natively reopens Details after 
   const value = () => preparation(prepared ? 'connected' : 'none');
   const harness = { evaluateChrome: async script => { samples.push('ui'); scripts.push(script); const { view } = value(); view.panelCount = opened ? 1 : 0; return view; } };
   const reviewed = await prepareOriginRoomForSend(harness, initialRoom, {
-    click: async selector => { calls.push(selector); opened = selector.includes('chat-project-open'); if (prepared && opened) reread = true; },
+    click: async selector => { calls.push(selector); opened = selector.includes('chat-thread-project'); if (prepared && opened) reread = true; },
     state: async () => {
       samples.push('http');
       const { peer } = value();
@@ -251,8 +252,8 @@ test('origin verifier: settles initial none then natively reopens Details after 
     prepareRoom: async id => { calls.push(`prepare:${id}`); prepared = true; },
     waitUntil: async (read, accept) => { const result = await read(); assert.equal(accept(result), true); return result; },
   });
-  assert.deepEqual(calls, ['[data-testid="chat-project-open"]', '[data-testid="chat-project-cancel"]',
-    `prepare:${initialRoom.clientThreadId}`, '[data-testid="chat-project-open"]', '[data-testid="chat-project-cancel"]']);
+  assert.deepEqual(calls, [ORIGIN_ROOM_MENU, '[data-testid="chat-thread-project"]', '[data-testid="chat-project-cancel"]',
+    `prepare:${initialRoom.clientThreadId}`, ORIGIN_ROOM_MENU, '[data-testid="chat-thread-project"]', '[data-testid="chat-project-cancel"]']);
   assert.equal(reviewed.initial.expectedRoomProject.status, 'none');
   assert.equal(reviewed.reviewed.expectedRoomProject.rootId, 'original-root');
   assert.equal(reviewed.sendAttemptsBeforeReview, 0);

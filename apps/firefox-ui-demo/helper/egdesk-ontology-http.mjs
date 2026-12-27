@@ -15,7 +15,8 @@ import { projectResourceNodesIntoOntologyGraph } from './resource-utilization.mj
 import { appDataDirectory } from './egdesk-context-store.mjs'
 import { hasSymlinkAncestorSync, isOwnedAndPrivate } from './egdesk-private-files.mjs'
 import { stripProhibitedFromGraph } from './egdesk-ontology-agent-scope.mjs'
-import { computeBridgeBuildHash } from './egdesk-bridge-build.mjs'
+import { inspectHookDeclaration, projectReaderEvidence, projectWikiReaderGraph, validateCapability } from './egdesk-ontology-capabilities.mjs'
+import { BRIDGE_ENTRY, bridgeFolderId, computeBridgeBuildHash } from './egdesk-bridge-build.mjs'
 import { isPatchedSqliteVersion } from './egdesk-sqlite-runtime.mjs'
 import { validateFirefoxProfile } from '../scripts/validate-firefox-profile.mjs' // EGDESK_PERF_FAST_BRIDGE_BOOT (default off)
 
@@ -124,6 +125,50 @@ export async function checkExistingOntologyBridge({ profilePath, port = configur
   if (!HEX.test(expected || '') || health.bridge?.buildHash !== expected) throw reuseError('BRIDGE_BUILD_MISMATCH', 'Existing bridge build is missing or different')
   // ready=false is allowed: the correct app can present a retryable store error.
   return { state: 'compatible' }
+}
+
+const processLine = pid => {
+  const result = spawnSync('/bin/ps', ['-ww', '-o', 'uid=,ppid=,command=', '-p', String(pid)], { encoding: 'utf8', timeout: 5000 })
+  const match = result.status === 0 && result.stdout.match(/^\s*(\d+)\s+(\d+)\s+(.*?)\s*$/s)
+  return match ? { uid: Number(match[1]), ppid: Number(match[2]), command: match[3] } : null
+}
+
+// A bridge of this same folder and profile that still runs older code, with nothing running in it and no window on it, is ended
+// the ordinary way (SIGTERM) and waited for. Anything else, or anything that cannot be read, is refused and nothing is stopped.
+export async function stopIdleOutdatedBridge({ profilePath, port = configuredBridgePort(), timeoutMs = 3000, expectedBuild, stopMs = 45000,
+  folder = path.dirname(path.dirname(BRIDGE_ENTRY)), lineOf = processLine, signal = (pid, name) => process.kill(pid, name) } = {}) {
+  const profileId = ontologyProfileId(verifiedProfile(profilePath))
+  const refuse = detail => { throw reuseError('BRIDGE_BUILD_MISMATCH', `Existing bridge build is missing or different and ${detail}`) }
+  const read = async () => {
+    const health = await bridgeHealth(port, timeoutMs)
+    if (!health) return null
+    const running = health.process
+    if (health.ok !== true || health.port !== port || health.ontology?.profileId !== profileId) throw reuseError('BRIDGE_PROFILE_MISMATCH', 'Existing bridge profile is missing or different')
+    if (!running || !Number.isInteger(running.pid) || running.pid < 2) refuse('it does not tell whether work is running')
+    if (running.folderId !== bridgeFolderId(folder)) refuse('it runs from another folder')
+    if (!Number.isInteger(running.work) || !Number.isInteger(running.screens)) refuse('its running work could not be read')
+    if (running.work !== 0) refuse(`work is still running in it (${running.work})`)
+    if (running.screens !== 0) refuse(`an EG-Desk window is still open on it (${running.screens})`)
+    return running.pid
+  }
+  const pid = await read()
+  if (pid === null) return { state: 'absent' }
+  const entry = path.join(fs.realpathSync(folder), 'helper', path.basename(BRIDGE_ENTRY))
+  const own = lineOf(pid)
+  if (!own || own.uid !== process.getuid?.() || !(own.command.endsWith(` ${entry}`) || own.command.endsWith(` ${path.join(folder, 'helper', path.basename(BRIDGE_ENTRY))}`))) refuse('its process could not be confirmed')
+  const parent = own.ppid > 1 ? lineOf(own.ppid) : null
+  const supervisor = parent && /run-codex-bridge\.sh(?:\s|$)/.test(parent.command) ? own.ppid : null
+  const again = await read() // work or a window may have arrived while the process was looked up
+  if (again === null) return { state: 'absent' }
+  if (again !== pid) refuse('it changed while it was being checked')
+  signal(pid, 'SIGTERM')
+  const end = Date.now() + stopMs
+  const gone = id => { const line = lineOf(id); return !line || !(id === pid ? line.command === own.command : line.command === parent.command) }
+  while (Date.now() < end) {
+    if (gone(pid) && (!supervisor || gone(supervisor)) && await bridgeHealth(port, timeoutMs).then(health => health === null, () => false)) return { state: 'absent' }
+    await new Promise(resolve => setTimeout(resolve, 100))
+  }
+  throw reuseError('BRIDGE_STOP_TIMEOUT', 'Existing bridge was asked to stop and has not ended yet')
 }
 
 function privateDirectory(directory) {
@@ -313,6 +358,26 @@ function tokenMatches(actual, expected) {
 
 const windowLogOn = flag => { try { return (typeof flag === 'function' ? flag() : flag) === true } catch { return false } }
 
+// Per-question evidence belongs exclusively to the owner's local snapshot.
+// Keep both HTTP sources independent of the command's private projection.
+const privateReaderFields = ['readerPromptTrace', 'readerConversation', 'readerConversationTrace']
+const storedReaderFields = [...privateReaderFields, 'wikiReaderAvailable', 'readerActivity',
+  'readerCoverage', 'readerDecisionRoute', 'readerPreToolEntry', 'readerNeedsRecheck']
+
+function withoutReaderFields(view, fields) {
+  if (!fields.some(key => Object.hasOwn(view, key))) return view
+  return Object.fromEntries(Object.keys(view).filter(key => !fields.includes(key)).map(key => [key, view[key]]))
+}
+
+// A missing or closed development source cannot take down the app graph.
+function readWikiView(wikiReader, { discovery = false } = {}) {
+  try {
+    const view = discovery ? wikiReader({ includeActivity: false }) : wikiReader()
+    return view?.readerOnly === true && view.mapV2 === true && view.schemaVersion === 3
+      ? withoutReaderFields(view, privateReaderFields) : null
+  } catch { return null }
+}
+
 const VPC_SOURCE_ID_RE = /^vpc:[a-z0-9][a-z0-9_-]{1,47}$/
 const MAX_VPC_SOURCES = 200
 const VPC_SOURCE_CTRL_RE = /[\u0000-\u001f\u007f-\u009f]/g
@@ -415,7 +480,25 @@ async function handleMembrainRoute(req, url, membrain, send) {
   } catch { return send(400, { code: 'ONTOLOGY_REQUEST_INVALID', error: 'The request could not be read' }) }
 }
 
-export async function handleOntologyHttp(req, url, { binding, store, runtime, send, port = 39218, membrain = null, windowLog = null, settingsTalk = null, boardBindTalk = null, runProjectTalk = null, boardMembershipTalk = null, lint = null, logLink = null, mapV2 = null, factSplit = null, showTalk = null, boardOpenTalk = null, memoTalk = null, memoryShowTalk = null, memoryFlowTalk = null, talkUndoLayout = null, readResourceNodes = null, resolveVpcSource = null } = {}) {
+// Memory upkeep (flag EGDESK_MEMORY_UPKEEP; absent flag: no such route). What could not be put right, what was changed or put away in the background, and bringing one of those back.
+async function handleUpkeepRoute(req, url, upkeep, send, windowLog = false) {
+  const route = url.pathname.slice('/ontology/upkeep/'.length), dismissed = /^notices\/([A-Za-z0-9-]{1,80})\/dismiss$/.exec(route)
+  try {
+    if (!url.search && req.method === 'GET' && route === 'notices') return send(200, { status: 'ok', notices: upkeep.notices() })
+    if (!url.search && req.method === 'GET' && route === 'history') return send(200, { status: 'ok', ...upkeep.history({ forPeople: true, windowLog }) })
+    if (!url.search && req.method === 'GET' && route === 'status') return send(200, { status: 'ok', ...upkeep.status() })
+    if (!url.search && req.method === 'POST' && dismissed) return upkeep.dismiss(dismissed[1]) ? send(200, { status: 'dismissed' }) : send(404, { code: 'ONTOLOGY_NOTICE_NOT_FOUND', error: 'Unknown notice' })
+    if (!url.search && req.method === 'POST' && route === 'restore') {
+      const body = await readJsonBody(req, { maxBytes: 4 * 1024 }), text = value => typeof value === 'string' && value.length > 0 && value.length <= 300
+      if (text(body?.factId)) return send(200, upkeep.restore({ factId: body.factId }))
+      if (text(body?.agentId) && text(body?.pageId)) return send(200, upkeep.restore({ agentId: body.agentId, pageId: body.pageId }))
+      return send(400, { code: 'ONTOLOGY_REQUEST_INVALID', error: 'The request could not be read' })
+    }
+  } catch (error) { return send(Number.isInteger(error?.httpStatus) ? error.httpStatus : 400, { code: error?.code || 'ONTOLOGY_REQUEST_INVALID', error: 'The request could not be done' }) }
+  return send(404, { code: 'ONTOLOGY_ROUTE_NOT_FOUND', error: 'Unknown ontology endpoint' })
+}
+
+export async function handleOntologyHttp(req, url, { binding, store, runtime, send, port = 39218, membrain = null, windowLog = null, settingsTalk = null, boardBindTalk = null, runProjectTalk = null, boardMembershipTalk = null, lint = null, logLink = null, mapV2 = null, wikiReader = null, factSplit = null, showTalk = null, boardOpenTalk = null, memoTalk = null, memoryShowTalk = null, memoryFlowTalk = null, talkUndoLayout = null, readResourceNodes = null, resolveVpcSource = null, upkeep = null } = {}) {
   if (url.pathname !== '/ontology' && !url.pathname.startsWith('/ontology/')) return false
   if (typeof send !== 'function') throw new TypeError('send is required')
   if (!guardBridgeRequest(req, port)) {
@@ -429,6 +512,36 @@ export async function handleOntologyHttp(req, url, { binding, store, runtime, se
     send(409, { code: 'ONTOLOGY_PROFILE_MISMATCH', error: 'The bridge belongs to a different Firefox profile' })
   } else if (!tokenMatches(req.headers['x-egdesk-ontology-token'], activeBinding.token)) {
     send(403, { code: 'ONTOLOGY_TOKEN_REQUIRED', error: 'The ontology profile token is invalid' })
+  } else if (req.method === 'GET' && url.pathname === '/ontology/wiki-reader' && req.url === url.pathname &&
+      !url.search && req.headers['transfer-encoding'] == null && (req.headers['content-length'] ?? '0') === '0' &&
+      typeof wikiReader === 'function' && windowLogOn(mapV2)) {
+    const view = readWikiView(wikiReader)
+    if (view) send(200, view, { 'X-EGDesk-Ontology-Profile': activeBinding.profileId })
+    else send(503, { code: 'ONTOLOGY_STORE_UNAVAILABLE', error: 'Ontology storage is unavailable' })
+  } else if (url.pathname === '/ontology/capabilities' && !url.search && ['GET', 'POST'].includes(req.method)) {
+    let change
+    if (req.method === 'POST') {
+      try {
+        const body = await readJsonBody(req, { maxBytes: 4096 })
+        if (!body || Object.keys(body).length !== 2 || typeof body.expectedGraphHash !== 'string' ||
+            !/^[a-f0-9]{64}$/.test(body.expectedGraphHash)) throw new Error()
+        // Claims and plans stay attributed. Only the host reads the actual checkout.
+        const record = Object.hasOwn(body, 'inspectHooks') ? inspectHookDeclaration(body.inspectHooks) : validateCapability(body.record)
+        change = { expectedGraphHash: body.expectedGraphHash, record }
+      } catch (error) {
+        const status = error.httpStatus === 403 ? 403 : error.httpStatus === 409 ? 409 : 400
+        send(status, { code: status === 403 ? 'CAPABILITY_PROBE_REQUIRED' : status === 409 ? 'CAPABILITY_SOURCE_UNAVAILABLE' : 'CAPABILITY_INVALID' })
+        return true
+      }
+    }
+    try {
+      const active = typeof store === 'function' ? await store() : store
+      if (!active) throw new Error()
+      send(200, change ? active.recordCapability(change) : active.readCapabilities())
+    } catch (error) {
+      if (error.httpStatus === 409) send(409, { code: error.code === 'ONTOLOGY_CHANGED_SINCE' ? error.code : 'CAPABILITY_CONFLICT' })
+      else send(503, { code: 'ONTOLOGY_STORE_UNAVAILABLE', error: 'Ontology storage is unavailable' })
+    }
   } else if (settingsTalk && req.method === 'POST' && url.pathname === '/ontology/chat-settings-intent' && !url.search) {
     // Flag EGDESK_CHAT_SETTINGS_BY_TALK: one decision question about the person's message; the screen applies the effort step. Absent flag: this path is an unknown route.
     try {
@@ -509,6 +622,8 @@ export async function handleOntologyHttp(req, url, { binding, store, runtime, se
   } else if (membrain && url.pathname.startsWith('/ontology/transitions/')) {
     // Round j (L71, flag EGDESK_MEMBRAIN_ONTOLOGY): the person's confirmation of a proposed plan change, and its background job. Absent flag: no route.
     await handleMembrainRoute(req, url, membrain, send)
+  } else if (upkeep && url.pathname.startsWith('/ontology/upkeep/') && (typeof upkeep !== 'function' || upkeep())) {
+    await handleUpkeepRoute(req, url, typeof upkeep === 'function' ? upkeep() : upkeep, send, windowLogOn(windowLog))
   } else if (windowLogOn(windowLog) && req.method === 'POST' && url.pathname === '/ontology/log/revert' && !url.search) {
     // Round l (L109, flag EGDESK_ONTOLOGY_WINDOW_LOG): the window's revert of the newest MemBrain log entry. Absent flag: this path is an unknown route.
     let body
@@ -556,6 +671,7 @@ export async function handleOntologyHttp(req, url, { binding, store, runtime, se
         factId: body?.factId,
         provenance: { source: 'ontology-ui-forbid' },
       })
+      membrain?.forgetWaiting?.(); // words of a conversation that stand in for a record (EGDESK_MEMBRAIN_CORRECTION_FIRST) may hold it too
       send(200, { status: 'forbidden', ...result }, { 'X-EGDesk-Ontology-Profile': activeBinding.profileId })
     } catch (error) {
       const status = Number.isInteger(error?.httpStatus) ? error.httpStatus : 400
@@ -678,6 +794,14 @@ export async function handleOntologyHttp(req, url, { binding, store, runtime, se
       else {
         const rawGraph = await activeStore.readGraph()
         if (!rawGraph) throw new Error('Ontology is not initialized')
+        const mapOn = windowLogOn(mapV2)
+        // A hook DB is a separate, checkout-scoped source. Never add owner
+        // controls, resources or source lookups to its public read model.
+        if (rawGraph.schemaVersion === 1 && Object.hasOwn(rawGraph, 'wikiWorkspaces')) {
+          if (!mapOn) throw new Error('The development wiki requires the read-only map')
+          send(200, projectWikiReaderGraph(rawGraph), { 'X-EGDesk-Ontology-Profile': activeBinding.profileId })
+          return true
+        }
         const graph = stripProhibitedFromGraph(rawGraph)
         // Lane ONTOLINK (flag EGDESK_MEMBRAIN_AUTO): recordLinks marks the graph only while AUTO is on; off, the body is what it was
         let recordLinks = false
@@ -688,10 +812,14 @@ export async function handleOntologyHttp(req, url, { binding, store, runtime, se
         // Lane CONFLICT2 (flag EGDESK_ONTOLOGY_LOG_LINK, only with the window log): the log rows may link to their fact; off, the body is what it was
         const linkedBody = windowLogOn(windowLog) && windowLogOn(logLink) ? { ...linted, logLink: true } : linted
         // Flag EGDESK_ONTOLOGY_MAP_V2 (default off): power-user ontology world debug view; off, the body is what it was
-        const v2Body = windowLogOn(mapV2) ? { ...linkedBody, mapV2: true } : linkedBody
+        const v2Body = mapOn ? { ...projectReaderEvidence(linkedBody), mapV2: true } : linkedBody
         // Flag EGDESK_MEMBRAIN_FACT_SPLIT (default off): model-normalized displayFact vs verbatim provenance quote; off, the body is what it was
         const splitBody = windowLogOn(factSplit) ? { ...v2Body, factSplit: true } : v2Body
-        const baseBody = recordLinks ? { ...splitBody, recordLinks: true } : splitBody
+        const linksBody = recordLinks ? { ...splitBody, recordLinks: true } : splitBody
+        // Flag EGDESK_MEMORY_UPKEEP (default off): the window asks for what was put right in the background only when this is here; off, the body is what it was
+        let upkeepOn = false
+        try { upkeepOn = (typeof upkeep === 'function' ? upkeep() : upkeep)?.on?.() === true } catch { upkeepOn = false }
+        const baseBody = upkeepOn ? { ...linksBody, upkeep: true } : linksBody
         let responseBody = baseBody
         if (url.search === '?includeResources=1' && typeof readResourceNodes === 'function') {
           let resourceNodes = null
@@ -702,6 +830,11 @@ export async function handleOntologyHttp(req, url, { binding, store, runtime, se
           const vpcSources = await resolveGraphVpcSources(graph, resolveVpcSource)
           if (vpcSources) responseBody = { ...responseBody, vpcSources }
         }
+        // Availability belongs to this host. A saved graph cannot enable it.
+        responseBody = withoutReaderFields(responseBody, storedReaderFields)
+        if (mapOn && typeof wikiReader === 'function' && readWikiView(wikiReader, { discovery: true })) {
+          responseBody = { ...responseBody, wikiReaderAvailable: true }
+        }
         send(200, responseBody, { 'X-EGDesk-Ontology-Profile': activeBinding.profileId })
       }
     } catch { send(503, { code: 'ONTOLOGY_STORE_UNAVAILABLE', error: 'Ontology storage is unavailable' }) }
@@ -709,8 +842,8 @@ export async function handleOntologyHttp(req, url, { binding, store, runtime, se
   return true
 }
 
-export function createOntologyHttpHandler({ binding, store, runtime, port = 39218, membrain = null, windowLog = null, settingsTalk = null, boardBindTalk = null, runProjectTalk = null, boardMembershipTalk = null, lint = null, logLink = null, mapV2 = null, factSplit = null, showTalk = null, boardOpenTalk = null, memoTalk = null, memoryShowTalk = null, memoryFlowTalk = null, talkUndoLayout = null, readResourceNodes = null, resolveVpcSource = null } = {}) {
-  return (req, res, url) => handleOntologyHttp(req, url, { binding, store, runtime, port, membrain, windowLog, settingsTalk, boardBindTalk, runProjectTalk, boardMembershipTalk, lint, showTalk, boardOpenTalk, memoTalk, memoryShowTalk, memoryFlowTalk, talkUndoLayout, logLink, mapV2, factSplit, readResourceNodes, resolveVpcSource, send: (status, data, headers) => {
+export function createOntologyHttpHandler({ binding, store, runtime, port = 39218, membrain = null, windowLog = null, settingsTalk = null, boardBindTalk = null, runProjectTalk = null, boardMembershipTalk = null, lint = null, logLink = null, mapV2 = null, wikiReader = null, factSplit = null, showTalk = null, boardOpenTalk = null, memoTalk = null, memoryShowTalk = null, memoryFlowTalk = null, talkUndoLayout = null, readResourceNodes = null, resolveVpcSource = null, upkeep = null } = {}) {
+  return (req, res, url) => handleOntologyHttp(req, url, { binding, store, runtime, port, membrain, windowLog, settingsTalk, boardBindTalk, runProjectTalk, boardMembershipTalk, lint, showTalk, boardOpenTalk, memoTalk, memoryShowTalk, memoryFlowTalk, talkUndoLayout, logLink, mapV2, wikiReader, factSplit, readResourceNodes, resolveVpcSource, upkeep, send: (status, data, headers) => {
     if (!res || res.destroyed === true || res.writableEnded === true || res.headersSent === true) return
     if (headers) {
       for (const [name, value] of Object.entries(headers)) res.setHeader(name, value)
@@ -725,14 +858,18 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     if (process.argv.length !== 4) throw new Error('Invalid ontology binding command')
     if (process.argv[2] === '--prepare-profile') prepareOntologyProfileBinding({ profilePath: process.argv[3] })
     else if (process.argv[2] === '--check-existing-bridge') {
-      const result = await checkExistingOntologyBridge({ profilePath: process.argv[3] })
+      const result = await checkExistingOntologyBridge({ profilePath: process.argv[3] }).catch(error => {
+        if (process.env.EGDESK_REPLACE_IDLE_BRIDGE !== '1' || error.code !== 'BRIDGE_BUILD_MISMATCH' || process.platform === 'win32') throw error
+        return stopIdleOutdatedBridge({ profilePath: process.argv[3] })
+      })
       process.stdout.write(`${result.state}\n`)
     } else throw new Error('Invalid ontology binding command')
   } catch (error) {
     if (process.argv[2] === '--check-existing-bridge') {
       const detail = ['BRIDGE_HEALTH_UNAVAILABLE', 'BRIDGE_PROFILE_MISMATCH', 'BRIDGE_SQLITE_UNSAFE', 'BRIDGE_BUILD_MISMATCH'].includes(error.code)
         ? error.message : 'Existing bridge health or local build could not be verified'
-      console.error(`[egdesk-ontology] Bridge reuse refused: ${detail}; no process was stopped`)
+      if (error.code === 'BRIDGE_STOP_TIMEOUT') console.error(`[egdesk-ontology] Bridge reuse refused: ${error.message}`)
+      else console.error(`[egdesk-ontology] Bridge reuse refused: ${detail}; no process was stopped`)
     }
     else console.error('[egdesk-ontology] Profile binding or baseline preservation failed')
     process.exitCode = 1

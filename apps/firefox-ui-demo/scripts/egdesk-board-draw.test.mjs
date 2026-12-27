@@ -520,7 +520,7 @@ function boardSaveWorld() {
     syncBoardCanvasExport() {}, showBoardConflict: c => conflicts.push(c), boardNotice: m => notices.push(m),
     document: { getElementById: () => null },
   };
-  const save = compile(['saveCurrentAgendaState', 'boardDrawPriorState', 'syncBoardToStore', 'boardDrawStoreRejected'],
+  const save = compile(['saveCurrentAgendaState', 'followBoardRename', 'boardDrawPriorState', 'syncBoardToStore', 'boardDrawStoreRejected'],
     'saveCurrentAgendaState', env);
   return { state, pending, requests, projections, conflicts, notices, select, store: () => store,
     save(id, title, ok = true) { writable = ok; try { return save({ projectionId: id, title }); } finally { writable = true; } },

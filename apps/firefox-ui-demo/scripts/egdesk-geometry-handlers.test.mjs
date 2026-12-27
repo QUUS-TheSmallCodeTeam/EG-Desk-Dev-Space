@@ -100,6 +100,7 @@ test('placement menu and group controls attach and detach existing groups, rejec
   assert.deepEqual(state.canvasGroups[0].viewIds, ['a','b']);
   f.viewport.fire('contextmenu', { target: f.layer, clientX: 20, clientY: 20 });
   f.by('placement-parent-group').fire('click');
+  assert.equal(f.document.getElementById('egd-placement-dialog').dataset.ofDesk, 'true', 'what is pressed there is not done to the card that happens to be chosen');
   const child = f.by('canvas-group-child'), parent = f.by('canvas-group-parent');
   child.value = 'inner'; parent.value = 'outer'; f.by('canvas-group-attach').fire('click');
   assert.deepEqual(state.canvasGroups[1].groupIds, ['inner']);
@@ -187,7 +188,7 @@ test('Board head: late pages and import lists cannot lower the next save or reve
   assert.deepEqual(await revert, { conflict: true, headRevision: 6 });
   const next = sync.saveBoard('A', {});
   const follow = take('PUT /v1/boards/A');
-  assert.equal(follow.body.expectedRevision, 6);
+  assert.equal(follow.body.expectedRevision, 5, 'built on the version this window has seen');
   follow.resolve({ status: 409, body: { code: 'BOARD_REVISION_CONFLICT', headRevision: 9 } });
   assert.equal((await next).headRevision, 9);
   assert.equal(sync.knownHead('A'), 6);

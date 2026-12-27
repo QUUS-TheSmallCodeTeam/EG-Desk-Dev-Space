@@ -933,7 +933,7 @@ test('3A. Live isolated codex-bridge-server.mjs POST /v1/desk/* hostile HTTP fuz
       EGDESK_APP_SERVER_PORT: String(appServerPort),
       EGDESK_CODEX_BIN: '/nonexistent/egdesk-wave35-codex',
       EGDESK_CLAUDE_BIN: '/nonexistent/egdesk-wave35-claude',
-      EGDESK_ANTIGRAVITY: 'off',
+      EGDESK_ENGINE_ANTIGRAVITY: 'off',
       EGDESK_GRACEFUL_EXIT: 'on',
       EGDESK_DESK_TOOLS: 'on',
     },

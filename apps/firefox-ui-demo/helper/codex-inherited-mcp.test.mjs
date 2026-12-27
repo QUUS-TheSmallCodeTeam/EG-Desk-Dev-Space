@@ -269,7 +269,7 @@ test('the bridge reads the inherited list after each ready connection, follows s
   const source = await readFile(new URL('./codex-bridge-server.mjs', import.meta.url), 'utf8')
   const at = text => { const index = source.indexOf(text); assert.notEqual(index, -1, `missing server marker: ${text}`); return index }
   assert.ok(at('const inheritedMcp = createInheritedMcpSync({') > at('const chat = new CodexChatRuntime({'))
-  at("ignoreThread: threadId => Boolean(threadId && chat.threads.get(threadId)?.executionPolicy),")
+  at("ignoreThread: threadId => Boolean(threadId && (chat.threads.get(threadId)?.executionPolicy || chat.cardLoadedThreads.has(threadId))),")
   at("onChange: servers => broadcast({ type: 'mcp.inherited', v: BRIDGE_PROTOCOL_VERSION, provider: PROVIDER_ID, inheritedMcp: servers, ts: Date.now() }),")
   const open = source.slice(at('socket.onopen = async () => {'), at('socket.onmessage = event => {'))
   assert.ok(open.indexOf('chat.setConnection(true)') < open.indexOf('void inheritedMcp.refresh()'))

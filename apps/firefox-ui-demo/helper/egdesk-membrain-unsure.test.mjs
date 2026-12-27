@@ -12,14 +12,14 @@ import { CREATE_NONE } from './egdesk-membrain-create.mjs'
 const message = '참고로 물류팀 주간 회의는 매주 화요일 오전 10시야.'
 const turn = { conversationId: 'conversation', runId: 'run', answerId: 'answer' }
 const choice = (value, probability) => ({ type: 'choice', choice: value, confidence: probability, probabilities: [{ value, probability }] })
-function setup(t, { auto = true, unsure = true, value = 'plan' } = {}) {
+function setup(t, { auto = true, unsure = true, value = 'plan', write = null, shut = () => false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'mb-unsure-')), store = openOntologyStore({ dbPath: join(dir, 'test.sqlite') })
   store.importGraph({ schemaVersion: 1, nodes: [], edges: [], snapshots: [], occurrences: [], referenceEdges: [], nodeCount: 0, edgeCount: 0 })
   t.after(() => { store.close(); rmSync(dir, { recursive: true, force: true }) })
   const calls = [], time = { at: Date.now() }
-  const m = createMembrainOntology({ enabled: true, createEnabled: true, planTime: true, auto, unsure, now: () => time.at, store: () => store,
+  const m = createMembrainOntology({ enabled: true, createEnabled: true, planTime: true, auto, unsure, now: () => time.at, store: () => (shut() ? null : store),
     client: { decide: async req => { calls.push(req); return { answers: Object.fromEntries(req.questions.map(q => [q.name, q.name === 'statement' ? choice(value, 0.664) : choice(q.name === 'subject' ? CREATE_NONE : q.choices?.[0]?.value || 'none', 1)])), usage: null } } },
-    writeText: async () => JSON.stringify({ subject: '물류팀 회의', time_expression: '매주 화요일 오전 10시', components: [{ name: '주간 일정', kind: 'hardware', parent: null, relation: 'runs_on', use: null }], links: [], body: '# 물류팀 회의\n\n' + message }) })
+    writeText: async () => write?.() ?? JSON.stringify({ subject: '물류팀 회의', time_expression: '매주 화요일 오전 10시', components: [{ name: '주간 일정', kind: 'hardware', parent: null, relation: 'runs_on', use: null }], links: [], body: '# 물류팀 회의\n\n' + message }) })
   return { m, store, calls, time }
 }
 async function post(m, token, overrides = {}) {
@@ -59,4 +59,33 @@ test('both flags required for route and offer; neither is not a recordable kind'
     assert.equal((await post(m, 'unknown')).body.code, 'ONTOLOGY_ROUTE_NOT_FOUND')
   }
   assert.equal((await setup(t, { value: 'neither' }).m.propose({ message, turn })).unsure, undefined)
+})
+const settled = async (m, jobId) => { for (let i = 0; i < 200 && m.job(jobId)?.status === 'running'; i++) await new Promise(r => setTimeout(r, 5)); return m.job(jobId) }
+test('a record that failed leaves the offer open: the same press later keeps it once, and what was kept is not offered again', async t => {
+  let engine = 'down'
+  const { m, store } = setup(t, { write: () => { if (engine === 'down') throw new Error('engine') } }), { token } = (await m.propose({ message, turn })).unsure
+  const failed = await settled(m, (await post(m, token)).body.jobId)
+  assert.equal(failed.status, 'failed'); assert.equal(failed.retry, true); assert.equal(store.readGraph().membrainLog?.length || 0, 0)
+  engine = 'up'
+  const [one, two] = await Promise.all([post(m, token), post(m, token)]); assert.deepEqual([one.status, two.status].sort(), [200, 404])
+  const done = await settled(m, (one.status === 200 ? one : two).body.jobId); assert.equal(done.status, 'done'); assert.equal('retry' in done, false)
+  assert.equal(store.readGraph().membrainLog.length, 1); assert.equal((await post(m, token)).status, 404)
+})
+test('while the memory cannot be opened the offer stays open and the answer says so; past its 30 minutes it stays closed', async t => {
+  let shut = false
+  const { m, store, time } = setup(t, { shut: () => shut }), { token } = (await m.propose({ message, turn })).unsure
+  shut = true; for (let n = 0; n < 2; n++) assert.deepEqual(await post(m, token), { status: 200, body: { status: 'failed', retry: true } })
+  time.at += 30 * 60_000; shut = false; assert.equal((await post(m, token)).status, 404); assert.equal(store.readGraph().membrainLog?.length || 0, 0)
+})
+test('what is already in the memory for this turn is not offered again', async t => {
+  const { m, store } = setup(t), [first, second] = [(await m.propose({ message, turn })).unsure, (await m.propose({ message, turn })).unsure]
+  await settled(m, (await post(m, first.token)).body.jobId); assert.equal(store.readGraph().membrainLog.length, 1)
+  assert.deepEqual(await post(m, second.token), { status: 200, body: { status: 'failed' } }); assert.equal((await post(m, second.token)).status, 404)
+  assert.equal(store.readGraph().membrainLog.length, 1)
+})
+test('what must not be remembered is not offered again', async t => {
+  const { m, store } = setup(t), { token } = (await m.propose({ message, turn })).unsure
+  store.applySnapshotCreate = () => { throw Object.assign(new Error('prohibited'), { code: 'MEMORY_PROHIBITED' }) }
+  const failed = await settled(m, (await post(m, token)).body.jobId)
+  assert.equal(failed.reason, 'memory_prohibited'); assert.equal('retry' in failed, false); assert.equal((await post(m, token)).status, 404)
 })

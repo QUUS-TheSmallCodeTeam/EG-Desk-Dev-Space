@@ -171,9 +171,10 @@ test('the waiting bubble says what is asked and its button goes to answer it', (
   assert.equal(calls.at(-1), 'open', 'without its own target the button opens the run');
   // The conversation feeds the bubble from the run it belongs to, and focuses that request in the record.
   assert.match(surfaceSource, /const ask = \['approval', 'question'\]\.includes\(row\?\.state\) \? ChatStatusView\.waitingAsk\(run\) : null;/);
-  assert.match(surfaceSource, /onAnswer: \(\) => codexBridge\.openActivity\(activeThread\.id, \{ conversationId: run\.conversationId, runId: run\.runId, activityId: ask\.activityId \}\)/);
-  assert.match(surfaceSource, /\.\.\.workingAskProps\(working, workingRun\),/);
-  assert.match(surfaceSource, /\.\.\.workingAskProps\(row, runsByKey\.get\(displayKey\(row\)\)\),/);
+  assert.match(surfaceSource, /onAnswer: \(\) => codexBridge\.openActivity\(thread\.id, \{ conversationId: run\.conversationId, runId: run\.runId, activityId: ask\.activityId \}\)/);
+  assert.match(surfaceSource, /\.\.\.workingAskProps\(rowObj, runObj\),/);
+  assert.match(surfaceSource, /appendWorkingRow\(targetEl, working, workingRun\);/);
+  assert.match(surfaceSource, /appendWorkingRow\(targetEl, row, runsByKey\.get\(rk\)\);/);
 });
 
 test("an answer's time line carries the '…' that opens its record", () => {
@@ -189,11 +190,11 @@ test("an answer's time line carries the '…' that opens its record", () => {
   const [button] = byTestId(foot, 'chat-answer-activity');
   assert.deepEqual([button.tag, button.props.type, button.props.title, button.props['aria-label'], button.props.data.runId, button.props.data.focusKey],
     ['button', 'button', '이 답변의 실행 내역 보기', '이 답변의 실행 내역 보기', 'run-1', 'answer-activity-m2']);
-  assert.equal(textOf(foot), '오전 9:41', 'the mark is drawn, not typed');
+  assert.equal(textOf(foot), '오전 9:41기록', 'the same word in every kind of room, never a second row of dots beside the menu');
   click(button);
   assert.equal(opened, 1);
   assert.ok(meta({ id: 'm3', role: 'assistant', runId: 'run-2' }, {}, () => {}), 'an answer without a time still reaches its record');
-  assert.match(surfaceSource, /ChatStatusView\.answerActivityShown\(message, lastAnswerOfRun\.get\(messageRunKey\)\)\n\s+\? \(\) => codexBridge\.openActivity\(activeThread\.id, \{ conversationId: message\.conversationId, runId: message\.runId \}\) : null\);/);
+  assert.match(surfaceSource, /ChatStatusView\.answerActivityShown\(message, lastAnswerOfRun\.get\(messageRunKey\)\)\n\s+\? \(\) => codexBridge\.openActivity\(thread\.id, \{ conversationId: message\.conversationId, runId: message\.runId \}\) : null\);/);
   assert.match(css, /button\.egd-codex-message-activity:hover \{[^}]*background: var\(--egd-hover\);/);
   assert.match(css, /button\.egd-codex-message-activity:focus-visible \{[^}]*outline: var\(--egd-focus-outline\);/);
 });
@@ -212,20 +213,20 @@ test('Board answer controls keep their own keyboard focus identity when provider
 
 test('the status line steps aside by state, stays in the page, and keeps a way into the record', () => {
   assert.match(surfaceSource, /quiet: String\(statusQuiet\) \},/);
-  assert.match(surfaceSource, /const statusQuiet = workingInLog \|\| \(answerHoldsRecord && ChatStatusView\.statusRowQuiet\(\{/);
+  assert.match(surfaceSource, /const statusQuiet = workingInLog \|\| askingInLog \|\| sendingInLog \|\| \(answerHoldsRecord && ChatStatusView\.statusRowQuiet\(\{/);
   assert.match(css, /\.egd-codex-run-status\[data-quiet="true"\] \{ display: none; \}/);
   assert.match(surfaceSource, /ChatStatusView\.uncertainStatusText\(statusText, codex\.bridgeCheckedAt\)/);
   assert.match(surfaceSource, /data: \{ testid: 'chat-run-scope', completeness: resultScope\.completeness \} \}, `결과 범위: \$\{resultScope\.text\}`\)/);
   // B12: the list opens by state, once; drawing never closes it.
-  assert.match(surfaceSource, /if \(taskAttention\.changed\) codex\.taskAttentionSeen = taskAttention\.seen;\n\s+if \(taskAttention\.opened\) codex\.taskBoardOpen = true;/);
+  assert.match(surfaceSource, /if \(taskAttention\.changed\) codex\.taskAttentionSeen = taskAttention\.seen;\n\s+if \(taskAttention\.opened\) codex\.taskBoardOpen = !chatTaskLine\(/);
 });
 
 test('a lost connection is one line: state, when it was checked, retry; the rest folds', () => {
   const at = new Date(2026, 10, 14, 3, 12).getTime();
-  const offline = { state: 'offline', text: '연결이 끊겼습니다', action: '다시 시도', details: ['오류: TypeError: NetworkError'] };
+  const offline = { state: 'offline', text: '연결이 끊겼습니다', action: '다시 연결', details: ['오류: TypeError: NetworkError'] };
   const history = '로컬 기록을 확인하지 못했습니다. 기존 채팅과 초안은 유지됩니다.';
   assert.deepEqual(StatusView.connectionLine(offline, { localHistoryError: history, checkedAt: at }), {
-    state: 'offline', text: '연결이 끊겼습니다', action: '다시 시도', checked: '03:12 확인',
+    state: 'offline', text: '연결이 끊겼습니다', action: '다시 연결', checked: '03:12 확인',
     details: [history, '오류: TypeError: NetworkError'] }, 'the history failure sits under 자세히, not in a second box');
   assert.deepEqual(StatusView.connectionLine({ state: 'reconnecting', text: '다시 연결 중…', action: null, details: [] }),
     { state: 'reconnecting', text: '다시 연결 중…', action: null, checked: null, details: [] }, 'never checked: no time is made up');
@@ -238,16 +239,16 @@ test('a lost connection is one line: state, when it was checked, retry; the rest
 test('the connection notice draws that one line and the conversation drops its second box', () => {
   const state = { codex: { showBridgeDetails: false } };
   const build = new Function('el', 'codexBridgeNotice', 'ChatStatusView', 'state', `${declaration('buildCodexBridgeNotice')}\nreturn buildCodexBridgeNotice;`)(
-    node, codex => ({ state: codex.connected ? 'online' : 'offline', text: '연결이 끊겼습니다', action: '다시 시도', details: ['오류: TypeError: NetworkError'] }), StatusView, state);
+    node, codex => ({ state: codex.connected ? 'online' : 'offline', text: '연결이 끊겼습니다', action: '다시 연결', details: ['오류: TypeError: NetworkError'] }), StatusView, state);
   const at = new Date(2026, 10, 14, 3, 12).getTime();
   let retried = 0;
   const notice = build({ connected: false, bridgeCheckedAt: at, localHistoryStatus: 'error', localHistoryError: '로컬 기록을 확인하지 못했습니다.' }, { reconnectNow: () => { retried++; } });
   assert.equal(notice.props.data.bridgeState, 'offline');
   const [row, details] = notice.children;
-  assert.equal(textOf(row), '연결이 끊겼습니다03:12 확인다시 시도');
+  assert.equal(textOf(row), '연결이 끊겼습니다03:12 확인다시 연결');
   assert.equal(textOf(byTestId(notice, 'chat-bridge-checked')[0]), '03:12 확인');
   const [retry] = byTestId(notice, 'chat-bridge-retry');
-  assert.deepEqual([retry.tag, retry.props.type, retry.props.title, retry.props['aria-label']], ['button', 'button', '지금 다시 연결하기', '연결 다시 시도']);
+  assert.deepEqual([retry.tag, retry.props.type, retry.props.title, retry.props['aria-label']], ['button', 'button', '지금 다시 연결하기', '지금 다시 연결하기']);
   click(retry);
   assert.equal(retried, 1);
   assert.equal(details.tag, 'details');
@@ -293,4 +294,9 @@ test('Wave 2-C: calmRunStatusView shortens verbose run-status jargon while prese
   );
   assert.equal(StatusView.calmRunStatusView('승인 대기', '활동 보기').changed, false);
   assert.match(surfaceSource, /if \(typeof calmChatStatusRow === 'function'\) calmChatStatusRow\(conversation\);/);
+});
+
+test('an engine error is said on the room list as in a conversation', () => {
+  const panes = [...surfaceSource.matchAll(/const mainPane = el\('div', \{ class: 'egd-codex-chat-main egd-codex-chat-main-(\w+)'[\s\S]*?\n        \);/g)];
+  assert.deepEqual(panes.map(pane => [pane[1], pane[0].includes('\n          engineTrouble,\n')]), [['list', true], ['conversation', true]]);
 });

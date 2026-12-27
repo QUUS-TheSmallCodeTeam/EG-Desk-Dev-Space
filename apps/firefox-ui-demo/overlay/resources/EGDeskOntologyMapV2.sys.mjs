@@ -20,6 +20,10 @@ export const ONTOLOGY_SHARED_COPY = Object.freeze({
     lint_repair: '구조 정리',
     person_record: '직접 기록',
     person_edit: '직접 수정',
+    expire_overdue: '기한 지남 정리',
+    memory_shelve: '자동 치움',
+    memory_restore: '되살림',
+    memory_disagreement: '서로 다른 내용 표시',
   }),
   reverted: '되돌림',
   revert: '되돌리기',
@@ -283,7 +287,7 @@ const NON_SUBJECT_TYPES = new Set([
 const RETRACTED_STATUSES = new Set(['cancelled', 'canceled', 'retracted']);
 const DEFERRED_STATUSES = new Set(['deferred', 'on_hold', 'paused', 'hold']);
 
-const str = (v) => (typeof v === 'string' && v.trim() ? v.trim() : '');
+const str = (v) => typeof v === 'string' ? v.trim() : '';
 const ONTOLOGY_UNSAFE_CTRL_RE = /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g;
 const ONTOLOGY_LONE_SURROGATE_RE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
 const ONTOLOGY_SECRET_QUICK_RE = /(?:PRIVATE KEY|Bearer|Basic|eyJ|sk-|sk_|pk_|rk_|gh[pousr]_|github_pat_|xox[abprs]-|AKIA|ASIA|AIza|ya29\.|1\/\/0|:\/\/[^\s@]*:[^\s@]*@|(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|secret[_-]?key|client[_-]?secret|password|passwd|pwd)\s*[:=]|비밀번호|패스워드|암호|시크릿|토큰|키|[\u1100-\u11ff])/i;
@@ -374,17 +378,37 @@ const normTopic = (v) => str(v).normalize('NFKC').toLowerCase().replace(/\s+/g, 
 const normSubjectCompact = (v) => str(v).normalize('NFKC').toLowerCase().replace(/[\s_·•/\p{Pd}]+/gu, '');
 const normSearch = (v) => str(v).normalize('NFKC').toLowerCase();
 const searchTokens = (query) => normSearch(query).split(/\s+/).filter(Boolean);
+const searchKeys = (query) => searchTokens(query).map((token) => ({
+  token, key: token.replace(/[\s_·•/\p{Pd}]+/gu, ''),
+}));
 const matchesTokens = (tokens, fields) => {
   if (!tokens.length) return true;
-  const hay = fields.filter(Boolean).map(normSearch).join('\n');
-  const hayCompact = hay.replace(/\s+/g, '');
-  const hayKey = hay.replace(/[\s_·•/\p{Pd}]+/gu, '');
-  return tokens.every((tok) => {
-    if (hay.includes(tok)) return true;
-    if (tok.length >= 2 && hayCompact.includes(tok)) return true;
-    const tokKey = tok.replace(/[\s_·•/\p{Pd}]+/gu, '');
-    return tokKey.length >= 2 && hayKey.includes(tokKey);
-  });
+  const hay = fields.map(str).join('\n').normalize('NFKC').toLowerCase();
+  let compact, key;
+  for (const t of tokens) {
+    if (hay.includes(t.token)) continue;
+    // For a multi-character key, removing separators includes every
+    // whitespace-only match. Short keys still require the literal marks.
+    if (t.key.length >= 2) {
+      // Removing separators cannot change the order of the remaining
+      // characters. Reject misses before copying the whole normalized text.
+      if (key === undefined && t.key.length >= 3) {
+        let cursor = 0;
+        for (let i = 0; i < t.key.length; i++) {
+          const at = hay.indexOf(t.key[i], cursor);
+          if (at < 0) return false;
+          cursor = at + 1;
+        }
+      }
+      key ??= hay.replace(/[\s_·•/\p{Pd}]+/gu, '');
+      if (!key.includes(t.key)) return false;
+    } else {
+      if (t.token.length < 2) return false;
+      compact ??= hay.replace(/\s+/g, '');
+      if (!compact.includes(t.token)) return false;
+    }
+  }
+  return true;
 };
 export function splitTextBySearchQuery(text, query) {
   let raw = '';
@@ -509,6 +533,15 @@ const NON_MUTATING_AUDIT_KINDS = new Set([
   'dream_failed',
   'dream_timeout',
 ]);
+// Flag EGDESK_MEMORY_UPKEEP: what was put right in the background has its own newest slot, the same three as in helper/egdesk-ontology-window-log.mjs, so it never stands before the person's own undo.
+export const UPKEEP_LOG_KINDS = Object.freeze(new Set(['expire_overdue', 'memory_shelve', 'memory_restore', 'memory_disagreement']));
+export function ontologyLogSlotOf(row) {
+  if (row?.kind === 'place_topics' || row?.kind === 'place_sync') return 'place';
+  return UPKEEP_LOG_KINDS.has(row?.kind) || (row?.provenance?.source === 'memory-upkeep' && row.provenance.auto === true) ? 'upkeep' : 'own';
+}
+// Put away by the upkeep, by its own mark: a status another writer used is never mistaken for it. No answer uses such a memory; it can be brought back.
+const putAwayOf = (node) => (node?.status === 'expired' && typeof node.expiredAt === 'string' ? 'expired'
+  : node?.status === 'shelved' && typeof node.shelvedAt === 'string' ? 'shelved' : null);
 const isReversibleRawLog = (raw) => Boolean(
   raw
   && typeof raw === 'object'
@@ -522,7 +555,8 @@ const GENERIC_ROOM_NAMES = new Set(['Codex', 'Claude']);
 const own = (obj, key) => (obj && typeof key === 'string' && Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined);
 const sliceLabel = (v) => own(ONTOLOGY_MAP_V2_TEXT.timeSlices, v) || ONTOLOGY_MAP_V2_TEXT.timeSlices.unknown;
 const layerOf = (layer, type) => {
-  if (layer === 'physical' || type === 'hardware_resource' || type === 'DocumentCarrier') return 'physical';
+  if (layer === 'physical' || layer === 'virtual') return layer;
+  if (type === 'hardware_resource' || type === 'DocumentCarrier') return 'physical';
   return 'virtual';
 };
 const stripSliceTail = (label) => str(label).replace(/\s*·\s*(?:과거|현재|미래)$/, '').trim();
@@ -670,6 +704,7 @@ function sanitizeVpcHostId(value) {
 }
 
 function sanitizeVpcIdToken(value, maxLen = 128) {
+  if (typeof value !== 'string' || !value) return null;
   const s = str(value).replace(ONTOLOGY_UNSAFE_CTRL_RE, '').replace(ONTOLOGY_LONE_SURROGATE_RE, '').trim();
   if (!s || s.length > maxLen) return null;
   if (VPC_RAW_PATH_RE.test(s) || /[\\/]/.test(s) || s.includes('..')) return null;
@@ -877,17 +912,23 @@ function summarizeLogEntry(entry, index) {
 }
 
 function mergeEvidence(logEntries, extra = {}) {
-  const entries = (Array.isArray(logEntries) ? logEntries : []).slice().sort((a, b) => b.index - a.index);
+  if (!Array.isArray(logEntries) || !logEntries.length) {
+    return {
+      conversationIds: [], conversationId: null, roomName: null, turnIds: [],
+      answerIds: [], answerId: null, quotes: [], messageSnippets: [], logEntries: [], isSeed: true,
+      ...extra,
+    };
+  }
+  const entries = logEntries.slice();
+  if (entries.length > 1) entries.sort((a, b) => b.index - a.index);
+  // Most observations contain no conversation or quotations. Allocate the
+  // deduplication sets only for the fields we actually see in this receipt.
+  let convSeen, turnSeen, ansSeen, quoteKeys, snipSeen;
   const conversationIds = [];
-  const convSeen = new Set();
   const turnIds = [];
-  const turnSeen = new Set();
   const answerIds = [];
-  const ansSeen = new Set();
   const quotes = [];
-  const quoteKeys = new Set();
   const messageSnippets = [];
-  const snipSeen = new Set();
   let roomName = null;
   let vpcOriginHost = null;
   let vpcResourceHost = null;
@@ -898,7 +939,7 @@ function mergeEvidence(logEntries, extra = {}) {
   let vpcLeaseId = null;
   let vpcLeaseRevision = null;
   for (const entry of entries) {
-    if (entry.conversationId && !convSeen.has(entry.conversationId)) { convSeen.add(entry.conversationId); conversationIds.push(entry.conversationId); }
+    if (entry.conversationId && !(convSeen ??= new Set()).has(entry.conversationId)) { convSeen.add(entry.conversationId); conversationIds.push(entry.conversationId); }
     if (!roomName && entry.roomName) roomName = entry.roomName;
     if (!entry.reverted && !entry.revertedAt) {
       if (!vpcOriginHost && entry.originHost) vpcOriginHost = entry.originHost;
@@ -912,10 +953,11 @@ function mergeEvidence(logEntries, extra = {}) {
         if (vpcLeaseRevision === null && Number.isInteger(entry.leaseRevision)) vpcLeaseRevision = entry.leaseRevision;
       }
     }
-    for (const tid of entry.turnIds) if (!turnSeen.has(tid)) { turnSeen.add(tid); turnIds.push(tid); }
-    if (entry.answerId && !ansSeen.has(entry.answerId)) { ansSeen.add(entry.answerId); answerIds.push(entry.answerId); }
-    if (entry.messageSnippet && !snipSeen.has(entry.messageSnippet)) { snipSeen.add(entry.messageSnippet); messageSnippets.push(entry.messageSnippet); }
+    for (const tid of entry.turnIds) if (!(turnSeen ??= new Set()).has(tid)) { turnSeen.add(tid); turnIds.push(tid); }
+    if (entry.answerId && !(ansSeen ??= new Set()).has(entry.answerId)) { ansSeen.add(entry.answerId); answerIds.push(entry.answerId); }
+    if (entry.messageSnippet && !(snipSeen ??= new Set()).has(entry.messageSnippet)) { snipSeen.add(entry.messageSnippet); messageSnippets.push(entry.messageSnippet); }
     for (const span of entry.evidence) {
+      quoteKeys ??= new Set();
       const k = `${span.turnId || ''}\0${span.start ?? ''}\0${span.end ?? ''}\0${span.quote}`;
       if (quoteKeys.has(k)) continue;
       quoteKeys.add(k);
@@ -975,7 +1017,7 @@ function pushMapList(map, key, value) {
   }
 }
 
-function buildSnapshotParts(snapshot, ownOccurrences, nodesById, logsByRef, logsByNode, factsByOccurrence) {
+function buildSnapshotParts(snapshot, ownOccurrences, nodesById, logsByRef, factsByOccurrence, readerProofs) {
   const own = Array.isArray(ownOccurrences) ? ownOccurrences : [];
   const byRef = new Map(own.map((o) => [o.refId, o]));
   const childrenByParent = new Map();
@@ -1002,13 +1044,16 @@ function buildSnapshotParts(snapshot, ownOccurrences, nodesById, logsByRef, logs
       const label = str(occ.label) || str(concept?.label) || str(occ.conceptId) || str(occ.refId) || ONTOLOGY_MAP_V2_TEXT.evidenceFields.unnamed;
       const parentLabel = parent ? (str(parent.label) || str(nodesById.get(parent.conceptId)?.label) || str(parent.conceptId)) : null;
       const layer = layerOf(occ.layer, concept?.type);
-      const logs = [...(logsByRef.get(occ.refId) || []), ...(logsByNode.get(occ.conceptId) || [])];
+      // A statement about a concept is not evidence for every occurrence of it.
+      const logs = logsByRef.get(occ.refId) || [];
       const partFacts = (factsByOccurrence.get(occ.refId) || []).slice();
       ordered.push({
         itemKey: `part:${occ.refId}`,
         id: occ.refId,
         refId: occ.refId,
         conceptId: occ.conceptId,
+        conceptLabel: str(concept?.label),
+        readerProof: readerProofs.get(occ.refId) || null,
         snapshotId: snapshot.snapshotId,
         subjectId: snapshot.subjectId,
         timeSlice: snapshot.timeSlice,
@@ -1020,7 +1065,7 @@ function buildSnapshotParts(snapshot, ownOccurrences, nodesById, logsByRef, logs
         layer,
         depth,
         facts: partFacts,
-        evidence: mergeEvidence(logs, { path: str(concept?.ontologyPath || concept?.path) || null }),
+        evidence: mergeEvidence(logs, { path: str(occ.sourcePath || snapshot.sourcePath) || null }),
       });
       const children = childrenByParent.get(occ.refId);
       if (children && children.length) {
@@ -1043,6 +1088,80 @@ function buildSnapshotParts(snapshot, ownOccurrences, nodesById, logsByRef, logs
   };
 }
 
+// Search only the projected, visible records. The reader keeps the full view
+// for receipts and takes its matching subjects from this same snapshot.
+function searchWorldSubjects(subjects, tokens, rooms, activeRoom) {
+  const roomNames = new Map();
+  for (const room of rooms) {
+    if (activeRoom !== 'all' && room.id !== activeRoom) continue;
+    if (room.logCount && room.roomName && !looksLikeInternalKey(room.roomName)) roomNames.set(room.id, room.roomName);
+  }
+  const evFields = (ev) => [
+    ev?.roomName,
+    ev?.conversationId && roomNames.has(ev.conversationId)
+      && ev.logEntries?.some(e => !e.reverted && !e.revertedAt && e.conversationId === ev.conversationId)
+      ? roomNames.get(ev.conversationId) : null,
+    ...(Array.isArray(ev?.quotes) ? ev.quotes.map((q) => q?.quote) : []),
+    ...(Array.isArray(ev?.messageSnippets) ? ev.messageSnippets : []),
+  ];
+  const factMatches = (f, subjLabel = '') => matchesTokens(tokens, [f.displayFact, f.value, f.attribute, f.label, f.occurrenceLabel, f.time, subjLabel, f.id, ...evFields(f.evidence)]);
+  const partNames = p => p.readerProof?.name ? [p.label, p.readerProof.name, p.readerProof.concept] : [p.label];
+  const partMatches = (p, subjLabel = '') => matchesTokens(tokens, [...partNames(p), p.conceptId, p.parentLabel, subjLabel, ...(p.facts || []).map((f) => f.displayFact || f.value), ...evFields(p.evidence)]);
+  const snapMatches = (s, subjLabel = '') => matchesTokens(tokens, [s.label, s.planText, s.plannedTime, s.pastTime, subjLabel, ...(s.parts?.all || []).flatMap(partNames), ...evFields(s.evidence)]);
+  const thoughtMatches = (t, subjLabel = '') => matchesTokens(tokens, [t.statement, t.topic, t.kindLabel, t.facetLabel, subjLabel, ...evFields(t.evidence)]);
+  const sourceMatches = (s, subjLabel = '') => matchesTokens(tokens, [s.statement, s.source, s.topic, subjLabel, ...evFields(s.evidence)]);
+
+  const filteredSubjects = [];
+  for (const subj of subjects) {
+    const subjOwnMatch = matchesTokens(tokens, [subj.label, subj.readerLabel, subj.id, subj.kindLabel]);
+    if (subjOwnMatch) {
+      filteredSubjects.push(subj);
+      continue;
+    }
+    const nextTimeColumns = {};
+    const nextSnaps = [], nextFacts = [], nextThoughts = [];
+    for (const slice of [...TIME_COLUMNS, 'possible']) {
+      const col = subj.timeColumns[slice];
+      const colSnaps = (col.snapshots || []).filter((s) => snapMatches(s, subj.label)).map((s) => {
+        const snapSelf = matchesTokens(tokens, [s.label, s.planText, s.plannedTime, s.pastTime, subj.label, ...evFields(s.evidence)]);
+        if (snapSelf) return s;
+        return {
+          ...s,
+          parts: {
+            ...s.parts,
+            physical: (s.parts.physical || []).filter((p) => partMatches(p, subj.label)),
+            virtual: (s.parts.virtual || []).filter((p) => partMatches(p, subj.label)),
+          },
+        };
+      });
+      const colFacts = (col.facts || []).filter((f) => factMatches(f, subj.label));
+      const colThoughts = (col.thoughts || []).filter((t) => thoughtMatches(t, subj.label));
+      nextTimeColumns[slice] = { snapshots: colSnaps, facts: colFacts, thoughts: colThoughts };
+      if (slice !== 'possible') for (const snap of colSnaps) nextSnaps.push(snap);
+      for (const fact of colFacts) nextFacts.push(fact);
+      for (const thought of colThoughts) nextThoughts.push(thought);
+    }
+    const nextSources = (subj.sourceStatements || []).filter((s) => sourceMatches(s, subj.label));
+    const nextParts = {
+      physical: (subj.parts.physical || []).filter((p) => partMatches(p, subj.label)),
+      virtual: (subj.parts.virtual || []).filter((p) => partMatches(p, subj.label)),
+    };
+    const hasAny = nextSnaps.length > 0 || nextFacts.length > 0 || nextThoughts.length > 0
+      || nextSources.length > 0 || nextParts.physical.length > 0 || nextParts.virtual.length > 0;
+    if (!hasAny) continue;
+    filteredSubjects.push({
+      ...subj,
+      snapshots: nextSnaps,
+      timeColumns: nextTimeColumns,
+      parts: nextParts,
+      facts: nextFacts,
+      thoughts: nextThoughts,
+      sourceStatements: nextSources,
+    });
+  }
+  return { filteredSubjects, factMatches, sourceMatches, thoughtMatches };
+}
+
 /**
  * buildOntologyWorldModel(graph, { roomId = 'all', subjectId = null })
  * Builds the complete power-user debugging view model from a stored ontology graph.
@@ -1057,14 +1176,14 @@ export function buildOntologyWorldModel(graph, options = {}) {
   }
 }
 
-function _buildOntologyWorldModelImpl(graph, { roomId = 'all', subjectId = null, factSplit, resolveRoomName = null, query = '', _alreadyFiltered = false } = {}) {
+function _buildOntologyWorldModelImpl(graph, { roomId = 'all', subjectId = null, factSplit, resolveRoomName = null, query = '', _alreadyFiltered = false, _subjectsOnly = false } = {}) {
   const factSplitOn = factSplit === undefined ? graph?.factSplit === true : factSplit === true;
-  const tokens = searchTokens(query);
+  const tokens = searchKeys(query);
   let safeGraph = graph;
   if (_alreadyFiltered !== true) {
     const prohibited = collectProhibitedRecords(graph);
     if (prohibited.ids.size > 0 || prohibited.hasProhibited === true) {
-      safeGraph = filterProhibitedGraph(graph, prohibited.ids);
+      safeGraph = filterCollectedGraph(graph, prohibited);
     }
   }
   const nodes = Array.isArray(safeGraph?.nodes) ? safeGraph.nodes.filter((n) => n && typeof n === 'object') : [];
@@ -1086,18 +1205,11 @@ function _buildOntologyWorldModelImpl(graph, { roomId = 'all', subjectId = null,
 
   // 1. Index log entries & rooms
   const logSummaries = rawLog.map((entry, index) => summarizeLogEntry(entry, index));
-  const isPlaceObsKind = (kind) => kind === 'place_topics' || kind === 'place_sync';
-  let newestNonRevertedUser = null;
-  let newestNonRevertedPlace = null;
-  for (let i = rawLog.length - 1; i >= 0; i -= 1) {
+  const newestBySlot = new Map(); // 'place' | 'upkeep' | 'own' -> the changeId that can be taken back
+  for (let i = graph?.windowLog === true ? rawLog.length - 1 : -1; i >= 0 && newestBySlot.size < 3; i -= 1) {
     if (!isReversibleRawLog(rawLog[i])) continue;
-    const summary = logSummaries[i];
-    if (isPlaceObsKind(summary.kind)) {
-      if (!newestNonRevertedPlace) newestNonRevertedPlace = summary;
-    } else if (!newestNonRevertedUser) {
-      newestNonRevertedUser = summary;
-    }
-    if (newestNonRevertedUser && newestNonRevertedPlace) break;
+    const slot = ontologyLogSlotOf(rawLog[i]);
+    if (!newestBySlot.has(slot)) newestBySlot.set(slot, logSummaries[i].changeId);
   }
   const logsByNode = new Map();
   const logsBySnapshot = new Map();
@@ -1140,6 +1252,8 @@ function _buildOntologyWorldModelImpl(graph, { roomId = 'all', subjectId = null,
       if (item.collection === 'nodes') {
         const key = str(item.key) || str(item.record?.id);
         if (key) { pushMapList(logsByNode, key, summary); createdNodeIds.add(key); }
+      } else if (item.collection === 'edges' && raw.kind === 'memory_disagreement') {
+        pushMapList(logsByNode, str(item.record?.target), summary); // the memory another one disagrees with
       } else if (item.collection === 'snapshots') {
         pushMapList(logsBySnapshot, str(item.key) || str(item.record?.snapshotId), summary);
       } else if (item.collection === 'occurrences') {
@@ -1171,18 +1285,13 @@ function _buildOntologyWorldModelImpl(graph, { roomId = 'all', subjectId = null,
   const filteredLogs = (activeRoom === 'all' ? logSummaries : logSummaries.filter((l) => l.conversationId === activeRoom))
     .slice()
     .reverse()
-    .map((entry) => ({
-      ...entry,
-      itemKey: `log:${entry.changeId}`,
-      canRevert: graph?.windowLog === true && !entry.reverted && (
-        isPlaceObsKind(entry.kind)
-          ? newestNonRevertedPlace?.changeId === entry.changeId
-          : newestNonRevertedUser?.changeId === entry.changeId
-      ),
-      evidence: mergeEvidence([entry]),
-    }));
-  const activeLogCount = logSummaries.filter((l) => !l.reverted).length;
-  const activeFilteredLogCount = filteredLogs.filter((l) => !l.reverted).length;
+    .map((entry) => {
+      const canRevert = graph?.windowLog === true && !entry.reverted && newestBySlot.get(ontologyLogSlotOf(rawLog[entry.index])) === entry.changeId;
+      // The reader takes its receipts from the records, and only reads
+      // summaries from this log. The inspector also opens individual rows.
+      if (_subjectsOnly) return { ...entry, canRevert };
+      return { ...entry, itemKey: `log:${entry.changeId}`, canRevert, evidence: mergeEvidence([entry]) };
+    });
 
   // 2. Index conflict edges & world_part ownership & statement_source edges
   const contradictsById = new Map();
@@ -1193,6 +1302,7 @@ function _buildOntologyWorldModelImpl(graph, { roomId = 'all', subjectId = null,
   for (const edge of edges) {
     const rel = edge.relation || edge.kind;
     if (rel === 'contradicts' && str(edge.source) && str(edge.target)) {
+      if (putAwayOf(nodesById.get(edge.source)) || putAwayOf(nodesById.get(edge.target))) continue; // one of them is not told any more: nothing is left to choose
       pushMapList(contradictsById, edge.source, edge.target);
       pushMapList(contradictsById, edge.target, edge.source);
     } else if (rel === 'includes-part' && str(edge.source) && str(edge.target)) {
@@ -1341,6 +1451,7 @@ function _buildOntologyWorldModelImpl(graph, { roomId = 'all', subjectId = null,
     const factStatus = str(node.status).toLowerCase();
     const isRetracted = RETRACTED_STATUSES.has(factStatus);
     const isDeferred = DEFERRED_STATUSES.has(factStatus);
+    const putAway = putAwayOf(node);
     const rawSlice = ['past', 'present', 'future'].includes(node.timeSlice)
       ? node.timeSlice
       : (snap && ['past', 'present', 'future'].includes(snap.timeSlice))
@@ -1403,6 +1514,7 @@ function _buildOntologyWorldModelImpl(graph, { roomId = 'all', subjectId = null,
       status: factStatus || null,
       retracted: isRetracted,
       deferred: isDeferred,
+      ...(putAway ? { putAway } : {}),
       contradicts: (contradictsById.get(node.id) || []).slice(),
       scope: node.scope || null,
       scopeTag: scopeTag(node.scope),
@@ -1420,10 +1532,50 @@ function _buildOntologyWorldModelImpl(graph, { roomId = 'all', subjectId = null,
 
   // 5. Build snapshots & snapshot parts inside each subject
   const planChangeIndex = snapshots.length > 0 ? buildPlanChangeIndex(rawLog) : null;
+  // Keep links on the receiving snapshot. Both endpoints must still be in the
+  // scoped graph. Never rebuild links from a snapshot's unfiltered document.
+  const incomingBySnapshot = new Map();
+  const readerProofs = new Map();
+  const seenProofs = new Set();
+  const readerOnly = safeGraph?.readerOnly === true;
+  const publicReader = readerOnly && safeGraph.schemaVersion === 3 && safeGraph.mapV2 === true && publicReaderRow(safeGraph);
+  // An observation can supply several workspace snapshots. Compare it only
+  // within this public projection, without passing the source ID to the UI.
+  const observationKeys = new Map();
+  for (const row of Array.isArray(safeGraph?.readerEvidence) ? safeGraph.readerEvidence : []) {
+    const occ = occurrencesByRef.get(row?.refId);
+    if (!occ || occ.snapshotId !== row.snapshotId) continue;
+    if (seenProofs.has(occ.refId)) {
+      readerProofs.delete(occ.refId);
+      continue;
+    }
+    seenProofs.add(occ.refId);
+    const activePlan = publicReader && row.kind === 'plan' &&
+      isActiveReaderPlan(row, occ, snapshotsById.get(occ.snapshotId), nodesById);
+    const proof = describeReaderProof(row, occ.layer, readerOnly, activePlan);
+    // A plugin declaration has no placement on the device diagram. It can
+    // still be the same observed declaration in two different snapshots.
+    const declaration = proof?.declaration && !proof.role && proof.engine && row.source === 'inspection'
+      && row.environment === 'workspace' && occ.layer === 'virtual';
+    if (proof?.verified && safeGraph.readerOnly === true && occ.parentRef &&
+        ((proof.role && occ.role === proof.role) || declaration) &&
+        typeof occ.evidenceId === 'string' && occ.evidenceId && nodesById.get(occ.evidenceId)?.about === occ.conceptId) {
+      if (!observationKeys.has(occ.evidenceId)) observationKeys.set(occ.evidenceId, 'observation-' + observationKeys.size);
+      proof.observationKey = observationKeys.get(occ.evidenceId);
+    }
+    if (proof) readerProofs.set(occ.refId, proof);
+  }
+  for (const link of Array.isArray(safeGraph?.referenceEdges) ? safeGraph.referenceEdges : []) {
+    const source = occurrencesByRef.get(link?.sourceRef);
+    const target = occurrencesByRef.get(link?.targetRef);
+    if (!source || !target || !target.snapshotId || source.subjectId !== target.subjectId) continue;
+    const { sourceRef, targetRef, relation } = link;
+    pushMapList(incomingBySnapshot, target.snapshotId, { sourceRef, targetRef, relation });
+  }
   for (const snap of snapshots) {
     const subj = subjectsById.get(snap.subjectId);
     if (!subj) continue;
-    const parts = buildSnapshotParts(snap, occurrencesBySnapshot.get(snap.snapshotId) || [], nodesById, logsByRef, logsByNode, factsByOccurrence);
+    const parts = buildSnapshotParts(snap, occurrencesBySnapshot.get(snap.snapshotId) || [], nodesById, logsByRef, factsByOccurrence, readerProofs);
     const snapLogs = [...(logsBySnapshot.get(snap.snapshotId) || []), ...(logsByNode.get(snap.id) || [])];
     const snapNode = nodesById.get(snap.id) || null;
     const snapStatus = str(snap.status).toLowerCase();
@@ -1445,12 +1597,22 @@ function _buildOntologyWorldModelImpl(graph, { roomId = 'all', subjectId = null,
       status: str(snap.status) || 'observed',
       statusLabel: own(ONTOLOGY_MAP_V2_TEXT.snapshotStatuses, snap.status) || str(snap.status) || '',
       continuesFrom: str(snap.continuesFrom) || null,
+      links: incomingBySnapshot.get(snap.snapshotId) || [],
+      evidenceAt: str(snap.evidenceAt) || parts.root?.readerProof?.at || '',
+      readerOnly: safeGraph?.readerOnly === true,
+      needsProof: Boolean(safeGraph?.readerOnly === true || snap.capabilitySubject || snapNode?.capability),
+      example: snap.example === true || (safeGraph?.sourceRoot === 'ontology' && !snap.capabilitySubject && !snapLogs.length),
+      composite: Boolean(snap.capabilitySubject || (safeGraph?.readerOnly === true && parts.all.length > 1)),
       plannedTime: formatTimeRecord(snap.plannedTime) || null,
       pastTime: formatTimeRecord(snap.pastTime) || null,
       ...(planText ? { planText } : {}),
       parts,
       evidence: mergeEvidence(snapLogs, { path: str(snap.sourcePath || snapNode?.ontologyPath || snapNode?.path) || null }),
     };
+    if (snapItem.readerOnly && (!subj.readerLabel || slice === 'present')) {
+      const title = readerRecordTitle(snapItem);
+      if (title) subj.readerLabel = title;
+    }
     subj.snapshots.push(snapItem);
     subj.timeColumns[slice].snapshots.push(snapItem);
     for (const p of parts.physical) subj.parts.physical.push(p);
@@ -1530,16 +1692,19 @@ function _buildOntologyWorldModelImpl(graph, { roomId = 'all', subjectId = null,
   }
 
   // 7. Source statements (누가, 말한 때, 가리키는 때)
-  const subjectByNormLabel = new Map();
-  for (const subj of subjectsById.values()) {
-    const key = normTopic(subj.label);
-    if (key && !subjectByNormLabel.has(key)) subjectByNormLabel.set(key, subj);
-  }
+  let subjectByNormLabel;
   const sourceStatements = [];
   for (const node of nodes) {
     if (node.type !== 'source_statement') continue;
     const logs = logsByNode.get(node.id) || [];
     if (!inRoom(logs)) continue;
+    if (!subjectByNormLabel) {
+      subjectByNormLabel = new Map();
+      for (const subj of subjectsById.values()) {
+        const key = normTopic(subj.label);
+        if (key && !subjectByNormLabel.has(key)) subjectByNormLabel.set(key, subj);
+      }
+    }
     const stated = str(node.statedTimeSlice) || str(node.timeSlice) || 'unknown';
     const referenced = str(node.referencedTimeSlice) || 'unknown';
     const topic = str(node.topic) || str(node.label) || '';
@@ -1568,7 +1733,7 @@ function _buildOntologyWorldModelImpl(graph, { roomId = 'all', subjectId = null,
 
   // 8. Document claims & Term senses
   const claims = [];
-  for (const node of nodes) {
+  for (const node of _subjectsOnly ? [] : nodes) {
     if (node.type !== 'document_claim' && node.type !== 'ConceptSense') continue;
     const logs = logsByNode.get(node.id) || [];
     if (!inRoom(logs)) continue;
@@ -1590,7 +1755,7 @@ function _buildOntologyWorldModelImpl(graph, { roomId = 'all', subjectId = null,
 
   // 9. Saved questions & holds (from filtered membrainLog)
   const questionsAndHolds = [];
-  for (const logItem of filteredLogs) {
+  for (const logItem of _subjectsOnly ? [] : filteredLogs) {
     if (logItem.kind !== 'dream_question' && logItem.kind !== 'dream_hold') continue;
     const qk = logItem.kind === 'dream_question' ? 'question' : 'hold';
     questionsAndHolds.push({
@@ -1726,7 +1891,7 @@ function _buildOntologyWorldModelImpl(graph, { roomId = 'all', subjectId = null,
           const targetSubj = subjectInfoById.get(targetId);
           return {
             id: targetId,
-            label: sanitizeHumanLabel(targetSubj?.label || targetId),
+            label: sanitizeHumanLabel(targetSubj?.readerLabel || targetSubj?.label || targetId),
             relationCount: meta.count,
             ...(meta.sharedLabel ? { sharedLabel: meta.sharedLabel } : {}),
           };
@@ -1736,6 +1901,12 @@ function _buildOntologyWorldModelImpl(graph, { roomId = 'all', subjectId = null,
       : [];
   }
 
+  // The list does its own selection and highlighting. It needs neither
+  // the debug inspector index nor a second set of flat search results.
+  if (_subjectsOnly) return { activeRoom, rooms, subjects, logs: filteredLogs };
+  const activeLogCount = logSummaries.filter((l) => !l.reverted).length;
+  const activeFilteredLogCount = filteredLogs.filter((l) => !l.reverted).length;
+
   // Optional live text search filtering (active only when query is non-empty)
   let outSubjects = subjects;
   let outFacts = allFacts;
@@ -1744,71 +1915,14 @@ function _buildOntologyWorldModelImpl(graph, { roomId = 'all', subjectId = null,
   let outClaims = claims;
   let outQuestionsAndHolds = questionsAndHolds;
   if (tokens.length > 0) {
-    const evFields = (ev) => [
-      ev?.roomName,
-      ...(Array.isArray(ev?.quotes) ? ev.quotes.map((q) => q?.quote) : []),
-      ...(Array.isArray(ev?.messageSnippets) ? ev.messageSnippets : []),
-    ];
-    const factMatches = (f, subjLabel = '') => matchesTokens(tokens, [f.displayFact, f.value, f.attribute, f.label, f.occurrenceLabel, f.time, subjLabel, f.id, ...evFields(f.evidence)]);
-    const partMatches = (p, subjLabel = '') => matchesTokens(tokens, [p.label, p.conceptId, p.parentLabel, subjLabel, ...(p.facts || []).map((f) => f.displayFact || f.value), ...evFields(p.evidence)]);
-    const snapMatches = (s, subjLabel = '') => matchesTokens(tokens, [s.label, s.planText, s.plannedTime, s.pastTime, subjLabel, ...(s.parts?.all || []).map((p) => p.label), ...evFields(s.evidence)]);
-    const thoughtMatches = (t, subjLabel = '') => matchesTokens(tokens, [t.statement, t.topic, t.kindLabel, t.facetLabel, subjLabel, ...evFields(t.evidence)]);
-    const sourceMatches = (s, subjLabel = '') => matchesTokens(tokens, [s.statement, s.source, s.topic, subjLabel, ...evFields(s.evidence)]);
+    const { filteredSubjects, factMatches, sourceMatches, thoughtMatches } = searchWorldSubjects(subjects, tokens, rooms, activeRoom);
     const claimMatches = (c) => matchesTokens(tokens, [c.title, c.text, c.context, c.kindLabel]);
     const qhMatches = (q) => matchesTokens(tokens, [q.reason, q.about, q.kindLabel]);
-
-    const filteredSubjects = [];
-    for (const subj of subjects) {
-      const subjOwnMatch = matchesTokens(tokens, [subj.label, subj.id, subj.kindLabel]);
-      if (subjOwnMatch) {
-        filteredSubjects.push(subj);
-        continue;
-      }
-      const nextTimeColumns = {};
-      for (const slice of [...TIME_COLUMNS, 'possible']) {
-        const col = subj.timeColumns[slice];
-        const colSnaps = (col.snapshots || []).filter((s) => snapMatches(s, subj.label)).map((s) => {
-          const snapSelf = matchesTokens(tokens, [s.label, s.planText, s.plannedTime, s.pastTime, subj.label, ...evFields(s.evidence)]);
-          if (snapSelf) return s;
-          return {
-            ...s,
-            parts: {
-              ...s.parts,
-              physical: (s.parts.physical || []).filter((p) => partMatches(p, subj.label)),
-              virtual: (s.parts.virtual || []).filter((p) => partMatches(p, subj.label)),
-            },
-          };
-        });
-        const colFacts = (col.facts || []).filter((f) => factMatches(f, subj.label));
-        const colThoughts = (col.thoughts || []).filter((t) => thoughtMatches(t, subj.label));
-        nextTimeColumns[slice] = { snapshots: colSnaps, facts: colFacts, thoughts: colThoughts };
-      }
-      const nextSnaps = TIME_COLUMNS.flatMap((sl) => nextTimeColumns[sl].snapshots);
-      const nextFacts = [...TIME_COLUMNS, 'possible'].flatMap((sl) => nextTimeColumns[sl].facts);
-      const nextThoughts = [...TIME_COLUMNS, 'possible'].flatMap((sl) => nextTimeColumns[sl].thoughts);
-      const nextSources = (subj.sourceStatements || []).filter((s) => sourceMatches(s, subj.label));
-      const nextParts = {
-        physical: (subj.parts.physical || []).filter((p) => partMatches(p, subj.label)),
-        virtual: (subj.parts.virtual || []).filter((p) => partMatches(p, subj.label)),
-      };
-      const hasAny = nextSnaps.length > 0 || nextFacts.length > 0 || nextThoughts.length > 0
-        || nextSources.length > 0 || nextParts.physical.length > 0 || nextParts.virtual.length > 0;
-      if (!hasAny) continue;
-      filteredSubjects.push({
-        ...subj,
-        snapshots: nextSnaps,
-        timeColumns: nextTimeColumns,
-        parts: nextParts,
-        facts: nextFacts,
-        thoughts: nextThoughts,
-        sourceStatements: nextSources,
-      });
-    }
     const matchedSubjectIds = new Set(filteredSubjects.map((s) => s.id));
     outSubjects = filteredSubjects;
     outFacts = allFacts.filter((f) => {
       const subjObj = f.subjectId ? subjectsById.get(f.subjectId) : null;
-      return (f.subjectId && matchedSubjectIds.has(f.subjectId) && matchesTokens(tokens, [subjObj?.label, subjObj?.id, subjObj?.kindLabel]))
+      return (f.subjectId && matchedSubjectIds.has(f.subjectId) && matchesTokens(tokens, [subjObj?.label, subjObj?.readerLabel, subjObj?.id, subjObj?.kindLabel]))
         || factMatches(f, subjObj?.label || '');
     });
     outSourceStatements = sourceStatements.filter((s) => sourceMatches(s));
@@ -1928,6 +2042,372 @@ export const ONTOLOGY_HUMAN_NARROW_MAX_WIDTH = 740;
 export const ONTOLOGY_HUMAN_COMPACT_MAX_WIDTH = 480;
 
 export const ONTOLOGY_HUMAN_MAP_TEXT = Object.freeze({
+  reader: Object.freeze({
+    name: '구성과 변화',
+    explore: '둘러보기', textMode: '글로 보기', sceneMode: '장면으로 보기',
+    openCase: '구성 펼치기', closeCase: '구성 접기', resetScene: '전체 보기',
+    flipTag: '뒷면 보기', readFront: '앞면 보기', related: (n) => '다른 위치 ' + n + '곳',
+    unfold: (when) => when + ' 겹쳐 보기', enter: (when) => when + ' 보기',
+    onTop: (when, amount) => when + ' ' + amount + '%',
+    dragTime: '끌어 보기', unfoldPlan: '계획 펼치기', unfoldPast: '과거 겹치기',
+    lift: (when) => when + '만 보기', fold: '접기', resume: '다시 겹치기',
+    recordedOnly: '설정에 적힘', now: '지금', missingIn: (name, when) => name + ' · ' + when + ' 기록 없음',
+    declarationCount: (n) => '선언 ' + n + '개',
+    outline: (when, label) => (when === 'present' ? '지금은 ' : '계획은 ') + label,
+    openNotes: '연결과 근거', diagram: '구성 살펴보기',
+    numberOfParts: (n) => '구성 ' + n + '개',
+    inside: (name, layer) => name + ' 안의 ' + layer + ' 구성',
+    sharedLabel: '양쪽 기록에 있지만 같은 부품인지는 미확인',
+    shift: (type, name) => '계획 · ' + type + ' → ' + name,
+    slices: Object.freeze({ past: '과거', present: '현재', future: '계획' }),
+    layer: Object.freeze({ physical: '물리', virtual: '가상' }),
+    link: Object.freeze({
+      continues_as: '이어짐', reconfigured_as: '구성 변경', replaced_by: '교체', migrates_to: '전환',
+      implemented_by: '구현 수단', refers_to: '참조', runs_on: '실행 환경',
+      depends_on: '의존', connected_to: '연결', instance_of: '해당 개념',
+    }),
+    reading: '구성 시점 선택',
+    scrub: '해를 끌어 기록을 넘겨 보세요',
+    earlier: '끌면 이전 기록', later: '끌면 다음 기록', between: '이 사이는 기록이 없어요',
+    board: '탁자에 놓기', unpin: '탁자에서 빼기', compareHint: '하나 더 놓으면 견줘요',
+    sources: '기록 출처', personal: '내 기록', devWiki: '개발 위키',
+    sourceLoading: '개발 위키를 읽고 있어요.', sourceFailed: '개발 위키를 열 수 없어요.',
+    sourceRetry: '다시 시도', sourceEmpty: '이 작업 폴더에 공개된 기록이 없어요.', refreshSource: '새로고침',
+    sourceRecheck: '원본이 바뀌었거나 읽히지 않아 지금 상태를 확인할 수 없어요.',
+    sourcePartial: '원본이 바뀌었거나 읽히지 않은 기록은 현재 근거에서 뺐어요.',
+    savedPartial: '저장할 때 원본을 다시 확인할 수 없었던 기록은 현재 근거에서 뺐어요.',
+    pieces: '구성 조각', exploded: '단면 보기', scenic: '풍경 보기',
+    contained: '포함', within: (place) => place + ' 안', moveHint: '조각을 당겨 보세요',
+    joint: '두 구성 맞대기', timeShift: '시점을 옮기면 조각이 바뀝니다',
+    pinnedTime: '이때의 기록 고정', dragForDetails: '옮기면 연결이 보여요', touched: '놓으면 맞대어 봅니다',
+    registeredPair: '두 설정을 맞대어 보세요', missingHere: '이 시점에 확인한 기록이 없어요.',
+    onlyHere: (engine, line) => engine + ' · ' + line, inThisList: '이 세션의 목록에서 확인',
+    hookStageOnly: '목록과 승인은 실제 실행과 따로 기록합니다.',
+    noInstall: '이 세션의 목록만 확인한 기록이에요.',
+    sameRole: '같은 개념의 서로 다른 기록', sessionOnly: '그때의 세션',
+    readCount: (n, total) => n === total ? n + '개' : total + '개 중 ' + n + '개',
+    timeOnly: '시간 선택', previousRecord: '한 기록 전', nextRecord: '다음 기록',
+    matching: (a,b) => a + ' ↔ ' + b, headline: (engine) => engine + ' 훅',
+    owner: '작업 폴더', who: '이 설정', appearanceRole: '기록에 나타난 대상',
+    hostDefault: 'Mac', runtime: '실행 환경', currentSession: '이 세션의 확인 기록',
+    pull: '끌어 보세요', dragParts: '조각을 움직이면 연결된 부분이 따라와요.',
+    pairTitle: (a, b) => a + '와 ' + b + '의 훅 설정',
+    noStages: '이 기록에 없음', clockLabel: '관측 시각', lastRecord: '마지막 기록',
+    recordCount: n => '기록 ' + n + '개', partAt: (part, time) => part + ' · ' + time,
+    sameLayer: '두 설정을 직접 눌러 각각의 근거를 확인하세요.',
+    compareTouch: '놓으면 맞대어 봅니다', putBack: '제자리로', separatePieces: '나란히 보기',
+    holding: '고정한 기록', bothDeclared: '둘 다 설정에 적힘',
+    bothInside: (name) => '둘 다 ' + name + ' 안',
+    unseenHere: (name) => name + ' 쪽은 이 기록에 없음',
+    bothSame: '앞 기록과 구성이 같음', versionOnly: '기기와 운영체제는 이 기록에 없음',
+    noRelation: '둘을 잇는 기록 없음', inLayers: '물리와 가상',
+    quoteGesture: '인용을 수신에 대어 보세요', tagConcept: '위키 훅',
+    stageName: '훅 목록', match: '맞대기', finishMatch: '비교 닫기', codeAt: (n) => n + '개',
+    rootView: '구성 전체', observedParts: '이때 확인한 항목', hookRegistered: '설정에 적힘',
+    layerBoundary: '물리와 가상의 경계', pinAt: '시점 고정', stageHint: '단계별 근거',
+    noRunHere: '이 기록에 실행 근거는 없음', chosen: '선택', clear: '선택 해제',
+    subjectDescription: '자료를 선택하면 해당 기록의 구성이 열립니다.',
+    choosePiece: (name) => name + ' 조각 선택', inventory: '그 시점의 구성',
+    recordAt: (time) => time + ' 기록', recordedElse: '이때 이 세션 목록에서는 보이지 않았음',
+    offline: '개발 위키 · 저장한 시점의 기록', atCapture: '저장 당시', readonly: '옮겨도 실제 설정은 바뀌지 않아요',
+    subjectsLabel: '기록 주제', readerTitle: '온톨로지 리더',
+    titleWork: '작업 환경', titleList: '훅 목록', titleTurn: '수신과 인용',
+    historyHeading: '다른 시점의 기록', historyClock: '한국 시각', historyActivation: '활성 확인',
+    historyReceipt: '수신', historyCitation: '인용',
+    historyPrompt: '쪽지를 구슬에 대면 시차가, 구슬을 쪽지로 옮기면 그때 기록이 보여요.',
+    historyTap: '수신이나 인용을 눌러 시각을 비교해 보세요.',
+    historyOrder: '점 간격은 순서예요', historySnapshot: '위 블록을 그때로', historyRestore: '보던 기록으로',
+    historyBefore: time => time + ' 이전의 마지막 기록이에요.',
+    historySame: time => time + ' 같은 시각에 확인한 기록이에요.',
+    historyDeviceUnknown: '두 시점의 기기가 같은지는 알 수 없어요.',
+    historyUseUnknown: '이 구성이 답변에 쓰였는지는 알 수 없어요.',
+    historyMissing: '이 시각 이전 기록이 없어요.', historyTie: '같은 시각에 여러 기록이 있어 구성을 하나로 정할 수 없어요.',
+    historySee: time => time + ' 당시 구성', historyClockCount: n => '시점 ' + n + '개',
+    historySingle: '수신을 누르거나 이곳으로 끌어 보세요.',
+    historyOpen: name => '이 ' + name + ' 기록 열기', historyClear: '비교 접기', historyBack: '구성으로 돌아가기',
+    historyLimit: '이 설정 때문에 받았는지는 기록에 없어요.',
+    historyCiteLimit: '이 설정 때문에 인용했는지는 기록에 없어요.',
+    historyDistance: (name, delta) => {
+      if (!delta) return '이 ' + name + ' 기록과 활성 확인의 시각이 같아요.';
+      const seconds = Math.trunc(Math.abs(delta) / 1000);
+      const fraction = Math.abs(delta) % 1000;
+      const parts = [Math.trunc(seconds / 86400), Math.trunc(seconds / 3600) % 24,
+        Math.trunc(seconds / 60) % 60, fraction ? (seconds % 60) + '.' + String(fraction).padStart(3, '0') : seconds % 60];
+      const span = parts.map((value, i) => value ? value + ['일', '시간', '분', '초'][i] : '').filter(Boolean).join(' ');
+      return '이 ' + name + ' 기록은 활성을 확인한 시각보다 ' + span + (delta < 0 ? ' 앞서요.' : ' 뒤예요.');
+    },
+    chooseByTime: '시점에 고정해 비교', tryPin: '물건을 아래로 끌면 그때의 기록이 탁자에 남아요.',
+    noProofHere: '이 위치에서 확인한 개별 근거가 없어요.',
+    drop: '이 모습으로 남기기', dropAt: time => time + ' 모습으로 남기기',
+    pinned: '탁자에 놓은 기록',
+    pinnedLimit: '두 기록을 견주는 중이에요. 하나를 빼면 새로 놓을 수 있어요.',
+    comparePlaces: '같은 개념 · 다른 자리', compareTimes: '같은 개념 · 다른 시각',
+    compareReused: '같은 관측 · 두 구성', compareCoincident: '같은 관측 시각 · 두 구성',
+    pinDeviceLink: '두 기록에서 같은 기기로 이어져요.',
+    pinDeviceGap: '모델은 같지만, 같은 기기인지는 몰라요.',
+    pinOtherDevice: '두 기록이 같은 기기를 가리키는지는 몰라요.',
+    pinSystemLink: '같은 기기에서 같은 운영체제로 이어져요.',
+    pinSystemGap: '같은 기기의 같은 운영체제인지는 몰라요.',
+    pinSettingLink: '두 기록에서 같은 설정으로 이어져요.',
+    pinSettingGap: '두 기록이 같은 설정을 가리키는지는 몰라요.',
+    pinOtherSetting: '둘 다 훅 설정이지만, 서로 다른 설정이에요.',
+    pinOtherDeclaration: '둘 다 훅을 선언했지만, 서로 다른 선언이에요.',
+    pinObservedOnce: time => '관측 한 번 · ' + time,
+    traceLift: 'Space로 들고, 화살표로 옮겨 Space로 놓아요.',
+    traceBeside: '옆 설정과',
+    traceEarlier: '다른 때와',
+    traceKey: 'Space로 들기',
+    traceTimeDrop: '시간선의 점 하나에 놓아 보세요.',
+    traceSettingDrop: 'Antigravity에 놓아 보세요.',
+    traceAt: time => time + ' · 놓으면 견줘요.',
+    traceFrames: (a, b) => {
+      if (![a, b].every(t => typeof t === 'string' && /^\d{4}\.\d\d\.\d\d \d\d:\d\d$/.test(t))) return '';
+      const [first, last] = [a, b].sort();
+      if (first === last) return '구성 시각 둘 다 ' + first.slice(5);
+      const start = first.slice(0, 4) === last.slice(0, 4) ? 5 : 0;
+      const end = first.slice(0, 10) === last.slice(0, 10) ? 11 : start;
+      return '구성 시각 ' + first.slice(start) + ' · ' + last.slice(end);
+    },
+    traceSetting: '놓으면 두 설정을 견줘요.',
+    tracePair: '두 구성을 포갰어요.',
+    traceSameObservation: '한 번 본 같은 기록이에요',
+    traceCoincident: '시각만 같아요. 같은 관측인지는 몰라요.',
+    traceDistinct: '서로 다른 훅 설정이에요',
+    traceContinued: '같은 기기를 다른 때 봤어요',
+    traceUncertain: '같은 기기인지 확실하지 않아요',
+    traceOpen: '자세히 보기',
+    traceRelease: '누르면 자세히, 떼면 되돌아가요.',
+    traceClock: '다른 시점의 기기와 견주기',
+    traceTypes: '다른 설정과 견주기',
+    reusedObservation: '한 번 확인한 기록이에요. 그 뒤 바뀌었는지는 몰라요.',
+    coincidentObservation: '시각만 같아요. 같은 관측인지는 몰라요.',
+    compareNext: '시간을 옮겨 같은 블록을 하나 더 놓아 보세요',
+    compareStack: '포개 보기', compareDrag: '한쪽을 다른 쪽으로 끌어 보세요',
+    compareCheck: '서로 다른 확인 단계', compareTogether: '같은 시각 · 다른 확인 단계',
+    compareResult: '표시된 결과가 같아요', compareMissing: '비교할 관측 기록이 부족해요',
+    compareEvent: '수신과 인용은 따로 확인해요',
+    compareValue: (a, b) => a + ' ↔ ' + b,
+    checkHint: '활성을 승인에 포개 보세요', checkOnly: '기록만 움직여요',
+    checkEmpty: '수신·이행', checkAbsent: '이 기록엔 없음',
+    checkCounts: (approval, activation) => '승인 ' + approval + '개 · 활성 ' + activation + '개',
+    checkDifferent: '개수가 달라요', checkSame: '개수만 같아요 · 같은 명령인지는 몰라요',
+    checkUnable: '두 단계의 개수를 함께 확인할 수 없어요',
+    activityTitle: '이 작업 폴더 · 최근 14일', activityScope: '서로 다른 기록 4가지 · 직접 시험한 횟수도 포함',
+    activityMissing: '횟수 기록이 연결되지 않았어요', activityNoZero: '0회라는 뜻이 아니에요',
+    activityEmpty: '최근 14일 기록이 없어요', activityEmptyLimit: '안내가 없었는지는 몰라요',
+    activityOpen: '쪽지 4장 꺼내기', activityClose: '쪽지 모두 넣기',
+    activityHint: '쪽지를 누르거나 위로 끌어 맞대 보세요',
+    activityLabels: { guidancePrepared: '안내 준비', directiveReplaced: '조건 교체',
+      delegationChecked: '위임 전 대조', delegationConflict: '충돌 경고' },
+    activityCount: n => n + '회', activityUnknown: '기록 없음',
+    activityHelp: {
+      guidancePrepared: '안내를 준비한 횟수예요. AI가 받았는지, 따랐는지는 몰라요.',
+      directiveReplaced: '조건을 바꿔 넣은 횟수예요. AI가 새 조건을 따랐는지는 몰라요.',
+      delegationChecked: '일을 맡기기 전에 조건을 견준 횟수예요. 맡은 쪽이 받았는지는 몰라요.',
+      delegationConflict: '어긋난 조건을 알린 횟수예요. 해결됐는지는 몰라요.',
+    },
+    activityRelated: engine => (engine || '') + ' 위키 훅과는 작업 폴더만 같아요. 이 훅의 횟수인지는 몰라요.',
+    activityAttribution: '어느 대화의 횟수인지는 적혀 있지 않아요',
+    activityNotReceipt: 'AI가 받았는지, 따랐는지는 몰라요.',
+    activityUTC: 'UTC 날짜',
+    bundleName: '질문에 붙이려고 준비한 횟수',
+    bundleScope: '공통 훅과 Antigravity를 함께 셌어요. 위 시간선과 별개예요.',
+    bundleLabels: { hookEvidence: '훅 근거', composition: '구성', design: '설계' },
+    bundlePrompt: '속지를 당기면 횟수가 보여요.',
+    bundleHelp: '질문에 붙일 준비를 한 횟수예요. AI가 받았는지, 답에 반영했는지는 이 집계에 없어요.',
+    bundlePair: '같은 질문에 쓰려던 것인지는 알 수 없어요. AI가 받았는지, 답에 썼는지도 이 숫자에 없어요.',
+    bundleFull: '한 장을 넣으면 꺼낼 수 있어요.',
+    bundleMoment: '합계라서 한 시점에 둘 수 없어요.',
+    bundleEngine: '공통과 Antigravity를 함께 센 횟수라 Codex 몫을 따로 알 수 없어요.',
+    bundleDecision: '판단 준비 집계', bundleEmpty: '아직 기록이 없어요',
+    bundleCount: n => '준비 ' + n + '회',
+    bundleRepeat: n => '이미 준비 ' + n + '회', bundleMissing: (n, separate) => (separate ? '별도로 ' : '') + '준비 못 함 ' + n + '회',
+    bundleJoin: '속지 맞대기', bundleSeparate: '다시 떼기',
+    bundleLimit: '같은 질문에 쓰려던 것인지, AI가 받았거나 답에 썼는지는 알 수 없어요.',
+    bundleDifference: (first, second) => {
+      if (first.prepared === second.prepared) return first.label + (first.key === 'composition' ? '과 ' : '와 ')
+        + second.label + '의 준비 횟수가 같아요.';
+      const [more, less] = first.prepared > second.prepared ? [first, second] : [second, first];
+      return more.label + (more.key === 'composition' ? '이 ' : '가 ') + less.label + '보다 '
+        + (more.prepared - less.prepared) + '회 많아요.';
+    },
+    bundleReturn: '속지 넣기', bundleTake: '속지 꺼내기',
+    routeTitle: '자료를 어떻게 골랐나',
+    routeNames: { prompt: '질문 자료 고르기', assignment: 'T3에 따로 맡기기', delegation: '안에서 나눠 맡기기' },
+    routeShort: { prompt: '질문 자료', assignment: 'T3', delegation: '내부 위임' },
+    routeTagNames: {
+      local: '이 컴퓨터에서 고름', priority: '직접 지시 등 우선', model: '모델이 고름', fallback: '실패 후 이 컴퓨터에서 고름',
+      attempted: '중계 시도', blocked: '보내기 전에 멈춤', answered: '유효한 답 확인', unconfirmed: '모델에 전달됐는지 모름',
+      invalidReply: '답 형식이 맞지 않음',
+    },
+    routeHints: {
+      local: '이 컴퓨터에서 위키 자료를 골랐어요. 별도로 질문에 대한 반응을 분류했을 수도 있어요.',
+      priority: '직접 지시나 정정이 있어 설정이 켜져 있어도 이 컴퓨터에서 먼저 판단했어요.',
+      model: '모델의 답으로 위키 자료를 골랐어요. 아무 자료도 고르지 않은 답도 포함해요.',
+      fallback: '모델로 자료를 고르지 못해 이 컴퓨터에서 다시 골랐어요.',
+      attempted: '앱의 중계에 요청을 시도했어요. 외부 모델에 도착했다는 뜻은 아니에요.',
+      blocked: '한도나 연결 상태 등으로 보내기 전에 멈춘 단계가 있어요.',
+      answered: '한 단계 이상에서 유효한 답을 받았어요. 다른 단계는 실패했을 수도 있어요.',
+      unconfirmed: '답을 확인하지 못한 단계가 있어요. 외부 전송 여부도 이 기록으로 판단할 수 없어요.',
+      invalidReply: '사용량은 보고됐지만 답으로 쓰지 못했어요.',
+    },
+    routeScope: '이 작업 폴더에서 본 기록이에요. 봉투에서 종이를 꺼내 보세요.',
+    routeEmpty: '기록 없음', routeMissing: '기록이 없어 견줄 수 없어요.',
+    routeSetting: '그때 본 설정', routeOn: '켜짐', routeOff: '꺼짐',
+    routePast: '지금 설정과 다를 수 있어요.',
+    routeMethod: '어떻게 골랐나', routeRelay: '중계 기록',
+    routeOrder: '당기면 뜻이 보여요. 다른 봉투에 대면 같은 항목을 견줘요.',
+    routeNoObservation: '이 기간에 확인한 기록이 없어요. 설정이 꺼져 있었는지는 알 수 없어요.',
+    routeOverlap: '한 번의 판단에 여러 꼬리표가 붙을 수 있어요.',
+    routeLimit: '고른 결과를 작업하는 AI가 받았는지, 그대로 따랐는지는 알 수 없어요.',
+    routeSeparate: '비교한 꼬리표 떼기',
+    routeValue: (name, n) => name + ' ' + n + '회',
+    entryTitle: '실행 전에 도착한 요청',
+    entryNames: {
+      command: '직접 명령', functionsWrapper: '감싼 코드', read: '읽기', edit: '편집',
+      delegate: '내부 위임', t3Delegate: 'T3 독립 배정', t3Followup: 'T3 후속',
+    },
+    entryPull: '끝을 당겨 보세요', entryFold: '접기', entryMissing: '기록 없음',
+    entrySeparate: '위 봉투와 따로 센 기록이에요.',
+    entryLimit: '실행됐는지, 끝났는지, 몇 명이 일했는지는 몰라요.',
+    entryHint: '칸을 짚으면 횟수가 보여요. 손잡이를 누르면 접혀요.',
+    entryKeys: '화살표로 한 칸씩, Esc로 접어요.',
+    entryValue: n => '요청 ' + n + '회',
+    entryPosition: (what, value, pos, total) => what + ', ' + value + ', ' + total + '칸 중 ' + pos + '번째',
+    activityReadAt: '조회',
+    checkUnstack: '승인과 활성 기록 나란히 보기', checkStack: '활성과 승인 기록 포개기',
+    compareSource: '각 블록을 누르면 해당 기록으로 이동해요',
+    compareSeparate: '실제 수신은 세션 기록에서 확인해요',
+    sameConcept: '같은 개념', showHere: '이 시점으로 이동',
+    put: (name) => name + ' 탁자에 놓기', removePin: (name) => name + ' 탁자에서 빼기',
+    placeLabel: (name, time) => name + ' · ' + time,
+    admission: '승인', active: '활성', listed: '목록', receiptLabel: '위키 수신', citationLabel: '제목 인용',
+    checkedStages: (name, stages) => name + ' 훅 · ' + stages.join(' · ') + ' 확인',
+    mixedEvidence: '파일에 적힌 설정과 세션에서 확인한 기록이 함께 있어요.',
+    confirmedStage: (name, stage) => name + ' · ' + stage,
+    verified: '확인됨',
+    instant: (index, count) => (index + 1) + ' / ' + count,
+    listMark: (engine) => engine + ' 훅 목록',
+    holdLayer: '층 벌리기',
+    separate: '물리·가상 층 벌리기', reunite: '층 모으기',
+    physicalLayer: '손으로 만질 수 있는 기계',
+    virtualLayer: '기계 안에서 움직이는 것',
+    index: '시점별 기록과 근거',
+    versions: '같은 시점의 기록',
+    empty: '이 시점의 기록이 없습니다.',
+    emptyTree: '이 기록에는 하위 구성이 없습니다.',
+    unpaired: '견줄 기록이 없습니다.',
+    unlinked: '항목 간 연결이 없어 변화를 확인할 수 없습니다.',
+    noChanges: '연결된 항목에 변경 기록이 없습니다.',
+    placementChange: '위치 이동',
+    uncertain: '양쪽에 있음 · 같은 항목인지는 미확인',
+    noLink: (label) => label + '에 대응하는 항목은 이 시점에 연결되지 않았습니다.',
+    expected: '계획에서 바뀔 것',
+    seePlan: '계획 보기',
+    noRecord: '기록 없음',
+    emptySlot: Object.freeze({ past: '남아 있는 과거 기록이 없어요', present: '현재 기록이 없어요', future: '적어 둔 계획이 없어요' }),
+    noItem: '이 항목 기록 없음',
+    noMatch: '이 항목의 연결 미확인',
+    itemCount: (n) => n + '개',
+    subjects: (n) => n + '개 주제',
+    manifestTitle: '개발 위키 훅 등록 선언',
+    manifestScope: '설정 파일에 적힌 것만 확인 · 설치와 실행은 이 기록에 없음',
+    sessionTitle: 'Codex 세션의 훅 목록',
+    session: (v) => 'Codex' + (v ? ' ' + v : '') + ' 세션',
+    listTitle: '그 세션의 훅 목록',
+    listResult: Object.freeze({ yes: '이 목록에 표시됨', no: '이 목록에서 보이지 않았음', unknown: '목록에 표시됐는지 미확인' }),
+    listLimit: '이 기록만으로 설치, 지원, 실행 여부와 지금 상태는 알 수 없습니다.',
+    listRest: '다른 항목은 이 기록에 없음',
+    openPlaces: (n) => '다른 자리 ' + n + '곳 펼치기',
+    onePlace: (name, when) => when + ' · ' + name + ' 보기',
+    placeNote: '개념이 같아도 이어진 것은 아니에요.',
+    goPlace: '이동', placePreview: '미리 보기', placeOrigin: '선택한 위치', ordinal: (n) => n + '번째',
+    numberAt: (label, n) => label + ' · ' + n + '번째',
+    returnOrdinal: (time, n) => (time ? time + ' · ' : '') + n + '번째로 돌아가기',
+    returnTo: (label) => '돌아가기 · ' + label,
+    close: '닫기',
+    sessionScope: (v) => 'Codex' + (v ? ' ' + v : '') + ' 세션에서 확인 · 훅 실행 여부는 별도',
+    providers: Object.freeze({ claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity' }),
+    workspace: '관측한 작업 환경',
+    workspaceHooks: '작업 환경의 위키 훅 설정',
+    machine: (model) => 'Mac · 모델 ' + model,
+    os: (version) => 'macOS ' + version,
+    node: (version) => 'Node.js ' + version,
+    machineConcept: '컴퓨터', osConcept: '운영체제', runtimeConcept: '실행 환경',
+    machineType: '기기', softwareType: '소프트웨어', settingsType: '설정 기록',
+    declared: '설정 파일에서 등록 선언만 확인',
+    declarations: '설정 파일에 적힌 것',
+    hookTitle: (name) => name + '의 개발 위키 훅',
+    hookSetting: (name) => name + '의 작업 폴더 훅 설정',
+    hookDelivery: (name) => name + '의 위키 훅 실행 기록',
+    checkName: (subject, aspect) => subject + ' · ' + aspect + ' 여부',
+    receipt: (name) => name + '에서 위키 근거 수신',
+    citation: (name) => name + ' 답변의 위키 제목 인용',
+    turnTitle: '위키가 답변에 닿기까지',
+    receiptLimit: '해당 세션에서 받은 기록입니다. 다른 세션의 수신 여부는 별도로 확인합니다.',
+    citationLimit: '답변에서 위키 글의 제목을 확인했습니다. 해석의 정확성은 별도로 확인합니다.',
+    sessionSetting: (name, aspect) => name + ' 위키 훅 ' + aspect,
+    settingLimit: '이 목록을 확인한 시점의 상태입니다. 실제 수신은 세션 기록에서 확인합니다.',
+    modelObserved: '기기 모델 확인', versionObserved: '버전 확인',
+    executionObserved: '실행 확인',
+    hookConcept: '훅(hooks)',
+    declarationOf: (name) => name + '의 등록 선언',
+    recordHere: '이 기록',
+    onlyIn: (when) => when + '에만 기록',
+    unnamedTime: '시각 기록 없음',
+    requiredBy: '상위 구성',
+    also: (n) => '외 ' + n + '개',
+    comparison: '바뀐 점', difference: '기록 차이',
+    travel: '선택한 층의 변화', linkedRecords: '기록 연결',
+    visitStep: (time, name) => time + ' · ' + name + ' 보기',
+    revisit: (time) => time + ' 다시 보기',
+    sameMinuteStep: (time, index) => time + ' · ' + index + '번째',
+    changes: (count) => '지난 기록과 ' + count + '가지가 다릅니다.',
+    continued: (count) => '이어진 항목 ' + count + '개',
+    from: '이전', to: '선택한 기록', proposed: '계획한 변경',
+    previous: '기준 기록', previousMissing: '기준 기록을 볼 수 없습니다.',
+    evidence: '근거', selectEvidence: (label) => label + ' 근거 보기',
+    proofSource: Object.freeze({
+      readme: 'README', release_notes: '릴리스 노트', manual: '사용 설명서', definition: '개념 정의',
+      roadmap: '계획 문서', manifest: '등록 파일', inspection: '설정 확인', device: '장치 확인', runtime: '실행 환경 확인',
+    }),
+    scope: Object.freeze({
+      workspace: '작업 공간', session: '세션', platform: '플랫폼', simulation: '시뮬레이션', device: '장치',
+    }),
+    aspect: Object.freeze({
+      support: '지원', declaration: '훅 등록 선언', implementation: '구현', installation: '설치', trust: '신뢰',
+      activation: '활성화', execution: '실행', presence: '존재', receipt: '위키 근거 수신', citation: '답변의 위키 제목 인용',
+    }),
+    outcome: Object.freeze({ yes: '확인됨', no: '없음', unknown: '미확인' }),
+    assertion: Object.freeze({ yes: '있음', no: '없음', unknown: '미확인' }),
+    noProof: '공개된 확인 근거 없음',
+    stale: '원본이 달라져 다시 확인해야 합니다.',
+    simulated: '시뮬레이션 기록 · 실제 확인 전',
+    declarationOnly: '설정 파일에서 등록 선언만 확인했습니다. 설치와 실행은 이 기록에 없습니다.',
+    installedOnly: '설치를 확인한 기록입니다. 실행은 별도 확인이 필요합니다.',
+    limited: '기록에 포함된 항목만 확인했습니다.',
+    documents: '문서에 적힌 내용', stateConflict: '관측과 문서 내용이 다릅니다.',
+    plannedProof: '계획을 기록한 시각',
+    observationTime: '관측 시각',
+    snapshotProof: '구성 항목별 확인 기록',
+    recordedProof: '기록 시각',
+    observed: '관측 기록', historical: '과거 기록', recorded: '기록',
+    recordedAt: (time) => time + ' 기록', capturedAt: (time) => time + ' 관측',
+    pieceCheckedAt: (clock, time) => (clock.slice(0, 4) === time.slice(0, 4) ? clock.slice(5) : clock) + ' 확인',
+    plannedAt: (time) => '계획 근거를 기록한 시각 · ' + time,
+    example: '설계 예시', unknownSource: '출처 기록 없음',
+    plan: '계획', cancelled: '취소된 계획', deferred: '보류된 계획',
+    document: '문서에 적힘 · 실제 확인 기록 없음',
+    concept: '개념', occurrence: '이 구성에서의 위치', links: '연결 관계',
+    other: (label, count) => label + ' · 같은 개념의 다른 자리 ' + count + '곳',
+    trail: '구성 경로', home: '전체 구성', more: '더 보기', back: '한 단계 위로',
+    childCount: (n) => '하위 항목 ' + n + '개',
+    openPart: (label) => label + ' 자세히',
+    recordCount: (n) => '기록 ' + n + '개',
+    version: (i) => '기록 ' + i,
+    updates: '새로 확인된 기록이 있습니다.', latest: '보기',
+    pinAdded: '남겼어요', pinRemoved: '뺐어요', undoPin: '되돌리기',
+  }),
   debugToggle: '진단',
   humanToggle: '기억 보기',
   backToSource: '원래 대화로 가기',
@@ -1979,13 +2459,11 @@ export const ONTOLOGY_HUMAN_MAP_TEXT = Object.freeze({
   revertedMark: ONTOLOGY_SHARED_COPY.reverted,
   revertFailed: '되돌리지 못했습니다. 다시 시도해 주세요.',
   conflictBadge: (n) => `충돌 ${n}`,
-  headerLensHuman: '과거 · 현재 · 미래',
   backToList: '← 목록으로',
   wikiTabLabel: '기억',
   wikiTabHint: '에이전트 기억(Wiki)과 권한 격리·망각 상태를 확인합니다',
   wikiTitle: '에이전트 기억',
   wikiRecordsCount: (n) => `기록 ${n}건`,
-  wikiAclEpoch: (n) => `권한 세대 #${n}`,
   wikiQuarantinedCount: (n) => `권한 격리 ${n}건`,
   wikiExpiredCount: (n) => `만료 ${n}건`,
   wikiStaleCount: (n) => `오래된 참조 ${n}건`,
@@ -2029,6 +2507,42 @@ export const ONTOLOGY_HUMAN_MAP_TEXT = Object.freeze({
   wikiEditFail: '기억 수정을 저장하지 못했습니다.',
   wikiEditSecretBlocked: '비밀번호나 인증 키 같은 보안 정보는 기억에 저장할 수 없습니다.',
   wikiSearchEmpty: (q) => `"${q}"에 맞는 에이전트 기억이 없습니다.`,
+  // Whose memory it is, when the list holds the memory of more than one Agent (flag EGDESK_WIKI_AGENT_READ).
+  wikiAgentFilterAria: 'Agent별로 보기',
+  wikiAgentAll: '전체',
+  wikiAgentShared: ONTOLOGY_SHARED_COPY.scopeCommon,
+  wikiAgentUnknown: ONTOLOGY_SHARED_COPY.unknownAgent,
+  // What was put right in the background (flag EGDESK_MEMORY_UPKEEP): why, and the way back.
+  upkeepViewAria: '기억 보기 전환',
+  upkeepActive: '활성 기억',
+  upkeepTidied: (n) => (n > 0 ? `자동 정리 ${n}` : '자동 정리'),
+  upkeepReasons: Object.freeze({
+    expired: '기한 지남',
+    duplicate: '중복 정리',
+    source_missing: '원본 파일 없음',
+    said_outdated: '대화로 바뀜',
+    replace: '바뀐 내용 반영',
+    conflict: '서로 다른 내용 표시',
+    other: '자동 정리',
+  }),
+  upkeepBefore: (value) => `이전: ${value}`,
+  upkeepAgainst: (value) => `다른 내용: ${value}`,
+  upkeepUndo: ONTOLOGY_SHARED_COPY.revert,
+  upkeepUndoOf: (label) => `${ONTOLOGY_SHARED_COPY.revert}: ${label}`,
+  upkeepUndoing: ONTOLOGY_SHARED_COPY.reverting,
+  upkeepUndone: '되돌림 완료',
+  upkeepFactBack: '되살렸어요. 다음부터 자동으로 치우지 않아요.',
+  upkeepPageBack: '되살렸어요.',
+  upkeepValueBack: '이전 내용으로 되돌렸어요.',
+  upkeepChangedSince: '그 뒤에 바뀐 내용이 있어 바로 되돌릴 수 없어요. 목록에서 직접 고쳐 주세요.',
+  upkeepUndoFailed: '되돌리지 못했습니다. 다시 시도해 주세요.',
+  upkeepLoading: '자동으로 정리한 기억을 불러오는 중입니다...',
+  upkeepFailed: '자동으로 정리한 기억을 불러오지 못했어요. 새로고침을 눌러 주세요.',
+  upkeepEmpty: '자동으로 정리한 기억이 없어요. 기한이 지났거나 겹치는 기억을 치우면 여기에 모여요.',
+  upkeepSearchEmpty: (q) => `자동으로 정리한 기억 중에 "${q}"에 맞는 것이 없어요.`,
+  upkeepNoticeSeen: '확인함',
+  upkeepNoticeSeenFailed: '확인한 것으로 남기지 못했어요. 다시 눌러 주세요.',
+  upkeepNoticeMore: (n) => `외 ${n}건 더 있어요`,
   wikiFormatSource: (srcRef) => {
     const raw = String(srcRef || '').trim();
     if (!raw) return '';
@@ -2050,6 +2564,39 @@ export const ONTOLOGY_HUMAN_MAP_TEXT = Object.freeze({
     return raw;
   },
 });
+
+/**
+ * What the upkeep put away or changed, for the '기억' tab: one row per memory, the newest first. Left out are what the person did, what has no words (it may not be shown) and the earlier value of
+ * a change, which stands in the row of the new one. undo is the request that takes it back, null when that would not work now; source is the item it was made of.
+ */
+export function buildUpkeepRows({ changes, pages } = {}) {
+  const H = ONTOLOGY_HUMAN_MAP_TEXT, why = H.upkeepReasons, rows = [];
+  const reasonOf = (reason) => (typeof reason === 'string' && Object.hasOwn(why, reason) ? why[reason] : why.other);
+  for (const change of Array.isArray(changes) ? changes : []) {
+    for (const item of Array.isArray(change?.items) ? change.items : []) {
+      const back = item?.actionKind === 'restore_fact';
+      if (!item?.label || !(back || item.actionKind === 'revert_change')) continue;
+      rows.push({
+        key: `${change.changeId}:${item.id}`, at: change.at, title: item.label, about: item.aboutLabel || '',
+        reason: change.kind === 'expire_overdue' ? why.expired : reasonOf(back ? item.reason : item.mode),
+        detail: item.oldValue ? H.upkeepBefore(item.oldValue) : item.otherValue ? H.upkeepAgainst(item.otherValue) : '',
+        undone: Boolean(item.undone || change.revertedAt || item.currentStatus === 'reverted' || (back && item.currentStatus === 'active')),
+        undo: item.canUndo !== true || item.undone ? null
+          : back ? { kind: 'fact', path: 'upkeep/restore', body: { factId: item.id }, done: H.upkeepFactBack } : { kind: 'value', path: 'log/revert', body: { changeId: change.changeId }, done: H.upkeepValueBack },
+        source: item,
+      });
+    }
+  }
+  for (const page of Array.isArray(pages) ? pages : []) {
+    if (!page?.title) continue;
+    rows.push({
+      key: `page:${page.agentId}:${page.pageId}`, at: page.at, title: page.title, about: page.agentLabel || '', reason: reasonOf(page.reason), detail: '', undone: Boolean(page.undone || page.backAt),
+      undo: page.canUndo !== true || page.undone ? null : { kind: 'page', path: 'upkeep/restore', body: { agentId: page.agentId, pageId: page.pageId }, done: H.upkeepPageBack }, source: page,
+    });
+  }
+  const when = (row) => Date.parse(row.at) || 0;
+  return rows.sort((a, b) => when(b) - when(a));
+}
 
 const UUID_PATTERN = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 const INTERNAL_KEY_PATTERN = /^(?:chg|dream|turn|ans|log|prop|job|conf|occ|ref|snap)-[a-z0-9_-]{3,}$/i;
@@ -2200,13 +2747,612 @@ export function buildHumanProvenance(evidence, { resolveRoomName = null, nowMs =
   };
 }
 
+// The reader traverses only the human map's visible snapshots. The original
+// occurrence id, never a label or a concept id, identifies a place in a frame.
+function readerClock(value, seconds = false) {
+  if (typeof value !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/.test(value)) return '';
+  const d = new Date(value);
+  if (!isValidOntologyDateMs(d.getTime())) return '';
+  const pad = (n) => String(n).padStart(2, '0');
+  return d.getFullYear() + '.' + pad(d.getMonth() + 1) + '.' + pad(d.getDate())
+    + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes()) + (seconds ? ':' + pad(d.getSeconds()) : '');
+}
+
+const publicReaderRow = row => row && !isProhibitedMemoryNode(row) && !row.hidden && !row.private && !row.secret && !row.redacted &&
+  row.scope == null && row.ownerAgentId == null && row.agentProfileId == null && row.provenance == null &&
+  row.workspace == null && row.wikiWorkspace == null && row.workspaceId == null && row.sourceHash == null && row.sourcePath == null;
+
+// A cancelled composition can still reference a plan proof dated in the
+// future. Check the occurrence and the containing snapshot as well.
+function isActiveReaderPlan(row, occ, snap, nodes) {
+  const doc = nodes.get(occ.snapshotDocId), source = nodes.get(occ.evidenceId ?? occ.snapshotDocId);
+  return row.timeSlice === 'future' && row.stale === false && occ.status === 'planned' && occ.timeSlice === 'future' &&
+    snap?.status === 'planned' && snap.timeSlice === 'future' && occ.subjectId === snap.subjectId && occ.snapshotDocId === snap.id &&
+    doc?.snapshotStatus === 'planned' && doc.timeSlice === 'future' && doc.snapshotId === occ.snapshotId &&
+    typeof row.feature === 'string' && occ.conceptId === 'capability.' + row.feature && source?.about === occ.conceptId &&
+    [row, occ, snap, doc, source, nodes.get(occ.conceptId)].every(publicReaderRow);
+}
+
+// Capability rows are a public, revision-bound projection from the bridge.
+// Accept only known display tokens. A declaration never implies execution.
+function describeReaderProof(row, layer, readerOnly, activePlan) {
+  const T = ONTOLOGY_HUMAN_MAP_TEXT.reader;
+  const source = own(T.proofSource, row.source);
+  const aspect = own(T.aspect, row.aspect);
+  const scope = own(T.scope, row.environment);
+  const outcome = own(T.outcome, row.state);
+  const at = readerClock(row.at, row.aspect === 'receipt' || row.aspect === 'citation');
+  const planned = row.kind === 'plan';
+  if (!source || !aspect || !scope || !outcome || !at || (!planned && row.kind !== 'observation')) return null;
+  const stale = row.stale === true;
+  const simulation = row.environment === 'simulation';
+  const label = planned ? T.plannedProof : T.observationTime;
+  const sourceLine = [source, row.source === 'device' && row.environment === 'device' ? '' : scope, label + ' ' + at].filter(Boolean).join(' · ');
+  let note = stale ? T.stale : simulation ? T.simulated : planned ? T.plan
+    : row.state === 'yes' && row.aspect === 'declaration' ? T.declarationOnly
+      : row.state === 'yes' && row.aspect === 'installation' ? T.installedOnly : '';
+  const statements = [];
+  for (const s of Array.isArray(row.statements) ? row.statements : []) {
+    const doc = own(T.proofSource, s?.source);
+    const claim = own(T.assertion, s?.state);
+    const when = readerClock(s?.at);
+    if (!doc || !claim || !when || s.kind !== 'document_claim' || s.aspect !== row.aspect) continue;
+    const conflict = !stale && !simulation && !planned && !s.stale && row.timeSlice === 'present'
+      && s.timeSlice === 'present' && s.state !== 'unknown' && row.state !== 'unknown' && s.state !== row.state;
+    statements.push([doc, own(T.slices, s.timeSlice), when, aspect + ' ' + claim,
+      s.stale ? T.stale : conflict ? T.stateConflict : ''].filter(Boolean).join(' · '));
+  }
+  const engine = own(T.providers, row.provider) || '';
+  const version = typeof row.version === 'string' && /^\d+(?:\.\d+){1,3}$/.test(row.version) ? row.version : '';
+  const declaration = row.aspect === 'declaration' && row.feature === 'hooks' && row.target === 'egdesk-dev-wiki';
+  const settings = row.aspect === 'declaration' && row.feature === 'hooks' && row.target === 'workspace-settings';
+  const observed = row.kind === 'observation' && !simulation && !stale
+    && (row.timeSlice === 'present' || row.timeSlice === 'past');
+  const positive = observed && row.state === 'yes';
+  // A role identifies what was checked. An absent list entry and a partial
+  // approval still have roles. Never copy a placement key or a display label.
+  let role = '';
+  // Only observations supply model and version names. Plans can name the
+  // concept without assigning a device role or confirming its existence.
+  let name = '', concept = '', category = '', confirmed = '';
+  if (engine && (declaration || settings) && layer === 'virtual' && row.environment === 'workspace') {
+    if (settings && row.source === 'inspection' && (row.provider === 'codex' || row.provider === 'antigravity')) {
+      role = row.provider;
+    }
+    name = declaration ? T.hookTitle(engine) : T.hookSetting(engine);
+    concept = T.hookConcept;
+    category = T.settingsType;
+    if (positive) confirmed = T.declared;
+  } else if (activePlan && row.source === 'roadmap' && row.provider === 'apple' && row.environment === 'device' &&
+      row.aspect === 'presence' && row.state === 'yes') {
+    if (layer === 'physical' && row.feature === 'computer' && typeof row.target === 'string' && /^mac\d{1,3}-\d{1,3}$/.test(row.target)) {
+      name = T.machineConcept;
+    } else if (layer === 'virtual' && row.feature === 'operating-system' && row.target === 'macos' && version) {
+      name = T.osConcept;
+    }
+  } else if (positive && row.source === 'device' && row.environment === 'device' && row.provider === 'apple' && row.aspect === 'presence') {
+    const model = /^mac(\d{1,3})-(\d{1,3})$/.exec(str(row.target));
+    if (model && layer === 'physical' && row.feature === 'computer') {
+      role = 'host';
+      name = T.machine('Mac' + model[1] + ',' + model[2]);
+      concept = T.machineConcept;
+      category = T.machineType;
+      confirmed = T.modelObserved;
+    } else if (version && layer === 'virtual' && row.target === 'macos' && row.feature === 'operating-system') {
+      role = 'os';
+      name = T.os(version);
+      concept = T.osConcept;
+      category = T.softwareType;
+      confirmed = T.versionObserved;
+    }
+  } else if (engine && !planned && row.source === 'inspection' && row.environment === 'session' && layer === 'virtual'
+      && row.feature === 'hooks' && row.target === 'codex-wiki-hooks' && row.provider === 'codex'
+      && (row.aspect === 'trust' || row.aspect === 'activation')) {
+    role = row.aspect === 'trust' ? 'approval' : 'activation';
+    name = T.sessionSetting(engine, aspect);
+    concept = T.hookConcept;
+    category = T.settingsType;
+    if (!stale) note = T.settingLimit;
+  } else if (row.source === 'runtime' && row.environment === 'session' && layer === 'virtual') {
+    if (positive && version && row.provider === 'nodejs' && row.target === 'node' && row.feature === 'runtime'
+        && (row.aspect === 'presence' || row.aspect === 'execution')) {
+      name = T.node(version);
+      concept = T.runtimeConcept;
+      category = T.softwareType;
+      confirmed = row.aspect === 'execution' ? T.executionObserved : T.versionObserved;
+    } else if (engine && row.feature === 'hooks' && row.aspect === 'execution' && row.target === 'wiki-hook-delivery') {
+      name = positive ? T.hookDelivery(engine) : T.checkName(T.hookTitle(engine), aspect);
+      concept = T.hookConcept;
+      if (positive) {
+        role = 'event';
+        confirmed = T.executionObserved;
+      }
+    } else if (positive && engine && row.feature === 'hooks' && row.target === 'wiki-hook-delivery' && row.timeSlice === 'past'
+        && (row.aspect === 'receipt' || row.aspect === 'citation')) {
+      role = row.aspect;
+      name = row.aspect === 'receipt' ? T.receipt(engine) : T.citation(engine);
+      note = row.aspect === 'receipt' ? T.receiptLimit : T.citationLimit;
+      concept = T.hookConcept;
+      confirmed = aspect + ' ' + outcome;
+    }
+  }
+  const hookList = row.provider === 'codex' && row.target === 'codex-hook-list' && row.feature === 'hooks'
+    && row.aspect === 'presence' && row.environment === 'session' && !planned && layer === 'virtual';
+  if (hookList) {
+    if (row.source === 'inspection') role = 'list';
+    name = T.listMark(engine);
+    concept = T.hookConcept;
+  }
+  // Public occurrence labels contain provider, target and feature keys. Give
+  // even an unfamiliar check a display name without assigning a role to it.
+  if (readerOnly && !name) name = T.checkName(engine || scope, aspect);
+  const { observedCount, expectedCount } = row;
+  const counted = !stale && !planned && !simulation && row.source === 'inspection' && row.provider === 'codex'
+    && row.environment === 'session' && layer === 'virtual' && row.feature === 'hooks'
+    && (hookList || (row.target === 'codex-wiki-hooks' && ['trust', 'activation'].includes(row.aspect)))
+    && Number.isSafeInteger(expectedCount) && expectedCount > 0
+    && Number.isSafeInteger(observedCount) && observedCount >= 0 && observedCount <= expectedCount
+    && row.state === (observedCount === expectedCount ? 'yes' : observedCount === 0 ? 'no' : 'unknown');
+  return {
+    at: row.at, clock: at, stale, simulation, source: sourceLine, name, concept, category, confirmed, aspect,
+    ...(counted ? { observedCount, expectedCount } : {}),
+    role: observed ? role : '', state: row.state, verified: positive, wasPlan: planned,
+    engine, declaration, settings, hookList, version,
+    result: hookList ? T.listResult[row.state] : confirmed || (planned ? aspect : aspect + ' ' + outcome),
+    note: hookList && !stale ? T.listLimit : note, statements,
+  };
+}
+
+function readerRecordTitle(snap) {
+  const T = ONTOLOGY_HUMAN_MAP_TEXT.reader;
+  if (!snap.readerOnly) return '';
+  if (snap.parts.root?.readerProof?.hookList) return T.sessionTitle;
+  if (snap.parts.root?.readerProof?.name) return snap.parts.root.readerProof.name;
+  const children = snap.parts.all.filter((p) => !p.isRoot);
+  if (snap.composite && children.length && children.every((p) => p.readerProof)) {
+    if (snap.parts.root?.label === 'wiki-turn-evidence') return T.turnTitle;
+    if (snap.parts.root?.label === 'local-workspace' && children.some(p => p.readerProof.category === T.machineType)) return T.workspace;
+    if (snap.parts.root?.label === 'workspace-wiki-settings' && children.some(p => p.readerProof.settings)) return T.workspaceHooks;
+  }
+  if (snap.composite && children.length && snap.parts.root?.label === 'dev-wiki-manifests'
+    && children.every((p) => p.readerProof?.declaration)) return T.manifestTitle;
+  return snap.composite ? T.inventory : T.noProof;
+}
+
+function readerPartLabel(snap, part) {
+  return part.readerProof?.name || (snap.readerOnly ? ONTOLOGY_HUMAN_MAP_TEXT.reader.noProof : sanitizeHumanLabel(part.label));
+}
+
+function readerProvenance(provenance, proof, fallback) {
+  if (!proof && !fallback) return provenance;
+  return {
+    ...provenance, isSeed: false,
+    originLine: proof ? [proof.source, proof.result, proof.note].filter(Boolean).join(' · ') : fallback,
+  };
+}
+
+const READER_TIME_LINKS = new Set(['continues_as', 'reconfigured_as', 'migrates_to', 'replaced_by']);
+
+// Only the checkout-bound helper can issue a comparison. Recheck its binding
+// against the visible public pair without attaching raw roles or evidence IDs
+// to the view. A plan's historical basis need not be this later observation.
+function attachReaderPlanComparison(graph, subjectId, byKey) {
+  if (graph?.readerOnly !== true || graph.schemaVersion !== 3 || graph.mapV2 !== true ||
+      !/^system-[a-f0-9]{32}$/.test(subjectId) || !Array.isArray(graph.snapshots)) return;
+  const live = graph.snapshots.filter(s => s?.subjectId === subjectId && s.timeSlice !== 'past');
+  const plan = live.find(s => s.timeSlice === 'future' && s.status === 'planned');
+  const observed = live.find(s => s.timeSlice === 'present' && s.status === 'observed');
+  if (live.length !== 2 || !plan || !observed) return;
+  const report = Object.getOwnPropertyDescriptor(plan, 'planComparison')?.value;
+  const keys = ['observedAt', 'matched', 'total', 'relationsMatched', 'relationsTotal'];
+  if (!report || typeof report !== 'object' || Array.isArray(report) || Reflect.ownKeys(report).length !== keys.length ||
+      !keys.every(k => Object.getOwnPropertyDescriptor(report, k)?.value !== undefined)) return;
+  const { observedAt, matched, total, relationsMatched, relationsTotal } = report;
+  const utc = at => typeof at === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(at) &&
+    Number.isFinite(Date.parse(at)) && new Date(at).toISOString() === at;
+  if (![matched, total, relationsMatched, relationsTotal].every(n => Number.isSafeInteger(n) && n >= 0 && !Object.is(n, -0)) ||
+      !total || total > 24 || matched > total || relationsTotal > 24 || relationsMatched > relationsTotal ||
+      !utc(observedAt) || !utc(plan.evidenceAt) || observedAt !== observed.evidenceAt || observedAt <= plan.evidenceAt) return;
+
+  const exposed = publicReaderRow;
+  if (!exposed(graph) || !Array.isArray(graph.referenceEdges) || graph.wikiWorkspaces != null ||
+      ['prohibitions', 'tombstones', 'doNotRemember', 'forbidRules'].some(field => graph[field]?.length)) return;
+  const index = (rows, field) => {
+    const map = new Map();
+    for (const row of Array.isArray(rows) ? rows : []) {
+      const id = row?.[field];
+      if (id) map.set(id, map.has(id) ? null : row);
+    }
+    return map;
+  };
+  const nodes = index(graph.nodes, 'id'), occurrences = index(graph.occurrences, 'refId');
+  const evidence = index(graph.readerEvidence, 'refId'), edgesById = index(graph.edges, 'id');
+  const same = (a, b, fields) => fields.every(field => a[field] === b[field]);
+  const explicit = e => e?.relation === 'runs_on' || e?.relation === 'implemented_by';
+  const fields = ['refId', 'conceptId', 'layer', 'parentRef', 'role', 'evidenceId', 'relation', 'order', 'label'];
+  const dimensions = ['feature', 'target', 'provider', 'version', 'environment', 'aspect'];
+  const read = s => {
+    const frame = byKey.get('snapshot:' + s.snapshotId), doc = nodes.get(s.id);
+    const planned = s === plan;
+    if (!frame?.readerOnly || !frame.composite || frame.partial || frame.unverified || frame.cancelled || frame.example ||
+        frame.planned !== planned || frame.slice !== s.timeSlice || !exposed(s) || !exposed(doc) ||
+        doc.snapshotStatus !== s.status || doc.type !== 'composite_snapshot' ||
+        !same(s, doc, ['subjectId', 'snapshotId', 'rootRef', 'layer', 'timeSlice', 'evidenceAt']) ||
+        !/^system\.[a-f0-9]{32}$/.test(s.rootRef) || s.id !== 'capability-' + s.rootRef ||
+        s.snapshotId !== subjectId + '@' + s.rootRef.slice(7) ||
+        !Array.isArray(s.occurrences) || s.occurrences.length > 25 || s.occurrences.length !== frame.parts.length + 1 ||
+        !Array.isArray(doc.occurrences) || doc.occurrences.length !== s.occurrences.length ||
+        !Array.isArray(s.referenceEdges) || !Array.isArray(doc.referenceEdges)) return;
+    const roles = new Map(), refs = new Map();
+    let latest = '';
+    for (const [i, part] of s.occurrences.entries()) {
+      const row = occurrences.get(part?.refId), copy = doc.occurrences[i];
+      const concept = nodes.get(row?.conceptId);
+      if (!exposed(row) || !exposed(part) || !exposed(copy) || !exposed(concept) || concept.type !== 'canonical_concept' ||
+          !same(row, part, fields) || !same(row, copy, fields) || row.snapshotDocId !== s.id ||
+          !same(row, s, ['subjectId', 'snapshotId', 'timeSlice', 'status']) || row.relation !== 'contains' ||
+          !['physical', 'virtual'].includes(row.layer) || refs.has(row.refId)) return;
+      if (!i) {
+        if (row.refId !== s.rootRef || row.parentRef !== null || row.conceptId !== frame.root.conceptId ||
+            row.layer !== s.layer || row.role != null || row.evidenceId != null) return;
+        refs.set(row.refId, null);
+        continue;
+      }
+      const proof = evidence.get(row.refId), source = nodes.get(row.evidenceId);
+      const about = edgesById.get(row.evidenceId + '.about');
+      if (typeof row.role !== 'string' || !row.role || roles.has(row.role) || !refs.has(row.parentRef) ||
+          row.refId !== s.rootRef + '.' + row.role || !/^capability-evidence\.[a-f0-9]{32}$/.test(row.evidenceId) ||
+          !exposed(proof) || !exposed(source) || source.type !== 'composite_snapshot' || source.about !== row.conceptId ||
+          !exposed(about) || about.relation !== 'about' || about.source !== row.evidenceId ||
+          about.declaredBy !== row.evidenceId || about.target !== row.conceptId ||
+          !dimensions.every(k => typeof proof[k] === 'string' && proof[k]) || row.conceptId !== 'capability.' + proof.feature ||
+          !same(proof, s, ['snapshotId', 'timeSlice']) || !utc(proof.at) || proof.stale !== false ||
+          proof.state !== 'yes' || proof.environment === 'simulation' ||
+          (planned ? proof.kind !== 'plan' || proof.source !== 'roadmap' :
+            proof.kind !== 'observation' || !['device', 'runtime', 'inspection', 'manifest'].includes(proof.source))) return;
+      refs.set(row.refId, row.role);
+      roles.set(row.role, { parent: refs.get(row.parentRef), layer: row.layer, proof });
+      if (proof.at > latest) latest = proof.at;
+    }
+    if (latest !== s.evidenceAt) return;
+    const relations = new Map();
+    const edges = s.referenceEdges.filter(explicit), copies = doc.referenceEdges.filter(explicit);
+    const local = graph.referenceEdges.filter(e => e?.declaredBy === s.id && explicit(e));
+    if (edges.length > 24 || edges.length !== local.length || copies.length !== local.length) return;
+    for (const [i, e] of edges.entries()) {
+      const a = refs.get(e.sourceRef), b = refs.get(e.targetRef);
+      if (roles.get(a)?.layer !== 'virtual' || roles.get(b)?.layer !== 'physical' || !exposed(e) ||
+          ![copies[i], local[i]].every(link => exposed(link) && same(link, e, ['sourceRef', 'targetRef', 'relation']))) return;
+      relations.set(JSON.stringify([a, e.relation, b]), [a, b, e.relation]);
+    }
+    if (relations.size !== edges.length) return;
+    return { frame, roles, relations };
+  };
+  const wanted = read(plan), actual = read(observed);
+  if (!wanted || !actual || wanted.roles.size !== total || wanted.relations.size !== relationsTotal ||
+      !same(wanted.frame.root, actual.frame.root, ['conceptId', 'layer'])) return;
+  // Public versions can mask different revisions with the same display
+  // token. Only the helper sees those originals. Bound its counts by the
+  // paths that are certain and the paths that are still possible.
+  const possible = new Set([null]), certain = new Set([null]);
+  for (const [role, part] of wanted.roles) {
+    const other = actual.roles.get(role);
+    if (!other || !possible.has(part.parent) || part.parent !== other.parent || part.layer !== other.layer ||
+        !same(part.proof, other.proof, dimensions) ||
+        other.proof.at <= plan.evidenceAt || (other.proof.aspect === 'execution' && other.proof.source !== 'runtime')) continue;
+    possible.add(role);
+    if (certain.has(part.parent) && part.proof.version !== 'unversioned') certain.add(role);
+  }
+  if (matched < certain.size - 1 || matched > possible.size - 1) return;
+  const shared = [...wanted.relations].filter(([key]) => actual.relations.has(key));
+  const count = roles => shared.filter(([, [a, b]]) => roles.has(a) && roles.has(b)).length;
+  const lower = count(matched === possible.size - 1 ? possible : certain);
+  const upper = count(matched === certain.size - 1 ? certain : possible);
+  // At most two kinds of link per virtual / physical pair.
+  if (relationsMatched < lower || relationsMatched > upper || relationsMatched > matched * matched / 2) return;
+  wanted.frame.planComparison = { observedAt, matched, total, relationsMatched, relationsTotal };
+  if (!matched) return;
+
+  // Older projections can supply a valid count without identifying any
+  // occurrences. A marker must belong to the exact planned annotation,
+  // including when two roles use the same evidence or display version.
+  const marked = new Set([null]);
+  for (const proof of graph.readerEvidence) {
+    if (proof?.snapshotId !== plan.snapshotId && proof?.snapshotId !== observed.snapshotId) continue;
+    if (!('planMatch' in proof)) continue;
+    const marker = Object.getOwnPropertyDescriptor(proof, 'planMatch');
+    const role = occurrences.get(proof.refId)?.role;
+    if (marker?.value !== true || !marker.enumerable || wanted.roles.get(role)?.proof !== proof ||
+        !possible.has(role) || marked.has(role)) return;
+    marked.add(role);
+  }
+  if (marked.size - 1 !== matched || count(marked) !== relationsMatched) return;
+  for (const [role, { parent, proof }] of wanted.roles) {
+    if (marked.has(role)) {
+      if (!marked.has(parent)) return;
+    } else if (certain.has(role) || (marked.has(parent) && possible.has(role) && proof.version !== 'unversioned')) {
+      // Even under a masked parent, a public child is certain once the
+      // helper has confirmed the parent. Its mark cannot move to a sibling.
+      return;
+    }
+  }
+  // When only some masked paths match, moving a mark might preserve both
+  // totals. If we cannot rule out omitting a marked branch, keep counts
+  // alone. Removing a parent also removes every descendant.
+  if (certain.size < marked.size && marked.size < possible.size) {
+    for (const [role, { proof }] of wanted.roles) {
+      if (!marked.has(role) || proof.version !== 'unversioned') continue;
+      const remaining = new Set([null]);
+      for (const [other, { parent }] of wanted.roles) {
+        if (other !== role && possible.has(other) && remaining.has(parent)) remaining.add(other);
+      }
+      if (remaining.size < marked.size) continue;
+      const links = count(remaining);
+      if (remaining.size === marked.size ? links === relationsMatched : links >= relationsMatched) return;
+    }
+  }
+
+  // The displayed tree can be ordered differently from the snapshot.
+  // Resolve each occurrence in its own frame and check the rendered paths
+  // and directed links before publishing any of the pairs.
+  const publicName = value => /^[a-z][a-z0-9-]{0,39}$/.test(value) && !/[a-f0-9]{16}/.test(value);
+  const publicVersion = /^(?:checkout|unversioned|\d{1,5}(?:\.\d{1,6}){0,3}(?:-[a-z0-9.-]{1,16})?)$/;
+  const projected = ({ frame, roles, relations }) => {
+    if (frame.byKey.get(frame.key) !== frame.root || frame.root.proof || frame.byKey.size !== roles.size + 1) return;
+    const parts = new Map([[null, frame.root]]);
+    let links = 0;
+    for (const [role, { parent, layer, proof }] of roles) {
+      if (![role, proof.provider, proof.target, proof.feature].every(publicName) || !publicVersion.test(proof.version)) return;
+      const key = 'part:' + proof.refId, item = frame.byKey.get(key);
+      if (!item || item.itemKey !== key || item.layer !== layer || item.conceptId !== 'capability.' + proof.feature ||
+          item.parentKey !== parts.get(parent)?.itemKey || item.proof?.at !== proof.at ||
+          item.proof.wasPlan !== frame.planned || item.proof.verified !== (frame.slice === 'present')) return;
+      parts.set(role, item);
+      links += item.links.filter(link => link.kind === 'runs_on' || link.kind === 'implemented_by').length;
+    }
+    if (links !== relations.size) return;
+    for (const [a, b, relation] of relations.values()) {
+      if (!parts.get(a).links.some(link => link.kind === relation && link.key === parts.get(b).itemKey)) return;
+    }
+    return parts;
+  };
+  const plannedParts = projected(wanted), observedParts = projected(actual);
+  if (!plannedParts || !observedParts) return;
+  const pairs = [];
+  for (const role of wanted.roles.keys()) {
+    if (marked.has(role)) pairs.push({ planned: plannedParts.get(role).itemKey, observed: observedParts.get(role).itemKey });
+  }
+  wanted.frame.planPairs = pairs;
+}
+
+function buildSubjectReader(subj, slices, subjects, { hideSuperseded, sliceFilter, query, graph }) {
+  const T = ONTOLOGY_HUMAN_MAP_TEXT.reader;
+  const visible = new Map();
+  for (const sl of slices) {
+    for (const entry of sl.entries) if (entry.kind === 'snapshot') visible.set(entry.itemKey, entry);
+  }
+  if (!visible.size) return null;
+  const frames = [];
+  const locations = new Map();
+  const addLocation = (part, place) => {
+    if (!part.conceptId) return;
+    pushMapList(locations, part.conceptId, place);
+  };
+  const conceptIds = new Set();
+  const makePart = (snap, part, parent, label) => ({
+    itemKey: part.itemKey, label, layer: part.layer, parentKey: parent?.itemKey || null,
+    relation: part.relation === 'contains' ? T.contained : own(T.link, part.relation) || '',
+    concept: part.readerProof?.concept || (snap.readerOnly ? '' : sanitizeHumanLabel(part.conceptLabel, '')), conceptId: part.conceptId,
+    children: [], links: [], proof: part.readerProof || null,
+  });
+  const clean = (v) => sanitizeHumanLabel(v, '');
+  for (const snap of subj.snapshots) {
+    const entry = visible.get(snap.itemKey);
+    if (!entry) continue;
+    const pastPlan = entry.retracted;
+    const planned = pastPlan || entry.deferred || snap.timeSlice === 'future' || snap.status === 'planned';
+    const proofs = snap.composite ? snap.parts.all.filter((p) => !p.isRoot) : [snap.parts.root];
+    const missing = snap.needsProof && (!proofs.length || proofs.some((p) => !p?.readerProof));
+    const stale = proofs.some((p) => p?.readerProof?.stale);
+    const simulated = proofs.some((p) => p?.readerProof?.simulation);
+    const status = pastPlan ? T.cancelled : entry.deferred ? T.deferred : planned ? T.plan
+      : snap.timeSlice === 'past' ? T.historical : snap.example ? '' : missing ? T.noProof
+        : stale ? T.stale : simulated ? T.simulated : T.observed;
+    const root = snap.parts.root;
+    const time = readerClock(snap.evidenceAt);
+    const title = readerRecordTitle(snap);
+    const manifest = title === T.manifestTitle;
+    const presentation = !snap.readerOnly || missing || simulated || planned ? '' :
+      (title === T.workspaceHooks && snap.composite ? 'workspace' :
+        title === T.turnTitle && snap.composite ? 'turn' :
+          root?.readerProof?.hookList ? 'listing' :
+            root?.readerProof?.confirmed === T.executionObserved ? 'event' : '');
+    const observedList = proofs.find(p => p?.readerProof?.hookList)?.readerProof;
+    const stages = observedList && !stale && !simulated && !missing && !planned ?
+      proofs.flatMap(p => {
+        const proof = p.readerProof;
+        if (!proof || proof.engine !== observedList.engine) return [];
+        if (proof.hookList && proof.result === T.listResult.yes) return [T.listed];
+        if (proof.result !== proof.aspect + ' ' + T.outcome.yes || proof.category !== T.settingsType) return [];
+        if (proof.aspect === T.aspect.trust) return [T.admission];
+        if (proof.aspect === T.aspect.activation) return [T.active];
+        return [];
+      }) : [];
+    const engines = proofs.map(p => p?.readerProof?.engine);
+    const shortNames = manifest && engines.every(Boolean) && new Set(engines).size === engines.length;
+    const frame = {
+      key: entry.itemKey, slice: snap.timeSlice, status, planned: Boolean(planned), cancelled: Boolean(pastPlan),
+      example: snap.example, time, at: time ? Date.parse(snap.evidenceAt) : 0, unverified: missing || stale || simulated,
+      date: [clean(snap.plannedTime || snap.pastTime), time ? (planned ? T.plannedAt(time) : T.recordedAt(time)) : ''].filter(Boolean).join(' · '),
+      entry, manifest, composite: snap.composite, readerOnly: snap.readerOnly, presentation,
+      scope: title === T.sessionTitle && !stale ? T.sessionScope(root.readerProof.version)
+        : snap.composite && observedList ? stages.length ? T.checkedStages(observedList.engine, stages) : T.mixedEvidence
+          : manifest || proofs.some(p => p?.readerProof?.confirmed === T.declared) ? T.manifestScope : '',
+      root: root ? makePart(snap, root, null, title || clean(root.label) || clean(subj.label)) : null,
+      parts: [], byKey: new Map(), changes: [], continued: [], unlinked: [], basis: null, hasBasis: Boolean(snap.continuesFrom),
+    };
+    // A root represents this subject, and has snapshot provenance, not the
+    // combined logs for every instance of its concept.
+    if (frame.root) {
+      frame.root.itemKey = frame.key;
+      frame.byKey.set(frame.key, frame.root);
+    }
+    const shown = new Map(entry.parts.map((p) => [p.itemKey, p]));
+    const byRef = new Map(root ? [[root.refId, frame.root]] : []);
+    for (const part of snap.parts.all) {
+      const row = shown.get(part.itemKey);
+      if (!row || part.isRoot) continue;
+      const parent = byRef.get(part.parentRef);
+      if (!parent) continue;
+      const item = makePart(snap, part, parent, shortNames ? part.readerProof.engine : row.label);
+      if (manifest) item.concept = T.hookConcept;
+      frame.parts.push(item);
+      parent.children.push(item);
+      frame.byKey.set(item.itemKey, item);
+      byRef.set(part.refId, item);
+      if (part.conceptId) conceptIds.add(part.conceptId);
+    }
+    frame.partial = frame.parts.length < snap.parts.all.length - 1 || !frame.root;
+    const host = frame.parts.find((p) => p.layer === 'physical' && p.children.some((c) => c.layer === 'virtual'));
+    const guest = host?.children.find((p) => p.layer === 'virtual');
+    frame.preview = manifest ? frame.parts.map(p => p.label).join(' · ')
+      : host ? [host.label, guest.label].join(' · ') : frame.parts[0]?.label || '';
+    for (const e of snap.links) {
+      const a = byRef.get(e.sourceRef), b = byRef.get(e.targetRef);
+      if (a && b && a !== b && !READER_TIME_LINKS.has(e.relation) && own(T.link, e.relation)) {
+        a.links.push({ kind: e.relation, key: b.itemKey, label: b.label });
+      }
+    }
+    frames.push(frame);
+  }
+  if (!frames.length) return null;
+  const byKey = new Map(frames.map((f) => [f.key, f]));
+  if (!query && frames.some(f => f.slice === 'future')) attachReaderPlanComparison(graph, subj.id, byKey);
+  for (const snap of subj.snapshots) {
+    const current = byKey.get(snap.itemKey);
+    if (!current || current.cancelled || !snap.continuesFrom) continue;
+    const prior = byKey.get('snapshot:' + snap.continuesFrom);
+    if (!prior || prior === current || prior.planned || (!current.planned && prior.slice !== 'past')) continue;
+    current.basis = prior.key;
+    if (current.partial || prior.partial || current.unverified || prior.unverified) continue;
+    const from = new Set(), to = new Set();
+    for (const e of snap.links) {
+      if (!READER_TIME_LINKS.has(e.relation)) continue;
+      const a = prior.byKey.get('part:' + e.sourceRef);
+      const b = current.byKey.get('part:' + e.targetRef);
+      if (!a || !b) continue;
+      const pair = { kind: e.relation, before: a, after: b };
+      if (e.relation === 'continues_as' && a.conceptId === b.conceptId && a.layer === b.layer
+          && (a.label === b.label || (current.readerOnly && prior.readerOnly))) {
+        current.continued.push(pair);
+      } else {
+        current.changes.push(pair);
+      }
+      from.add(a.itemKey);
+      to.add(b.itemKey);
+    }
+    // A missing link does not document a removal, replacement or installation.
+    // Compare the recorded inventories only when there is a matching edge
+    // or a measured series with an explicit predecessor.
+    current.comparable = Boolean(from.size || (snap.composite && (prior.parts.length || current.parts.length)));
+    if (current.comparable) {
+      const conceptSet = (parts) => new Set(parts.map((p) => p.conceptId).filter(Boolean));
+      // In a verified wiki series the bridge accounts for every shared role.
+      // Unmatched roles are one-sided even if all of them instantiate "hooks".
+      const roleHistory = prior.readerOnly && current.readerOnly && prior.composite && current.composite;
+      const oldConcepts = conceptSet(prior.parts), newConcepts = conceptSet(current.parts);
+      const uncertain = new Map();
+      const accountFor = (p, otherConcepts, side) => {
+        if (!roleHistory && (!p.conceptId || otherConcepts.has(p.conceptId))) {
+          // Group the unmatched occurrences only. Other copies of the same
+          // concept may already have a confirmed link on either side.
+          const conceptId = p.conceptId || p.itemKey;
+          const row = uncertain.get(conceptId) || { conceptId, before: new Set(), after: new Set() };
+          row.name = p.concept || p.label;
+          const parent = (side === 'before' ? prior : current).byKey.get(p.parentKey);
+          if (parent?.label) row[side].add(parent.label);
+          uncertain.set(conceptId, row);
+        } else {
+          current.changes.push({ kind: side, [side]: p });
+        }
+      };
+      for (const p of prior.parts) if (!from.has(p.itemKey)) accountFor(p, newConcepts, 'before');
+      for (const p of current.parts) if (!to.has(p.itemKey)) accountFor(p, oldConcepts, 'after');
+      const rank = { replaced_by: 1, migrates_to: 2, reconfigured_as: 3, after: 4, before: 5, continues_as: 6 };
+      current.changes.sort((a, b) => rank[a.kind] - rank[b.kind]);
+      current.unlinked = [...uncertain.values()].map(({ name, conceptId, before, after }) => ({
+        name, conceptId, before: [...before].join(', '), after: [...after].join(', '),
+      }));
+    }
+  }
+  // Same-concept navigation is a lookup of independent occurrences. Limit it
+  // to eligible topics, their exposed parts and the user's current filters.
+  if (conceptIds.size && !query) {
+    for (const topic of subjects) {
+      for (const snap of topic.snapshots) {
+        if (sliceFilter !== 'all' && snap.timeSlice !== sliceFilter) continue;
+        if (hideSuperseded && (snap.status === 'superseded' || RETRACTED_STATUSES.has(snap.status))) continue;
+        if (topic === subj && !byKey.has(snap.itemKey)) continue;
+        const root = snap.parts.root;
+        if (!root) continue;
+        const shown = topic === subj ? byKey.get(snap.itemKey) : null;
+        const parents = new Map([[root.refId, { label: shown?.root?.label && snap.readerOnly ? shown.root.label : clean(topic.readerLabel || topic.label), parent: null }]]);
+        // Number the complete visible sibling group before filtering by
+        // concept or removing the origin. Only presentation gets a number.
+        const siblings = new Map();
+        for (const part of snap.parts.all) {
+          if (part.isRoot) continue;
+          const parent = parents.get(part.parentRef);
+          if (!parent) continue;
+          const visible = shown?.byKey.get(part.itemKey);
+          if (shown && !visible) continue;
+          const label = visible?.label || readerPartLabel(snap, part);
+          const address = { label, parent };
+          parents.set(part.refId, address);
+          const group = JSON.stringify([part.parentRef, part.layer, label]);
+          const entry = { visible, address };
+          pushMapList(siblings, group, entry);
+          if (!conceptIds.has(part.conceptId)) continue;
+          entry.place = {
+            subjectId: topic.id, key: part.itemKey, frameKey: snap.itemKey,
+            parent, label, slice: snap.timeSlice, time: readerClock(snap.evidenceAt),
+            layer: part.layer, planned: snap.status === 'planned' || snap.timeSlice === 'future',
+            declared: part.readerProof?.confirmed === T.declared,
+            engine: part.readerProof?.engine || '',
+            cancelled: RETRACTED_STATUSES.has(snap.status),
+          };
+          addLocation(part, entry.place);
+        }
+        for (const members of siblings.values()) {
+          if (members.length < 2) continue;
+          members.forEach(({ visible, address, place }, i) => {
+            if (visible) visible.placeOrdinal = i + 1;
+            address.label = T.numberAt(address.label, i + 1);
+            if (place) place.label = address.label;
+          });
+        }
+      }
+    }
+  }
+  const columns = TIME_COLUMNS.map((slice) => {
+    const group = frames.filter((f) => f.slice === slice);
+    const head = frames.find((f) => f.slice === 'present')?.basis;
+    group.sort((a, b) => Number(b.key === head) - Number(a.key === head) || b.at - a.at);
+    return { slice, label: T.slices[slice], frames: group };
+  });
+  // A scrub stop is an exposed frame, never an interpolation or a missing
+  // day. Group separately by actual time, current state and intended plans.
+  const timeline = columns.flatMap(({ frames }) => [...frames].sort((a, b) => a.at - b.at));
+  return { columns, byKey, locations, timeline };
+}
+
 function orderFactsForHuman(facts) {
   const active = [];
   const supersededByTarget = new Map();
   const orphanSuperseded = [];
   const byId = new Set(facts.map((f) => f.id).filter(Boolean));
   for (const f of facts) {
-    if (!f.supersededBy) {
+    if (!f.supersededBy && !f.putAway) {
       active.push(f);
     } else if (byId.has(f.supersededBy)) {
       let list = supersededByTarget.get(f.supersededBy);
@@ -2336,16 +3482,19 @@ export function buildOntologyHumanModel(graph, {
 } = {}) {
   const T = ONTOLOGY_HUMAN_MAP_TEXT;
   const factSplitOn = factSplit === undefined ? graph?.factSplit === true : factSplit === true;
-  const world = (_precomputedWorld && !query)
-    ? _precomputedWorld
-    : buildOntologyWorldModel(graph, {
-      roomId: 'all',
-      subjectId: null,
-      ...(factSplit !== undefined ? { factSplit: factSplitOn } : {}),
-      ...(resolveRoomName ? { resolveRoomName } : {}),
-      ...(query ? { query } : {}),
-      ...(_alreadyFiltered === true ? { _alreadyFiltered: true } : {}),
-    });
+  const full = _precomputedWorld || buildOntologyWorldModel(graph, {
+    roomId: 'all',
+    subjectId: null,
+    ...(factSplit !== undefined ? { factSplit: factSplitOn } : {}),
+    ...(resolveRoomName ? { resolveRoomName } : {}),
+    _alreadyFiltered,
+    _subjectsOnly: true,
+  });
+  const tokens = query ? searchKeys(query) : [];
+  const world = tokens.length ? {
+    logs: full.logs,
+    subjects: searchWorldSubjects(full.subjects, tokens, full.rooms, full.activeRoom).filteredSubjects,
+  } : full;
   const resolvedVpcSources = (vpcSources && typeof vpcSources === 'object')
     ? vpcSources
     : (graph?.vpcSources && typeof graph.vpcSources === 'object' ? graph.vpcSources : null);
@@ -2372,7 +3521,7 @@ export function buildOntologyHumanModel(graph, {
     for (const sn of Array.isArray(s?.snapshots) ? s.snapshots : []) scanLogs(sn?.evidence);
     return latest;
   };
-  const activeFactCountOfSubject = (s) => (Array.isArray(s?.facts) ? s.facts.filter((f) => !f.supersededBy && !f.retracted).length : 0);
+  const activeFactCountOfSubject = (s) => (Array.isArray(s?.facts) ? s.facts.filter((f) => !f.supersededBy && !f.retracted && !f.putAway).length : 0);
   const subjectStatsById = new Map();
   let totalConflictCount = 0;
   for (const s of world.subjects) {
@@ -2422,7 +3571,7 @@ export function buildOntologyHumanModel(graph, {
     const stats = subjectStatsById.get(subj.id) || { conflicts: 0, updatedMs: 0, activeFacts: 0 };
     return {
       id: subj.id,
-      label: sanitizeHumanLabel(subj.label),
+      label: sanitizeHumanLabel(subj.readerLabel || subj.label),
       active: subj.id === resolvedSubjectId,
       conflictCount: stats.conflicts,
       kindRank: own(subjectKindRank, subj?.kind) ?? 2,
@@ -2435,7 +3584,9 @@ export function buildOntologyHumanModel(graph, {
     subjectCount: topics.length,
     factCount: overviewFactCount,
     conflictCount: totalConflictCount,
-    label: ONTOLOGY_AGENCY_TEXT.overviewSummary(topics.length, overviewFactCount),
+    label: graph?.readerOnly === true && !overviewFactCount
+      ? ONTOLOGY_HUMAN_MAP_TEXT.reader.subjects(topics.length)
+      : ONTOLOGY_AGENCY_TEXT.overviewSummary(topics.length, overviewFactCount),
   };
   const nearDupSummary = _skipNearDuplicates === true
     ? { duplicateCandidateCount: 0, duplicateCandidateSubjectIds: [], firstDuplicateSubjectId: null, topicById: new Map() }
@@ -2452,7 +3603,7 @@ export function buildOntologyHumanModel(graph, {
   let hiddenSupersededCount = 0;
 
   if (subj) {
-    const subjLabel = sanitizeHumanLabel(subj.label);
+    const subjLabel = sanitizeHumanLabel(subj.readerLabel || subj.label);
     const subjProv = buildHumanProvenance(subj.evidence, provOpts);
     register(subj.itemKey, { title: subjLabel, sliceLabel: '', provenance: subjProv });
 
@@ -2472,7 +3623,9 @@ export function buildOntologyHumanModel(graph, {
             ? ONTOLOGY_AGENCY_TEXT.statusCues.deferred
             : fact.supersededBy
               ? T.supersededMark
-              : '';
+              : fact.putAway
+                ? ONTOLOGY_AGENCY_TEXT.statusCues[fact.putAway]
+                : '';
         if (statusCue) notes.push(statusCue);
         if (fact.contradicts?.length) notes.push(T.contradictsMark);
         let provenance = buildHumanProvenance(fact.evidence, provOpts);
@@ -2493,8 +3646,9 @@ export function buildOntologyHumanModel(graph, {
           title,
           editValue,
           note: notes.join(' · '),
-          superseded: Boolean(fact.supersededBy || fact.retracted),
+          superseded: Boolean(fact.supersededBy || fact.retracted || fact.putAway),
           ...(fact.retracted ? { retracted: true } : {}),
+          ...(fact.putAway ? { putAway: fact.putAway } : {}),
           ...(fact.deferred ? { deferred: true } : {}),
           ...(statusCue ? { statusCue } : {}),
           contradicts: Boolean(fact.contradicts?.length),
@@ -2506,12 +3660,12 @@ export function buildOntologyHumanModel(graph, {
           ...(hasSplitFact ? { hasSplitFact: true } : {}),
         };
         entries.push(entry);
-        register(fact.itemKey, { title, editValue, factId: fact.id, timeSlice: slice, sliceLabel: sliceName, humanConfirmed: Boolean(fact.humanDecision), provenance, ...vpcMeta, ...(revertChangeId ? { revertChangeId } : {}), ...(hasSplitFact ? { hasSplitFact: true } : {}) });
+        register(fact.itemKey, { title, editValue, factId: fact.id, timeSlice: slice, sliceLabel: sliceName, humanConfirmed: Boolean(fact.humanDecision), provenance, ...vpcMeta, ...(fact.putAway ? { putAway: fact.putAway } : {}), ...(revertChangeId ? { revertChangeId } : {}), ...(hasSplitFact ? { hasSplitFact: true } : {}) });
       }
 
       // 2. Snapshots & parts (clean composition without nested boxes)
       for (const snap of col.snapshots) {
-        const cleanSnapTitle = stripSliceTail(snap.label);
+        const cleanSnapTitle = readerRecordTitle(snap) || stripSliceTail(snap.label);
         const heading = cleanSnapTitle && cleanSnapTitle !== subjLabel && !looksLikeInternalKey(cleanSnapTitle)
           ? cleanSnapTitle
           : T.partsHeading;
@@ -2528,8 +3682,9 @@ export function buildOntologyHumanModel(graph, {
               ? T.supersededMark
               : '';
         const partsList = [...snap.parts.physical, ...snap.parts.virtual].map((part) => {
-          const partLabel = sanitizeHumanLabel(part.label);
-          const partProv = buildHumanProvenance(part.evidence, provOpts);
+          const partLabel = readerPartLabel(snap, part);
+          const partProv = readerProvenance(buildHumanProvenance(part.evidence, provOpts), part.readerProof,
+            snap.needsProof ? T.reader.noProof : snap.example ? T.reader.example : '');
           const partVpcMeta = extractVpcViewMeta(partProv);
           register(part.itemKey, { title: partLabel, sliceLabel: sliceName, provenance: partProv, ...partVpcMeta });
           return {
@@ -2540,7 +3695,8 @@ export function buildOntologyHumanModel(graph, {
             ...partVpcMeta,
           };
         });
-        const snapProv = buildHumanProvenance(snap.evidence, provOpts);
+        const snapProv = readerProvenance(buildHumanProvenance(snap.evidence, provOpts), snap.parts.root?.readerProof,
+          snap.composite ? T.reader.snapshotProof : snap.needsProof ? T.reader.noProof : snap.example ? T.reader.example : '');
         const snapVpcMeta = extractVpcViewMeta(snapProv);
         const bodyText = snap.planText ? sanitizeHumanLabel(snap.planText, '') : '';
         const entry = {
@@ -2680,6 +3836,9 @@ export function buildOntologyHumanModel(graph, {
       ...(Array.isArray(focusedDupMeta?.nearDuplicatePeers) ? { nearDuplicatePeers: focusedDupMeta.nearDuplicatePeers } : {}),
       slices: visibleSlices,
       availableSlices,
+      reader: buildSubjectReader(subj, visibleSlices, eligibleSubjects, {
+        hideSuperseded, sliceFilter: activeSliceFilter, query: str(query), graph,
+      }),
       extras: activeFilter === 'conflicts' ? [] : extras,
       relatedSubjects: Array.isArray(subj.relatedSubjects) ? subj.relatedSubjects.slice() : [],
       isEmpty: visibleSlices.every((s) => s.entries.length === 0) && (activeFilter === 'conflicts' || activeSliceFilter !== 'all' || extras.length === 0),
@@ -2747,7 +3906,10 @@ export function buildOntologyHumanModel(graph, {
       const hit = recentHitByChangeId.get(l.changeId) || { subjectId: null, itemKey: null };
       const subjMatch = hit.subjectId ? worldSubjectById.get(hit.subjectId) || null : null;
       const friendlyKind = own(recentKindMap, l.kind) || l.kindLabel;
-      const rawSnippet = l.kind === 'forbid' ? '' : stripInternalIds(sanitizeHumanLabel(l.reason || l.about || l.messageSnippet || '', ''));
+      // A change of the upkeep names the memory itself; its reason is a code for the bridge.
+      const upkeepFact = UPKEEP_LOG_KINDS.has(l.kind) ? (subjMatch?.facts || []).find((f) => f.itemKey === hit.itemKey) : null;
+      const rawSnippet = l.kind === 'forbid' ? '' : UPKEEP_LOG_KINDS.has(l.kind) ? (upkeepFact ? formatHumanFactTitle(upkeepFact, { factSplit: factSplitOn }) : '')
+        : stripInternalIds(sanitizeHumanLabel(l.reason || l.about || l.messageSnippet || '', ''));
       const subjName = l.kind === 'forbid' ? '' : stripInternalIds(subjMatch ? sanitizeHumanLabel(subjMatch.label, '') : '');
       const cleanSnippet = subjName && rawSnippet && rawSnippet.toLowerCase().startsWith(subjName.toLowerCase())
         ? rawSnippet.slice(subjName.length).replace(/^[\s·:|-]+/, '').trim()
@@ -2872,22 +4034,28 @@ function clipWorldLoopText(value, max = 80) {
   return clean.length > max ? `${sliceOntologyUtf16Safe(clean, Math.max(1, max - 1))}…` : clean;
 }
 
+const hasMemoryFlag = (flags, value) => typeof value === 'string' && flags.has(value.trim().toLowerCase());
+
 export function isProhibitedMemoryNode(node) {
   if (!node || typeof node !== 'object') return false;
-  if (node.prohibited === true || node.forbidden === true || node.doNotRemember === true) return true;
-  if (WORLD_LOOP_PROHIBITED_STATUSES.has(str(node.status).toLowerCase())) return true;
-  if (WORLD_LOOP_PROHIBITED_POLICIES.has(str(node.memoryPolicy).toLowerCase())) return true;
-  if (WORLD_LOOP_PROHIBITED_TYPES.has(str(node.type).toLowerCase())) return true;
-  if (WORLD_LOOP_PROHIBITED_TYPES.has(str(node.kind).toLowerCase())) return true;
-  return false;
+  if (node.prohibited === true || node.forbidden === true || node.forbid === true || node.doNotRemember === true) return true;
+  return hasMemoryFlag(WORLD_LOOP_PROHIBITED_STATUSES, node.status)
+    || hasMemoryFlag(WORLD_LOOP_PROHIBITED_POLICIES, node.memoryPolicy)
+    || hasMemoryFlag(WORLD_LOOP_PROHIBITED_TYPES, node.type)
+    || hasMemoryFlag(WORLD_LOOP_PROHIBITED_TYPES, node.kind);
 }
 
 function isProhibitedLogEntry(entry) {
   if (!entry || typeof entry !== 'object') return false;
-  if (entry.prohibited === true || entry.forbidden === true || entry.doNotRemember === true) return true;
+  if (isProhibitedMemoryNode(entry)) return true;
   if (WORLD_LOOP_PROHIBITED_LOG_KINDS.has(str(entry.kind).toLowerCase())) return true;
   if (entry.provenance?.prohibited === true || entry.provenance?.forbidden === true) return true;
   return false;
+}
+
+function someLogValue(entry, predicate) {
+  return [entry?.added, entry?.removed, entry?.changes].some(list => Array.isArray(list) && list.some(item =>
+    [item, item?.record, item?.before, item?.after].some(value => value && typeof value === 'object' && predicate(value))));
 }
 
 /**
@@ -2942,69 +4110,90 @@ export function collectProhibitedRecords(graph) {
       if (typeof item === 'string') markProhibited(item);
       else if (item && typeof item === 'object') {
         markProhibited(
-          safeOntologyProp(item, 'factId')
-          || safeOntologyProp(item, 'nodeId')
-          || safeOntologyProp(item, 'targetId')
-          || safeOntologyProp(item, 'snapshotId')
-          || safeOntologyProp(item, 'refId')
-          || safeOntologyProp(item, 'id'),
+          safeOntologyProp(item, 'factId'), safeOntologyProp(item, 'nodeId'), safeOntologyProp(item, 'targetId'),
+          safeOntologyProp(item, 'snapshotId'), safeOntologyProp(item, 'refId'), safeOntologyProp(item, 'id'),
+          safeOntologyProp(item, 'subjectId'), safeOntologyProp(item, 'conceptId'),
         );
       }
     }
   }
   const gLog = safeOntologyProp(graph, 'membrainLog');
   for (const entry of Array.isArray(gLog) ? gLog : []) {
+    if (someLogValue(entry, isProhibitedMemoryNode)) hasProhibited = true;
     if (!isProhibitedLogEntry(entry)) continue;
     let addedAny = false;
-    for (const item of Array.isArray(entry.added) ? entry.added : []) {
-      const k = str(item?.key) || str(item?.record?.id) || str(item?.record?.snapshotId) || str(item?.record?.refId);
-      if (k) { markProhibited(k); addedAny = true; }
+    const addId = id => {
+      if (str(id)) { markProhibited(id); addedAny = true; }
+    };
+    for (const list of [entry.added, entry.removed, entry.changes]) {
+      if (!Array.isArray(list)) continue;
+      for (const item of list) {
+        addId(item?.key);
+        for (const value of [item?.record, item?.before, item?.after]) {
+          addId(value?.id); addId(value?.snapshotId); addId(value?.refId);
+        }
+      }
     }
-    for (const item of Array.isArray(entry.changes) ? entry.changes : []) {
-      const k = str(item?.key) || str(item?.record?.id) || str(item?.record?.snapshotId) || str(item?.record?.refId);
-      if (k) { markProhibited(k); addedAny = true; }
-    }
-    if (str(entry.targetId)) { markProhibited(entry.targetId); addedAny = true; }
+    addId(entry.targetId); addId(entry.factId); addId(entry.nodeId); addId(entry.snapshotId);
     if (!addedAny) markProhibited(entry.changeId);
   }
   return { ids, entries: [], hasProhibited };
 }
 
-function isBlockedMemoryId(blocked, raw) {
-  const s = str(raw);
-  if (!s) return false;
-  const check = (key) => {
-    if (blocked.has(key)) return true;
-    if (key.startsWith(WORLD_LOOP_ONTOLOGY_PREFIX) && blocked.has(key.slice(WORLD_LOOP_ONTOLOGY_PREFIX.length))) return true;
-    if (key.startsWith(WORLD_LOOP_SNAPSHOT_PREFIX) && blocked.has(key.slice(WORLD_LOOP_SNAPSHOT_PREFIX.length))) return true;
-    if (blocked.has(`${WORLD_LOOP_ONTOLOGY_PREFIX}${key}`)) return true;
-    if (blocked.has(`${WORLD_LOOP_SNAPSHOT_PREFIX}${key}`)) return true;
-    return false;
-  };
-  if (check(s)) return true;
-  const nfc = s.normalize('NFC');
-  return nfc !== s ? check(nfc) : false;
+// These are one-step aliases only. Do not propagate a match from one
+// prefixed id through the bare id to a different kind of record.
+function memoryIdAliases(key) {
+  const aliases = [key, WORLD_LOOP_ONTOLOGY_PREFIX + key, WORLD_LOOP_SNAPSHOT_PREFIX + key];
+  for (const prefix of [WORLD_LOOP_ONTOLOGY_PREFIX, WORLD_LOOP_SNAPSHOT_PREFIX]) {
+    if (key.startsWith(prefix)) aliases.push(key.slice(prefix.length));
+  }
+  return aliases;
 }
 
-function collectTransitiveProhibitedIds(graph, initialProhibitedIds = null) {
+function isBlockedMemoryId(blocked, raw) {
+  const s = str(raw);
+  if (!s || blocked.size === 0) return false;
+  const check = key => memoryIdAliases(key).some(alias => blocked.has(alias));
+  if (check(s)) return true;
+  const nfc = s.normalize('NFC');
+  return nfc !== s && check(nfc);
+}
+
+function collectTransitiveProhibitedIds(graph, initialProhibitedIds = null, collected = null) {
   const blocked = new Set();
+  // Build the reverse lookup at insertion time, once per blocked id.
+  // Keep it local to this graph and separate from the actual blocked ids.
+  const aliases = new Set();
+  const include = (id) => {
+    if (blocked.has(id)) return;
+    blocked.add(id);
+    for (const key of memoryIdAliases(id)) aliases.add(key);
+  };
   const addBlocked = (...vals) => {
     for (const v of vals) {
       const s = str(v);
       if (!s) continue;
-      blocked.add(s);
+      include(s);
       const nfc = s.normalize('NFC');
-      if (nfc !== s) blocked.add(nfc);
+      if (nfc !== s) include(nfc);
     }
+  };
+  const nonAscii = /[^\x00-\x7f]/;
+  const hasBlocked = (...vals) => {
+    if (!aliases.size) return false;
+    for (const v of vals) {
+      const s = str(v);
+      // All ASCII identifiers are already NFC. Preserve the original lookup
+      // and the canonical spelling for every other identifier.
+      if (s && (aliases.has(s) || (nonAscii.test(s) && aliases.has(s.normalize('NFC'))))) return true;
+    }
+    return false;
   };
   if (initialProhibitedIds && typeof initialProhibitedIds[Symbol.iterator] === 'function') {
     for (const id of initialProhibitedIds) addBlocked(id);
   }
-  if (!graph || typeof graph !== 'object') return blocked;
-  const collected = collectProhibitedRecords(graph);
-  for (const id of collected.ids) addBlocked(id);
-
-  const hasBlocked = (...vals) => vals.some((v) => isBlockedMemoryId(blocked, v));
+  if (!graph || typeof graph !== 'object') return { blocked, hasBlocked };
+  for (const id of (collected ?? collectProhibitedRecords(graph)).ids) addBlocked(id);
   const rawNodes = Array.isArray(graph.nodes) ? graph.nodes : [];
   const rawSnapshots = Array.isArray(graph.snapshots) ? graph.snapshots : [];
   const rawOccurrences = Array.isArray(graph.occurrences) ? graph.occurrences : [];
@@ -3031,13 +4220,18 @@ function collectTransitiveProhibitedIds(graph, initialProhibitedIds = null) {
       }
     }
   }
-  return blocked;
+  return { blocked, hasBlocked };
 }
 
 export function filterProhibitedGraph(graph, prohibitedIds = null) {
   if (!graph || typeof graph !== 'object') return graph;
-  const blocked = collectTransitiveProhibitedIds(graph, prohibitedIds);
-  const hasBlocked = (...vals) => vals.some((v) => isBlockedMemoryId(blocked, v));
+  return filterCollectedGraph(graph, null, prohibitedIds);
+}
+
+// Reuse only the scan performed within this synchronous projection. Public
+// callers may add exclusions, but cannot replace the graph's own exclusions.
+function filterCollectedGraph(graph, collected, extraIds = null) {
+  const { hasBlocked } = collectTransitiveProhibitedIds(graph, extraIds, collected);
   const rawNodes = Array.isArray(graph.nodes) ? graph.nodes : [];
   const nodes = [];
   for (const n of rawNodes) {
@@ -3079,52 +4273,20 @@ export function filterProhibitedGraph(graph, prohibitedIds = null) {
       && !isProhibitedMemoryNode(e)
       && !hasBlocked(e.id, e.sourceRef, e.targetRef, e.declaredBy, e.source, e.target, e.fromRef, e.toRef, e.subjectId))
     : undefined;
-  const logItemTouchesBlocked = (item) => {
-    if (!item || typeof item !== 'object') return false;
-    if (isProhibitedMemoryNode(item) || isProhibitedMemoryNode(item.record) || isProhibitedMemoryNode(item.before) || isProhibitedMemoryNode(item.after)) return true;
-    return hasBlocked(
-      item.key,
-      item.id,
-      item.targetId,
-      item.subjectId,
-      item.aboutConceptId,
-      item.snapshotId,
-      item.factId,
-      item.nodeId,
-      item.refId,
-      item.conceptId,
-      item.record?.id,
-      item.record?.snapshotId,
-      item.record?.refId,
-      item.record?.subjectId,
-      item.record?.conceptId,
-      item.record?.aboutConceptId,
-      item.before?.id,
-      item.before?.snapshotId,
-      item.after?.id,
-      item.after?.snapshotId,
-    );
-  };
+  let readerEvidence;
+  if (Array.isArray(graph.readerEvidence)) {
+    const visible = new Map(occurrences.map(o => [o.refId, o.snapshotId]));
+    readerEvidence = graph.readerEvidence.filter(row => row && typeof row === 'object' && !isProhibitedMemoryNode(row)
+      && row.refId && visible.get(row.refId) === row.snapshotId && !hasBlocked(row.refId, row.snapshotId));
+  }
+  const logValueTouchesBlocked = value => isProhibitedMemoryNode(value) || hasBlocked(
+    value.key, value.id, value.about, value.subjectId, value.snapshotId, value.refId, value.source, value.target,
+    value.declaredBy, value.conceptId, value.aboutConceptId, value.factId, value.nodeId, value.targetId,
+    value.sourceRef, value.targetRef, value.fromRef, value.toRef, value.supersededBy,
+  );
   const membrainLog = (Array.isArray(graph.membrainLog) ? graph.membrainLog : [])
-    .filter((entry) => {
-      if (!entry || typeof entry !== 'object' || isProhibitedLogEntry(entry)) return false;
-      if (hasBlocked(
-        entry.changeId,
-        entry.targetId,
-        entry.aboutConceptId,
-        entry.subjectId,
-        entry.snapshotId,
-        entry.factId,
-        entry.nodeId,
-        entry.refId,
-        entry.conceptId,
-      )) return false;
-      const added = Array.isArray(entry.added) ? entry.added : [];
-      if (added.some(logItemTouchesBlocked)) return false;
-      const changes = Array.isArray(entry.changes) ? entry.changes : [];
-      if (changes.some(logItemTouchesBlocked)) return false;
-      return true;
-    });
+    .filter(entry => entry && typeof entry === 'object' && !isProhibitedLogEntry(entry)
+      && !hasBlocked(entry.changeId) && !logValueTouchesBlocked(entry) && !someLogValue(entry, logValueTouchesBlocked));
   const lintFindingTouchesBlocked = (f) => {
     if (!f || typeof f !== 'object') return true;
     if (hasBlocked(f.subject, f.subjectId, f.nodeId, f.factId, f.targetId, f.snapshotId, f.conceptId)) return true;
@@ -3148,6 +4310,7 @@ export function filterProhibitedGraph(graph, prohibitedIds = null) {
     membrainLog,
     ...(filteredFacts ? { facts: filteredFacts } : {}),
     ...(filteredRefEdges ? { referenceEdges: filteredRefEdges } : {}),
+    ...(readerEvidence ? { readerEvidence } : {}),
     ...(filteredLint ? { lint: filteredLint } : {}),
     ...(Array.isArray(graph.tombstones) ? { tombstones: [] } : {}),
     prohibitions: [],
@@ -3380,7 +4543,7 @@ export function extractUsedMemoriesFromRun(run, { prohibitedIds = null, graph = 
   const initialBlocked = prohibitedIds && typeof prohibitedIds[Symbol.iterator] === 'function'
     ? prohibitedIds
     : null;
-  const blocked = collectTransitiveProhibitedIds(graph, initialBlocked);
+  const { blocked } = collectTransitiveProhibitedIds(graph, initialBlocked);
   const graphIndex = buildUsedMemoryGraphIndex(graph, blocked);
   const rawItems = [];
   const activities = Array.isArray(run.activities) ? run.activities : [];
@@ -3746,7 +4909,7 @@ export function buildOntologyWorldLoopModel(graph, {
   const H = ONTOLOGY_HUMAN_MAP_TEXT;
   const prohibited = collectProhibitedRecords(graph);
   const safeGraph = prohibited.ids.size > 0 || prohibited.hasProhibited === true
-    ? filterProhibitedGraph(graph, prohibited.ids)
+    ? filterCollectedGraph(graph, prohibited)
     : graph;
   const factSplitOn = factSplit === undefined ? safeGraph?.factSplit === true : factSplit === true;
   const deletedSources = collectDeletedSourceIds(safeGraph);
@@ -3776,6 +4939,7 @@ export function buildOntologyWorldLoopModel(graph, {
     ...(factSplit !== undefined ? { factSplit: factSplitOn } : {}),
     ...(resolveRoomName ? { resolveRoomName } : {}),
     _alreadyFiltered: true,
+    _subjectsOnly: true,
   });
   const usedHit = findSubjectAndItemsForUsedMemory(world, {
     pendingFactIds,
@@ -3807,7 +4971,7 @@ export function buildOntologyWorldLoopModel(graph, {
     filter: 'all',
     hideSuperseded: false,
     sliceFilter: 'all',
-    _precomputedWorld: query ? null : world,
+    _precomputedWorld: world,
     _alreadyFiltered: true,
     _skipNearDuplicates: true,
   });
@@ -3976,7 +5140,7 @@ export function buildOntologyWorldLoopModel(graph, {
           });
           const humanProtected = fact ? protectedByFactId.get(fact.id) === true : false;
           const protectedConflict = fact ? Boolean(protectedOverridePeers.get(fact.id)?.size) : false;
-          const effectiveSuperseded = Boolean(fact?.supersededBy) && !(humanProtected && protectedOverridePeers.get(fact.id)?.has(fact.supersededBy));
+          const effectiveSuperseded = Boolean(fact?.putAway) || Boolean(fact?.supersededBy) && !(humanProtected && protectedOverridePeers.get(fact.id)?.has(fact.supersededBy));
           const peerIdSet = new Set();
           if (fact?.id) {
             const queue = [fact.id];
@@ -4279,6 +5443,13 @@ export function buildOntologyWorldLoopModel(graph, {
     const focusedTopicMeta = topicById.get(outFocusedTopic.id) || null;
     outFocusedTopic = {
       ...outFocusedTopic,
+      // The base map deliberately includes history before applying filters.
+      // Build navigation only from the rows still visible to this view.
+      reader: !worldSubject || activeFilter === 'conflicts' || query ? null
+        : !hideSuperseded && activeSliceFilter === 'all' ? outFocusedTopic.reader
+          : buildSubjectReader(worldSubject, wlVisibleSlices, world.subjects.filter(s => topicById.has(s.id)), {
+            hideSuperseded, sliceFilter: activeSliceFilter, query: '', graph: safeGraph,
+          }),
       ...(focusedTopicMeta?.mergeNodeId ? { mergeNodeId: focusedTopicMeta.mergeNodeId } : {}),
       nearDuplicatePeers: Array.isArray(focusedTopicMeta?.nearDuplicatePeers) ? focusedTopicMeta.nearDuplicatePeers : [],
       slices: wlVisibleSlices,
@@ -4296,7 +5467,9 @@ export function buildOntologyWorldLoopModel(graph, {
     subjectCount: outTopics.length,
     factCount: outOverviewFacts,
     conflictCount: totalConflictCount,
-    label: ONTOLOGY_AGENCY_TEXT.overviewSummary(outTopics.length, outOverviewFacts),
+    label: safeGraph?.readerOnly === true && !outOverviewFacts
+      ? ONTOLOGY_HUMAN_MAP_TEXT.reader.subjects(outTopics.length)
+      : ONTOLOGY_AGENCY_TEXT.overviewSummary(outTopics.length, outOverviewFacts),
   };
 
   return {
@@ -4625,7 +5798,9 @@ export const ONTOLOGY_AGENCY_TEXT = Object.freeze({
   graphEdgeDuplicate: '비슷한 주제',
   graphEdgePart: '구성',
   graphEdgeFact: '기억',
-  graphFocusSummary: (subjects, links) => `주제 ${subjects} · 연결 ${links}`,
+  graphFocusSummary: (subjects, links, total) => total > subjects
+    ? `주제 ${total}개 중 ${subjects}개 · 연결 ${links}`
+    : `주제 ${subjects} · 연결 ${links}`,
   graphLiveResourcesCount: (n) => `실물 ${n}`,
   graphSearchMatches: (n) => `검색 일치 ${n}개`,
   graphSearchNoMatch: '검색 결과 없음',
@@ -4633,6 +5808,8 @@ export const ONTOLOGY_AGENCY_TEXT = Object.freeze({
     cancelled: '취소됨',
     deferred: '보류',
     superseded: '이전 기록',
+    expired: '기한 지남',
+    shelved: '자동 치움',
   }),
   markdownCopy: Object.freeze({
     summaryLine: (active, confirmed, conflicts) => `- 활성 기억: ${active}건 · 내가 확정: ${confirmed}건 · 충돌: ${conflicts}건`,
@@ -4839,9 +6016,10 @@ export function buildSubjectVisualBrief(modelOrGraph, subjectId = null, options 
         factId: f.id,
         kind: 'fact',
         title: formatHumanFactTitle(f, { factSplit: Boolean(options.factSplit) }),
-        superseded: Boolean(f.supersededBy || f.retracted),
+        superseded: Boolean(f.supersededBy || f.retracted || f.putAway),
         retracted: Boolean(f.retracted),
-        statusCue: f.retracted ? ONTOLOGY_AGENCY_TEXT.statusCues.cancelled : '',
+        statusCue: f.retracted ? ONTOLOGY_AGENCY_TEXT.statusCues.cancelled : f.putAway ? ONTOLOGY_AGENCY_TEXT.statusCues[f.putAway] : '',
+        ...(f.putAway ? { putAway: f.putAway } : {}),
         contradicts: Boolean(Array.isArray(f.contradicts) && f.contradicts.length),
         humanProtected: Boolean(f.humanDecision),
         humanConfirmed: Boolean(f.humanDecision),
@@ -5131,7 +6309,7 @@ export function buildSubjectVisualBrief(modelOrGraph, subjectId = null, options 
       : isCancelled
         ? (e.statusCue || ONTOLOGY_AGENCY_TEXT.statusCues.cancelled)
         : e.superseded
-          ? B.oldBadge
+          ? (e.putAway && e.statusCue) || B.oldBadge
           : isConfirmed
             ? ONTOLOGY_AGENCY_TEXT.confirmedByMe
             : e._sliceLabel;
@@ -5523,7 +6701,7 @@ export function formatAllMemoriesMarkdown(graphOrModel, options = {}) {
         const prov = buildHumanProvenance(f.evidence, provOpts);
         allEntries.push({
           title: formatHumanFactTitle(f, { factSplit: factSplitOn }),
-          superseded: Boolean(f.supersededBy),
+          superseded: Boolean(f.supersededBy || f.putAway),
           humanConfirmed: confirmed,
           contradicts: hasConflict,
           meta: prov.originLine || '',
@@ -5667,7 +6845,7 @@ export function buildOverviewVisualBrief(modelOrGraph, options = {}) {
   const subjectSummaries = (Array.isArray(world.subjects) ? world.subjects : []).map((subj, idx) => {
     const label = briefSingleLine(sanitizeHumanLabel(subj.label), 60);
     const facts = Array.isArray(subj.facts) ? subj.facts : [];
-    const activeFacts = facts.filter((f) => !f.supersededBy && !f.retracted && !RETRACTED_STATUSES.has(str(f.status).toLowerCase()));
+    const activeFacts = facts.filter((f) => !f.supersededBy && !f.retracted && !f.putAway && !RETRACTED_STATUSES.has(str(f.status).toLowerCase()));
     const confirmedCount = activeFacts.filter((f) => {
       const rn = rawNodesById.get(f.id) || null;
       const rl = rawLogsByNode.get(f.id) || [];
@@ -6323,7 +7501,7 @@ function quotaReferenceStamp(resetsAtMs) {
 function paidCreditReference(node, resetFact, resetsAtMs) {
   if (!isPaidCreditResource(node) && !isPaidCreditResource(resetFact)) return null;
   const stamp = quotaReferenceStamp(resetsAtMs);
-  return { badge: '비소멸 보호', summary: stamp ? `사용량 기준일 ${stamp}` : '비소멸 유료 크레딧 보호됨' };
+  return { badge: '만료 없음', summary: stamp ? `사용량 기준일 ${stamp}` : '만료 없음' };
 }
 
 function indexResourceFacts(nodes) {
@@ -6346,8 +7524,8 @@ function projectedRemainingPct(capacity, reset) {
   if (capacity.timeSlice !== 'present' || capacity.subjectId !== reset.subjectId
     || capacity.isPaidCredit !== reset.isPaidCredit || capacity.resourceKind !== reset.resourceKind
     || capacity.perishable !== reset.perishable || typeof capacity.value !== 'string') return null;
-  const match = /^남은 사용량 (100|[1-9]?\d)% \(사용 (?:100|[1-9]?\d)%\) · (비소멸 유료 크레딧 보호됨|주기 초기화 대상)$/.exec(capacity.value);
-  const hint = isPaidCreditResource(reset) ? '비소멸 유료 크레딧 보호됨' : '주기 초기화 대상';
+  const match = /^남은 사용량 (100|[1-9]?\d)% \(사용 (?:100|[1-9]?\d)%\) · (만료 없음|주기 초기화 대상)$/.exec(capacity.value);
+  const hint = isPaidCreditResource(reset) ? '만료 없음' : '주기 초기화 대상';
   return match && match[2] === hint ? Number(match[1]) : null;
 }
 
@@ -6393,7 +7571,7 @@ function quotaDisplayContext(node, resetFact, capacityFact) {
   const resetsAtMs = resetsAt ? Date.parse(resetsAt) : NaN;
   const isFutureReset = Boolean(resetsAt || node.timeSlice === 'future' || resetFact);
   const reference = isFutureReset && !liveSubscription ? paidCreditReference(node, resetFact, resetsAtMs) : null;
-  const staleHint = liveSubscription && isPaidCreditResource(node) ? '비소멸 유료 크레딧 보호됨'
+  const staleHint = liveSubscription && isPaidCreditResource(node) ? '만료 없음'
     : livePaid && !isPaidCreditResource(node) ? '주기 초기화 대상' : '';
   const remainingPct = !useCurrent ? extractRemainingPct(node)
     : capacityFact ? projectedRemainingPct(capacityFact, resetFact)
@@ -6469,7 +7647,6 @@ export function buildResourceTimelineModel(graph, {
         summary,
         ...(detail ? { detail } : {}),
         whenLabel,
-        badge: A.resourceTimelineLiveBadge,
         timeSlice: 'present',
         ephemeral: true,
       });
@@ -6502,7 +7679,7 @@ export function buildResourceTimelineModel(graph, {
           resetsAt: resetsAt || null,
           resetsAtMs: Number.isFinite(resetsAtMs) ? resetsAtMs : Number.MAX_SAFE_INTEGER,
           perishable,
-          badge,
+          badge: reference?.badge ?? '',
           timeSlice: 'future',
           ephemeral: true,
         });
@@ -6519,7 +7696,6 @@ export function buildResourceTimelineModel(graph, {
           summary,
           ...(detail ? { detail } : {}),
           whenLabel,
-          badge: A.resourceTimelineLiveBadge,
           timeSlice: 'present',
           ephemeral: true,
         });
@@ -6547,7 +7723,7 @@ export function buildResourceTimelineModel(graph, {
       resetsAt: resetsAt || null,
       resetsAtMs: Number.isFinite(resetsAtMs) ? resetsAtMs : Number.MAX_SAFE_INTEGER,
       perishable: !reference && Boolean(resetFact.perishable || resetsAt),
-      badge: reference?.badge ?? A.resourceTimelinePerishableBadge,
+      badge: reference?.badge ?? '',
       timeSlice: 'future',
       ephemeral: true,
     });
@@ -6650,7 +7826,7 @@ export function buildResourceTimelineModel(graph, {
     for (const fact of Array.isArray(subj.facts) ? subj.facts : []) {
       const rawNode = rawNodesById.get(fact.id) || null;
       if (isEphemeralResourceNode(rawNode) || isEphemeralResourceNode({ id: fact.id })) continue;
-      if (fact.supersededBy || fact.retracted || fact.deferred) continue;
+      if (fact.supersededBy || fact.retracted || fact.deferred || fact.putAway) continue;
       const rawLogs = rawLogsByNode.get(fact.id) || [];
       const humanConfirmed = Boolean(fact.humanDecision || isHumanProtectedFact(rawNode, rawLogs));
       const title = formatHumanFactTitle(fact, { factSplit: safeGraph?.factSplit === true });
@@ -7109,7 +8285,7 @@ function extractSubjectTerms(subjectModel) {
   // WorldModel subject shape: facts[] and snapshots[]
   if (Array.isArray(subjectModel.facts)) {
     for (const fact of subjectModel.facts) {
-      if (!fact || fact.superseded || fact.supersededBy || isProhibitedMemoryNode(fact)) continue;
+      if (!fact || fact.superseded || fact.supersededBy || fact.putAway || isProhibitedMemoryNode(fact)) continue;
       if (typeof fact === 'string') {
         ingestText(fact, 2.2, false);
       } else {
@@ -7467,7 +8643,7 @@ function _buildOntologyVisualGraphModelImpl(graph, options = {}) {
   const hasExplicitNow = Number.isFinite(nowMs);
   const now = hasExplicitNow ? nowMs : Date.now();
   const qClean = str(query);
-  const qTokens = searchTokens(qClean);
+  const qTokens = searchKeys(qClean);
   const searchActive = qTokens.length > 0;
   const satLimit = Math.max(0, Math.min(12, Number(maxSatellites) || 6));
 
@@ -7555,6 +8731,7 @@ function _buildOntologyVisualGraphModelImpl(graph, options = {}) {
   let searchCorpusBySubject;
   let focusedId;
   let subjectCount;
+  let totalSubjectCount;
   let liveResourceCount;
 
   if (cachedLayout) {
@@ -7568,6 +8745,7 @@ function _buildOntologyVisualGraphModelImpl(graph, options = {}) {
     searchCorpusBySubject = cachedLayout.searchCorpusBySubject;
     focusedId = cachedLayout.focusedId;
     subjectCount = cachedLayout.subjectCount;
+    totalSubjectCount = cachedLayout.totalSubjectCount;
     liveResourceCount = cachedLayout.liveResourceCount;
   } else {
   const prohibited = collectProhibitedRecords(graph);
@@ -7609,6 +8787,7 @@ function _buildOntologyVisualGraphModelImpl(graph, options = {}) {
       highlightedNodeIds: [],
       highlightedEdgeIds: [],
       subjectCount: 0,
+      totalSubjectCount: 0,
       edgeCount: 0,
       liveResourceCount: 0,
       searchQuery: qClean,
@@ -7691,7 +8870,7 @@ function _buildOntologyVisualGraphModelImpl(graph, options = {}) {
     for (const n of rawNodesByTopicId.get(t.id) || []) {
       if (layerOf(n.layer, n.type) === 'physical') phys += 1;
       else virt += 1;
-      if (n.type === 'fact' && !n.supersededBy && !n.prohibited) {
+      if (n.type === 'fact' && !n.supersededBy && !n.prohibited && !putAwayOf(n)) {
         const txt = str(n.displayFact || n.value || n.label);
         if (txt && !looksLikeInternalKey(txt)) corpus.push(txt);
       }
@@ -7727,7 +8906,7 @@ function _buildOntologyVisualGraphModelImpl(graph, options = {}) {
     if (snippetsBySubject.has(t.id)) continue;
     const snips = [];
     for (const n of rawNodesByTopicId.get(t.id) || []) {
-      if (n.type !== 'fact' || n.supersededBy || n.prohibited) continue;
+      if (n.type !== 'fact' || n.supersededBy || n.prohibited || putAwayOf(n)) continue;
       const cand = str(n.displayFact || n.value || n.label);
       if (!cand || looksLikeInternalKey(cand)) continue;
       if (!snips.includes(cand)) {
@@ -8352,7 +9531,6 @@ function _buildOntologyVisualGraphModelImpl(graph, options = {}) {
   }
 
   // Enrich constellation with live ephemeral physical machine & expiring quota nodes
-  const resourceEdges = [];
   const liveResourceNodes = [];
   if (liveResourceSourceNodes.length > 0) {
     const { resets: resetFactByRes, states: stateFactByRes, capacities } = indexResourceFacts(liveResourceSourceNodes);
@@ -8478,38 +9656,7 @@ function _buildOntologyVisualGraphModelImpl(graph, options = {}) {
         liveResourceNodes.push(resRec);
         nodeById.set(resRec.id, resRec);
       });
-
-      const primaryPhysicalHub = (focusedHub && focusedHub.layer === 'physical')
-        ? focusedHub
-        : (nodes.find((n) => n.kind === 'subject' && n.layer === 'physical') || focusedHub || nodes.find((n) => n.kind === 'subject') || null);
-      const firstMachineNode = liveResourceNodes.find((n) => n.kind === 'resource-machine') || null;
-
-      for (const rn of liveResourceNodes) {
-        if (rn.kind === 'resource-machine') {
-          if (primaryPhysicalHub) {
-            resourceEdges.push({
-              id: `edge:resource-machine:${primaryPhysicalHub.id}:${rn.id}`,
-              source: primaryPhysicalHub.id,
-              target: rn.id,
-              kind: 'resource-machine',
-              dashed: true,
-              weight: 1,
-            });
-          }
-        } else if (rn.kind === 'resource-quota') {
-          const anchor = firstMachineNode || focusedHub || primaryPhysicalHub;
-          if (anchor && anchor.id !== rn.id) {
-            resourceEdges.push({
-              id: `edge:resource-quota:${anchor.id}:${rn.id}`,
-              source: anchor.id,
-              target: rn.id,
-              kind: 'resource-quota',
-              dashed: true,
-              weight: 1,
-            });
-          }
-        }
-      }
+      // No line from a topic to this computer, or from it to a limit: nothing records the one, and the other belongs to an account.
     }
   }
 
@@ -9016,8 +10163,9 @@ function _buildOntologyVisualGraphModelImpl(graph, options = {}) {
     maxX: Math.round(rawMaxX * 10) / 10,
     maxY: Math.round(rawMaxY * 10) / 10,
   };
-  allEdges = [...subjectEdges, ...satelliteEdges, ...resourceEdges];
+  allEdges = [...subjectEdges, ...satelliteEdges];
   subjectCount = orderedTopics.length;
+  totalSubjectCount = topics.length;
   liveResourceCount = liveResourceNodes.length;
 
   if (graph && typeof graph === 'object' && cacheKey) {
@@ -9034,6 +10182,7 @@ function _buildOntologyVisualGraphModelImpl(graph, options = {}) {
       searchCorpusBySubject,
       focusedId,
       subjectCount,
+      totalSubjectCount,
       liveResourceCount,
     };
     if (cacheBucket.size >= VISUAL_GRAPH_CACHE_MAX_PER_GRAPH) {
@@ -9155,7 +10304,9 @@ function _buildOntologyVisualGraphModelImpl(graph, options = {}) {
     highlightedNodeIds: [...highlightedNodeSet],
     highlightedEdgeIds: [...highlightedEdgeSet],
     subjectCount,
-    edgeCount: decoratedEdges.length,
+    totalSubjectCount,
+    // Recorded links only: the dashed lines to this computer and to the quotas are drawn, not recorded.
+    edgeCount: decoratedEdges.filter((edge) => edge.kind !== 'resource-machine' && edge.kind !== 'resource-quota').length,
     liveResourceCount,
     searchQuery: qClean,
     searchActive,

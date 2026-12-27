@@ -1640,16 +1640,11 @@ test('DEF-ARIA-01 & DEF-ARIA-02: Dock current-tool chip syncs aria-expanded; Cha
   assert.notEqual(mutDock, syncDockSrc);
   assert.equal(runDockSync(mutDock).expandedOpen, null, 'negative control: unpatched syncDockState never sets aria-expanded on chip');
 
-  // Chat board-bind chip aria-expanded & thread "+" button aria-label
+  // Chat board-bind chip aria-expanded
   assert.match(
     SURFACE_JS,
     /'aria-haspopup': 'menu',\s*'aria-expanded': String\(codex\.boardBindMenu\?\.threadId === thread\.id\),/,
     'chat-board-bind-chip must sync aria-expanded',
-  );
-  assert.match(
-    SURFACE_JS,
-    /class: 'egd-codex-thread-add',\s*title: createTitle,\s*'aria-label': createTitle,/,
-    'chat thread "+" button must reuse existing createTitle as aria-label',
   );
 });
 

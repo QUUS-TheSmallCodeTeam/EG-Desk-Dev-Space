@@ -96,7 +96,7 @@ export const BROWSER_TOOL_SPECS = [
   // and their manifest order stay. Every one names a Card of this run.
   spec('egdesk_browser_list_cards', 'List the Browser Cards this run may use: cardId, permission (observe or interact), the last observed URL, and whether this run opened the Card. Every other Browser tool names one of these cardIds; naming another listed Card switches the target. Read-only; cardId is any Card of this run.',
     { cardId: base.cardId }, ['cardId']),
-  spec('egdesk_browser_request_site', 'Ask the person to allow one more site for this conversation: Agent navigation, links, redirects, history moves and new Cards may then reach that site in addition to the current site. site is a host or http(s) URL; its registrable domain is what gets allowed, never a path. The person answers on the Browser Card; site-allowed, site-refused or site-pending (no answer in time) is the whole result. Ask only after a navigation was refused as outside-site, and do not repeat a refused request in the same run.',
+  spec('egdesk_browser_request_site', 'Ask the person to allow one more site for this conversation: Agent navigation, links, redirects, history moves and new Cards may then reach that site in addition to the current site. site is a host or http(s) URL; its registrable domain is what gets allowed, never a path. An IP address or a one-word host is allowed by its own address: include its port when it has one. The person answers on the Browser Card; site-allowed, site-refused or site-pending (no answer in time) is the whole result. Ask only after a navigation was refused as outside-site, and do not repeat a refused request in the same run.',
     { cardId: base.cardId, site: { type: 'string' } }, ['cardId', 'site']),
   spec('egdesk_browser_open_card', 'Open a new Browser Card beside the named Card, in the same profile, container and account, at an http(s) URL on the current site or on a site this conversation allowed. The new Card inherits this run\'s permission and appears in egdesk_browser_list_cards with its own cardId; observe it before acting. A Card a person opened, or a popup a page opened, is never adopted this way. Up to four Cards per run.',
     { cardId: base.cardId, url: { type: 'string' } }, ['cardId', 'url']),
@@ -127,6 +127,8 @@ export const BROWSER_INTERACTION_TOOL_NAMES = Object.freeze(['egdesk_browser_nav
   'egdesk_browser_request_site', 'egdesk_browser_open_card', 'egdesk_browser_close_card', 'egdesk_browser_history',
   'egdesk_browser_pointer_click', 'egdesk_browser_type'])
 const READ_TOOLS = new Set(BROWSER_READ_TOOL_NAMES)
+// The one thing a run may do to a Card it may only read: close it, when this run opened it. Asked at every gate on the way (chat runtime, provider, here; the UI asks its own).
+export const closesOwnCard = (tool, card) => tool === 'egdesk_browser_close_card' && card?.openedByAgent === true
 
 function reject(code, message) { throw Object.assign(new Error(message), { code }) }
 // L6 a1 (D25): which observed fact made a Browser action "not sent" (BROWSER_OBSERVATION_STALE), in one closed word. Every refusal before any input
@@ -150,8 +152,8 @@ export const BROWSER_INPUT_DENIED_REASONS = Object.freeze([...ACTOR_INPUT_DENIED
   'card-browser-mismatch', 'interaction-not-granted', 'selection-run-mismatch', 'action-type-mismatch', 'action-ref-mismatch', 'action-url-mismatch',
   'live-binding-changed', 'live-binding-unavailable'])
 export function inputDeniedReasonOf(response) {
-  const match = /^Browser action authority was revoked before input \[([a-z-]{1,40})\]$/.exec(typeof response.error === 'string' ? response.error : '')
-  if (BROWSER_INPUT_DENIED_REASONS.includes(response.inputDeniedBy)) return response.inputDeniedBy
+  const match = /^Browser action authority was revoked before input \[([a-z-]{1,40})\]$/.exec(typeof response?.error === 'string' ? response.error : '')
+  if (BROWSER_INPUT_DENIED_REASONS.includes(response?.inputDeniedBy)) return response.inputDeniedBy
   return ACTOR_INPUT_DENIED_REASONS.includes(match?.[1]) ? match[1] : null
 }
 // With target (L6 a1b): which check of the page actor refused the observed element: a field that moved (role, label, href, value, tag), not a listed control any more
@@ -164,6 +166,16 @@ export function targetReasonOf(text) {
 export const isBrowserUserHold = error => error?.code === 'BROWSER_OBSERVATION_STALE' && error.staleBy === 'user-hold'
 function userHoldError() {
   return Object.assign(new Error('The person took control of this Browser Card'), { code: 'BROWSER_OBSERVATION_STALE', staleBy: 'user-hold' })
+}
+// The person's permission to operate a Card can end while a run is at work on it: half an hour unused, another site or account, their own press. The Card then refuses the next operation with these very words
+// and the reason. It is no stale observation: looking again changes nothing, reading goes on, and only the person's press on the Card allows it again (then the same run may go on).
+export const BROWSER_OPERATE_OVER_REASONS = Object.freeze(['idle', 'site-changed', 'account-changed', 'card-changed', 'card-closed', 'held', 'revoked'])
+export function operateOverOf(response) {
+  const word = /^The person's permission to operate this Browser Card is over \[([a-z-]{1,24})\]/.exec(typeof response?.error === 'string' ? response.error : '')?.[1]
+  return response?.status === 'rejected' && BROWSER_OPERATE_OVER_REASONS.includes(word) ? word : null
+}
+function operateOverError(endedBy, more = {}) {
+  return Object.assign(new Error('The person\'s permission to operate this Browser Card is over'), { code: 'BROWSER_INTERACTION_NOT_GRANTED', endedBy, ...more })
 }
 export function staleReasonOf(text) {
   const message = typeof text === 'string' ? text.slice(0, 600) : ''
@@ -444,10 +456,10 @@ function classifyGatedToolAction(tool, original, args, pageUrl) {
 }
 function validSnapshot(snapshot, cardId) {
   return record(snapshot) && snapshot.cardId === cardId &&
-    short(snapshot.documentId, 160) && Number.isSafeInteger(snapshot.revision) &&
+    short(snapshot.documentId, 160) && Number.isSafeInteger(snapshot.revision) && snapshot.revision >= 0 &&
     record(snapshot.viewport) && Number.isFinite(snapshot.viewport.width) && Number.isFinite(snapshot.viewport.height) &&
     Number.isFinite(snapshot.viewport.devicePixelRatio) && snapshot.viewport.devicePixelRatio > 0 &&
-    typeof snapshot.url === 'string' && Array.isArray(snapshot.interactiveElements) && Array.isArray(snapshot.text)
+    typeof snapshot.url === 'string' && Array.isArray(snapshot.interactiveElements) && snapshot.interactiveElements.every(record) && Array.isArray(snapshot.text)
 }
 // 임시 이름: a failed observe/wait reply may carry the top-level address the parent saw (http(s) only); it is an address, never page content.
 function arrivalOf(response) {
@@ -483,13 +495,13 @@ function checkPostcondition(condition, snapshot, ref) {
   if (!snapshot || !condition) return false
   if (condition.kind === 'url') return sameUrl(snapshot.url, condition.value)
   if (condition.kind === 'visible-text') return snapshot.text.some(text => String(text).includes(condition.value))
-  if (condition.kind === 'target-value') return snapshot.interactiveElements.some(item => item.ref === ref &&
+  if (condition.kind === 'target-value') return snapshot.interactiveElements.some(item => record(item) && item.ref === ref &&
     targetValueMatches(item.value, condition.value))
   return false
 }
 // true/false from observed bounds, null when the element is not in the bounded list.
 function elementInView(snapshot, ref) {
-  const bounds = snapshot?.interactiveElements?.find(item => item.ref === ref)?.bounds
+  const bounds = snapshot?.interactiveElements?.find(item => record(item) && item.ref === ref)?.bounds
   if (!record(bounds) || !['x', 'y', 'width', 'height'].every(key => Number.isFinite(bounds[key]))) return null
   const { width, height } = snapshot.viewport
   return bounds.width > 0 && bounds.height > 0 && bounds.x < width && bounds.y < height &&
@@ -542,10 +554,18 @@ function holdVouchedSites(binding) {
 function navigationDecision(binding, fromUrl, url) {
   return evaluateNavigation(url, binding.navigationPolicy || DEFAULT_NAVIGATION_POLICY, { fromUrl, layer: 'tool' })
 }
-function rejectNavigation(decision) {
+function rejectNavigation(decision, more = {}) {
   throw Object.assign(new Error('Navigation is limited to http(s) pages on the current site or a site this conversation allowed; ask with egdesk_browser_request_site'),
-    { code: 'BROWSER_NAVIGATE_OUT_OF_SCOPE', navigation: { reason: decision.reason, ...(decision.host ? { host: decision.host } : {}) } })
+    { code: 'BROWSER_NAVIGATE_OUT_OF_SCOPE', navigation: { reason: decision.reason, ...(decision.host ? { host: decision.host } : {}) }, ...more })
 }
+// The Card's own rule refused a move the helper's copy let through: it knows the number of an allowed address, and another number has to be asked. Nothing was sent.
+function rejectByCardRule(response, url, more = {}) {
+  if (response?.status !== 'rejected' || staleReasonOf(response.error) !== 'site-rule') return
+  const reason = /outside the allowed sites \[([a-z-]{1,24})\]/.exec(response.error)?.[1] || 'outside-site'
+  rejectNavigation({ reason, host: new URL(url).hostname }, { dispatchPhase: 'not-dispatched', dispatched: false, ...more })
+}
+// What the person was asked about: an address without a domain is asked with its number.
+const askedSite = site => (site.port ? `${site.site}:${site.port}` : site.site)
 function cardSummary(binding) {
   const opaqueOn = authOpaqueOn()
   return [...binding.cards.values()].map(card => {
@@ -645,6 +665,7 @@ export function createBrowserToolService({ sendToUi, getOwnerKey, ownerKeyFor = 
         if (card) card.userHeld = true
         if (payload.kind !== 'act') throw userHoldError() // act keeps its existing dispatch proof below
       }
+      if (payload.kind !== 'act' && operateOverOf(response)) throw operateOverError(operateOverOf(response))
       return response
     } catch (error) {
       // A timeout is neither "no effect" nor "cancelled" (REA T-03); it only
@@ -733,9 +754,11 @@ export function createBrowserToolService({ sendToUi, getOwnerKey, ownerKeyFor = 
     } catch (error) {
       // Cancel even the card whose bind response was lost; UI tombstones the
       // run/Card key so a delayed bind cannot resurrect authority.
+      const alreadyClosed = binding.closed
       binding.closed = true
       closedRuns.add(run.answerId)
-      await cancelCards(binding)
+      if (!alreadyClosed) binding.cancelPromise = cancelCards(binding)
+      await binding.cancelPromise
       throw error
     } finally {
       if (pendingBindings.get(run.answerId) === binding) pendingBindings.delete(run.answerId)
@@ -804,7 +827,7 @@ export function createBrowserToolService({ sendToUi, getOwnerKey, ownerKeyFor = 
       // While a dispatched transition is pending, the prior document cannot
       // satisfy load/idle. For navigation, chrome can wait for the replacement
       // WindowGlobal before sending the document-scoped actor query.
-      ...(transition ? { notDocumentId: transition.priorDocumentId } : {}),
+      ...(!documentId && transition ? { notDocumentId: transition.priorDocumentId } : {}),
       ...(args.for === 'load' && transition?.priorInnerWindowId ? { notInnerWindowId: transition.priorInnerWindowId } : {}) }
     // A wait spends the current observation: the page is expected to change.
     card.observation = null
@@ -894,6 +917,9 @@ export function createBrowserToolService({ sendToUi, getOwnerKey, ownerKeyFor = 
           ...(Object.hasOwn(guard, 'browsingContextId') ? { browsingContextId: guard.browsingContextId } : {}) } },
       binding, run, {}, { budgetMs: Math.min(RECONCILE_TIMEOUT_MS, timeoutMs) })
     } catch { return unknown('no-answer') }
+    if (binding.closed || closedRuns.has(run?.answerId) || binding.ownerKey !== ownerNow(binding) || run?.status !== 'inProgress') {
+      return unknown('run-ended')
+    }
     const answer = response?.reconcile
     const dialog = dialogOf(response?.dialog)
     if (response?.status !== 'reconciled' || !record(answer) ||
@@ -973,7 +999,7 @@ export function createBrowserToolService({ sendToUi, getOwnerKey, ownerKeyFor = 
     rejectIfOpaqueUrl(card.ui?.url, card)
     rejectIfOpaqueUrl(card.observation?.snapshot?.url, card)
     if (card.busy) reject('BROWSER_CARD_BUSY', 'Wait for the current Browser request to finish')
-    if (!READ_TOOLS.has(tool) && card.permission !== 'interact') reject('BROWSER_INTERACTION_NOT_GRANTED', 'Read-only Browser context does not authorize interaction')
+    if (!READ_TOOLS.has(tool) && card.permission !== 'interact' && !closesOwnCard(tool, card)) reject('BROWSER_INTERACTION_NOT_GRANTED', 'Read-only Browser context does not authorize interaction')
     if (tool === 'egdesk_browser_observe') {
       const trace = {}
       // L57: 120 text segments (was 60). A page of more than 60 lines lost its tail at the source for every reader; the readers still cut by their own budgets (the decision loop's TEXT_BUDGET, card_read's PAGE_LIMITS)
@@ -1093,6 +1119,8 @@ export function createBrowserToolService({ sendToUi, getOwnerKey, ownerKeyFor = 
     const eligibility = pointerAfterClick ? prior : null
     const clickLock = eligibility ? { uncertain: card.uncertain, uncertainAction: card.uncertainAction,
       pendingTransition: card.pendingTransition } : null
+    const condition = args.postcondition || null
+    const wasAlreadyTrue = condition ? checkPostcondition(condition, observed.snapshot, args.ref) : false
     card.busy = true
     const action = tool === 'egdesk_browser_navigate' ? { type: 'navigate', url: args.url } :
       tool === 'egdesk_browser_click' ? { type: 'click', ref: args.ref } :
@@ -1103,8 +1131,6 @@ export function createBrowserToolService({ sendToUi, getOwnerKey, ownerKeyFor = 
         ...(Object.hasOwn(args, 'key') ? { key: args.key } : {}) } :
       containerScroll ? { type: 'scroll', ref: args.ref, direction: args.direction, amount: args.amount || 'page' } :
       byRef ? { type: 'scroll', ref: args.ref } : { type: 'scroll', direction: args.direction, amount: args.amount || 'page' }
-    const condition = args.postcondition || null
-    const wasAlreadyTrue = condition ? checkPostcondition(condition, observed.snapshot, args.ref) : false
     // Scroll changes only the viewport, which the next observation reports in
     // full; its unknown outcome needs re-observation but does not lock the Card.
     const trace = {}
@@ -1193,8 +1219,10 @@ export function createBrowserToolService({ sendToUi, getOwnerKey, ownerKeyFor = 
       // Not sent: only this observation is spent; no lock, no retry. The
       // model re-observes and may decide again under a new call ID.
       if (provenNotDispatched(response) && !response.dialog) {
-        const inputDeniedBy = inputDeniedReasonOf(response)
+        const inputDeniedBy = inputDeniedReasonOf(response), endedBy = operateOverOf(response)
         restoreFallback()
+        if (endedBy) throw operateOverError(endedBy, { dispatchPhase: 'not-dispatched', dispatched: false, timing: { ...trace } })
+        if (action.type === 'navigate') rejectByCardRule(response, action.url, { timing: { ...trace } })
         throw Object.assign(new Error('Browser action was not sent; observe this Browser Card again before trying it'),
           { code: 'BROWSER_OBSERVATION_STALE', staleBy: staleReasonOf(response.error), dispatchPhase: 'not-dispatched', dispatched: false, timing: { ...trace },
             ...(inputDeniedBy ? { inputDeniedBy } : {}),
@@ -1293,7 +1321,7 @@ export function createBrowserToolService({ sendToUi, getOwnerKey, ownerKeyFor = 
       const inView = byRef && readbackIsCurrent && dispatchReceipt.targetInView === true && elementInView(after, args.ref) !== false
       const matched = byRef ? inView : moved !== null && (wantDown ? moved > 0 : moved < 0)
       const atLimit = !byRef && moved === 0 && (wantDown ? before.y >= before.maxY : before.y <= 0)
-      return { status: matched ? 'postcondition-observed' : atLimit ? 'scroll-at-limit' : 'postcondition-unverified',
+      return { status: matched && !dialog ? 'postcondition-observed' : atLimit && !dialog ? 'scroll-at-limit' : 'postcondition-unverified',
         ...common, postcondition: byRef
           ? { kind: 'target-in-view', matched, wasAlreadyTrue: elementInView(observed.snapshot, args.ref) === true }
           : { kind: 'scroll-position', direction: action.direction, amount: action.amount, matched },
@@ -1333,16 +1361,16 @@ export function createBrowserToolService({ sendToUi, getOwnerKey, ownerKeyFor = 
     const site = sitePatternsFromInput(args.site)
     if (!site.ok) reject('INVALID_BROWSER_TOOL', 'Site request needs a host or http(s) URL')
     if (authOpaqueOn() && (isAuthOpaqueUrl(args.site) || opaqueSite(site.site))) reject('BROWSER_CARD_OPAQUE', OPAQUE_MESSAGE)
-    if (binding.refusedSites.has(site.site)) reject('BROWSER_NAVIGATE_OUT_OF_SCOPE', 'The person refused that site in this run; do not ask again')
-    beginMutation(binding)
+    if (binding.refusedSites.has(askedSite(site))) reject('BROWSER_NAVIGATE_OUT_OF_SCOPE', 'The person refused that site in this run; do not ask again')
     const trace = {}
     const source = args[requestedSiteEvidence], observed = card.observation
     if (source && !(observed?.id === source.observationId && observed.snapshot.revision === source.revision &&
         observed.snapshot.interactiveElements.some(el => !el.disabled && el.ref === source.ref && el.tag === 'a' && el.href === source.href) &&
         sitePatternsFromInput(source.href).site === site.site && navigationDecision(binding, observed.snapshot.url, source.href).reason === 'outside-site')) reject('BROWSER_OBSERVATION_STALE', 'Observe this Browser Card again before acting')
+    beginMutation(binding)
     card.busy = true
     const pending = requestUi({ ...(source ? { conversationRequested: true } : {}), kind: 'allow-site', runId: binding.runId, clientThreadId: binding.clientThreadId,
-      cardId: card.cardId, binding: card.ui, site: site.site, patterns: [...site.patterns] }, binding, run, trace,
+      cardId: card.cardId, binding: card.ui, site: site.site, ...(site.port ? { port: site.port } : {}), patterns: [...site.patterns] }, binding, run, trace,
       { budgetMs: Math.min(SITE_REQUEST_BUDGET_MS, 60000) })
     binding.pending.add(pending)
     const askedAt = now()
@@ -1350,6 +1378,9 @@ export function createBrowserToolService({ sendToUi, getOwnerKey, ownerKeyFor = 
     try { response = await pending }
     catch (error) {
       if (error?.code === 'BROWSER_UI_TIMEOUT') {
+        if (binding.closed || closedRuns.has(run?.answerId) || binding.ownerKey !== ownerNow(binding) || run?.status !== 'inProgress') {
+          reject('BROWSER_RUN_ENDED', 'Browser run ended during the site request')
+        }
         return { status: 'site-pending', pendingBy: 'helper-timeout', waitedMs: Math.max(0, now() - askedAt), cardId: card.cardId, action: 'request_site', site: site.site, timing: { ...trace }, externalEffectVerified: false }
       }
       throw error
@@ -1358,7 +1389,7 @@ export function createBrowserToolService({ sendToUi, getOwnerKey, ownerKeyFor = 
     if (binding.closed || binding.ownerKey !== ownerNow(binding)) reject('BROWSER_RUN_ENDED', 'Browser run ended during the site request')
     if (!['site-allowed', 'site-refused', 'site-pending'].includes(response?.status)) reject('BROWSER_UI_PROTOCOL', 'Browser UI site answer is unreadable')
     adoptNavigationPolicy(binding, response)
-    if (response.status === 'site-refused') binding.refusedSites.add(site.site)
+    if (response.status === 'site-refused') binding.refusedSites.add(askedSite(site))
     let reflected = site.patterns.every(pattern => binding.navigationPolicy.allow.includes(pattern))
     let policySync = null
     if (!reflected && response.status === 'site-allowed' && response.site === site.site) { // the Card vouches for exactly the site asked about
@@ -1394,19 +1425,37 @@ export function createBrowserToolService({ sendToUi, getOwnerKey, ownerKeyFor = 
     binding.pending.add(pending)
     let response
     try { response = await pending } finally { binding.pending.delete(pending); binding.openingCards = Math.max(0, (binding.openingCards || 1) - 1); card.busy = false }
-    if (binding.closed || binding.ownerKey !== ownerNow(binding)) reject('BROWSER_RUN_ENDED', 'Browser run ended while opening a Card')
-    if (binding.cards.size >= MAX_RUN_CARDS) reject('BROWSER_CARD_LIMIT', 'This run already has four Browser Cards')
     const opened = response?.binding
+    const tombstoneOpened = async () => {
+      if (response?.status === 'card-opened' && record(opened) && short(opened.cardId, 160) && short(opened.cardEpoch, 160) && !binding.cards.has(opened.cardId)) {
+        await requestUi({ kind: 'cancel', runId: binding.runId, clientThreadId: binding.clientThreadId,
+          cardId: opened.cardId, cardEpoch: opened.cardEpoch, selectionToken: null }, binding).catch(() => {})
+      }
+    }
+    if (binding.closed || binding.ownerKey !== ownerNow(binding)) {
+      await tombstoneOpened()
+      reject('BROWSER_RUN_ENDED', 'Browser run ended while opening a Card')
+    }
+    if (binding.cards.size >= MAX_RUN_CARDS) {
+      await tombstoneOpened()
+      reject('BROWSER_CARD_LIMIT', 'This run already has four Browser Cards')
+    }
+    rejectByCardRule(response, args.url, { timing: { ...trace } })
     if (response?.status !== 'card-opened' || !record(opened) || !short(opened.cardId, 160) || binding.cards.has(opened.cardId) ||
         !short(opened.cardEpoch, 160) || opened.profileId !== card.profileId || opened.accountId !== card.accountId ||
         opened.userContextId !== card.userContextId || opened.engineAccountKey !== card.engineAccountKey ||
         opened.authorityEpoch !== card.authorityEpoch) {
+      await tombstoneOpened()
       reject('BROWSER_BINDING_STALE', 'The opened Browser Card did not bind with the same profile, container and account')
     }
-    rejectIfOpaqueUrl(opened.url)
+    if (authOpaqueOn() && isAuthOpaqueUrl(opened.url)) {
+      await tombstoneOpened()
+      reject('BROWSER_CARD_OPAQUE', OPAQUE_MESSAGE)
+    }
     adoptNavigationPolicy(binding, response)
+    // The UI may open it to be read only; it never gives more than the Card it was opened from.
     const entry = { cardId: opened.cardId, profileId: card.profileId, accountId: card.accountId, selectedUrl: args.url,
-      permission: card.permission, selectionToken: null, clientThreadId: binding.clientThreadId, sourceId: null,
+      permission: response.permission === 'observe' ? 'observe' : card.permission, selectionToken: null, clientThreadId: binding.clientThreadId, sourceId: null,
       cardEpoch: opened.cardEpoch, userContextId: card.userContextId, engineAccountKey: card.engineAccountKey,
       authorityEpoch: card.authorityEpoch, ui: opened, observation: null, busy: false, uncertain: false,
       uncertainAction: null, pendingTransition: null, lastFill: null, openedByAgent: true, openedFrom: card.cardId }
@@ -1507,7 +1556,8 @@ export function createBrowserToolService({ sendToUi, getOwnerKey, ownerKeyFor = 
     bindings.delete(run.answerId)
     binding.calls.clear()
     for (const card of binding.cards.values()) { card.observation = null; card.lastFill = null; card.noEffectClick = null }
-    return cancelCards(binding)
+    binding.cancelPromise = cancelCards(binding)
+    return binding.cancelPromise
   }
   function reset({ filter = null } = {}) {
     const match = typeof filter === 'function'
@@ -1522,10 +1572,14 @@ export function createBrowserToolService({ sendToUi, getOwnerKey, ownerKeyFor = 
         map.delete(answerId)
         if (!seen.has(binding)) {
           seen.add(binding)
+          const alreadyClosed = binding.closed
           binding.closed = true
           binding.calls.clear()
           for (const card of binding.cards.values()) { card.observation = null; card.lastFill = null; card.noEffectClick = null }
-          pending.push(cancelCards(binding))
+          if (!alreadyClosed) {
+            binding.cancelPromise = cancelCards(binding)
+            pending.push(binding.cancelPromise)
+          }
         }
       }
     }

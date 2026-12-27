@@ -149,6 +149,15 @@ function extractActivity(details) {
   return act && typeof act === 'object' ? act : null
 }
 
+// The chat runtime calls every tool of EG-Desk's own and most of an engine's 'dynamicToolCall', and says which one it was in detail.tool. Only a plain
+// name is taken from there: what an engine wrote as a sentence, a path or a file, and what looks like a secret, stays the kind.
+const PLAIN_TOOL_NAME = /^[A-Za-z][A-Za-z0-9_-]{0,119}$/
+function dynamicToolName(act) {
+  const said = act?.kind === 'dynamicToolCall' ? act.detail?.tool : null
+  const name = typeof said === 'string' ? said.trim() : ''
+  return PLAIN_TOOL_NAME.test(name) && publicText(name, 120) === name && sanitizeText(name, { maxChars: 120 }).text === name ? name : null
+}
+
 function extractCardId(obj) {
   if (!obj || typeof obj !== 'object') return null
   for (const key of ['cardId', 'browserCardId', 'terminalCardId', 'fileCardId']) {
@@ -743,7 +752,7 @@ export function createRecordingTimelineService(options = {}) {
     if (evName === 'activity.started' || evName === 'tool.started' || evName === 'tool.call') {
       const act = extractActivity(details)
       const callId = safeShortString(act?.id || details.callId || event.itemId, 120)
-      const tool = safeShortString(act?.tool || act?.name || act?.kind || details.tool, 120) || 'tool'
+      const tool = safeShortString(act?.tool || act?.name || dynamicToolName(act) || act?.kind || details.tool, 120) || 'tool'
       const cardId = extractCardId(act) || extractCardId(details)
       const stepId = nextAgentStepId(s)
       if (callId) {
@@ -780,7 +789,7 @@ export function createRecordingTimelineService(options = {}) {
     if (evName === 'activity.completed' || evName === 'tool.completed' || evName === 'tool.failed' || evName === 'tool.result') {
       const act = extractActivity(details)
       const callId = safeShortString(act?.id || details.callId || event.itemId, 120)
-      const tool = safeShortString(act?.tool || act?.name || act?.kind || details.tool, 120) || 'tool'
+      const tool = safeShortString(act?.tool || act?.name || dynamicToolName(act) || act?.kind || details.tool, 120) || 'tool'
       const cardId = extractCardId(act) || extractCardId(details)
       const stepId = (callId && s.activitySteps.get(callId)) || undefined
       if (callId) s.activitySteps.delete(callId)

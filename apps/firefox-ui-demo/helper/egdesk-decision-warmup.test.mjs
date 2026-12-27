@@ -314,9 +314,9 @@ test('the chat runtime tells the warm-up before a turn asks, only when Decisions
   const make = warmup => ({
     decisionContext: { client: {}, collect: async () => { calls.push('collect'); return [] }, mode: () => 'on', configured: () => true, warmup },
     turnContextBudget: () => 40, keepLateFlag: () => false, pruneHeldFlag: () => false, directSpeech: () => null, directEvidenceReader: () => null,
-    turnPosition: () => ({ reason: 'live_thread' }), topicIntakes: new WeakMap(), previousReplyFor: () => null, now: () => Date.now(),
+    turnPosition: () => ({ reason: 'live_thread' }), topicIntakes: new WeakMap(), previousReplyFor: () => null, now: () => Date.now(), wordsStay: CodexChatRuntime.prototype.wordsStay,
   })
-  const call = stub => CodexChatRuntime.prototype.prepareDecisionContext.call(stub, { message: 'hi' }, {})
+  const call = (stub, context = {}) => CodexChatRuntime.prototype.prepareDecisionContext.call(stub, { message: 'hi' }, context)
   await call(make({ beforeTurn: () => { calls.push('beforeTurn'); return null } }))
   assert.deepEqual(calls.slice(0, 2), ['beforeTurn', 'collect'])
   calls.length = 0
@@ -329,8 +329,11 @@ test('the chat runtime tells the warm-up before a turn asks, only when Decisions
   calls.length = 0
   await call(make(undefined))
   assert.ok(calls.includes('collect'), 'no warm-up wired (flag off): as before')
-  // Decisions off: the hook is not even called
+  // A conversation started without saved history (r1224): its words go to no judge, so neither is called
   calls.length = 0
+  assert.equal(await call(make({ beforeTurn: () => { calls.push('beforeTurn'); return null } }), { stateless: true }), null)
+  assert.deepEqual(calls, [])
+  // Decisions off: the hook is not even called
   const off = make({ beforeTurn: () => { calls.push('beforeTurn'); return null } }); off.decisionContext.mode = () => 'off'
   assert.equal(await call(off), null)
   assert.deepEqual(calls, [])

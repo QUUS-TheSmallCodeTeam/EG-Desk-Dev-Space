@@ -392,6 +392,413 @@ test('buildOntologyWorldModel: filters subjects, facts, source statements, thoug
   assert.match(beta.questionsAndHolds[0].reason, /이중화/);
 });
 
+const devicePlanAt = '2025-04-01T00:00:00.000Z';
+const deviceObservedAt = '2025-04-01T00:00:00.001Z';
+
+async function publicDeviceFrames(observedAt, revise = () => ({}), arrangeObservation = () => {}) {
+  const { capabilityWorkspace, planCapabilityChange, planCapabilitySnapshot, projectWikiReaderGraph } =
+    await import('../helper/egdesk-ontology-capabilities.mjs');
+  const graph = { schemaVersion: 1, wikiWorkspaces: [capabilityWorkspace()],
+    nodes: [], edges: [], snapshots: [], occurrences: [], referenceEdges: [] };
+  const add = step => {
+    assert.deepEqual(step.changes, []);
+    for (const { collection, record } of step.added) graph[collection].push(record);
+    return step.id;
+  };
+  for (const timeSlice of observedAt > devicePlanAt ? ['future', 'present'] : ['present', 'future']) {
+    const planned = timeSlice === 'future';
+    const proof = (feature, target, layer) => add(planCapabilityChange(graph, {
+      provider: 'apple', feature, target, layer, environment: 'device', aspect: 'presence',
+      version: '14.2', state: 'yes', timeSlice, kind: planned ? 'plan' : 'observation',
+      source: planned ? 'roadmap' : 'device', at: planned ? devicePlanAt : observedAt, sourceHash: 'a'.repeat(64),
+      ...revise(target, planned),
+    }));
+    const shared = proof('operating-system', 'macos', 'virtual');
+    const parts = ['a', 'b'].flatMap((suffix, index) => [
+      { key: 'host-' + suffix, evidenceId: proof('computer', 'mac15-' + (4 + index), 'physical') },
+      { key: 'os-' + suffix, parentKey: 'host-' + suffix, evidenceId: shared },
+    ]);
+    const kinds = planned ? ['runs_on'] : ['runs_on', 'implemented_by'];
+    const relations = kinds.map(relation => ({ sourceRole: 'os-b', relation, targetRole: 'host-b' }));
+    if (!planned) arrangeObservation(parts, relations);
+    add(planCapabilitySnapshot(graph, { subject: 'local-workspace', concept: 'development-workspace',
+      layer: 'virtual', timeSlice, parts, relations }));
+  }
+
+  return projectWikiReaderGraph(graph);
+}
+
+const deviceRoles = ['host-a', 'os-a', 'host-b', 'os-b'];
+
+function assertDevicePairs(graph, reader, roles) {
+  const [now, plan] = reader.timeline;
+  const planned = graph.snapshots.find(s => s.status === 'planned');
+  const observed = graph.snapshots.find(s => s.status === 'observed');
+  const marked = graph.readerEvidence.filter(row => Object.hasOwn(row, 'planMatch'));
+  assert.ok(marked.every(row => row.planMatch === true && row.snapshotId === planned.snapshotId));
+  assert.deepEqual(marked.map(row => row.refId).sort(), roles.map(role => planned.rootRef + '.' + role).sort());
+  assert.ok(!Object.hasOwn(now, 'planPairs'));
+  if (!roles.length) {
+    assert.ok(!Object.hasOwn(plan, 'planPairs'));
+    return;
+  }
+  const key = (frame, snapshot, role) => {
+    const part = frame.byKey.get('part:' + snapshot.rootRef + '.' + role);
+    assert.ok(frame.parts.includes(part));
+    return part.itemKey;
+  };
+  const expected = roles.map(role => ({
+    planned: key(plan, planned, role), observed: key(now, observed, role),
+  }));
+  const byPlan = (a, b) => a.planned.localeCompare(b.planned);
+  assert.ok(Array.isArray(plan.planPairs));
+  assert.deepEqual(plan.planPairs.toSorted(byPlan), expected.sort(byPlan));
+}
+
+test('MapV2 public reader keeps explicit OS relations on device B in observations and plans', async () => {
+  const visible = await publicDeviceFrames(devicePlanAt);
+  const reader = MapV2.buildOntologyWorldLoopModel(visible).focusedTopic.reader;
+  const T = MapV2.ONTOLOGY_HUMAN_MAP_TEXT.reader;
+  assert.deepEqual(reader.timeline.map(f => f.status), [T.observed, T.plan]);
+  for (const frame of reader.timeline) {
+    assert.ok(!Object.hasOwn(frame, 'planComparison'), 'the observation must be strictly later');
+    assert.ok(!Object.hasOwn(frame, 'planPairs'));
+    const snapshot = visible.snapshots.find(s => s.timeSlice === frame.slice);
+    assert.equal(frame.key, 'snapshot:' + snapshot.snapshotId);
+    assert.equal(reader.columns.find(c => c.slice === frame.slice).frames[0], frame);
+    const part = role => frame.byKey.get('part:' + snapshot.occurrences.find(o => o.role === role).refId);
+    const a = part('os-a'), b = part('os-b'), host = part('host-b');
+    assert.equal(a.conceptId, b.conceptId);
+    assert.equal(a.label, b.label);
+    assert.equal(a.parentKey, part('host-a').itemKey);
+    assert.equal(b.parentKey, host.itemKey);
+    assert.deepEqual(a.links, []);
+    assert.deepEqual(host.links, []);
+    assert.equal(frame.planned, frame.slice === 'future');
+    assert.equal(b.proof.wasPlan, frame.planned);
+    assert.equal(b.proof.verified, !frame.planned);
+    // The same destination can have two distinct reasons. Neither the nested
+    // snapshot copy nor the time links should add another choice.
+    const kinds = frame.planned ? ['runs_on'] : ['implemented_by', 'runs_on'];
+    assert.deepEqual(b.links, kinds.map(kind => ({ kind, key: host.itemKey, label: host.label })));
+    for (const link of b.links) assert.equal(reader.byKey.get(frame.key).byKey.get(link.key), host);
+  }
+});
+
+test('MapV2 names planned computers and operating systems without claiming an observation', async () => {
+  const graph = await publicDeviceFrames(devicePlanAt);
+  const before = structuredClone(graph);
+  const T = MapV2.ONTOLOGY_HUMAN_MAP_TEXT.reader;
+  const [now, plan] = MapV2.buildOntologyWorldLoopModel(graph).focusedTopic.reader.timeline;
+  assert.equal(plan.status, T.plan);
+  assert.ok(!Object.hasOwn(plan, 'planComparison'));
+  assert.deepEqual(plan.parts.map(p => p.proof.name), ['컴퓨터', '운영체제', '컴퓨터', '운영체제']);
+  for (const { label, proof } of plan.parts) {
+    assert.equal(label, proof.name);
+    assert.deepEqual([proof.wasPlan, proof.verified, proof.role, proof.confirmed, proof.category, proof.concept],
+      [true, false, '', '', '', '']);
+    assert.equal(proof.result, T.aspect.presence);
+    assert.equal(proof.note, T.plan);
+    assert.equal(proof.source, [T.proofSource.roadmap, T.scope.device, T.plannedProof + ' ' + proof.clock].join(' · '));
+    assert.ok(!Object.hasOwn(proof, 'observationKey'));
+  }
+  assert.deepEqual(now.parts.map(p => p.proof.name), [T.machine('Mac15,4'), T.os('14.2'), T.machine('Mac15,5'), T.os('14.2')]);
+  assert.deepEqual(now.parts.map(p => p.proof.role), ['host', 'os', 'host', 'os']);
+  assert.ok(now.parts.every(p => p.proof.verified && p.proof.confirmed && p.proof.category));
+  assert.deepEqual(graph, before);
+});
+
+test('MapV2 limits plan concept names to public active device plans with valid targets and layers', async () => {
+  const original = await publicDeviceFrames(devicePlanAt);
+  const T = MapV2.ONTOLOGY_HUMAN_MAP_TEXT.reader;
+  const check = (role, edit) => {
+    const graph = structuredClone(original);
+    const plan = graph.snapshots.find(s => s.status === 'planned');
+    const ref = plan.rootRef + '.' + role;
+    const row = graph.readerEvidence.find(r => r.refId === ref);
+    const occ = graph.occurrences.find(o => o.refId === ref);
+    edit(row, occ, plan, graph);
+    const topic = MapV2.buildOntologyWorldModel(graph).subjects.find(s => s.id === plan.subjectId);
+    const snapshot = topic.snapshots.find(s => s.snapshotId === plan.snapshotId);
+    const part = snapshot.parts.all.find(p => p.refId === ref);
+    assert.equal(part.label, occ.label);
+    assert.equal(part.readerProof.name, graph.readerOnly ? T.checkName(T.scope[row.environment], T.aspect[row.aspect]) : '', String(edit));
+  };
+  for (const patch of [{ source: 'device' }, { provider: 'other' }, { aspect: 'execution' }, { state: 'unknown' },
+    { environment: 'session' }, { timeSlice: 'past' }, { stale: true }, { private: true }, { feature: 'other' },
+    { target: 'mac15-4-extra' }]) check('host-a', row => Object.assign(row, patch));
+  check('host-a', (row, occ) => { occ.layer = 'virtual'; });
+  check('os-a', (row, occ) => { occ.layer = 'physical'; });
+  check('os-a', row => { row.target = 'other'; });
+  check('os-a', row => { row.version = 'checkout'; });
+  check('os-a', (row, occ) => { occ.hidden = true; });
+  check('os-a', (row, occ, plan) => { plan.status = 'cancelled'; plan.timeSlice = 'past'; });
+  check('os-a', (row, occ, plan, graph) => { graph.private = true; });
+  check('os-a', (row, occ, plan, graph) => { graph.readerOnly = false; });
+});
+
+test('MapV2 public reader copies the helper comparison only to the open plan without changing its basis or history', async () => {
+  // Reverse the observed branches. Both OS roles still share one proof and one display name.
+  const graph = await publicDeviceFrames(deviceObservedAt, undefined, parts => parts.push(...parts.splice(0, 2)));
+  graph.readerEvidence.reverse();
+  const original = structuredClone(graph);
+  const input = graph.snapshots.find(s => s.status === 'planned');
+  const expected = { observedAt: deviceObservedAt, matched: 4, total: 4, relationsMatched: 1, relationsTotal: 1 };
+  assert.deepEqual(input.planComparison, expected);
+  for (const build of [MapV2.buildOntologyHumanModel, MapV2.buildOntologyWorldLoopModel]) {
+    const read = (g, options) => build(g, options).focusedTopic.reader;
+    const reader = read(graph);
+    const [now, plan] = reader.timeline;
+    assert.ok(!Object.hasOwn(now, 'planComparison'));
+    assert.equal(plan, reader.columns[2].frames[0]);
+    assert.equal(plan.status, MapV2.ONTOLOGY_HUMAN_MAP_TEXT.reader.plan);
+    assert.equal(plan.at, Date.parse(devicePlanAt));
+    assert.equal(plan.basis, null);
+    assert.deepEqual(plan.planComparison, expected);
+    assert.notEqual(plan.planComparison, input.planComparison);
+    assertDevicePairs(graph, reader, deviceRoles);
+    const active = read(graph, { hideSuperseded: true });
+    assert.deepEqual(active.timeline[1].planComparison, expected);
+    assertDevicePairs(graph, active, deviceRoles);
+    const future = read(graph, { sliceFilter: 'future' }).timeline[0];
+    assert.ok(!Object.hasOwn(future, 'planComparison') && !Object.hasOwn(future, 'planPairs'));
+    for (const query of ['local-workspace', 'macos']) {
+      const result = build(graph, { query });
+      assert.ok(result.focusedTopic);
+      for (const frame of result.focusedTopic.reader?.timeline || []) {
+        assert.ok(!Object.hasOwn(frame, 'planComparison') && !Object.hasOwn(frame, 'planPairs'));
+      }
+    }
+    plan.planComparison.matched = 0;
+    plan.planPairs[0].planned = 'changed-in-view';
+    assert.deepEqual(graph, original);
+    delete plan.planComparison;
+    delete plan.planPairs;
+    const without = structuredClone(graph);
+    delete without.snapshots.find(s => s.status === 'planned').planComparison;
+    assert.deepEqual(reader, read(without));
+    for (const row of without.readerEvidence) delete row.planMatch;
+    assert.deepEqual(reader, read(without));
+  }
+});
+
+test('MapV2 pairs two unversioned computer models and their versioned OS roles without assigning device identity', async () => {
+  const graph = await publicDeviceFrames(deviceObservedAt, target => target === 'macos' ? {} : { version: 'unversioned' });
+  const expected = { observedAt: deviceObservedAt, matched: 4, total: 4, relationsMatched: 1, relationsTotal: 1 };
+  assert.deepEqual(graph.snapshots.find(s => s.status === 'planned').planComparison, expected);
+  assert.equal(graph.readerEvidence.length, 8);
+  for (const row of graph.readerEvidence) {
+    assert.equal(row.version, row.feature === 'computer' ? 'unversioned' : '14.2');
+    assert.equal(row.source, row.kind === 'plan' ? 'roadmap' : 'device');
+  }
+  const T = MapV2.ONTOLOGY_HUMAN_MAP_TEXT.reader;
+  for (const build of [MapV2.buildOntologyHumanModel, MapV2.buildOntologyWorldLoopModel]) {
+    const reader = build(graph).focusedTopic.reader;
+    const [now, plan] = reader.timeline;
+    assert.deepEqual(plan.planComparison, expected);
+    assertDevicePairs(graph, reader, deviceRoles);
+    assert.deepEqual(plan.parts.map(p => p.label), [T.machineConcept, T.osConcept, T.machineConcept, T.osConcept]);
+    assert.ok(plan.parts.every(p => p.proof.wasPlan && !p.proof.verified && !p.proof.confirmed));
+    assert.deepEqual(now.parts.map(p => p.proof.name), [T.machine('Mac15,4'), T.os('14.2'), T.machine('Mac15,5'), T.os('14.2')]);
+    assert.deepEqual(now.parts.filter(p => p.layer === 'physical').map(p => p.proof.confirmed), [T.modelObserved, T.modelObserved]);
+  }
+  for (const onPlan of [true, false]) {
+    await assert.rejects(publicDeviceFrames(deviceObservedAt, (target, planned) =>
+      target === 'macos' && planned === onPlan ? { version: 'unversioned' } : {}), { code: 'CAPABILITY_INVALID' });
+  }
+});
+
+test('MapV2 distinguishes an unversioned computer from a numbered or masked revision on either side', async () => {
+  for (const version of ['14.2', 'a'.repeat(32)]) for (const onPlan of [true, false]) {
+    const graph = await publicDeviceFrames(deviceObservedAt, (target, planned) => {
+      if (target === 'macos') return {};
+      return { version: target === 'mac15-4' && planned === onPlan ? version : 'unversioned' };
+    });
+    const reader = MapV2.buildOntologyWorldLoopModel(graph).focusedTopic.reader;
+    const expected = { observedAt: deviceObservedAt, matched: 2, total: 4, relationsMatched: 1, relationsTotal: 1 };
+    assert.deepEqual(reader.timeline[1].planComparison, expected);
+    assertDevicePairs(graph, reader, ['host-b', 'os-b']);
+    if (version !== '14.2') {
+      assert.deepEqual(graph.readerEvidence.filter(e => e.target === 'mac15-4').map(e => e.version), ['unversioned', 'unversioned']);
+      assert.doesNotMatch(JSON.stringify(graph), /a{32}/);
+    }
+    replaceDeviceMarks(graph, ['host-a', 'os-a']);
+    assertCountsOnly(graph, expected, 'moving the marks loses the explicit B relation');
+  }
+});
+
+test('MapV2 keeps counts alone when the public marks can move between an unversioned and a masked computer', async () => {
+  const graph = await publicDeviceFrames(deviceObservedAt, (target, planned) => {
+    if (target === 'macos') return { version: planned ? '14.2' : '14.3' };
+    return { version: !planned && target === 'mac15-5' ? 'b'.repeat(32) : 'unversioned' };
+  });
+  const expected = { observedAt: deviceObservedAt, matched: 1, total: 4, relationsMatched: 0, relationsTotal: 1 };
+  assert.deepEqual(graph.readerEvidence.filter(r => r.planMatch).map(r => r.target), ['mac15-4']);
+  assertCountsOnly(graph, expected, 'the public token alone cannot establish a version match');
+  replaceDeviceMarks(graph, ['host-b']);
+  assertCountsOnly(graph, expected, 'the totals cannot distinguish the substituted host');
+});
+
+test('MapV2 public reader preserves comparison counts across timing, execution and masked versions', async () => {
+  for (const [revise, roles, relationsMatched = 0] of [
+    // The later OS measurement on B cannot count through an earlier parent.
+    [(target, planned) => !planned && target === 'mac15-5' ? { at: devicePlanAt } : {}, ['host-a', 'os-a']],
+    [(target, planned) => target === 'macos' ? { aspect: 'execution', source: planned ? 'roadmap' : 'inspection' } : {}, ['host-a', 'host-b']],
+    [(target, planned) => target === 'macos' ? { aspect: 'execution', source: planned ? 'roadmap' : 'runtime' } : {}, deviceRoles, 1],
+    [() => ({ version: 'b'.repeat(32) }), deviceRoles, 1],
+    [(_target, planned) => ({ version: (planned ? 'a' : 'b').repeat(32) }), []],
+  ]) {
+    const graph = await publicDeviceFrames(deviceObservedAt, revise);
+    const reader = MapV2.buildOntologyWorldLoopModel(graph).focusedTopic.reader;
+    assert.deepEqual(reader.timeline[1].planComparison,
+      { observedAt: deviceObservedAt, matched: roles.length, total: 4, relationsMatched, relationsTotal: 1 });
+    assert.ok(!Object.hasOwn(reader.timeline[0], 'planComparison'));
+    assertDevicePairs(graph, reader, roles);
+  }
+});
+
+test('MapV2 keeps role, ancestry and explicit relation checks independent of shared OS evidence', async () => {
+  for (const [arrange, roles, relationsMatched] of [
+    [parts => { parts[1].key = 'os-new'; }, ['host-a', 'host-b', 'os-b'], 1],
+    [parts => { parts[3].parentKey = 'host-a'; }, ['host-a', 'os-a', 'host-b'], 0],
+    // The observed B link has the wrong kind. Only A has the requested kind.
+    [(_parts, relations) => { relations[0] = { sourceRole: 'os-a', relation: 'runs_on', targetRole: 'host-a' }; }, deviceRoles, 0],
+  ]) {
+    const graph = await publicDeviceFrames(deviceObservedAt, undefined, arrange);
+    const reader = MapV2.buildOntologyWorldLoopModel(graph).focusedTopic.reader;
+    assert.deepEqual(reader.timeline[1].planComparison,
+      { observedAt: deviceObservedAt, matched: roles.length, total: 4, relationsMatched, relationsTotal: 1 });
+    assertDevicePairs(graph, reader, roles);
+  }
+});
+
+function assertCountsOnly(graph, expected, message) {
+  const [now, plan] = MapV2.buildOntologyWorldLoopModel(graph).focusedTopic.reader.timeline;
+  assert.deepEqual(plan.planComparison, expected, message);
+  assert.ok(!Object.hasOwn(plan, 'planPairs') && !Object.hasOwn(now, 'planPairs'), message);
+}
+
+test('MapV2 retains the five-field comparison without accepting missing, copied or malformed marks', async () => {
+  const original = await publicDeviceFrames(deviceObservedAt);
+  const expected = { observedAt: deviceObservedAt, matched: 4, total: 4, relationsMatched: 1, relationsTotal: 1 };
+  for (const edit of [
+    (g, _row, plan) => {
+      for (const proof of g.readerEvidence) delete proof.planMatch;
+      plan.planPairs = [{ planned: 'foreign-plan', observed: 'foreign-observation' }];
+    },
+    (g, row) => { delete row.planMatch; },
+    (g, row) => { row.planMatch = 'true'; },
+    (g, row) => { Object.defineProperty(row, 'planMatch', { enumerable: false }); },
+    (g, row) => { Object.defineProperty(row, 'planMatch', { get: () => true }); },
+    (g, row) => { delete row.planMatch; Object.setPrototypeOf(row, { planMatch: true }); },
+    g => { g.readerEvidence.find(r => r.kind === 'observation').planMatch = true; },
+    (g, row) => { delete row.planMatch; g.readerEvidence.find(r => r.kind === 'observation').planMatch = true; },
+  ]) {
+    const graph = structuredClone(original);
+    edit(graph, graph.readerEvidence.find(r => r.kind === 'plan'), graph.snapshots.find(s => s.status === 'planned'));
+    assertCountsOnly(graph, expected, String(edit));
+  }
+});
+
+function replaceDeviceMarks(graph, roles) {
+  const plan = graph.snapshots.find(s => s.status === 'planned');
+  const refs = new Set(roles.map(role => plan.rootRef + '.' + role));
+  for (const row of graph.readerEvidence) {
+    if (refs.has(row.refId)) row.planMatch = true;
+    else delete row.planMatch;
+  }
+}
+
+test('MapV2 rejects equal-sized substitutions that lose a parent, a certain child or the exact directed link', async () => {
+  for (const [matchingHost, maskOS, roles, relationsMatched] of [
+    ['mac15-4', true, ['host-b', 'os-a'], 0],
+    ['mac15-4', false, ['host-a', 'host-b'], 0],
+    ['mac15-5', false, ['host-a', 'os-a'], 1],
+  ]) {
+    const graph = await publicDeviceFrames(deviceObservedAt, (target, planned) => {
+      if (target === 'macos') return maskOS ? { version: 'c'.repeat(32) } : {};
+      return { version: (planned || target === matchingHost ? 'a' : 'b').repeat(32) };
+    });
+    // With public OS versions the explicit B link distinguishes the two masked hosts.
+    if (!maskOS) {
+      const suffix = matchingHost === 'mac15-4' ? 'a' : 'b';
+      assertDevicePairs(graph, MapV2.buildOntologyWorldLoopModel(graph).focusedTopic.reader, ['host-' + suffix, 'os-' + suffix]);
+    }
+    replaceDeviceMarks(graph, roles);
+    assertCountsOnly(graph, { observedAt: deviceObservedAt, matched: 2, total: 4, relationsMatched, relationsTotal: 1 }, roles.join());
+  }
+});
+
+test('MapV2 never picks a different machine when one masked revision matches but either mark fits the counts', async () => {
+  for (const publicA of [true, false]) {
+    const graph = await publicDeviceFrames(deviceObservedAt, (target, planned) => {
+      if (target === 'macos') return { version: planned ? '14.2' : '14.3' };
+      if (publicA && target === 'mac15-4') return {};
+      return { version: (planned || target === 'mac15-4' ? 'a' : 'b').repeat(32) };
+    });
+    const expected = { observedAt: deviceObservedAt, matched: 1, total: 4, relationsMatched: 0, relationsTotal: 1 };
+    assert.deepEqual(graph.readerEvidence.filter(r => r.planMatch).map(r => r.target), ['mac15-4']);
+    if (publicA) assertDevicePairs(graph, MapV2.buildOntologyWorldLoopModel(graph).focusedTopic.reader, ['host-a']);
+    else assertCountsOnly(graph, expected, 'both public versions are masked');
+    replaceDeviceMarks(graph, ['host-b']);
+    assertCountsOnly(graph, expected, 'moving the only mark must not select B');
+  }
+});
+
+test('MapV2 public reader drops stale, private, ambiguous and impossible plan comparisons', async () => {
+  const graph = await publicDeviceFrames(deviceObservedAt);
+  const compare = g => {
+    const subjectId = graph.snapshots[0].subjectId;
+    const reader = MapV2.buildOntologyWorldLoopModel(g, { subjectId }).focusedTopic?.reader;
+    return reader?.timeline.filter(f => Object.hasOwn(f, 'planComparison') || Object.hasOwn(f, 'planPairs')).length || 0;
+  };
+  assert.equal(compare(graph), 1);
+  for (const edit of [
+    g => { g.readerOnly = false; },
+    (g, plan) => { plan.wikiWorkspace = 'foreign'; },
+    (g, plan) => { plan.status = 'cancelled'; },
+    (g, plan, now) => { now.status = 'superseded'; },
+    (g, plan, now) => { now.timeSlice = 'past'; },
+    (g, plan, now) => { now.subjectId = 'another-system'; },
+    (g, plan, now) => { now.evidenceAt = devicePlanAt; },
+    (g, plan, now) => { now.occurrences[0].conceptId = 'another-concept'; },
+    (g, plan, now) => { now.occurrences[1].scope = 'agent'; },
+    (g, plan, now) => { now.occurrences[1].role = 'host-b'; },
+    (g, plan) => { plan.occurrences[1].hidden = true; },
+    (g, plan) => { g.occurrences = g.occurrences.filter(o => o.refId !== plan.rootRef + '.os-b'); },
+    (g, plan, now) => { g.snapshots.push(structuredClone(now)); },
+    (g, plan) => { g.snapshots.push(structuredClone(plan)); },
+    (g, plan, now, proof) => { proof.environment = 'simulation'; },
+    (g, plan, now, proof) => { proof.private = true; },
+    (g, plan, now, proof) => { proof.state = 'unknown'; },
+    (g, plan, now, proof) => { proof.stale = true; },
+    (g, plan, now, proof) => { proof.version = '19.3'; },
+    (g, plan, now, proof) => { proof.snapshotId = plan.snapshotId; },
+    (g, plan, now, proof) => { g.readerEvidence.push({ ...proof }); },
+    g => { g.referenceEdges.find(e => e.relation === 'runs_on').redacted = true; },
+    (g, plan) => {
+      const doc = g.nodes.find(n => n.id === plan.id);
+      const links = new Set([...plan.referenceEdges, ...doc.referenceEdges, ...g.referenceEdges.filter(e => e.declaredBy === plan.id)]);
+      for (const e of links) if (e.relation === 'runs_on') [e.sourceRef, e.targetRef] = [e.targetRef, e.sourceRef];
+    },
+    g => { g.edges.shift(); },
+    g => { g.edges.push({ ...g.edges[0] }); },
+    (g, plan) => { g.prohibitions = [plan.occurrences[1].evidenceId]; },
+    (g, plan, now) => { g.occurrences.push({ ...g.occurrences.find(o => o.snapshotId === now.snapshotId && o.parentRef) }); },
+    ...[{ matched: 1 }, { matched: 5 }, { matched: -1 }, { matched: 1.5 }, { matched: '4' },
+      { total: 5 }, { relationsMatched: 0 }, { relationsMatched: 2 }, { relationsTotal: 2 },
+      { observedAt: devicePlanAt }, { observedAt: '2025-04-01T00:00:00.001+00:00' },
+      { observedAt: '2025-04-01T00:00:00.002Z' }, { sourceHash: 'private-canary' },
+    ].map(patch => (g, plan) => Object.assign(plan.planComparison, patch)),
+  ]) {
+    const copy = structuredClone(graph);
+    const plan = copy.snapshots.find(s => s.status === 'planned');
+    const now = copy.snapshots.find(s => s.status === 'observed');
+    edit(copy, plan, now, copy.readerEvidence.find(r => r.snapshotId === now.snapshotId));
+    assert.equal(compare(copy), 0, String(edit));
+  }
+});
+
 // ---- B. Screen / UI tests ----
 class Element {
   constructor(tag, props = {}, children = []) {

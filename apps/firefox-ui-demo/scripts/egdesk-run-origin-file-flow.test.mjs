@@ -163,33 +163,37 @@ async function harness(t) {
   const saved = new Map(Object.keys(globals).map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
   for (const [key, value] of Object.entries(globals)) Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
   let sequence = 0, epoch = 0;
+  const shown = [], placed = [];
   const zone = createFileCardZone({ FileCardState, allocCardSeq: () => ++sequence, boardNotice() {}, chatBindingNonce: () => String(sequence),
-    chatInputSourceForView() {}, cloneJson: structuredClone, el, focusCanvasCard() {}, getCodexThreadById() {},
+    chatInputSourceForView() {}, cloneJson: structuredClone, el, focusCanvasCard: card => shown.push('focus ' + card.id), getCodexThreadById() {},
+    revealOpenCanvasCard: card => shown.push('reveal ' + card.id),
     getProjectTarget: () => { effects.boardReads++; return { boardId: 'b', title: 'Wrong active Board' }; },
-    markAgendaDirty() {}, openChatInputPanel() {}, resolveCanvasCardPlacement: () => ({ x: 0, y: 0, width: 600, height: 400 }), revealPlacedCanvasCard() {},
+    markAgendaDirty() {}, openChatInputPanel() {}, resolveCanvasCardPlacement: () => ({ x: 0, y: 0, width: 600, height: 400 }), revealPlacedCanvasCard: (card, placement, options) => { placed.push(options ?? {}); },
     spawnDeskWindowShell: options => {
       const root = el('article', { class: options.className, id: options.id }), identity = el('header'), actions = el('nav'), content = el('main');
       root.append(identity, actions, content); document.body.append(root); return { root, slots: { identity, actions, content } };
     },
-    spawnTerminalCard: () => { effects.terminals++; assert.fail('no terminal'); }, state: { codex: {} },
+    spawnTerminalCard: () => { effects.terminals++; assert.fail('no terminal'); }, state: { codex: {}, transitionFocusForTargetCard: card => { shown.push('panel ' + card.id); return hooks.inSidePanel === true; } },
   });
   t.after(async () => {
     for (const card of document.body.querySelectorAll('.egd-file-card')) await card._fileView?.close();
     await adapter.close();
+    document.body.replaceChildren(); // the test's screen goes away with its cards: a card still on it looks at its open file again two seconds later (e6712e990)
     for (const [key, descriptor] of saved) { if (descriptor) Object.defineProperty(globalThis, key, descriptor); else delete globalThis[key]; }
     await fs.rm(temp, { recursive: true, force: true });
   });
   const location = { path: source, relativePath: 'source.test.js', line: 2, column: 3, inProject: true };
   const current = () => { const captured = epoch; return ids => captured === epoch && Object.keys(target).every(key => ids?.[key] === target[key]); };
   const open = (patch = {}) => zone.openVerifiedRunFile({ target, location, readOrigin, isCurrent: current(), ...patch });
-  return { source, roots, projects, document, zone, readOrigin, requests, originRequests, registrations, effects, hooks, location, open, createService, current,
+  return { shown, placed, source, roots, projects, document, zone, readOrigin, requests, originRequests, registrations, effects, hooks, location, open, createService, current,
     changeEpoch: () => epoch++, dispatch, cards: () => document.body.querySelectorAll('.egd-file-card'),
     restart: async () => { await adapter.close(); adapter = makeAdapter(); } };
 }
 
 function assertReadEffects(h, { drafts = 0, boardReads = 0 } = {}) {
   assert.deepEqual(h.effects, { boardReads, pickers: 0, terminals: 0, network: 0, git: 0, provider: 0 });
-  const allowed = new Set(['listDirectory', 'resolvePath', 'readFile', 'createDraft', 'readDraft']);
+  // releaseRoot only says that the last card showing a folder is gone, so its watcher may stop.
+  const allowed = new Set(['listDirectory', 'resolvePath', 'readFile', 'createDraft', 'readDraft', 'releaseRoot']);
   assert.ok(h.requests.every(request => allowed.has(request.name)), 'no registration, project-open, original save, execution or approval');
   assert.equal(h.requests.filter(request => request.name === 'createDraft').length, drafts, 'managed working-copy creation is counted separately');
   assert.ok(h.originRequests.every(request => request.method === 'GET' && JSON.stringify(request.query) === JSON.stringify({ conversationId: target.conversationId, runId: target.runId })));
@@ -222,6 +226,21 @@ test('actual completed result-button opening retains a verified run watcher with
   assert.ok(h.originRequests.length > initialReads, 'each event revalidates the real origin resolver');
   assert.equal(h.effects.git, 0); assert.equal(h.effects.network, 0); assert.equal(h.effects.provider, 0);
   assert.equal(h.effects.pickers, 0); assert.equal(h.requests.some(request => request.name === 'saveOriginal'), false);
+});
+
+test('a file an answer was given opens the same way and the card says so, without words about a command it did not come from', WATCHER_TIMEOUT, async t => {
+  const h = await harness(t), opener = { id: 'chat' };
+  const opened = await h.open({ location: { path: h.source, line: 1, given: true }, opener });
+  assert.equal(opened.status, 'opened');
+  const card = h.cards().at(-1); assert.equal(card._fileView.snapshot().rootId, h.projects[0].rootId); assert.ok(card._fileView.snapshot().fileId);
+  const said = card.querySelector('.egd-file-card-notice'); assert.equal(said.hidden, false);
+  assert.equal(said.textContent, `현재 파일 · 답할 때의 내용과 다를 수 있습니다.경로 · ${h.source}`);
+  assert.doesNotMatch(card.textContent, /행으로 이동했습니다/, 'nobody asked for a line');
+  assert.equal(h.placed.at(-1).opener, opener, 'the conversation it was pressed in stays in sight when the Desk moves');
+  // a file that is not in the folder this answer worked in is not opened
+  assert.equal((await h.open({ location: { path: path.join(h.roots[1], 'source.test.js'), line: 1, given: true } })).status, 'unavailable');
+  assert.equal(h.cards().at(-1).querySelector('.egd-file-card-notice').textContent, '현재 파일을 열지 못했습니다. 경로와 접근 권한을 확인해 주세요.');
+  assertReadEffects(h, { drafts: h.requests.filter(request => request.name === 'createDraft').length });
 });
 
 test('two explicit File openings retain separate grants until their shared result scope is disposed', WATCHER_TIMEOUT, async t => {
@@ -808,13 +827,14 @@ test('a deletion whose path holds a file again is reported, and a mixed change s
   assert.equal(opened.status, 'opened');
   const card = h.cards().find(node => node.id === opened.cardId);
   assert.match(card.querySelector('.egdesk-file-change-review-panel').textContent, /같은 경로에 파일이 다시 있습니다/);
-  const mixed = await h.zone.openVerifiedRunReview({ target, readOrigin: h.readOrigin, isCurrent: h.current(),
+  const mixed = await h.zone.openVerifiedRunReview({ target, readOrigin: h.readOrigin, isCurrent: h.current(), fileCount: 12,
     changes: [{ path: path.join(h.roots[0], 'gone.txt'), kind: 'delete', diff: 'x\n' },
       { path: h.source, kind: 'update', diff: '@@ -2 +2 @@\n-OLD_SOURCE\n+CURRENT_SOURCE\n' }] });
   assert.equal(mixed.status, 'opened');
   assert.equal(mixed.deletionsOnly, undefined);
   const mixedCard = h.cards().find(node => node.id === mixed.cardId);
   assert.ok(mixedCard._fileView.snapshot().fileId, 'the surviving file is opened');
+  assert.match(mixedCard.querySelector('.egdesk-change-review-missing').textContent, /파일 12개 가운데 10개는 여기에 없습니다/, 'the count reaches the review screen');
   // Stale and malformed requests never open a Card.
   const before = h.cards().length;
   h.changeEpoch();
@@ -823,4 +843,78 @@ test('a deletion whose path holds a file again is reported, and a mixed change s
   assert.equal((await h.zone.openVerifiedRunReview({ target, changes: [], readOrigin: h.readOrigin, isCurrent: h.current() })).status, 'unavailable');
   assert.equal((await h.zone.openVerifiedRunReview({ target, changes: [{ kind: 'delete' }], readOrigin: h.readOrigin, isCurrent: h.current() })).status, 'unavailable');
   assert.equal(h.cards().length, before);
+});
+
+test('a file link of a run shows the card where that file is being edited, and a new card otherwise', async t => {
+  const h = await harness(t), opened = await h.open(), card = h.cards()[0], view = card._fileView;
+  assert.equal(opened.status, 'opened');
+  const editor = view.element.querySelector('.egdesk-file-editor');
+  editor.value += 'MINE\n'; editor.fire('input');
+  const draftId = view.snapshot().draftId, again = await h.open();
+  assert.deepEqual(again, { status: 'opened', cardId: card.id });
+  assert.equal(h.cards().length, 1);
+  assert.equal(view.snapshot().draftId, draftId); assert.match(editor.value, /MINE/);
+  h.hooks.origin = value => ({ ...value, verified: false });
+  assert.equal((await h.open()).status, 'unavailable', 'an unverified run still opens nothing');
+  h.hooks.origin = value => value;
+  editor.value = editor.value.replace('MINE\n', ''); editor.fire('input'); await view.flush();
+  assert.notEqual((await h.open()).cardId, card.id, 'nothing typed any more: a card of its own, as before');
+  assert.equal(h.cards().length, 2);
+});
+
+test('a file link of a run opens what the file says now when it changed after the copy being edited was made', async t => {
+  const text = card => card._fileView.element.querySelector('.egdesk-file-editor').value;
+  for (const change of ['rewritten', 'replaced', 'same words written again']) {
+    const h = await harness(t); await h.open();
+    const card = h.cards()[0], editor = card._fileView.element.querySelector('.egdesk-file-editor'), original = editor.value;
+    editor.value = 'MINE\n'; editor.fire('input'); await card._fileView.flush();
+    if (change === 'replaced') { await fs.writeFile(h.source + '.tmp', 'AGENT\n'); await fs.rename(h.source + '.tmp', h.source); }
+    else await fs.writeFile(h.source, change === 'rewritten' ? 'AGENT\n' : original);
+    const again = await h.open();
+    assert.equal(again.status, 'opened', change);
+    if (change === 'same words written again') { assert.equal(again.cardId, card.id, change); continue; }
+    assert.notEqual(again.cardId, card.id, change);
+    assert.deepEqual(h.cards().map(text), ['MINE\n', 'AGENT\n'], change + ': the edited card is left as it is');
+  }
+});
+
+test('the card a file link leads to is brought out of the side panel or unfolded', async t => {
+  for (const [folded, inSidePanel] of [[false, false], [true, false], [false, true], [true, true]]) {
+    const h = await harness(t), name = JSON.stringify({ folded, inSidePanel }); await h.open();
+    const card = h.cards()[0], editor = card._fileView.element.querySelector('.egdesk-file-editor');
+    editor.value = 'MINE\n'; editor.fire('input');
+    let isFolded = folded;
+    card._deskWindowShell = { isCollapsed: () => isFolded, setCollapsed: value => { isFolded = value; h.shown.push('unfold'); } };
+    h.hooks.inSidePanel = inSidePanel; h.shown.length = 0;
+    assert.equal((await h.open()).cardId, card.id, name);
+    assert.equal(isFolded, false, name);
+    assert.deepEqual(h.shown, [...(folded ? ['unfold'] : []), 'panel ' + card.id, ...(inSidePanel ? [] : ['focus ' + card.id, 'reveal ' + card.id])], name);
+  }
+});
+
+test('the origin of a run is confirmed again before a file link leads to the card being edited', async t => {
+  const h = await harness(t); await h.open();
+  const card = h.cards()[0], editor = card._fileView.element.querySelector('.egdesk-file-editor');
+  editor.value = 'MINE\n'; editor.fire('input'); await card._fileView.flush();
+  let asked = 0;
+  h.hooks.origin = value => ++asked > 1 ? { ...value, verified: false, status: 'unknown' } : value;
+  h.shown.length = 0; h.requests.length = 0;
+  assert.equal((await h.open()).status, 'unavailable');
+  assert.equal(asked, 2);
+  assert.deepEqual(h.shown, []); assert.deepEqual(h.requests, [], 'no file is read before that');
+  h.hooks.origin = value => value;
+  assert.equal((await h.open()).cardId, card.id);
+});
+
+test('edited copy lookup matches macOS /var or /tmp alias paths against /private origin root', async t => {
+  const h = await harness(t);
+  if (!h.roots[0].startsWith('/private/')) return;
+  const opened = await h.open(), card = h.cards()[0], view = card._fileView;
+  assert.equal(opened.status, 'opened');
+  const editor = view.element.querySelector('.egdesk-file-editor');
+  editor.value += 'ALIAS_EDIT\n'; editor.fire('input'); await view.flush();
+  const aliasPath = h.source.replace(/^\/private/, '');
+  const again = await h.open({ location: { path: aliasPath, relativePath: 'source.test.js', line: 2, column: 3, inProject: true } });
+  assert.deepEqual(again, { status: 'opened', cardId: card.id });
+  assert.equal(h.cards().length, 1);
 });

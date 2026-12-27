@@ -1881,7 +1881,7 @@ test('2. All Remaining Widget Subtypes (compare: matrix/quadrant/side-by-side, c
     const cn = runResult.approvalCancelResult;
     assert.equal(cn.decisions.length, 1);
     assert.equal(cn.decisions[0].status, 'cancelled');
-    assert.equal(cn.statusText, '실행 취소됨');
+    assert.equal(cn.statusText, '취소됨');
     assert.equal(cn.dataStatus, 'cancelled');
     assert.match(cn.consequenceText, /ERP 기록은 그대로 유지/);
     assert.equal(cn.approveHidden, true);

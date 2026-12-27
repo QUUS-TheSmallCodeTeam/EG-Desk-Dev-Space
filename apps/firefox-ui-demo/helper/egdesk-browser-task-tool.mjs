@@ -3,8 +3,11 @@ import { isBrowserUserHold } from './egdesk-browser-tool-runtime.mjs'
 import { compactText, decisionThresholds } from './egdesk-decision-questions.mjs'
 import { NO_FIELD_TEXT, candidateSpans, pickFieldText, undecidedField } from './egdesk-browser-field-text.mjs'
 import { FOREGROUND_DECISION_TIMEOUT_MS } from './egdesk-decision-client.mjs'
-import { PAGE_TEXT_FLAG, pageTextOn, askedFieldTarget, buildReflexCandidates, localDay, navigationLanded, optionOp, optionTarget, optionStepDisplay, reflexActionArgs } from './egdesk-browser-reflex.mjs'
+import { PAGE_TEXT_FLAG, pageTextOn, askedFieldTarget, buildReflexCandidates, localDay, navigationLanded, operateOverNote, optionOp, optionTarget, optionStepDisplay, reflexActionArgs } from './egdesk-browser-reflex.mjs'
 import { MAX_TASK_STEPS, createBrowserTaskStore, taskStepEvent, withBrowserTaskActivity } from './egdesk-browser-task.mjs'
+import { isDriftFailure } from './egdesk-browser-procedure-auto-store.mjs'
+import { createAutoMatchRateLimiter, findProcedure } from './egdesk-browser-procedure-match.mjs'
+import { procedureCallTool, procedureDecide, runProcedure } from './egdesk-browser-procedure-run.mjs'
 
 // L8 a1 ('교대' round, owner 2026-11-26: "decision model 이랑 대화형 모델이 같은 세션에서 같은 맥락으로 번갈아가면서 사용자 요청을 빠르게 수행"): the browser task as ONE tool
 // the conversation model (Claude through the EG-Desk MCP catalog, Codex through the own-tools path: both read the page tools provider's specs(), which carries this
@@ -57,8 +60,13 @@ const CODE = /^[A-Za-z][A-Za-z0-9_]{2,63}$/
 const OPTION_VALUE = /^\[([A-Z])\d+\]\s*/
 const strip = value => compactText(String(value ?? '').replace(OPTION_VALUE, ''), BROWSER_TASK_LIMITS.optionLabel)
 const hostOf = url => { try { const u = new URL(url); return u.protocol === 'http:' || u.protocol === 'https:' ? u.host.toLowerCase() : null } catch { return null } }
+// A saved procedure that stopped for the person: how the model goes on (PROPOSED copy). Any other result: nothing is added.
+const savedNote = body => (body.via !== 'procedure' ? ''
+  : body.code === 'confirm_needed' ? ` This is a saved procedure, and only the person decides this step. Ask them. After their yes call egdesk_browser_procedure_run(${JSON.stringify({ procedureId: body.procedureId, cardId: body.cardId, fromStep: body.stepId, confirmed: [body.stepId] })}), or let them press it themselves. Never confirm it on your own. Only the steps in done ran.`
+    : body.status === 'needs_value' ? ` This is a saved procedure and none of its steps ran yet. With the value call egdesk_browser_procedure_run with values and ${JSON.stringify({ procedureId: body.procedureId, cardId: body.cardId })}.`
+      : ' This is a saved procedure, and this task has ended here. Only the steps in done ran. Tell the person what is left for them. When they want to go on, call this tool again with the goal.')
 // every result carries the "not for the person" note (the harness rule the page tools follow, u8 D23): its fields are EG-Desk's markings, never words for the person
-const reply = body => ({ success: true, contentItems: [{ type: 'inputText', text: JSON.stringify({ ...body, forYouOnly: body.status === 'done' ? BROWSER_TASK_NOTE + ' ' + BROWSER_DONE_RULE : BROWSER_TASK_NOTE }) }] })
+const reply = body => ({ success: true, contentItems: [{ type: 'inputText', text: JSON.stringify({ ...body, forYouOnly: body.endedBy ? operateOverNote(body.endedBy) + ' ' + BROWSER_TASK_NOTE : body.status === 'done' ? BROWSER_TASK_NOTE + ' ' + BROWSER_DONE_RULE : BROWSER_TASK_NOTE + savedNote(body) }) }] })
 
 const FORBIDDEN_VALUE_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
 const safeTextArg = (v, max) => typeof v === 'string' && v.length <= max && v.isWellFormed() && !v.includes('\0')
@@ -124,7 +132,7 @@ export function outcomeBody(task, result, { outside = [] } = {}) {
       if (r.reason === 'blocked' && far.length) return offer(task, [], 'outside_site', far)
       task.offered = []
       if (r.reason === 'press_needs_expected_effect') return { status: 'human_step', code: 'press_needs_expected_effect', ...(r.suggestion?.option ? { target: strip(r.suggestion.option) } : {}) }
-      return { status: 'cannot', code: CODE.test(r.reason ?? '') ? r.reason : 'blocked', ...(CODE.test(r.code ?? '') ? { detail: r.code } : {}) }
+      return { status: 'cannot', code: CODE.test(r.reason ?? '') ? r.reason : 'blocked', ...(CODE.test(r.code ?? '') ? { detail: r.code } : {}), ...(typeof r.endedBy === 'string' ? { endedBy: r.endedBy } : {}) }
     }
     case 'max_steps': if (r.reason === 'step_limit' && far.length) return offer(task, [], 'outside_site', far); task.offered = []; return { status: 'cannot', code: r.reason === 'step_limit' ? 'step_limit' : 'step_rejected', ...(CODE.test(r.code ?? '') ? { detail: r.code } : {}) }
     case 'fallback': task.offered = []; return { status: 'cannot', code: 'decision_unavailable', next: 'use_card_tools' }
@@ -135,11 +143,26 @@ export function outcomeBody(task, result, { outside = [] } = {}) {
   }
 }
 
+/** What a saved procedure ended with, in the tool's closed words (marks: via, procedureId, procedureName). */
+function savedBody(result, marks, cardId) {
+  const where = { ...marks, cardId, ...(result.stepId ? { stepId: result.stepId } : {}), done: result.done }
+  const names = list => list.slice(0, BROWSER_TASK_LIMITS.options).map(name => compactText(name, BROWSER_TASK_LIMITS.optionLabel))
+  switch (result.status) {
+    case 'done': return { status: 'done', ...marks, done: result.done }
+    case 'needs_confirm': return { status: 'human_step', code: 'confirm_needed', ...where, confirm: result.confirm }
+    case 'human_step': return { status: 'human_step', code: 'person_only_controls', ...(result.staleBy ? { staleBy: result.staleBy } : {}), ...(result.controls ? { controls: names(result.controls) } : {}), ...where }
+    case 'needs_value': return { status: 'needs_value', ask: { field: names(result.params)[0], kind: 'text' }, ...(result.params.length > 1 ? { fields: names(result.params) } : {}), ...where }
+    default: return { status: 'cannot', code: CODE.test(result.code ?? '') ? result.code : 'tool_failed', ...where }
+  }
+}
+
 /**
  * createBrowserTaskTool({ browser, store?, now?, clock?, messageOf?, onStep?, thresholds?, timeoutMs?, maxSteps? }) -> { name, spec, store, handle(run, event) }
  *   browser: the Browser tool provider (runDirectTask, reflexScope, directEntryEnabled), called for the SAME run
  *   messageOf(run): the person's message of this turn (optional; lane L5 wires it): its spans are candidates for a field nobody gave a value for
  *   onStep(run, event): each page action as the step event contract (an observer: it never changes the task)
+ *   procedures, procedureAuto() (flag EGDESK_BROWSER_PROCEDURE_AUTO, default off): the procedure service (or a getter). On, a new goal first looks for a saved procedure of the Card's site
+ *     (findProcedure) and runs it inside the same task; when the page no longer fits it, the loop goes on from there. Off, the service is never read and nothing changes.
  * One task per conversation (the store's create cancels an older one); a call without goal continues the conversation's open task.
  */
 // pageText (default pageTextOn(): on unless EGDESK_BROWSER_TASK_PAGE_TEXT is set to something other than 'on'): whether the loop's judgments may read the page's own
@@ -147,7 +170,8 @@ export function outcomeBody(task, result, { outside = [] } = {}) {
 // Off: they read the title and the controls instead (withoutPageText). On: the page text as the direct entry sends it (the run's page_text gate decides as always).
 // storeOf() (optional): the runtime's task store (the direct entry's, lane L5's browserTasks()): the tool and the entry then continue the same task; without it (or while it
 // answers null) the tool keeps its own store.
-export function createBrowserTaskTool({ browser, store = createBrowserTaskStore(), storeOf = null, now = Date.now, clock = Date.now, messageOf = null, onStep = null, thresholds, timeoutMs = FOREGROUND_DECISION_TIMEOUT_MS, maxSteps = MAX_TASK_STEPS, pageText = pageTextOn() } = {}) {
+export function createBrowserTaskTool({ browser, store = createBrowserTaskStore(), storeOf = null, now = Date.now, clock = Date.now, messageOf = null, onStep = null, thresholds, timeoutMs = FOREGROUND_DECISION_TIMEOUT_MS, maxSteps = MAX_TASK_STEPS, pageText = pageTextOn(),
+  procedures = null, procedureAuto = () => false } = {}) {
   if (!browser || typeof browser.runDirectTask !== 'function' || typeof browser.reflexScope !== 'function') throw new TypeError('the task tool needs the Browser provider (runDirectTask, reflexScope)')
   const t = decisionThresholds(thresholds)
   const safeTimeoutMs = typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.min(timeoutMs, 120_000) : FOREGROUND_DECISION_TIMEOUT_MS
@@ -160,6 +184,72 @@ export function createBrowserTaskTool({ browser, store = createBrowserTaskStore(
   const OFF = Object.freeze({ status: 'cannot', code: 'decision_unavailable', next: 'use_card_tools' })
   let pagePress = null // the page tools' own press (bound by the page tools provider): a link to another site goes through its site question
   const message = run => { try { const text = typeof messageOf === 'function' ? messageOf(run) : null; return typeof text === 'string' && text.trim() ? compactText(text, BROWSER_TASK_LIMITS.message) : null } catch { return null } }
+
+  const mayMatch = createAutoMatchRateLimiter({ now: safeClock })
+  const savedProcedures = () => {
+    try {
+      if (procedureAuto() !== true) return null
+      const host = typeof procedures === 'function' ? procedures() : procedures
+      return typeof host?.listWithAuto === 'function' && typeof host.get === 'function' ? host : null
+    } catch { return null }
+  }
+  const savedScope = (run, event, cardId) => browser.reflexScope(run, { callId: `${event?.callId ?? 'task'}.saved`, namespace: null }, cardId)
+  // Nothing found, or no look at the page: the loop goes on as ever (it reports what is wrong with the Card itself).
+  async function findSaved(run, event, { service, offline, cardId, goal, authority, values, key }) {
+    try {
+      const scope = savedScope(run, event, cardId), callTool = procedureCallTool(run, cardId, scope)
+      return await findProcedure({ procedures: service, observe: async () => (await callTool('egdesk_browser_observe', { cardId }))?.snapshot ?? null, scope, offline, goal, quote: authority?.quote ?? goal, values,
+        mayAsk: () => mayMatch.take(key), timeoutMs: safeTimeoutMs })
+    } catch { return {} }
+  }
+  // The text of one value, chosen among the words of the person's message and the goal: { text } (null: none of them), or null when it could not be asked.
+  async function wordsForValue(scope, task, run, name, host) {
+    const said = message(run), spans = candidateSpans([said, task.goal])
+    if (!scope?.client || !spans.length) return null
+    try {
+      const picked = await pickFieldText({ client: scope.client, goal: task.goal, message: said, field: name, host, spans, thresholds: t, timeoutMs: safeTimeoutMs, authorizeDispatch: scope.authorizeDispatch })
+      return scope.isDecisionCurrent?.() === false ? null : { text: picked.text ?? null }
+    } catch { return null }
+  }
+  /**
+   * The saved procedure of this goal, run inside the task: { body } = it is the answer of this call (it finished, or it stopped for the person, a permission or a stop); { shortenId } = the loop goes on,
+   * and when it finishes, what it did may be a shorter way for that procedure (null: for none). A step to confirm or a person's step never goes on to the loop.
+   */
+  async function savedWay(run, event, task, saved, steps, onPage) {
+    const found = saved.found ?? await findSaved(run, event, saved)
+    const procedure = found.procedure
+    if (!procedure) return { shortenId: found.sameGoalId ?? null }
+    const scope = savedScope(run, event, task.cardId), guarded = procedureCallTool(run, task.cardId, scope)
+    const values = { ...found.values }
+    if (found.open) {
+      const words = saved.offline ? null : await wordsForValue(scope, task, run, found.open.name, procedure.start.host)
+      if (words?.text) values[found.open.name] = words.text
+      else if (found.open.inDoubt && !words) return { shortenId: null }
+    }
+    const callTool = async (name, args) => {
+      const out = await guarded(name, args)
+      if (name === 'egdesk_browser_observe' && out?.snapshot) onPage({ title: compactText(typeof out.snapshot.title === 'string' ? out.snapshot.title : '', 120) || null, host: hostOf(out.snapshot.url) })
+      return out
+    }
+    const onProcedureStep = (who, stepEvent) => {
+      task.eventSeq = stepEvent.seq
+      const { displayValue, evidenceValue, ...closed } = stepEvent
+      steps.push(closed)
+      if (typeof onStep === 'function') { try { onStep(who, stepEvent) } catch { /* an observer never affects the task */ } }
+    }
+    const from = safeClock(), marks = { via: 'procedure', procedureId: procedure.id, procedureName: procedure.name }
+    const result = await runProcedure({ procedure, cardId: task.cardId, values, confirmed: [], tools: { callTool }, decide: saved.offline ? null : procedureDecide(scope, { today: () => localDay(now()), thresholds: t, timeoutMs: safeTimeoutMs }),
+      signal: { get aborted() { return task.status === 'cancelled' } }, onStep: onProcedureStep, run, clock: safeClock, emitActivity: false, emitEnd: false, taskId: task.taskId, seqStart: task.eventSeq ?? 0, stepExtra: marks, openStart: true })
+    const drifted = isDriftFailure(result)
+    if (result.status === 'done' || drifted) {
+      try { await saved.service.recordRun?.({ id: procedure.id, status: result.status, done: result.done, stepId: result.stepId ?? null, code: result.code ?? null, elapsedMs: safeClock() - from, isResume: false }) } catch { /* the numbers never change the task */ }
+    }
+    if (!drifted) return { body: savedBody(result, marks, task.cardId) }
+    if (saved.offline) return { body: { ...OFF } }
+    const pressed = procedure.steps.filter(step => result.done.includes(step.id)).map(step => compactText(step.target?.label ?? step.op, 40))
+    if (pressed.length) task.userContext.push(`Already done on the page for this task, do not repeat: ${pressed.join(', ')}`)
+    return { shortenId: procedure.id }
+  }
 
   function eventsFor(run, task, sink) {
     return (info, by = 'decision', status = null) => {
@@ -226,7 +316,7 @@ export function createBrowserTaskTool({ browser, store = createBrowserTaskStore(
       if (!landed) {
         const code = CODE.test(error?.code ?? '') ? error.code : 'TOOL_FAILED'
         emit({ failed: planned.tool, ok: false, stepMs: Math.max(0, safeClock() - t0), code, ...meta }, 'model')
-        return { outcome: 'escalated', reason: 'tool_failed', code }
+        return { outcome: 'escalated', reason: 'tool_failed', code, ...(code === 'BROWSER_INTERACTION_NOT_GRANTED' && typeof error?.endedBy === 'string' ? { endedBy: error.endedBy } : {}) }
       }
       emit({ action: planned.tool, ok: true, stepMs: Math.max(0, safeClock() - t0), ...meta }, 'model')
     }
@@ -260,7 +350,7 @@ export function createBrowserTaskTool({ browser, store = createBrowserTaskStore(
     return null
   }
 
-  async function work(run, event, task, args, started, store) {
+  async function work(run, event, task, args, started, store, saved = null) {
     const steps = []
     const emit = eventsFor(run, task, steps)
     let page = task.lastPage ?? null
@@ -276,6 +366,8 @@ export function createBrowserTaskTool({ browser, store = createBrowserTaskStore(
       try { result = await guide(run, event, task, args.guidance.choose, onPage, emit) }
       catch (error) { if (!isBrowserUserHold(error)) throw error; result = { outcome: 'escalated', reason: 'human_step', staleBy: 'user-hold' } }
     }
+    const first = saved ? await savedWay(run, event, task, saved, steps, onPage) : null
+    if (first?.body) result = {}
     let loopGuard = 0
     const maxLoops = Math.max(stepBudget, 1) * 3 + 6
     while (!result) {
@@ -306,15 +398,20 @@ export function createBrowserTaskTool({ browser, store = createBrowserTaskStore(
       }
       result = out ?? { outcome: 'fallback' }
     }
-    const body = outcomeBody(task, result, { outside: typeof pagePress === 'function' ? page?.offSite ?? [] : [] })
+    const body = first?.body ?? outcomeBody(task, result, { outside: typeof pagePress === 'function' ? page?.offSite ?? [] : [] })
     if (body.status === 'needs_value' && result.fieldTarget) task.askedField = { ...result.fieldTarget, name: body.ask.field }
     if (task.status !== 'cancelled') {
-      task.status = body.status === 'done' ? 'done' : body.code === 'decision_unavailable' ? 'cancelled' : 'paused'
+      // a saved procedure that stopped, for whatever reason, ends this task: a call without a goal must not carry the rest of it on through the loop, past the steps that ask the person
+      task.status = body.status === 'done' ? 'done' : body.code === 'decision_unavailable' || body.via === 'procedure' ? 'cancelled' : 'paused'
       task.pause = task.status === 'paused' ? { kind: body.status === 'needs_value' || body.status === 'needs_guidance' ? 'need_context' : 'cannot_proceed', code: body.code ?? body.status } : null
     }
     store.touch(task)
     const elapsedMs = Math.max(0, safeClock() - started)
     emit({ op: 'end', code: body.code, ok: body.status === 'done', stepMs: elapsedMs }, 'decision', body.status)
+    // The loop reached the goal in this one call: its acts may be a shorter way for the saved procedure. Only an idea is kept; the procedure changes on the person's word alone.
+    if (first?.shortenId && body.status === 'done') {
+      try { await saved.service.proposeShortcut?.({ id: first.shortenId, clientThreadId: run.clientThreadId ?? null, cardId: task.cardId, runId: run.runId ?? run.answerId, candidateMs: elapsedMs }) } catch { /* the task is done either way */ }
+    }
     return { ...body, ...(body.status === 'done' && result.searchedFor && pageText === true ? { searchedFor: result.searchedFor } : {}), ...(body.status === 'done' && result.arrivalUnobserved === true ? { arrivalUnobserved: true } : {}), ...(body.status === 'done' && typeof result.postedTo === 'string' ? (() => { try { const u = new URL(result.postedTo); return { submittedTo: compactText(u.host + u.pathname, 120) } } catch { return {} } })() : {}), taskId: task.taskId,
       steps: steps.map(step => ({ op: step.op, ...(step.target ? { target: step.target } : {}), ...(step.valueName ? { valueName: step.valueName } : {}), ok: step.ok, ms: step.ms, ...(step.by === 'model' ? { by: 'model' } : {}) })),
       page: { title: page?.title ?? null, host: page?.host ?? null }, elapsedMs }
@@ -332,16 +429,20 @@ export function createBrowserTaskTool({ browser, store = createBrowserTaskStore(
     const store = tasksNow()
     if (busyConversations.has(conversationKey)) return reply({ status: 'cannot', code: 'TASK_BUSY' })
     busyConversations.add(conversationKey)
-    let task = null
+    let task = null, saved = null
     try {
       if (typeof args.goal === 'string' && args.goal.trim()) {
         const picked = pickTaskCard(cards, args.cardId)
         if (picked.error) return reply({ status: 'cannot', code: picked.error, ...(picked.cardIds ? { cardIds: picked.cardIds } : {}) })
-        if (decisionOff()) return reply(OFF)
+        const service = args.guidance ? null : savedProcedures(), offline = decisionOff()
+        if (offline && !service) return reply(OFF)
         let authority = null
         try { authority = conversationAuthority(run, messageOf?.(run)) } catch { /* unavailable source: no tool work */ }
+        if (offline && args.goal !== authority?.quote) return reply(OFF) // whether the person asked for it cannot be judged now
         const scope = authority && args.goal !== authority.quote ? browser.reflexScope(run, event, picked.cardId) : null
         if (!await requestedGoal(authority, args.goal, scope, safeTimeoutMs)) return reply({ status: 'needs_guidance', code: 'choice_needed', options: [] })
+        if (service) saved = { service, offline, cardId: picked.cardId, goal: args.goal, authority, values: record(args.values) ? args.values : {}, key: conversationKey }
+        if (offline && !(saved.found = await findSaved(run, event, saved)).procedure) return reply(OFF)
         task = store.create({ conversationKey, cardId: picked.cardId, goal: args.goal, authority })
         Object.assign(task, { toolTask: true, offered: [], spanTried: [], eventSeq: 0, lastPage: null })
       } else {
@@ -355,7 +456,7 @@ export function createBrowserTaskTool({ browser, store = createBrowserTaskStore(
       }
       if (busy.has(task.taskId)) return reply({ status: 'cannot', code: 'TASK_BUSY' })
       busy.add(task.taskId)
-      try { return reply(await withBrowserTaskActivity(run, task, onStep, () => work(run, event, task, args, started, store))) }
+      try { return reply(await withBrowserTaskActivity(run, task, onStep, () => work(run, event, task, args, started, store, saved))) }
       catch { if (task.status !== 'cancelled') { task.status = 'paused'; task.pause = { kind: 'cannot_proceed', code: 'tool_failed' } } return reply({ status: 'cannot', code: 'tool_failed', taskId: task.taskId }) }
       finally { busy.delete(task.taskId) }
     } finally { busyConversations.delete(conversationKey) }

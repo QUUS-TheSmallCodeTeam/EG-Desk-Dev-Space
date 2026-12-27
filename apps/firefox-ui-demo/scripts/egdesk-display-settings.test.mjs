@@ -47,9 +47,10 @@ test('choices are Korean, exactly one is selected, and the system choice comes f
   const motion = Display.motionChoices({});
   assert.deepEqual(motion.map(c => [c.id, c.label, c.selected]),
     [['system', '시스템 따라가기', true], ['reduce', '항상 줄이기', false]]);
-  for (const choice of [...theme, ...motion]) {
+  for (const choice of [theme[0], ...motion]) {
     assert.ok(choice.note && !/[A-Za-z]{4,}/.test(choice.note.replace(/EG-Desk|Chat|Desk|Board/g, '')), `plain Korean note: ${choice.note}`);
   }
+  assert.deepEqual(theme.slice(1).map(c => c.note), [undefined, undefined], '밝게 and 어둡게 already say what they do');
   assert.equal(Display.CHAT_INPUT_HINT, 'Enter로 보내기 · Shift+Enter 줄바꿈');
 });
 
@@ -307,6 +308,8 @@ test('a screen-mode choice saves the merged setting, redraws, and keeps focus on
 
   radios.children[2].props.onclick();
   assert.deepEqual(saved.at(-1), { theme: 'dark', motion: 'reduce' }, 'the other setting is kept');
+  const darkSection = group('theme', '화면 모드', Display.themeChoices(stored), '범위 안내');
+  assert.deepEqual(darkSection.children.slice(2).map(child => child.children[0]), ['범위 안내'], 'no empty line where the note was');
   assert.equal(redraws, 1);
   assert.equal(focused.at(-1), '[data-testid="settings-display-theme-dark"]');
 

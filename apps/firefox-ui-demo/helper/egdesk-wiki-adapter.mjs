@@ -441,7 +441,75 @@ function enableAgentWikiWal(db) {
   return String(db.prepare('PRAGMA journal_mode').get()?.journal_mode ?? '').toLowerCase()
 }
 
-function initializeAgentWikiDb(db) {
+// Imported here, not at the top: the code above W0 is pinned byte for byte.
+import { spawn } from 'node:child_process'
+
+// The full check reads the whole file: seconds on a store of 100k events. Up to
+// this size it still runs while the store opens; above it, a separate process
+// does it. Not a worker thread: Node cannot leave one in the middle of a check,
+// so quitting would wait for it.
+const AGENT_WIKI_CHECK_HERE_BYTES = 2 * 1024 * 1024
+const AGENT_WIKI_CHECK_BAD = 3
+const AGENT_WIKI_CHECKER = `const { DatabaseSync } = require('node:sqlite')
+const db = new DatabaseSync(process.argv[1], { readOnly: true })
+process.exitCode = db.prepare('PRAGMA quick_check').get().quick_check === 'ok' ? 0 : ${AGENT_WIKI_CHECK_BAD}
+db.close()`
+// Stores found damaged by a separate check: the next open checks before it writes.
+const agentWikiDamagedFiles = new Set()
+
+function agentWikiCorrupt() {
+  return agentWikiError('AGENT_WIKI_CORRUPT', 'Agent wiki database failed integrity check; it was not reset')
+}
+
+function checkAgentWikiDb(db) {
+  if (db.prepare('PRAGMA quick_check').get().quick_check !== 'ok') throw agentWikiCorrupt()
+}
+
+function agentWikiBytes(filename) {
+  let bytes = 0
+  for (const suffix of ['', '-wal']) try { bytes += lstatSync(`${filename}${suffix}`).size } catch { /* no such file */ }
+  return bytes
+}
+
+/**
+ * Checks an open store in a separate process with its own read-only connection.
+ * onDamaged(error) is called at most once. Without a clear answer the check runs
+ * here, slow but certain. Returns a function that ends a check still running.
+ */
+function checkAgentWikiDbApart(db, filename, onDamaged) {
+  let done = false
+  const finish = answer => {
+    if (done) return
+    done = true
+    let damage = null
+    if (answer === AGENT_WIKI_CHECK_BAD) damage = agentWikiCorrupt()
+    else if (answer !== 0) {
+      try { checkAgentWikiDb(db) } catch (error) {
+        damage = error?.code === 'AGENT_WIKI_CORRUPT' || [11, 26].includes(error?.errcode & 0xff) ? agentWikiCorrupt()
+          : agentWikiError('AGENT_WIKI_OPEN_FAILED', 'Agent wiki database could not be checked; it was not reset')
+      }
+    }
+    if (!damage) return
+    agentWikiDamagedFiles.add(filename)
+    onDamaged(damage)
+  }
+  let child
+  try {
+    const env = process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}
+    child = spawn(process.execPath, ['--no-warnings', '-e', AGENT_WIKI_CHECKER, filename], { stdio: 'ignore', windowsHide: true, env })
+  } catch { finish(null); return () => {} }
+  child.once('error', () => finish(null))
+  child.once('exit', code => finish(code))
+  child.unref()
+  return () => {
+    if (done) return
+    done = true
+    try { child.kill('SIGKILL') } catch { /* already gone */ }
+  }
+}
+
+// Returns whether the full check is still to be made (checkAgentWikiDbApart).
+function initializeAgentWikiDb(db, filename) {
   db.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; PRAGMA secure_delete=ON;')
   if (enableAgentWikiWal(db) !== 'wal') {
     throw agentWikiError('AGENT_WIKI_OPEN_FAILED', 'WAL journal mode could not be enabled')
@@ -450,8 +518,10 @@ function initializeAgentWikiDb(db) {
   if (db.prepare('PRAGMA synchronous').get().synchronous !== 2) {
     throw agentWikiError('AGENT_WIKI_OPEN_FAILED', 'FULL durability could not be enabled')
   }
-  if (db.prepare('PRAGMA quick_check').get().quick_check !== 'ok') {
-    throw agentWikiError('AGENT_WIKI_CORRUPT', 'Agent wiki database failed integrity check; it was not reset')
+  const checkApart = agentWikiBytes(filename) > AGENT_WIKI_CHECK_HERE_BYTES && !agentWikiDamagedFiles.has(filename)
+  if (!checkApart) {
+    checkAgentWikiDb(db)
+    agentWikiDamagedFiles.delete(filename)
   }
   const upgradeExistingV1 = () => {
     const found = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map(r => r.name))
@@ -465,7 +535,8 @@ function initializeAgentWikiDb(db) {
     const needsTables = !found.has('agent_wiki_events') || !found.has('agent_wiki_org_shares')
     const needsPageCols = ['summary', 'board_id', 'source_ref', 'superseded_by', 'superseded_at', 'correction_reason', 'corrected_at', 'corrected_by', 'expires_at'].some(c => !pageCols.has(c))
     const needsEventCols = eventCols !== null && (!eventCols.has('board_id') || !eventCols.has('expires_at'))
-    if (!needsTables && !needsPageCols && !needsEventCols) return
+    if (!needsTables && !needsPageCols && !needsEventCols) return checkApart
+    if (checkApart) checkAgentWikiDb(db) // never change the tables of an unchecked store
     db.exec('BEGIN IMMEDIATE')
     try {
       const lockedFound = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map(r => r.name))
@@ -494,16 +565,14 @@ function initializeAgentWikiDb(db) {
         CREATE INDEX IF NOT EXISTS agent_wiki_events_agent_expires ON agent_wiki_events (agent_id, expires_at, event_id);`)
       }
       db.exec('COMMIT')
+      return false
     } catch (error) {
       try { db.exec('ROLLBACK') } catch { /* preserve original error */ }
       throw error
     }
   }
   const version = db.prepare('PRAGMA user_version').get().user_version
-  if (version === AGENT_WIKI_SCHEMA_VERSION) {
-    upgradeExistingV1()
-    return
-  }
+  if (version === AGENT_WIKI_SCHEMA_VERSION) return upgradeExistingV1()
   if (version !== 0) {
     throw agentWikiError('AGENT_WIKI_UNSUPPORTED_VERSION', 'Existing database has an unsupported schema; it was not reset')
   }
@@ -512,8 +581,7 @@ function initializeAgentWikiDb(db) {
     const currentVersion = db.prepare('PRAGMA user_version').get().user_version
     if (currentVersion === AGENT_WIKI_SCHEMA_VERSION) {
       db.exec('COMMIT')
-      upgradeExistingV1()
-      return
+      return upgradeExistingV1()
     }
     if (currentVersion !== 0 || db.prepare("SELECT name FROM sqlite_master WHERE type='table' LIMIT 1").get()) {
       throw agentWikiError('AGENT_WIKI_UNSUPPORTED_VERSION', 'Existing database has an unsupported schema; it was not reset')
@@ -560,6 +628,7 @@ function initializeAgentWikiDb(db) {
       INSERT INTO agent_wiki_meta (key, value) VALUES ('schema_version', '${AGENT_WIKI_SCHEMA_VERSION}');
       PRAGMA user_version=${AGENT_WIKI_SCHEMA_VERSION};`)
     db.exec('COMMIT')
+    return false
   } catch (error) {
     try { db.exec('ROLLBACK') } catch { /* preserve original error */ }
     throw error
@@ -945,10 +1014,10 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
     throw agentWikiError('AGENT_WIKI_INVALID_PATH', 'Agent wiki database must be a private, unlinked regular file')
   }
 
-  let db
+  let db, checkApart
   try {
     db = new DatabaseSync(filename)
-    initializeAgentWikiDb(db)
+    checkApart = initializeAgentWikiDb(db, filename)
   } catch (error) {
     try { db?.close() } catch { /* preserve original error */ }
     if (typeof error?.code === 'string' && error.code.startsWith('AGENT_WIKI_')) throw error
@@ -1007,6 +1076,7 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
     countAll: db.prepare('SELECT COUNT(*) AS n FROM agent_wiki_pages WHERE agent_id = ?'),
     countActive: db.prepare("SELECT COUNT(*) AS n FROM agent_wiki_pages WHERE agent_id = ? AND state = 'active'"),
     archive: db.prepare("UPDATE agent_wiki_pages SET state = 'archived', revision = revision + 1, updated_at = ? WHERE agent_id = ? AND id = ? AND state != 'archived'"),
+    unarchive: db.prepare("UPDATE agent_wiki_pages SET state = 'active', expires_at = CASE WHEN ? THEN NULL ELSE expires_at END, revision = revision + 1, updated_at = ? WHERE agent_id = ? AND id = ? AND state = 'archived'"),
     eventById: db.prepare('SELECT * FROM agent_wiki_events WHERE agent_id = ? AND event_id = ?'),
     eventByIdempotency: db.prepare('SELECT * FROM agent_wiki_events WHERE agent_id = ? AND idempotency_key = ?'),
     insertEvent: db.prepare(`INSERT INTO agent_wiki_events
@@ -1014,7 +1084,9 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'personal', ?)`),
     listEventsAll: db.prepare('SELECT * FROM agent_wiki_events WHERE agent_id = ? ORDER BY occurred_at, registered_at, event_id'),
     listEventIndexAll: db.prepare('SELECT agent_id, event_id, kind, title, summary, board_id, source_ref, occurred_at, expires_at, registered_at FROM agent_wiki_events WHERE agent_id = ? ORDER BY occurred_at, registered_at, event_id'),
-    listEventsBySourceRef: db.prepare('SELECT * FROM agent_wiki_events WHERE agent_id = ? AND source_ref = ? ORDER BY occurred_at, registered_at, event_id'),
+    listEventsBySourceRef: db.prepare('SELECT * FROM agent_wiki_events WHERE agent_id = ? AND source_ref = ?'),
+    listEventSourceRefs: db.prepare('SELECT DISTINCT source_ref FROM agent_wiki_events WHERE agent_id = ? AND source_ref IS NOT NULL'),
+    dataVersion: db.prepare('PRAGMA data_version'),
     countEvents: db.prepare('SELECT COUNT(*) AS n FROM agent_wiki_events WHERE agent_id = ?'),
     deleteEvent: db.prepare('DELETE FROM agent_wiki_events WHERE agent_id = ? AND event_id = ?'),
     updateEventPageLinks: db.prepare('UPDATE agent_wiki_events SET page_links_json = ? WHERE agent_id = ? AND event_id = ?'),
@@ -1055,6 +1127,8 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
   }
 
   let closed = false
+  let damage = null
+  let endCheck = () => {}
   let txDepth = 0
   // One database-wide bit, in the same transaction as the deletion. No item, agent,
   // timestamp or content survives in the recovery record across eviction/restart.
@@ -1066,6 +1140,7 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
   let retryDelay = 50
   const ensureOpen = () => {
     if (closed) throw agentWikiError('AGENT_WIKI_CLOSED', 'Agent wiki store is closed')
+    if (damage) throw agentWikiError(damage.code, damage.message)
   }
   const nowIso = () => safeIso(typeof now === 'function' ? now() : Date.now()) ?? new Date().toISOString()
 
@@ -1080,7 +1155,7 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
   }
 
   function runForensicWalCheckpoint() {
-    if (closed || txDepth > 0 || !pendingForensicCheckpoint) return
+    if (closed || damage || txDepth > 0 || !pendingForensicCheckpoint) return
     try {
       // Never wait for a reader or writer on the event loop.
       db.exec('PRAGMA busy_timeout=0;')
@@ -1111,12 +1186,28 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
     }
   }
 
-  function transaction(action) {
+  function transaction(action, { lockWaitMs = 5000 } = {}) {
     ensureOpen()
     if (typeof action !== 'function') throw agentWikiError('AGENT_WIKI_INVALID_INPUT', 'Transaction callback is required')
-    if (txDepth > 0) return action()
     const prevPending = pendingForensicCheckpoint
-    db.exec('BEGIN IMMEDIATE')
+    if (txDepth > 0) {
+      const sp = `agent_wiki_sp_${txDepth}`
+      db.exec(`SAVEPOINT ${sp}`)
+      txDepth += 1
+      try {
+        const result = action()
+        db.exec(`RELEASE SAVEPOINT ${sp}`)
+        return result
+      } catch (error) {
+        pendingForensicCheckpoint = prevPending
+        try { db.exec(`ROLLBACK TO SAVEPOINT ${sp}; RELEASE SAVEPOINT ${sp}`) } catch { /* preserve original failure */ }
+        throw error
+      } finally {
+        txDepth -= 1
+      }
+    }
+    if (lockWaitMs !== 5000) db.exec(`PRAGMA busy_timeout=${lockWaitMs};`)
+    try { db.exec('BEGIN IMMEDIATE') } finally { if (lockWaitMs !== 5000) db.exec('PRAGMA busy_timeout=5000;') }
     txDepth += 1
     let committed = false
     try {
@@ -1489,6 +1580,13 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
     return Number(res.changes) > 0
   }
 
+  // Memory upkeep (flag EGDESK_MEMORY_UPKEEP): brings an archived page back. clearExpiry: a passed due time goes with it, or it would be archived again.
+  function restorePage(id, { clearExpiry = false } = {}) {
+    ensureOpen()
+    if (typeof id !== 'string' || !id) return false
+    return Number(q.unarchive.run(clearExpiry === true ? 1 : 0, nowIso(), agentId, id).changes) > 0
+  }
+
   function validateEventInput(raw) {
     assertWriteSecurityBoundary(raw, {
       invalidCode: 'AGENT_WIKI_EMPTY_EVENT',
@@ -1663,15 +1761,52 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
     return hydrateAgentWikiEventRow(q.eventByIdempotency.get(agentId, idempotencyKey.trim()))
   }
 
+  // 임시 이름: 레거시 비정규 source_ref(NFD/Kelvin/공백) 매핑 캐시(PRAGMA data_version 연동)
+  let checkedSourceRefDataVersion = null
+  let legacySourceRefMap = new Map()
+  function refreshLegacySourceRefs() {
+    const dv = q.dataVersion.get().data_version
+    if (dv === checkedSourceRefDataVersion) return
+    const nextMap = new Map()
+    for (const { source_ref: rawRef } of q.listEventSourceRefs.all(agentId)) {
+      const canonical = nfc(rawRef).trim()
+      if (canonical !== rawRef) {
+        let bucket = nextMap.get(canonical)
+        if (!bucket) {
+          bucket = new Set()
+          nextMap.set(canonical, bucket)
+        }
+        bucket.add(rawRef)
+      }
+    }
+    legacySourceRefMap = nextMap
+    checkedSourceRefDataVersion = dv
+  }
+
+  function compareEventRows(a, b) {
+    return a.occurred_at < b.occurred_at ? -1 : a.occurred_at > b.occurred_at ? 1
+      : a.registered_at < b.registered_at ? -1 : a.registered_at > b.registered_at ? 1
+        : a.event_id < b.event_id ? -1 : a.event_id > b.event_id ? 1 : 0
+  }
+
   function listEvents({ kind = null, sourceRef = null, pageId = null } = {}) {
     ensureOpen()
     let rows
     if (typeof sourceRef === 'string') {
       const trimmedRef = sourceRef.normalize('NFC').trim()
       if (!trimmedRef) return []
-      rows = q.listEventsBySourceRef.all(agentId, trimmedRef)
-      if (rows.length === 0 && /[^\x00-\x7F]/.test(trimmedRef)) {
-        rows = q.listEventsAll.all(agentId).filter(r => typeof r.source_ref === 'string' && nfc(r.source_ref) === trimmedRef)
+      refreshLegacySourceRefs()
+      const extraRefs = legacySourceRefMap.get(trimmedRef)
+      if (!extraRefs || extraRefs.size === 0) {
+        rows = q.listEventsBySourceRef.all(agentId, trimmedRef)
+        if (rows.length > 1) rows.sort(compareEventRows)
+      } else {
+        const merged = [...q.listEventsBySourceRef.all(agentId, trimmedRef)]
+        for (const rawLegacyRef of extraRefs) {
+          merged.push(...q.listEventsBySourceRef.all(agentId, rawLegacyRef))
+        }
+        if (merged.length > 1) merged.sort(compareEventRows)
+        rows = merged
       }
     } else {
       rows = q.listEventsAll.all(agentId)
@@ -1767,6 +1902,13 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
     }
   }
 
+  let newestEventIndex = null // prepared on first use
+  function listNewestEvents(limit) {
+    newestEventIndex ??= db.prepare(`SELECT agent_id, event_id, kind, title, summary, board_id, source_ref, occurred_at, expires_at, registered_at
+      FROM agent_wiki_events WHERE agent_id = ? ORDER BY occurred_at DESC, event_id DESC LIMIT ?`)
+    return newestEventIndex.all(agentId, limit)
+  }
+
   function listWikiIndex(options = {}) {
     ensureOpen()
     if (!record(options)) {
@@ -1782,9 +1924,10 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
     const pageItems = parsed.includeSet.has('page')
       ? (parsed.includeArchived ? q.listPageIndexAll.all(agentId) : q.listPageIndexActive.all(agentId)).map(hydrateAgentWikiPageIndexRow)
       : []
-    const eventItems = parsed.includeSet.has('event')
-      ? q.listEventIndexAll.all(agentId).map(hydrateAgentWikiEventIndexRow)
-      : []
+    // newestEvents: that many events at most (Infinity: all), the latest first.
+    const newestEvents = options.newestEvents === Infinity ? -1 : Number.isSafeInteger(options.newestEvents) && options.newestEvents > 0 ? options.newestEvents : null
+    const eventItems = !parsed.includeSet.has('event') ? []
+      : (newestEvents ? listNewestEvents(newestEvents) : q.listEventIndexAll.all(agentId)).map(hydrateAgentWikiEventIndexRow)
 
     return {
       agentId,
@@ -2571,6 +2714,7 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
 
   function close() {
     if (closed) return
+    endCheck()
     runForensicWalCheckpoint()
     if (retryTimer) clearTimeout(retryTimer)
     retryTimer = null
@@ -2579,6 +2723,7 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
   }
 
   runForensicWalCheckpoint()
+  if (checkApart) endCheck = checkAgentWikiDbApart(db, filename, error => { damage = error })
   return Object.freeze({
     agentId,
     ownership: 'personal',
@@ -2608,6 +2753,7 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
     queryPages,
     countPages,
     archivePage,
+    restorePage,
     registerEvent,
     registerEvents,
     getEvent,

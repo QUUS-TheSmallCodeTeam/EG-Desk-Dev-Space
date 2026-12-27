@@ -61,7 +61,8 @@ test('Bash and file tools become the runtime approval requests with the tool_use
 
   const file = route(edit())
   assert.deepEqual(file.serverRequest, { id: 'rpc-1', method: 'item/fileChange/requestApproval', params: {
-    threadId: THREAD, turnId: TURN, itemId: 'toolu_edit', reason: 'Claude wants to edit a.js', availableDecisions: ['accept', 'decline', 'cancel'],
+    threadId: THREAD, turnId: TURN, itemId: 'toolu_edit', reason: 'Claude wants to edit a.js',
+    changes: [{ path: '/\x55sers/demo/project/a.js', kind: { type: 'update' } }], availableDecisions: ['accept', 'decline', 'cancel'],
   } })
   for (const name of ['Write', 'MultiEdit', 'NotebookEdit']) assert.equal(route(edit({ tool_name: name })).serverRequest.method, 'item/fileChange/requestApproval', name)
   assert.equal(route(bash({ tool_name: 'PowerShell' })).serverRequest.method, 'item/commandExecution/requestApproval')
@@ -143,6 +144,12 @@ test('broker explicitly denies a forged session decision without a rule and keep
   const broker = createClaudePermissionBroker({ threadId: THREAD, offerSessionGrant: true })
   const first = broker.request(canUseTool('session-forged', bash()), { turnId: TURN })
   assert.deepEqual(first.serverRequest.params.availableDecisions, ['accept', 'decline', 'cancel'])
+  // Outside the sandbox every yes is for this one command, also when a rule is suggested.
+  const rule = [{ type: 'addRules', behavior: 'allow', destination: 'session', rules: [{ toolName: 'Bash', ruleContent: 'make' }] }]
+  for (const [dangerouslyDisableSandbox, offered] of [[true, false], ['yes', false], [false, true], [undefined, true]]) {
+    const { params } = route(bash({ input: { command: 'make', dangerouslyDisableSandbox }, permission_suggestions: rule }), { offerSessionGrant: true }).serverRequest
+    assert.deepEqual([params.availableDecisions.includes('acceptForSession'), params.outsideSandbox === true], [offered, !offered])
+  }
   const denied = broker.respond(first.serverRequest.id, { decision: 'acceptForSession' })
   assert.deepEqual(denied.write.response.response, { behavior: 'deny', message: 'No valid session permission rule is available; choose a one-time approval instead.' })
   const next = broker.request(canUseTool('one-off', bash()), { turnId: TURN })

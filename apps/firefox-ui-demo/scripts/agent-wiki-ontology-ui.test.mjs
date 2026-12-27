@@ -526,6 +526,22 @@ test('Server orgShared overrides cached acknowledgments and survives unrelated c
   assert.equal(marker(), 'false', 'old server: do not carry over an unverified former generation');
 });
 
+test('An event line that only says its title again in English is not drawn; one that says more is', async (t) => {
+  const { runtime, find, click } = await mountWiki(t);
+  const note = (id, topic, summary, payload) => {
+    const { event } = runtime.ingestWorkflowEvent({ id, topic, summary, payload });
+    return event.eventId || event.id;
+  };
+  const opened = note('opened', 'browser.navigated', 'Browser opened https://books.example/sales', { origin: 'https://books.example', path: '/sales' });
+  const moved = note('moved', 'file.changed', 'File added, moved or removed: plan.md', { rootId: 'docs', relativePath: 'plan.md' });
+  click('refresh');
+  await settle();
+  await settle();
+  assert.match(find('row', opened).textContent, /웹 이동: https:\/\/books\.example\/sales/);
+  assert.doesNotMatch(find('row', opened).textContent, /Browser opened/);
+  assert.match(find('row', moved).textContent, /File added, moved or removed: plan\.md/);
+});
+
 test('Page and event with the same id have independent org-default badges, actions, and details', async (t) => {
   const { runtime, root, hooks, click } = await mountWiki(t);
   const { event } = runtime.ingestWorkflowEvent({ id: 'fixture', topic: 'file.changed', summary: '사건 내용',

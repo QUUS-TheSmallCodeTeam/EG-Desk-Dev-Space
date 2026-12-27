@@ -200,8 +200,8 @@ test('M1: startTurn idle-resume forwards params.cwd and resumeThread revalidates
   const loadAfterIdle = calls.filter(c => c.op === 'loadSession').at(-1);
   assert.equal(loadAfterIdle?.cwd, freshNeutral, 'startTurn idle-resume must forward params.cwd to resumeThread');
 
-  // 2. Idle-close again, dirty freshNeutral, and call resumeThread with params.cwd omitted:
-  //    must detect dirty managed neutral path and allocate a new clean empty neutral folder.
+  // 2. Idle-close again, leave a file in freshNeutral, and call resumeThread with params.cwd omitted: since 6415a3fc1 the folder a conversation
+  //    worked in last is opened again for that conversation, with its files; anyone else is given a clean empty neutral folder.
   nowMs += 600;
   const idleEntry2 = [...timers.values()].find(item => item.ms === 500);
   assert.ok(idleEntry2);
@@ -210,9 +210,12 @@ test('M1: startTurn idle-resume forwards params.cwd and resumeThread revalidates
   fs.writeFileSync(path.join(freshNeutral, 'stray2.txt'), 'dirty');
 
   const resumed = await adapter.resumeThread({ threadId: started.thread.id });
-  assert.notEqual(resumed.cwd, freshNeutral, 'dirty neutral folder must be replaced on resumeThread without params.cwd');
-  assert.notEqual(resumed.cwd, primaryNeutral, 'primary dirty folder must not be reused');
-  assert.deepEqual(fs.readdirSync(resumed.cwd), [], 'newly allocated neutral folder must be empty');
+  assert.equal(resumed.cwd, freshNeutral, 'the conversation finds the file it made in its own folder');
+  assert.deepEqual(fs.readdirSync(resumed.cwd), ['stray2.txt']);
+  const other = await adapter.startThread({});
+  assert.notEqual(other.cwd, freshNeutral, 'another conversation is not given the folder with those files');
+  assert.notEqual(other.cwd, primaryNeutral, 'primary dirty folder must not be reused');
+  assert.deepEqual(fs.readdirSync(other.cwd), [], 'newly allocated neutral folder must be empty');
 
   // 3. Explicit project cwd is preserved untouched on resume
   const explicitStarted = await adapter.startThread({ cwd: explicitCwd });

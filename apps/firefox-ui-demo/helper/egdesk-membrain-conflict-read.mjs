@@ -4,12 +4,19 @@
 //   1. a fact that is superseded is left out, unless the person confirmed it (what the person confirmed is never hidden);
 //   2. two facts that contradict each other are given together, each with its as-of time and source, marked as a disagreement;
 //   3. the mark is an English note to the engine (not person-facing copy). It tells the engine not to pick a side.
+//   4. the value that replaced another one says what it was before ("전에는: ..."), so an old value is only ever read as an old value (only with EGDESK_MEMBRAIN_CORRECTED_VALUES: the store marks the graph).
 
-import { isProhibitedRecord } from './egdesk-ontology-agent-scope.mjs'
+import { isProhibitedRecord, prohibitedValueFactIds, untoldFactIds } from './egdesk-ontology-agent-scope.mjs'
+// The other thing a read leaves out: memories the upkeep put away and, with flag EGDESK_MEMORY_UPKEEP, those whose date has passed.
+export { isReplacedByUpkeep, toldGraph } from './egdesk-memory-expiry.mjs'
 
 export const CONFLICT_READ_NOTE = 'Disagreement between recorded facts: this fact and the fact(s) listed below contradict each other, and nothing recorded shows which one is right. Do not resolve it yourself and do not pick one: tell the person that the records disagree, give each with its time and source, and ask which one is right.'
+export const CONFLICT_READ_FORMER_NOTE = 'What this was before it was replaced. History only: never state it as the current value; when the person needs it, say it as what it was before.'
+export const CONFLICT_READ_FORMER_MARK = '전에는: '
 export const CONFLICT_READ_VALUE_CHARS = 300
 export const CONFLICT_READ_MAX_PARTNERS = 3
+export const CONFLICT_READ_MAX_FORMER = 3
+export const CONFLICT_READ_FORMER_SUMMARY_CHARS = 120
 
 const INACTIVE_FACT_STATUSES = new Set(['retracted', 'superseded'])
 const record = value => value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -27,14 +34,15 @@ const oneLine = (value, max) => {
 }
 
 /**
- * conflictReadView(graph) → { hidden: Set<id>, notes: Map<id, string> }
+ * conflictReadView(graph) → { hidden: Set<id>, notes: Map<id, string>, former: Map<id, { text, summary }> }
  * hidden: fact nodes that carry supersededBy (auto or person-superseded) or status retracted/superseded (unless explicitly confirmed by the person).
  * notes: for a fact in a contradicts relation (both sides still shown), the text to append.
+ * former: for a shown fact that replaced hidden one(s), what it was before (newest first): the text to append and the short form for the summary. Empty unless the graph is marked (correctedValues.on).
  * A fact counts as confirmed by the person unless its change record says it was written automatically (same rule as the writer's priorFacts). Never throws.
  */
 export function conflictReadView(graph) {
-  const hidden = new Set(), notes = new Map()
-  if (!record(graph)) return { hidden, notes }
+  const hidden = new Set(), notes = new Map(), former = new Map()
+  if (!record(graph)) return { hidden, notes, former }
   const blockedIds = new Set()
   for (const list of [graph.prohibitions, graph.tombstones, graph.doNotRemember, graph.forbidRules]) {
     if (!Array.isArray(list)) continue
@@ -44,6 +52,8 @@ export function conflictReadView(graph) {
     }
   }
   const rawNodes = Array.isArray(graph.nodes) ? graph.nodes : []
+  for (const id of untoldFactIds(graph)) blockedIds.add(id)
+  for (const id of prohibitedValueFactIds(graph)) blockedIds.add(id)
   for (const node of rawNodes) {
     if (record(node) && isProhibitedRecord(node) && typeof node.id === 'string' && node.id.trim()) blockedIds.add(node.id.trim())
   }
@@ -82,7 +92,8 @@ export function conflictReadView(graph) {
     const cleanAt = typeof row?.at === 'string' ? (oneLine(row.at, 80) || null) : null
     const cleanChangeId = typeof row?.changeId === 'string' ? (oneLine(row.changeId, 80) || null) : null
     info.set(node.id, { at: cleanAt, auto, changeId: cleanChangeId })
-    if (typeof node.supersededBy === 'string' && node.supersededBy && node.supersededBy !== node.id && (auto || personSuperseded.has(node.id))) hidden.add(node.id)
+    // The change log is bounded (200 rows): without its row nobody can tell who wrote a replaced fact, and it is still a replaced one unless the node itself says the person protected it
+    if (typeof node.supersededBy === 'string' && node.supersededBy && node.supersededBy !== node.id && (auto || personSuperseded.has(node.id) || (!row && !isPersonProtected(node)))) hidden.add(node.id)
     const status = typeof node.status === 'string' ? node.status.trim().toLowerCase() : ''
     if (INACTIVE_FACT_STATUSES.has(status) && (!isExplicitlyPersonConfirmed(node, row) || personSuperseded.has(node.id))) hidden.add(node.id)
   }
@@ -102,7 +113,44 @@ export function conflictReadView(graph) {
     const lines = [CONFLICT_READ_NOTE, `This fact, ${describe(id)}`, ...others.slice(0, CONFLICT_READ_MAX_PARTNERS).map(other => `Contradicted by, ${describe(other)}`)]
     notes.set(id, lines.join('\n'))
   }
-  return { hidden, notes }
+  if (graph.correctedValues?.on !== true) return { hidden, notes, former }
+  // What a shown value replaced, followed back link by link. Only a replaced value left out above is told; one with the same words is no earlier value,
+  // and neither is one that another shown value of the same thing says too. One of a thing something was forgotten about since (quiet) is not told: it may say what was forgotten.
+  const replacedBy = new Map(), quiet = new Set(graph.correctedValues.quiet ?? [])
+  for (const node of nodes) if (hidden.has(node.id) && typeof node.supersededBy === 'string' && node.supersededBy) replacedBy.set(node.supersededBy, [...(replacedBy.get(node.supersededBy) ?? []), node])
+  const valueOf = node => (typeof node.value === 'string' && node.value.trim() ? node.value : node.summary)
+  const thingOf = node => node.about ?? node.subjectId ?? null
+  for (const node of nodes) {
+    if (hidden.has(node.id) || !replacedBy.has(node.id)) continue
+    const shown = nodes.filter(item => item === node || (!hidden.has(item.id) && thingOf(item) !== null && thingOf(item) === thingOf(node)))
+    const seen = new Set([node.id]), told = new Set(shown.map(item => normalizeRecallKey(valueOf(item)))), older = []
+    for (let step = [node.id]; step.length && older.length < CONFLICT_READ_MAX_FORMER;) {
+      const before = step.flatMap(id => replacedBy.get(id) ?? []).filter(item => !seen.has(item.id))
+      for (const item of before) {
+        seen.add(item.id)
+        const key = normalizeRecallKey(valueOf(item))
+        if (key && !told.has(key) && !quiet.has(item.id) && older.length < CONFLICT_READ_MAX_FORMER) { told.add(key); older.push(item) }
+      }
+      step = before.map(item => item.id)
+    }
+    if (!older.length) continue
+    former.set(node.id, {
+      text: [CONFLICT_READ_FORMER_NOTE, ...older.map(item => `${CONFLICT_READ_FORMER_MARK}${oneLine(valueOf(item), CONFLICT_READ_VALUE_CHARS)} (recorded ${info.get(item.id).at ?? 'at an unknown time'}, replaced ${oneLine(item.supersededAt, 80) || 'at an unknown time'})`)].join('\n'),
+      summary: `${CONFLICT_READ_FORMER_MARK}${oneLine(valueOf(older[0]), CONFLICT_READ_FORMER_SUMMARY_CHARS)}`,
+    })
+  }
+  return { hidden, notes, former }
+}
+
+// The change kinds in which the person says or decides the value.
+const PERSON_ROW_KINDS = new Set(['person_record', 'person_edit', 'conflict_resolve', 'seed_import'])
+/** The person decided, wrote or confirmed this fact: nothing in the background replaces it or puts it away (flag EGDESK_MEMORY_UPKEEP). */
+export function isPersonConfirmedNode(graph, node) {
+  if (!record(node)) return false
+  if (node.humanDecision === true || node.protectedByHuman === true || ['person', 'human', 'user'].includes(String(node.decisionOwner ?? '').trim().toLowerCase())) return true
+  return (Array.isArray(graph?.membrainLog) ? graph.membrainLog : []).some(row => record(row) && !row.revertedAt && Array.isArray(row.added)
+    && row.added.some(item => item?.collection === 'nodes' && item.key === node.id)
+    && (row.provenance?.confirmedByPerson === true || PERSON_ROW_KINDS.has(row.kind) || (row.provenance?.auto !== true && Boolean(row.provenance?.confirmationId))))
 }
 
 const RECALL_STOPWORDS = new Set([

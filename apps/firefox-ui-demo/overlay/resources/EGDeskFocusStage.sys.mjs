@@ -38,7 +38,7 @@ export const FOCUS_STAGE_TEXT = Object.freeze({
   exitLabel: '집중 보기 종료',
   exitTitle: '집중 보기 종료 (Esc)',
   sideDockToggleLabel: '사이드 패널',
-  sideDockToggleTitle: '사이드 고정 패널 열기/접기 (⌘⇧\\)',
+  sideDockToggleTitle: '사이드 패널 열기/접기 (⌘⇧\\)',
   switcherLabel: '집중 보기 카드 전환',
   switcherTitle: '다른 카드로 집중 보기 전환',
   switcherMenuLabel: '열린 카드 목록',

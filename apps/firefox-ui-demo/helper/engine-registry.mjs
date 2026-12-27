@@ -99,6 +99,7 @@ export function publicEngineRow(descriptor, options = {}) {
     versionSupported: typeof descriptor?.versionSupported === 'boolean' ? descriptor.versionSupported : null,
     // SUB-13 Chat range: 'supported' (verified) | 'untested' | 'unsupported' | null (unknown).
     versionStatus: ENGINE_VERSION_STATUSES.includes(descriptor?.versionStatus) ? descriptor.versionStatus : null,
+    ...(descriptor?.versionCheck === 'unfinished' ? { versionCheck: 'unfinished' } : {}),
     // The engine's CLI was found (true), not found (false) or not checked yet (null).
     installed: typeof descriptor?.installed === 'boolean' ? descriptor.installed : null,
     isDefault,

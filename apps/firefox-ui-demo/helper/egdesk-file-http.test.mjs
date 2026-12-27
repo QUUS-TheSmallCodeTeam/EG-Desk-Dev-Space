@@ -10,6 +10,8 @@ import { DatabaseSync } from 'node:sqlite'
 import { createEGDeskFileHttpAdapter, EGDESK_FILE_ENDPOINTS, handleEGDeskFiles } from './egdesk-file-http.mjs'
 import { createEGDeskFileMount } from './egdesk-file-mount.mjs'
 import { CodexChatRuntime } from './codex-chat-runtime.mjs'
+import { ImmutableContextStore } from './egdesk-context-store.mjs'
+import * as InputContext from '../overlay/resources/EGDeskInputContext.sys.mjs'
 import { createEGDeskNativeCreateOnlyAdapter } from './egdesk-file-native.mjs'
 import { createEGDeskFileServiceCallbacks, createEGDeskNativeFilePickers, EGDESK_FILE_CLIENT_ENDPOINTS } from '../overlay/resources/EGDeskFileView.sys.mjs'
 import { execFileSync } from 'node:child_process'
@@ -1355,4 +1357,46 @@ test('prepareProjectFolder rejects a missing or malformed original room before i
     await assert.rejects(h.pickers.prepareProjectFolder({ roomId }))
   }
   assert.equal(h.calls.length, 0); assert.equal(h.pickerCalls(), 0)
+})
+
+test('a file picked for a chat message reaches the capture with the helper\'s own ID; the same path without a pick does not', async t => {
+  const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'egdesk-picked-chat-'))
+  const root = path.join(temp, 'connected'), outside = path.join(temp, 'outside.md'); await fs.mkdir(root); await fs.writeFile(outside, 'picked by hand')
+  let now = Date.now()
+  const adapter = createEGDeskFileHttpAdapter({ draftDirectory: path.join(temp, 'drafts'), now: () => now })
+  t.after(async () => { await adapter.close(); await fs.rm(temp, { recursive: true, force: true }) })
+  const store = new ImmutableContextStore({ dataDir: path.join(temp, 'context'), allowedRoots: [root],
+    managedFileView: { resolvePickedFile: input => adapter.resolvePickedFile({ ownerScope: 'egdesk-local', ...input }) } })
+  const source = await fs.readFile(new URL('../overlay/JS/eg-desk-surface.uc.js', import.meta.url), 'utf8')
+  const part = (from, to) => { const start = source.indexOf(from), end = source.indexOf(to, start); assert.ok(start > 0 && end > start, from); return source.slice(start, end) }
+  const thread = { id: 'room-a', inputSources: [] }
+  const posted = []
+  const scope = vm.createContext({ console, Date, Map, state: { codex: {} }, thread, InputContext,
+    getCodexThreadById: () => thread, ChromeUtils: { importESModule: () => ({ createEGDeskNativeFilePickers, createEGDeskFileServiceCallbacks }) },
+    window: { AbortController, setTimeout, clearTimeout }, bridgeUrl: url => url, ErrorText: { extractErrorText: error => error, extractErrorCode: packet => packet?.code },
+    fetch: async (url, { body, headers }) => {
+      const res = response()
+      await adapter.handle(request(new URL(url).pathname, JSON.parse(body), Object.fromEntries(Object.entries(headers).map(([key, value]) => [key.toLowerCase(), value]))), res)
+      return { ok: res.status === 200, status: res.status, json: async () => res.body }
+    },
+    ChatState: { clientThreadBinding: room => room.id, chatContextRequestScope: () => ({ engineId: 'codex', engineProfileId: 'p', clientThreadId: 'room-a' }) },
+    epochScope: { valid: () => true }, token: { scope: 'codex' },
+    fetchJson: async (_route, { body }) => { const sent = JSON.parse(body); posted.push(sent)
+      return { captures: await store.captureAttachments('owner', sent) } } })
+  vm.runInContext(`${part('  const pickedChatFiles = new Map();', '  async function captureManagedFileInput(')}
+    ${part('  const BOARD_PROJECT_PATHS = new Set(', '  let boardProjectActionBusy')}
+    ${part('  function boardProjectService(current) {', '  // What the head shows: the saved reference')}
+    ${part('    async function captureThreadInputs(', '    // CTX-03: ask the helper which sources fit')}`, scope)
+  const attached = id => ({ id, kind: 'file', label: 'outside.md', sourceRef: { path: outside } })
+  const send = item => { thread.inputSources = [item]; scope.sources = [item]; return vm.runInContext('captureThreadInputs(thread, sources, token)', scope) }
+  await assert.rejects(send(attached('typed')), error => error.code === 'SOURCE_OUTSIDE_ROOT')
+  thread.inputSources = []; scope.additions = [attached('picked')]; vm.runInContext("grantPickedChatFiles('room-a', additions)", scope)
+  const [reference] = await send(attached('picked'))
+  assert.ok(reference); assert.ok(posted.at(-1).attachments[0].pickedFileId)
+  await assert.rejects(send(attached('typed')), error => error.code === 'SOURCE_OUTSIDE_ROOT', 'the pick belongs to its own attachment')
+  now += 61 * 60_000
+  await assert.rejects(send(attached('picked')), error => error.code === 'SOURCE_OUTSIDE_ROOT', 'a pick does not last')
+  // Picked again while it is still attached: the attachment keeps its ID and can be sent.
+  thread.inputSources = [attached('picked')]; scope.additions = [attached('second')]; vm.runInContext("grantPickedChatFiles('room-a', additions)", scope)
+  assert.ok((await send(attached('picked')))[0])
 })

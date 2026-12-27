@@ -1,6 +1,7 @@
 import { captureDocumentText } from './EGDeskInputContext.sys.mjs';
 import { isSensitiveAutocomplete } from './EGDeskScreenshotMask.sys.mjs';
 import { POINTER_MIN_REMAINING_MS, planPointerPress } from './EGDeskBrowserPointer.sys.mjs';
+import { captureAnchor, cleanAnchor, createAnchorFollower } from './EGDeskCardHighlight.sys.mjs';
 
 // Guarded key set. Events are synthetic (untrusted): Gecko runs no default
 // action for them, so only Enter's implicit form submission is emulated.
@@ -44,6 +45,7 @@ const SETTLE_RESPONSE_MARGIN_MS = 500;
 const DISPATCH_PHASES = new Set(["not-dispatched", "dispatched", "unknown"]);
 // BRW-10 (REA 웹1·웹2, D-B4): the separate "press / type like a person" routes.
 const TRUSTED_INPUT_ACTIONS = new Set(["pointer-click", "type-text"]);
+const GUARDED_ACTIONS = new Set(["click", "fill", "navigate", "scroll", "press", "pointer-click", "type-text"]);
 // BRW-06/08 extra candidates beyond INTERACTIVE_SELECTOR, as in agent-browser
 // cli/src/native/snapshot.rs find_cursor_interactive_elements (Apache-2.0):
 // cursor:pointer or onclick elements, labels that wrap a hidden radio or
@@ -76,6 +78,11 @@ const TEXT_EXCLUDED_PARENTS = new Set(["SCRIPT", "STYLE", "TEMPLATE", "NOSCRIPT"
   "INPUT"]);
 
 export class EGDeskBrowserAgentRuntimeChild extends JSWindowActorChild {
+  #destroyed = false;
+  #pendingSleeps = new Set();
+  #performDepth = 0;
+  #guardedActInFlight = false;
+
   constructor() {
     super();
     this.refByNode = new WeakMap();
@@ -113,9 +120,17 @@ export class EGDeskBrowserAgentRuntimeChild extends JSWindowActorChild {
     this.performRecords = new Map();
     this.performRecordsEvicted = false;
     this.fences = new Set();
+    this.highlights = null;
   }
 
   didDestroy() {
+    this.#destroyed = true;
+    try { this.highlights?.stop(); } catch {}
+    this.highlights = null;
+    for (const cancel of [...this.#pendingSleeps]) {
+      try { cancel(); } catch {}
+    }
+    this.#pendingSleeps.clear();
     try { this.observer?.disconnect?.(); } catch {}
     this.observer = null;
     this.observedDocument = null;
@@ -129,20 +144,33 @@ export class EGDeskBrowserAgentRuntimeChild extends JSWindowActorChild {
   }
 
   async receiveMessage(message) {
+    if (!message || typeof message !== "object") {
+      throw new Error("Unsupported browser agent actor message");
+    }
     // System presentation signal: no request options, observation, or action authority.
     if (message.name === "presentationMetrics") return this.presentationMetrics();
+    // System presentation signal: two layout widths, no page content.
+    if (message.name === "contentWidth") return this.contentWidth();
     // System presentation signal: theme-sync an empty about:blank canvas only.
     if (message.name === "syncBlankTheme") return this.syncBlankTheme(message.data || {});
     const data = message.data || {};
+    // The person's own highlights: where a stroke sits in the page, and where it is after a scroll. No page text leaves.
+    if (message.name === "captureHighlight") return this.captureHighlight(data.box);
+    if (message.name === "followHighlights") return this.followHighlights(data.anchors);
     if (message.name === "snapshot") {
       // A screenshot rides on the observe request (surface passes options
       // through); the parent captures, this actor only measures (BRW-09).
-      if (data.options?.screenshot && typeof data.options.screenshot === "object") return this.screenshotThenSnapshot(data.options);
+      if (data.options?.screenshot && typeof data.options.screenshot === "object" && !Array.isArray(data.options.screenshot)) {
+        return this.screenshotThenSnapshot(data.options);
+      }
       return data.options?.wait ? this.waitThenSnapshot(data.options) : this.snapshot(data.options || {});
     }
     // Read-only cover boxes for the parent's capture (BRW-09, D-B6).
     if (message.name === "screenshotMask") return this.screenshotMask();
-    if (message.name === "captureInput") return captureDocumentText(this.document, data.options || {});
+    if (message.name === "captureInput") {
+      if (this.#destroyed) throw new Error("Browser actor was destroyed");
+      return captureDocumentText(this.document, data.options || {});
+    }
     // Read-only question about one earlier guarded request (BRW-12).
     if (message.name === "reconcile") return this.reconcile(data);
     if (message.name === "act") {
@@ -156,7 +184,31 @@ export class EGDeskBrowserAgentRuntimeChild extends JSWindowActorChild {
     throw new Error(`Unsupported browser agent actor message: ${message.name}`);
   }
 
+  // The address without its fragment: moving inside one page keeps its highlights.
+  highlightPage() { return String(this.document?.URL || "").split("#")[0]; }
+
+  captureHighlight(box) {
+    const win = this.contentWindow, root = this.document?.body;
+    if (this.#destroyed || !root || !box || !["left", "top", "right", "bottom"].every(key => Number.isFinite(box[key]))) return null;
+    return captureAnchor(root, { left: box.left * win.innerWidth, top: box.top * win.innerHeight,
+      right: box.right * win.innerWidth, bottom: box.bottom * win.innerHeight }, { page: this.highlightPage() });
+  }
+
+  followHighlights(raw) {
+    const win = this.contentWindow, root = this.document?.body;
+    this.highlights?.stop();
+    this.highlights = null;
+    const anchors = (Array.isArray(raw) ? raw : []).map(item => ({ id: String(item?.id || ""), anchor: cleanAnchor(item?.anchor) })).filter(item => item.id && item.anchor);
+    if (this.#destroyed || !root || !anchors.length) return [];
+    const part = r => ({ left: r.left / win.innerWidth, top: r.top / win.innerHeight, right: r.right / win.innerWidth, bottom: r.bottom / win.innerHeight });
+    const share = list => list.map(({ id, box }) => ({ id, box: box && { ...part(box), ...(box.lines ? { lines: box.lines.map(part) } : {}) } }));
+    this.highlights = createAnchorFollower(root, { page: () => this.highlightPage(),
+      report: list => { if (!this.#destroyed) this.sendAsyncMessage("highlightsMoved", share(list)); } });
+    return share(this.highlights.follow(anchors));
+  }
+
   syncBlankTheme(data = {}) {
+    if (this.#destroyed) return false;
     const doc = this.document;
     const url = String(doc?.URL || doc?.documentURI || "");
     if (!doc || url !== "about:blank") return false;
@@ -212,10 +264,15 @@ export class EGDeskBrowserAgentRuntimeChild extends JSWindowActorChild {
   }
 
   elementRef(node) {
+    const frame = this.frameByDocument.get(node?.ownerDocument);
+    const expectedPrefix = frame ? `${frame.path}/` : "";
     let ref = this.refByNode.get(node);
-    if (!ref) {
-      const frame = this.frameByDocument.get(node?.ownerDocument);
-      ref = `${frame ? `${frame.path}/` : ""}el_${++this.refSeq}`;
+    if (!ref || ref.slice(0, ref.lastIndexOf("/") + 1) !== expectedPrefix) {
+      if (ref) {
+        this.nodeByRef.delete(ref);
+        this.liveRefs.delete(ref);
+      }
+      ref = `${expectedPrefix}el_${++this.refSeq}`;
       this.refByNode.set(node, ref);
     }
     // A pruned or collected handle is re-registered while the node lives.
@@ -266,9 +323,10 @@ export class EGDeskBrowserAgentRuntimeChild extends JSWindowActorChild {
   // document is no longer the active document of its browsing context.
   nodeForRef(ref) {
     const node = this.refTarget(ref);
-    if (!node || !node.isConnected || !this.documentActive(node.ownerDocument)) return null;
+    if (!node || !node.isConnected || !this.documentActive(node.ownerDocument) || this.refByNode.get(node) !== ref) return null;
     const frame = this.frameForRef(ref);
-    return frame === undefined || (frame && node.ownerDocument !== frame.document) ? null : node;
+    const expectedDoc = frame ? frame.document : this.document;
+    return frame === undefined || !expectedDoc || node.ownerDocument !== expectedDoc ? null : node;
   }
 
   // null for a top-document ref, the live frame record for a frame ref, and
@@ -456,7 +514,7 @@ export class EGDeskBrowserAgentRuntimeChild extends JSWindowActorChild {
   hiddenChoiceInput(node) {
     let input = null;
     try { input = node.querySelector?.('input[type="radio" i], input[type="checkbox" i]') || null; } catch {}
-    if (!input) return null;
+    if (!input || this.isSensitiveControl(input) || this.hasPrivateAncestor(input)) return null;
     let hidden = input.hidden === true;
     if (!hidden) {
       try {
@@ -646,7 +704,33 @@ export class EGDeskBrowserAgentRuntimeChild extends JSWindowActorChild {
   }
 
   sleep(ms) {
-    return new Promise(resolve => this.contentWindow.setTimeout(resolve, Math.max(0, ms)));
+    if (this.#destroyed) return Promise.resolve();
+    const win = this.contentWindow;
+    if (typeof win?.setTimeout !== "function") return Promise.resolve();
+    return new Promise(resolve => {
+      let settled = false;
+      let timerId = null;
+      const cancel = () => {
+        if (settled) return;
+        settled = true;
+        this.#pendingSleeps.delete(cancel);
+        try {
+          if (timerId != null && typeof win.clearTimeout === "function") win.clearTimeout(timerId);
+        } catch {}
+        resolve();
+      };
+      this.#pendingSleeps.add(cancel);
+      try {
+        timerId = win.setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          this.#pendingSleeps.delete(cancel);
+          resolve();
+        }, Math.max(0, ms));
+      } catch {
+        cancel();
+      }
+    });
   }
 
   // Relative budget from the request (helper budgetMs, less what the UI
@@ -735,9 +819,26 @@ export class EGDeskBrowserAgentRuntimeChild extends JSWindowActorChild {
     return { x, y, maxY };
   }
 
+  // How wide the laid-out page is against the width it was given. Answers once the page is parsed and its style
+  // sheets are in; before that the widths of an unstyled page would be reported.
+  async contentWidth() {
+    const doc = this.document;
+    if (doc?.readyState === "loading") {
+      await new Promise(resolve => doc.addEventListener("DOMContentLoaded", resolve, { once: true }));
+    }
+    if (this.#destroyed || !doc || this.document !== doc) return null;
+    if (doc.readyState !== "complete" &&
+        [...doc.querySelectorAll("link[rel~=stylesheet]")].some(link => !link.sheet && !link.disabled)) return null;
+    const root = doc.scrollingElement || doc.documentElement;
+    return root ? { content: root.scrollWidth, viewport: root.clientWidth } : null;
+  }
+
   presentationMetricNowMs() { return globalThis.performance?.now?.() ?? Date.now(); }
 
   presentationMetrics() {
+    if (this.#destroyed) {
+      return { version: 1, fontPx: null, viewportWidth: 0, viewportHeight: 0, sampleCount: 0, complete: false };
+    }
     const win = this.contentWindow;
     const width = win?.innerWidth;
     const height = win?.innerHeight;
@@ -1328,9 +1429,19 @@ export class EGDeskBrowserAgentRuntimeChild extends JSWindowActorChild {
   }
 
   observationState() {
+    if (this.#destroyed) {
+      return { documentId: this.documentId, revision: this.revision,
+        viewport: this.lastViewport || { width: 0, height: 0, devicePixelRatio: 1 },
+        coordinateSpace: "browser-viewport-local" };
+    }
     const doc = this.document;
     if (doc !== this.observedDocument) {
-      if (this.observedDocument) this.documentId = globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random()}`;
+      if (this.observedDocument) {
+        this.documentId = globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random()}`;
+        this.lastGuardedFill = null;
+        this.liveRefs.clear();
+        this.nodeByRef.clear();
+      }
       try { this.observer?.disconnect?.(); } catch {}
       this.observedDocument = doc;
       this.observer = null;
@@ -1390,6 +1501,7 @@ export class EGDeskBrowserAgentRuntimeChild extends JSWindowActorChild {
   }
 
   snapshot(options = {}) {
+    if (this.#destroyed) throw new Error("Browser actor was destroyed");
     const doc = this.document;
     const state = this.observationState();
     const scan = this.scanRoots(doc);
@@ -1439,15 +1551,19 @@ export class EGDeskBrowserAgentRuntimeChild extends JSWindowActorChild {
   // Sensitive for the screenshot: the observation's sensitive control rule
   // plus every cc-* or one-time-code autocomplete token (D-B6).
   screenshotSensitiveReason(node) {
-    const type = String(node.type || node.getAttribute?.("type") || "").toLowerCase();
-    if (type === "password") {
-      try { this.seenPasswordNodes.add(node); } catch {}
-      return "password";
+    try {
+      const type = String(node.type || node.getAttribute?.("type") || "").toLowerCase();
+      if (type === "password") {
+        try { this.seenPasswordNodes.add(node); } catch {}
+        return "password";
+      }
+      if (this.seenPasswordNodes?.has(node)) return "password";
+      if (isSensitiveAutocomplete(node.getAttribute?.("autocomplete"))) return "sensitive-autocomplete";
+      if (this.hasPrivateAncestor(node)) return "sensitive-hint";
+      return this.isSensitiveControl(node) ? "sensitive-hint" : null;
+    } catch {
+      return "sensitive-hint";
     }
-    if (this.seenPasswordNodes?.has(node)) return "password";
-    if (isSensitiveAutocomplete(node.getAttribute?.("autocomplete"))) return "sensitive-autocomplete";
-    if (this.hasPrivateAncestor(node)) return "sensitive-hint";
-    return this.isSensitiveControl(node) ? "sensitive-hint" : null;
   }
 
   hasNonIdentityTransform(style) {
@@ -1476,6 +1592,19 @@ export class EGDeskBrowserAgentRuntimeChild extends JSWindowActorChild {
   // and plugin/object embeds. complete:false means a box could not be
   // trusted, and the parent then sends nothing (REA 웹6, decision 3).
   screenshotMask() {
+    if (this.#destroyed) {
+      return {
+        documentId: this.documentId,
+        revision: this.revision,
+        viewport: this.lastViewport || { width: 0, height: 0, devicePixelRatio: 1 },
+        coordinateSpace: "browser-viewport-local",
+        ...this.documentIdentity(),
+        complete: false,
+        incompleteReason: "document-changed",
+        regions: [],
+        regionCount: 0,
+      };
+    }
     const state = this.observationState();
     const scan = this.scanRoots(this.document, { classify: false });
     const scanned = new Set(scan.roots);
@@ -1486,7 +1615,9 @@ export class EGDeskBrowserAgentRuntimeChild extends JSWindowActorChild {
       // a transformed frame (including individual scale/rotate/translate/zoom)
       // on the path makes the box untrustworthy.
       for (let frame = this.frameByDocument.get(node.ownerDocument); frame; frame = frame.parent) {
-        for (let current = frame.frameElement; current; current = this.composedParent(current)) {
+        let depth = 0;
+        for (let current = frame.frameElement; current; current = this.composedParent(current), depth++) {
+          if (depth >= 512) return { error: "frame-transform" };
           if (this.hasNonIdentityTransform(this.styleFor(current))) return { error: "frame-transform" };
         }
       }
@@ -1507,7 +1638,9 @@ export class EGDeskBrowserAgentRuntimeChild extends JSWindowActorChild {
       let nodes;
       try { nodes = Array.from(root.querySelectorAll(MASK_SELECTOR)); } catch { incompleteReason ||= "scan-failed"; continue; }
       for (const node of nodes) {
-        const tag = String(node.tagName || "").toUpperCase();
+        let tag = "";
+        try { tag = String(node.tagName || "").toUpperCase(); }
+        catch { incompleteReason ||= "scan-failed"; continue; }
         if (tag === "IFRAME" || tag === "FRAME") {
           let doc = null;
           try { doc = node.contentDocument || null; } catch {}
@@ -1535,6 +1668,7 @@ export class EGDeskBrowserAgentRuntimeChild extends JSWindowActorChild {
   // chrome side's query; this actor only forwards it.
   async screenshotThenSnapshot(options = {}) {
     const { screenshot: spec, wait: _wait, ...snapshotOptions } = options;
+    const doc = this.document;
     const snapshot = this.snapshot(snapshotOptions);
     let capture;
     if (typeof this.sendQuery !== "function") capture = { send: false, reason: "parent-unavailable" };
@@ -1543,6 +1677,10 @@ export class EGDeskBrowserAgentRuntimeChild extends JSWindowActorChild {
         capture = await this.sendQuery("captureScreenshot", { ticket: spec.ticket, maxEdge: spec.maxEdge,
           budgetChars: spec.budgetChars, format: spec.format, quality: spec.quality });
       } catch { capture = { send: false, reason: "capture-failed" }; }
+    }
+    if (this.#destroyed || this.document !== doc ||
+        (capture?.documentId !== undefined && capture.documentId !== snapshot.documentId)) {
+      return { ...snapshot, screenshot: { send: false, reason: "document-changed" } };
     }
     const screenshot = capture && typeof capture === "object" && capture.send === true
       ? capture : { send: false, reason: typeof capture?.reason === "string" ? capture.reason.slice(0, 80) : "capture-failed" };
@@ -1593,6 +1731,7 @@ export class EGDeskBrowserAgentRuntimeChild extends JSWindowActorChild {
   // lease; a replaced document destroys this actor, so the caller sees no
   // answer (unknown) rather than a claim about the new page.
   async waitThenSnapshot(options = {}) {
+    if (this.#destroyed) throw new Error("Browser actor was destroyed during wait; outcome is unknown");
     const spec = options.wait;
     const condition = spec?.for;
     if (!["load", "idle", "selector-visible", "text", "text-gone"].includes(condition) ||
@@ -1604,7 +1743,7 @@ export class EGDeskBrowserAgentRuntimeChild extends JSWindowActorChild {
       throw new Error("Browser text wait requires 1-200 characters of text");
     }
     const doc = this.document;
-    if (condition === "selector-visible" && (typeof spec.ref !== "string" || !this.nodeByRef.has(spec.ref) ||
+    if (condition === "selector-visible" && (typeof spec.ref !== "string" || !this.refTarget(spec.ref) ||
         spec.documentId !== this.observationState().documentId || this.frameForRef(spec.ref) === undefined)) {
       throw new Error("Browser wait target is stale; observe again");
     }
@@ -1614,7 +1753,7 @@ export class EGDeskBrowserAgentRuntimeChild extends JSWindowActorChild {
       const state = this.observationState();
       if (typeof spec.notDocumentId === "string" && state.documentId === spec.notDocumentId) return false;
       if (condition === "selector-visible") {
-        if (state.documentId !== spec.documentId || this.frameForRef(spec.ref) === undefined) {
+        if (state.documentId !== spec.documentId || this.frameForRef(spec.ref) === undefined || !this.refTarget(spec.ref)) {
           throw new Error("Browser wait target is stale; observe again");
         }
         const node = this.nodeForRef(spec.ref);
@@ -1636,11 +1775,13 @@ export class EGDeskBrowserAgentRuntimeChild extends JSWindowActorChild {
     };
     let outcome = "timeout";
     for (;; polls++) {
+      if (this.#destroyed) throw new Error("Browser actor was destroyed during wait; outcome is unknown");
       if (this.document !== doc) throw new Error("Browser document changed during wait; outcome is unknown");
       if (met()) { outcome = "met"; break; }
       if (this.monoNow() - started >= spec.timeoutMs) break;
       await this.sleep(this.waitPollMs);
     }
+    if (this.#destroyed) throw new Error("Browser actor was destroyed during wait; outcome is unknown");
     if (this.document !== doc) throw new Error("Browser document changed during wait; outcome is unknown");
     const { wait: _wait, ...snapshotOptions } = options;
     // The text itself is never echoed: only whether and how often it matched.
@@ -1689,6 +1830,11 @@ export class EGDeskBrowserAgentRuntimeChild extends JSWindowActorChild {
 
   assertGuard(action, guard) {
     if (!guard || typeof guard !== "object") throw new Error("Guarded Browser action requires observed state");
+    if (!action || typeof action !== "object" || Array.isArray(action) ||
+        typeof action.type !== "string" || !GUARDED_ACTIONS.has(action.type)) {
+      const raw = typeof action?.type === "string" ? action.type : typeof action?.action === "string" ? action.action : "";
+      throw new Error(`Unsupported browser agent action: ${raw}`);
+    }
     const current = this.observationState();
     // L6 a1 (D25): the same checks; the refusal names the fact that moved in one closed word, for the helper's staleBy. The viewport is named before the
     // revision because a viewport change also moves the revision (observationState), and the cause is what the record needs.
@@ -1707,6 +1853,9 @@ export class EGDeskBrowserAgentRuntimeChild extends JSWindowActorChild {
       }
     }
     if (action.type === "navigate") {
+      if (!this.safeNavigationUrl(action.url)) {
+        throw new Error("Browser navigation requires an absolute http(s) URL without credentials");
+      }
       // Guarded model navigation stays on the current document's site.
       if (!this.sameSiteNavigation(this.contentWindow.location.href, action.url)) {
         throw new Error("Browser navigation is limited to the current document site");
@@ -1945,6 +2094,7 @@ export class EGDeskBrowserAgentRuntimeChild extends JSWindowActorChild {
     }
     if (guard.pressPolicy === "after-fill") {
       if (this.lastGuardedFill?.ref !== action.ref || this.lastGuardedFill.node !== target ||
+          this.lastGuardedFill.documentId !== this.documentId ||
           !this.isFillableControl(target)) throw new Error("Browser key target is not the field just filled; observe the focused element");
       return;
     }
@@ -2240,87 +2390,106 @@ export class EGDeskBrowserAgentRuntimeChild extends JSWindowActorChild {
   }
 
   perform(action = {}, options = {}) {
-    const type = action.type || action.action || "snapshot";
+    const act = action && typeof action === "object" && !Array.isArray(action) ? action : {};
+    const opts = options && typeof options === "object" ? options : {};
+    const type = opts.guard ? act.type : (act.type || act.action || "snapshot");
     // Any other guarded action ends the "just filled" key-input eligibility.
-    if (options.guard && !(type === "press" && action.ref === this.lastGuardedFill?.ref)) this.lastGuardedFill = null;
+    if (opts.guard && !(type === "press" && act.ref === this.lastGuardedFill?.ref)) this.lastGuardedFill = null;
     if (type === "navigate") {
-      const url = this.safeNavigationUrl(action.url || action.value);
+      const url = this.safeNavigationUrl(opts.guard ? act.url : (act.url || act.value));
       if (!url) throw new Error("Browser navigation requires an absolute http(s) URL without credentials");
       this.markFirstEvent();
       this.contentWindow.location.href = url;
       return { ok: true };
     }
     if (type === "scroll") {
-      if (options.guard) return this.guardedScroll(action);
-      this.contentWindow.scrollBy({ left: action.dx || 0, top: action.dy || action.deltaY || 0, behavior: "instant" });
+      if (opts.guard) return this.guardedScroll(act);
+      this.contentWindow.scrollBy({ left: act.dx || 0, top: act.dy || act.deltaY || 0, behavior: "instant" });
       return { ok: true };
     }
-    if (type === "snapshot") return { ok: true };
+    if (type === "snapshot") {
+      if (opts.guard) throw new Error(`Unsupported browser agent action: ${type}`);
+      return { ok: true };
+    }
 
-    const target = this.targetFor(action);
-    if (!target) throw new Error(`Browser agent target not found: ${action.ref || action.selector || ""}`);
-    if (type === "press" && options.guard) return this.guardedPress(target, action, options.guard);
+    const target = this.targetFor(act);
+    if (!target) throw new Error(`Browser agent target not found: ${act.ref || act.selector || ""}`);
+    if (type === "press" && opts.guard) return this.guardedPress(target, act, opts.guard);
     // BRW-10: guarded only, and never scrolled first (the observed point must hold).
     if (type === "pointer-click" || type === "type-text") {
-      if (!options.guard) throw new Error(`Unsupported browser agent action: ${type}`);
-      return type === "pointer-click" ? this.guardedPointerClick(target, action, options.guard)
-        : this.guardedType(target, action, options.guard);
+      if (!opts.guard) throw new Error(`Unsupported browser agent action: ${type}`);
+      return type === "pointer-click" ? this.guardedPointerClick(target, act, opts.guard)
+        : this.guardedType(target, act, opts.guard);
     }
     target.scrollIntoView?.({ block: "center", inline: "center" });
 
     if (type === "click") {
       return {
         ok: true,
-        ref: action.ref || this.elementRef(target),
-        clickDiagnostics: this.clickTarget(target, { avoidFocus: !!options.guard }),
+        ref: act.ref || this.elementRef(target),
+        clickDiagnostics: this.clickTarget(target, { avoidFocus: !!opts.guard }),
       };
     }
 
-    if (type === "fill" && options.guard) {
-      const result = this.guardedFill(target, action.ref, String(action.text));
-      this.lastGuardedFill = { ref: action.ref, node: target };
+    if (type === "fill" && opts.guard) {
+      const result = this.guardedFill(target, act.ref, String(act.text));
+      this.lastGuardedFill = { ref: act.ref, node: target, documentId: this.documentId };
       return result;
     }
 
     if (type === "fill" || type === "type") {
-      if (!options.guard) target.focus?.();
-      const value = String(action.text ?? action.value ?? "");
+      if (opts.guard) throw new Error(`Unsupported browser agent action: ${type}`);
+      target.focus?.();
+      const value = String(act.text ?? act.value ?? "");
       if ("value" in target) {
         target.value = type === "type" ? String(target.value || "") + value : value;
       } else if (target.isContentEditable) {
         target.textContent = type === "type" ? String(target.textContent || "") + value : value;
       } else {
-        throw new Error(`Browser agent target is not editable: ${action.ref || action.selector || ""}`);
+        throw new Error(`Browser agent target is not editable: ${act.ref || act.selector || ""}`);
       }
       this.dispatchInputEvents(target);
-      return { ok: true, ref: action.ref || this.elementRef(target) };
+      return { ok: true, ref: act.ref || this.elementRef(target) };
     }
 
     if (type === "press") {
       target.focus?.();
-      const key = String(action.key || "Enter");
+      const key = String(act.key || "Enter");
       const eventInit = { key, bubbles: true, cancelable: true, view: this.contentWindow };
       target.dispatchEvent(new this.contentWindow.KeyboardEvent("keydown", eventInit));
       target.dispatchEvent(new this.contentWindow.KeyboardEvent("keyup", eventInit));
-      return { ok: true, ref: action.ref || this.elementRef(target), key };
+      return { ok: true, ref: act.ref || this.elementRef(target), key };
     }
 
     throw new Error(`Unsupported browser agent action: ${type}`);
   }
 
   async act(action = {}, options = {}) {
+    const opts = options && typeof options === "object" ? options : {};
     // Timing and phase are recorded for guarded actions only (REA 웹8 a, 웹10).
     const timing = { performCallsBefore: this.actorPerformCalls };
-    const guarded = !!options.guard;
+    const guarded = !!opts.guard;
     // Hop record: when this actor received the request, on the shared clock.
     if (guarded) timing.actorReceivedAtMs = this.clockMs();
-    const budgetDeadline = guarded ? this.budgetDeadline(options.budgetMs) : Infinity;
-    const keys = guarded ? this.performKeys(options) : [];
+    const budgetDeadline = guarded ? this.budgetDeadline(opts.budgetMs) : Infinity;
+    const keys = guarded ? this.performKeys(opts) : [];
     let entered = false;
     try {
-      if (guarded) this.assertGuard(action, options.guard);
-      const before = this.snapshot(options.snapshot || {});
-      const lease = options.lease;
+      if (this.#destroyed) throw new Error("Browser actor was destroyed; observe the current page again");
+      if (guarded && (this.#performDepth > 0 || this.#guardedActInFlight)) {
+        throw new Error("Browser action is already in progress; observe again");
+      }
+      let actInput = action;
+      if (guarded && action && typeof action === "object" && !Array.isArray(action)) {
+        const copy = { ...action };
+        for (const field of ["type", "action", "ref", "selector", "url", "text", "key", "direction", "amount"]) {
+          if (field in action && !Object.hasOwn(copy, field)) copy[field] = action[field];
+        }
+        actInput = copy;
+      }
+      if (guarded) this.assertGuard(actInput, opts.guard);
+      const before = this.snapshot(opts.snapshot || {});
+      const lease = opts.lease;
       if (guarded) {
         if (!lease || typeof lease.leaseId !== "string" || !lease.leaseId ||
             typeof lease.requestId !== "string" || !lease.requestId ||
@@ -2329,26 +2498,32 @@ export class EGDeskBrowserAgentRuntimeChild extends JSWindowActorChild {
         if (this.isFenced(keys)) throw new Error("Browser action was reconciled as never sent; observe again");
         const authorization = await this.sendQuery("authorizeAct", {
           leaseId: lease.leaseId, requestId: lease.requestId, deadlineMs: lease.deadlineMs,
-          actionType: action.type, actionRef: action.ref || null, actionUrl: action.url || null,
+          actionType: actInput.type, actionRef: actInput.ref || null, actionUrl: actInput.url || null,
         });
+        if (this.#destroyed) throw new Error("Browser actor was destroyed before input");
         if (authorization?.authorized !== true || this.remainingMs(lease, budgetDeadline) <= 0) {
           const reason = this.remainingMs(lease, budgetDeadline) <= 0 ? "deadline-expired-after-approval" :
-            /^(?:missing-browsing-context|missing-embedder|missing-authorizer|ui-denied|parent-callback-error)$/.test(authorization?.reason)
+            typeof authorization?.reason === "string" &&
+            /^(?:missing-browsing-context|missing-embedder|missing-authorizer|ui-denied|parent-callback-error)$/.test(authorization.reason)
               ? authorization.reason : "unknown";
           throw new Error(`Browser action authority was revoked before input [${reason}]`);
         }
+        if (this.#performDepth > 0 || this.#guardedActInFlight || this.actorPerformCalls !== timing.performCallsBefore) {
+          throw new Error("Browser action was superseded by another action; observe again");
+        }
         // The parent checked the current run/Card/account authority after the
         // asynchronous actor hop. Recheck live page state immediately before I/O.
-        this.assertGuard(action, options.guard);
+        this.assertGuard(actInput, opts.guard);
         // A reconcile answered while approval was pending fenced this request.
         if (this.isFenced(keys)) throw new Error("Browser action was reconciled as never sent; observe again");
         // REA 웹8 (b): a multi-step trusted input starts only if it can finish
         // inside the budget; refused here, before perform, it was never sent.
-        if (TRUSTED_INPUT_ACTIONS.has(action.type) && this.remainingMs(lease, budgetDeadline) < POINTER_MIN_REMAINING_MS) {
+        if (TRUSTED_INPUT_ACTIONS.has(actInput.type) && this.remainingMs(lease, budgetDeadline) < POINTER_MIN_REMAINING_MS) {
           throw new Error("Browser input budget is too short for a trusted input sequence; observe again");
         }
       }
       const navigation = guarded ? this.watchNavigation() : null;
+      if (guarded) this.#guardedActInFlight = true;
       try {
         // Failed perform calls also count. An unchanged count proves this actor
         // never entered perform; it does not count physical events or successes.
@@ -2358,31 +2533,38 @@ export class EGDeskBrowserAgentRuntimeChild extends JSWindowActorChild {
         const performStartedMono = this.monoNow();
         const record = guarded ? this.recordPerformEntry(keys, timing.performEnterMs) : null;
         let result;
+        const prevPerformTiming = this.performTiming;
         this.performTiming = guarded ? timing : null;
-        try { result = this.perform(action, options); }
+        this.#performDepth++;
+        try { result = this.perform(actInput, opts); }
         finally {
-          this.performTiming = null;
+          this.#performDepth--;
+          this.performTiming = prevPerformTiming;
           timing.performExitMs = this.clockMs();
           if (record) record.exitMs = timing.performExitMs;
         }
         const settle = guarded
-          ? await this.settleAfterPerform({ action, lease, budgetDeadline, navigation, since: performStartedMono,
-            limits: options.settle })
-          : await this.sleep(Number.isFinite(options.settleMs) ? options.settleMs : 250).then(() => null);
-        const after = this.snapshot(options.snapshot || {});
+          ? await this.settleAfterPerform({ action: actInput, lease, budgetDeadline, navigation, since: performStartedMono,
+            limits: opts.settle })
+          : await this.sleep(Number.isFinite(opts.settleMs) ? opts.settleMs : 250).then(() => null);
+        if (this.#destroyed) throw new Error("Browser actor was destroyed during settle; outcome is unknown");
+        const after = this.snapshot(opts.snapshot || {});
         timing.performCallsAfter = this.actorPerformCalls;
         const observation = this.diff(before, after);
         if (settle) observation.settle = settle;
         return {
           ok: true,
-          action,
+          action: actInput,
           result,
           before,
           after,
           observation,
           ...(guarded ? { timing: this.timingRecord(timing) } : {}),
         };
-      } finally { navigation?.stop(); }
+      } finally {
+        if (guarded) this.#guardedActInFlight = false;
+        navigation?.stop();
+      }
     } catch (error) {
       if (guarded && error && typeof error === "object") {
         timing.performCallsAfter = this.actorPerformCalls;
@@ -2412,18 +2594,20 @@ export class EGDeskBrowserAgentRuntimeChild extends JSWindowActorChild {
     const pollMs = Math.max(1, bounded(limits?.pollMs, this.settlePollMs, 250));
     const cap = Math.max(0, Math.min(requestedCap, this.remainingMs(lease, budgetDeadline) - SETTLE_RESPONSE_MARGIN_MS));
     const doc = this.document;
-    let revision = this.observationState().revision, requests = this.settleRequests(since), domChanges = 0;
+    let revision = this.#destroyed ? this.revision : this.observationState().revision, requests = this.settleRequests(since), domChanges = 0;
     let quietSince = started;
     // A navigate action has nothing to settle in this document.
-    let endedBy = action.type === "navigate" ? "navigation-requested" : null;
+    let endedBy = this.#destroyed ? "document-changed" : action.type === "navigate" ? "navigation-requested" : null;
     while (!endedBy) {
+      if (this.#destroyed) { endedBy = "document-changed"; break; }
       if (navigation?.started) { endedBy = "navigation-started"; break; }
       const elapsed = this.monoNow() - started;
       if (elapsed >= cap) { endedBy = cap < requestedCap ? "deadline" : "cap"; break; }
       await this.sleep(Math.min(pollMs, cap - elapsed));
-      if (this.document !== doc) { endedBy = "document-changed"; break; }
+      if (this.#destroyed || this.document !== doc) { endedBy = "document-changed"; break; }
       if (navigation?.started) { endedBy = "navigation-started"; break; }
       const now = this.monoNow();
+      if (this.#destroyed) { endedBy = "document-changed"; break; }
       const nextRevision = this.observationState().revision;
       const nextRequests = this.settleRequests(since);
       if (nextRevision !== revision || nextRequests.count !== requests.count) {
@@ -2513,21 +2697,28 @@ export class EGDeskBrowserAgentRuntimeChild extends JSWindowActorChild {
   // this same observed document with no record, and that key is then fenced
   // so the request can never enter later; otherwise "unknown". Read-only.
   reconcile(data = {}) {
+    const input = data && typeof data === "object" ? data : {};
     const valid = value => typeof value === "string" && value.length > 0 && value.length <= 160;
-    const keys = [...(valid(data.callId) ? [`call:${data.callId}`] : []),
-      ...(valid(data.requestId) ? [`request:${data.requestId}`] : [])];
+    const keys = [...(valid(input.callId) ? [`call:${input.callId}`] : []),
+      ...(valid(input.requestId) ? [`request:${input.requestId}`] : [])];
     if (!keys.length) throw new Error("Browser reconcile requires a call or request ID");
-    const answer = { version: 1, ...(valid(data.callId) ? { callId: data.callId } : {}),
-      ...(valid(data.requestId) ? { requestId: data.requestId } : {}), documentId: this.documentId };
+    const answer = { version: 1, ...(valid(input.callId) ? { callId: input.callId } : {}),
+      ...(valid(input.requestId) ? { requestId: input.requestId } : {}), documentId: this.documentId };
     const record = keys.map(key => this.performRecords.get(key)).find(Boolean);
     if (record) {
-      return { ...answer, entered: true, performing: record.exitMs == null,
+      return { ...answer, documentId: record.documentId || this.documentId, entered: true, performing: record.exitMs == null,
         timing: this.timingRecord({ performEnterMs: record.enterMs, performExitMs: record.exitMs }) };
     }
-    if (data.documentId !== this.documentId) return { ...answer, entered: "unknown", reason: "other-document" };
+    if (this.#destroyed || (this.observedDocument && this.document !== this.observedDocument) ||
+        input.documentId !== this.documentId) {
+      return { ...answer, entered: "unknown", reason: "other-document" };
+    }
     if (this.performRecordsEvicted) return { ...answer, entered: "unknown", reason: "record-evicted" };
-    for (const key of keys) this.fences.add(key);
-    while (this.fences.size > MAX_FENCES) this.fences.delete(this.fences.values().next().value);
+    const newKeys = keys.filter(key => !this.fences.has(key));
+    if (this.fences.size + newKeys.length > MAX_FENCES) {
+      return { ...answer, entered: "unknown", reason: "record-evicted" };
+    }
+    for (const key of newKeys) this.fences.add(key);
     return { ...answer, entered: false, fenced: true };
   }
 

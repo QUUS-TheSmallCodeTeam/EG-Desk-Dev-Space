@@ -1116,6 +1116,7 @@ test('#W52-9: zoomCanvasByFactor fullscreen snap & animateToTargets apply() thro
 
   const ctx = {
     state,
+    performance,
     ZOOM_MIN: 0.2,
     ZOOM_MAX: 2.5,
     PAN_SMOOTHING: 0.25,

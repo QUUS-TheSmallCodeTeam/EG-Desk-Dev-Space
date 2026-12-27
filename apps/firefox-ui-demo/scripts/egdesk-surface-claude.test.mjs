@@ -7,6 +7,7 @@ import { compileFunction } from 'node:vm';
 import { Readable } from 'node:stream';
 import { webcrypto } from 'node:crypto';
 import { readSurfaceSource } from './egdesk-surface-source.mjs';
+import * as ChatHistoryView from '../overlay/resources/EGDeskChatHistoryView.sys.mjs';
 import * as ChatState from '../overlay/resources/EGDeskChatState.sys.mjs';
 import * as ChatRunResult from '../overlay/resources/EGDeskChatRunResult.sys.mjs';
 import * as ChatChangeReview from '../overlay/resources/EGDeskChatChangeReview.sys.mjs';
@@ -59,7 +60,7 @@ function between(start, end, from = 0) {
   return source.slice(a, b);
 }
 function compile(body, bindings) {
-  bindings = { bridgeUrl: url => url, ErrorText, ...bindings }; // the bridge address helper of the production script (pref egdesk.bridge.port; unset leaves it as written)
+  bindings = { bridgeUrl: url => url, ErrorText, ChatHistoryView, ...bindings }; // the bridge address helper of the production script (pref egdesk.bridge.port; unset leaves it as written)
   return compileFunction(body, Object.keys(bindings), { filename: 'egdesk-surface-production.js' })(...Object.values(bindings));
 }
 // Extract the real controller and give each fixture its own animation-frame
@@ -130,6 +131,7 @@ const all = node => [node, ...node.children.flatMap(all)];
 const nodes = (node, testid) => all(node).filter(item => item.dataset.testid === testid);
 const attributes = node => all(node).map(item => ({ attributes: item.attributes, data: item.dataset }));
 const choose = async (node, checked = true) => { node.checked = checked; await node.fire('change'); };
+const press = node => node.fire('click');
 const type = async (node, text) => { node.value = text; await node.fire('input'); };
 
 function surface({ run = null, thread = {}, auth = {}, fetchJson = async () => ({ accepted: false }), ensureReady = async () => true, nativeReady = false, realProjection = false,
@@ -191,7 +193,7 @@ function surface({ run = null, thread = {}, auth = {}, fetchJson = async () => (
     'briefingInputReferences', 'historyReadReferenceCurrent', 'inputDeliveryProof', 'inputDeliveryMatches',
     'inputAuthorizationFailure', 'invalidateInputReadOnDenial', 'openChatInputPanel', 'briefingRangeIssue',
     'createChatProjectScope', 'normalizeChatRoomProjectDefault', 'snapshotChatRoomProjectExpectation', 'chatRoomProjectExpectation', 'chatRoomProjectTargetsMatch',
-    'codexRuns', 'codexRunLabel', 'codexUserInputBlock', 'pruneUserInputDrafts', 'contextResolverRecordSection',
+    'codexRuns', 'codexRunLabel', 'userInputActions', 'codexUserInputBlock', 'pruneUserInputDrafts', 'contextResolverRecordSection',
     'codexSubAgentSection', 'codexActivityDetailTarget', 'codexCommandInfo', 'createCodexActivityReadScope',
     'replaceCodexActivityDetails', 'createCodexActivityDetailsView', 'renderCodexActivityPanel', 'serializeDeskSnapshot', 'codexMessageAvatarFace',
     'codexAgentWorkingRow'].map(name => functionSource(name)).join('\n');
@@ -211,6 +213,7 @@ function surface({ run = null, thread = {}, auth = {}, fetchJson = async () => (
     const emit = () => { effects.emits++; if (realProjection) normalizeThreads(); for (const watch of memoReadWatches.values()) observeMemoReadWatch(watch); ${bridgeNotifySource} };
     ${bridgeNoticeSource}
     ${source.match(/^  const userInputDraftKey = .*;$/m)[0]}
+    const userInputSaid = new Map();
     const bridge = { ${['subscribe', 'captureManualSendOwner', 'createActivityReadScope', 'createProjectScope', 'readRoomProjectDefault', 'prepareRoomProjectSend', 'prepareBriefingInputSend', 'replyApproval', 'replyUserInput', 'sendMessage', 'captureInputs', 'inspectInput', 'readInput', 'setThreadEngine', 'interrupt'].map(methodSource).join(',\n')} };
     return { ...bridge, render: renderCodexActivityPanel, question: codexUserInputBlock, serialize: serializeDeskSnapshot,
       refresh: refreshConversation, workingRow: codexAgentWorkingRow, projectBlock: chatRoomProjectSendBlock,
@@ -432,16 +435,15 @@ test('composer excerpt executes real viewport preservation and keeps pending res
   assert.deepEqual(ui.effects.requests, []); assert.deepEqual(otherUi.effects.requests, []);
 });
 
-test('Claude does not schedule, request or display Codex Context suggestions', async () => {
+test('Claude does not schedule or request Codex Context suggestions', async () => {
   const ui = surface();
   const definitions = ['requestContextSuggestions', 'resolveContextSuggestions'].map(name => functionSource(name, '    ')).join('\n');
-  const api = compile(`${functionSource('getCodexThreadById')}\n${functionSource('buildContextSuggestions')}\n${definitions}
-    return {request:requestContextSuggestions, resolve:resolveContextSuggestions, render:buildContextSuggestions};`, {
+  const api = compile(`${functionSource('getCodexThreadById')}\n${definitions}
+    return {request:requestContextSuggestions, resolve:resolveContextSuggestions};`, {
     state:ui.state, ChatState, BoardThread, window:{setTimeout:()=>assert.fail('Claude scheduled Codex Context'), clearTimeout:()=>{}},
     fetchJson:()=>assert.fail('Claude queried Codex Context') });
   ui.state.contextSuggest.byThread.ui = {picked:['selected'], resolution:{resolutionId:'unchanged'}};
   api.request('ui'); await api.resolve('ui', true);
-  assert.equal(api.render(ui.thread(), {}), null);
   assert.deepEqual(ui.state.contextSuggest.byThread.ui.picked, ['selected']);
 });
 
@@ -882,8 +884,10 @@ test('Claude capture and send failures preserve exact draft and all attachments 
       throw Object.assign(new Error(code),{code,...(code==='NETWORK'?{}:{status:409,accepted:false})});
     }});
     await ui.sendMessage();
-    assert.equal(ui.state.codex.threadDrafts.ui,'  keep my draft  ');
-    assert.deepEqual(ui.thread().inputSources,inputs);
+    const lost=phase==='send'&&code==='NETWORK'; // nobody knows whether it went: the unconfirmed message keeps it, not the composer
+    assert.equal(ui.state.codex.threadDrafts.ui,lost?'':'  keep my draft  ');
+    assert.deepEqual(ui.thread().inputSources,lost?[]:inputs);
+    if(lost)assert.deepEqual(ui.thread().messages.map(row=>[row.status,row.inputReferences.length]),[['unconfirmed',2]]);
     assert.equal(ui.thread().engineId,'claude');assert.equal(ui.effects.timers,0);
     assert.equal(ui.effects.requests.length,phase==='capture'?2:3);
     if(phase==='capture'||ChatState.claudeContextSendErrorText(code))assert.deepEqual(ui.thread().messages,[]);
@@ -1261,19 +1265,18 @@ test('real Context capability and pure planning admit direct, large and aggregat
   });
 });
 
-test('unknown capacity and unavailable Reader retain complete large/aggregate selections with real server errors and no fallback',async t=>{
+test('large/aggregate selections go out without a Reader, for the conversation itself to read in parts',async t=>{
   for(const [capacityKnown,readerReady,code] of [[false,true,'ENGINE_CAPACITY_UNKNOWN'],[true,false,'READER_ISOLATION_UNAVAILABLE']]){
     for(const contents of [['SOURCE_LINE\n'.repeat(1000)],Array(3).fill('complete source '.repeat(20))])await t.test(`${code}/${contents.length}`,async t=>{
-      const {ui,h,contexts,replies,selected}=await contextSurface(t,{contents,capacityKnown,readerReady});
+      const {ui,h,contexts,plans,replies,selected}=await contextSurface(t,{contents,capacityKnown,readerReady});
       await ui.sendMessage();
       const capability=replies.find(row=>row.path==='/context/capabilities').body;
-      assert.equal(capability.nativeReader,false);assert.equal(capability.largeReader,false);assert.equal(capability.reader.ready,false);
-      assert.equal(replies.at(-1).body.code,code);
-      assert.equal(ui.thread().sendError,ChatState.claudeContextSendErrorText(code));
-      assert.equal(ui.state.codex.threadDrafts.ui,'  keep my draft  ');assert.deepEqual(ui.thread().inputSources,selected);
-      assert.deepEqual(ui.thread().messages,[]);assert.equal(Object.values(ui.protocol.requests)[0].status,'failed');
-      assert.equal(contexts.smartRead.sessions.size,0);assert.equal(h.transports.length,0);assert.deepEqual(h.codexCalls,[]);
-      assert.equal(ui.effects.requests.length,3);assert.equal(ui.effects.timers,0);
+      assert.equal(capability.nativeReader,false);assert.equal(capability.largeReader,false);assert.equal(capability.reader.ready,false);assert.equal(capability.reader.code,code);
+      assert.equal(ui.effects.requests.find(row=>row.path==='/chat/send').body.contextCapabilities.reader,false);
+      assert.equal(Object.values(ui.protocol.requests)[0].status,'accepted',JSON.stringify(replies.at(-1)));
+      assert.ok(!ui.thread().sendError);assert.equal(ui.state.codex.threadDrafts.ui,'');assert.deepEqual(ui.thread().inputSources,[]);
+      assert.equal(plans.length,selected.length);assert.ok(plans.every(plan=>plan.mode==='direct'),JSON.stringify(plans));
+      assert.equal(contexts.smartRead.sessions.size,0);assert.equal(h.transports.length,1);assert.equal(h.transports[0].sent.length,1);assert.deepEqual(h.codexCalls,[]);
     });
   }
 });
@@ -1564,20 +1567,20 @@ test('multiSelect survives actual runtime SSE, snapshot and SQLite public histor
   assert.equal(ChatState.userInputRequestFor(stored, stored.pendingUserInputs[0].userInputId, null, 'skip'), null);
 });
 
-test('checkbox drafts are copied, survive real panel rerenders and send only optionIndices', async t => {
+test('drafts of several choices are copied, survive real panel rerenders and send only optionIndices', async t => {
   const h = await runtime(t); await h.question([question()]);
   const run = uiRun(h), input = run.pendingUserInputs[0];
   const ui = surface({ run }); ui.render();
   let choices = nodes(ui.panel(), 'chat-user-input-option');
-  assert.ok(choices.every(control => control.getAttribute('type') === 'checkbox'));
-  await choose(choices[0]); await choose(choices[2]);
+  assert.ok(choices.every(control => control.tag === 'button'));
+  await press(choices[0]); await press(choices[2]);
   const key = `${run.conversationId}/${run.runId}/${input.userInputId}`;
   const oldDraft = ui.drafts.get(key);
   assert.deepEqual(oldDraft[0].optionIndices, [0, 2]);
   ui.render();
   choices = nodes(ui.panel(), 'chat-user-input-option');
-  assert.deepEqual(choices.map(control => control.checked), [true, false, true, false]);
-  await choose(choices[1]);
+  assert.deepEqual(choices.map(control => control.getAttribute('aria-pressed')), ['true', 'false', 'true']);
+  await press(choices[1]);
   assert.deepEqual(oldDraft[0].optionIndices, [0, 2], 'rerender did not share the stored selection array');
   const draft = ui.drafts.get(key);
   const request = ChatState.userInputRequestFor(run, input.userInputId, draft);
@@ -1601,21 +1604,19 @@ test('Other is exclusive, secret values never enter attributes, transcript, Desk
   input.questions[0].isSecret = true;
   const ui = surface({ run }); ui.render();
   const choices = nodes(ui.panel(), 'chat-user-input-option');
-  await choose(choices[0]); await choose(choices.at(-1));
-  assert.deepEqual(choices.map(control => control.checked), [false, false, false, true]);
+  await press(choices[0]);
   const field = nodes(ui.panel(), 'chat-user-input-other')[0];
   assert.equal(field.getAttribute('type'), 'password');
   await type(field, 'PRIVATE_TYPED_ANSWER');
+  assert.deepEqual(choices.map(control => control.getAttribute('aria-pressed')), ['false', 'false', 'false']);
   const key = `${run.conversationId}/${run.runId}/${input.userInputId}`;
   let draft = ui.drafts.get(key);
   assert.deepEqual(draft[0].optionIndices, []);
   assert.deepEqual(ChatState.userInputRequestFor(run, input.userInputId, draft).answers,
     [{ questionId: 'q0', text: 'PRIVATE_TYPED_ANSWER' }]);
-  await choose(choices[1]);
-  assert.equal(field.disabled, true); assert.equal(choices.at(-1).checked, false);
+  await press(choices[1]);
   assert.deepEqual(ChatState.userInputRequestFor(run, input.userInputId, ui.drafts.get(key)).answers,
     [{ questionId: 'q0', optionIndices: [1] }]);
-  await choose(choices.at(-1));
   assert.equal(field.value, '', 'a listed choice clears the mutually exclusive Other answer');
   await type(field, 'PRIVATE_TYPED_ANSWER'); ui.render();
   assert.equal(nodes(ui.panel(), 'chat-user-input-other')[0].value, 'PRIVATE_TYPED_ANSWER');
@@ -1634,11 +1635,11 @@ test('multiSelect invalid payloads, stale handlers, busy, sent, secret and histo
   assert.equal(ChatState.userInputRequestFor(run, input.userInputId, [{ questionId: 'q0', choice: 0, text: '' }]), null);
   assert.equal(ChatState.userInputRequestFor(run, input.userInputId, [{ questionId: 'q0', choice: 'other', text: 'private', optionIndices: [0] }]), null);
   const ui = surface({ run }); ui.render();
-  await choose(nodes(ui.panel(), 'chat-user-input-option')[0]);
+  await press(nodes(ui.panel(), 'chat-user-input-option')[0]);
   const submit = nodes(ui.panel(), 'chat-user-input-submit')[0];
   const oldChoice = nodes(ui.panel(), 'chat-user-input-option')[1];
   const before = clone([...ui.drafts]);
-  input.stale = true; await choose(oldChoice); await submit.fire('click');
+  input.stale = true; await press(oldChoice); await submit.fire('click');
   assert.deepEqual([...ui.drafts], before); assert.equal(ui.effects.requests.length, 0);
   delete input.stale;
   for (const [target, key, value] of [[input, 'replyPending', true], [input, 'stale', true], [input, 'status', 'replySent'],
@@ -1647,7 +1648,7 @@ test('multiSelect invalid payloads, stale handlers, busy, sent, secret and histo
     const block = ui.question(run, input, before[0][1], { draft: () => assert.fail('locked draft'), submit: () => assert.fail('locked submit'), skip: () => assert.fail('locked skip') });
     for (const control of all(block).filter(node => ['input', 'button'].includes(node.tag))) {
       assert.equal(control.disabled, true); await control.fire('click');
-      if (control.tag === 'input') { await choose(control); await type(control, 'must-not-edit'); }
+      if (control.tag === 'input') await type(control, 'must-not-edit');
     }
     target[key] = old;
   }
@@ -1657,22 +1658,22 @@ test('multiSelect invalid payloads, stale handlers, busy, sent, secret and histo
   assert.equal(all(secret).filter(node => node.tag === 'input').length, 0);
 });
 
-test('single-select Codex path retains radios, singular optionIndex, free text and one-off label', () => {
+test('one choice of one question is answered by the press; typed words wait for Enter', async () => {
   const input = { userInputId: 'one', status: 'pending', questions: [{ questionId: 'q', header: 'Pick', question: 'One?',
     options: [{ label: 'yes' }, { label: 'no' }], allowsOther: true }] };
   const run = { conversationId: 'c', runId: 'r', clientThreadId: 'ui', status: 'inProgress', pendingUserInputs: [input],
     pendingApprovals: [{ approvalId: 'p', kind: 'commandExecution', status: 'pending', choices: ['accept', 'decline', 'cancel'] }] };
   const ui = surface({ run, thread: { engineId: 'codex' } });
-  let draft;
-  const block = ui.question(run, input, null, { draft: value => { draft = value; } });
+  let draft; const sent = [];
+  const block = ui.question(run, input, null, { draft: value => { draft = value; }, submit: value => sent.push(value) });
   const choices = nodes(block, 'chat-user-input-option');
-  assert.ok(choices.every(control => control.getAttribute('type') === 'radio'));
-  choices[0].checked = true; choices[0].events.change[0]({ target: choices[0] });
-  assert.deepEqual(ChatState.userInputRequestFor(run, 'one', draft).answers, [{ questionId: 'q', optionIndex: 0 }]);
-  assert.equal(Object.hasOwn(draft[0], 'optionIndices'), false);
-  choices.at(-1).checked = true; choices.at(-1).events.change[0]({ target: choices.at(-1) });
-  const other = nodes(block, 'chat-user-input-other')[0]; other.value = 'typed'; other.events.input[0]({ target: other });
+  const other = nodes(block, 'chat-user-input-other')[0]; await type(other, 'typed');
   assert.deepEqual(ChatState.userInputRequestFor(run, 'one', draft).answers, [{ questionId: 'q', text: 'typed' }]);
+  assert.equal(sent.length, 0);
+  await press(choices[0]);
+  assert.equal(sent.length, 1);
+  assert.deepEqual(ChatState.userInputRequestFor(run, 'one', sent[0]).answers, [{ questionId: 'q', optionIndex: 0 }]);
+  assert.equal(Object.hasOwn(draft[0], 'optionIndices'), false);
   ui.render(); assert.deepEqual(nodes(ui.panel(), 'chat-approval-choice').map(button => button.textContent), ['허용', '거절', '취소']);
 });
 
@@ -1682,7 +1683,7 @@ test('false user-input delivery keeps the copied draft and never shows a sent an
   const identity = { conversationId: run.conversationId, runId: run.runId, userInputId: input.userInputId };
   let response = { ...identity, accepted: false, status: 'replySent' };
   const ui = surface({ run, fetchJson: async () => response }); ui.render();
-  await choose(nodes(ui.panel(), 'chat-user-input-option')[0]);
+  await press(nodes(ui.panel(), 'chat-user-input-option')[0]);
   const key = `${run.conversationId}/${run.runId}/${input.userInputId}`;
   const before = clone(ui.drafts.get(key));
   for (const patch of [{ accepted: false }, { accepted: true, userInputId: 'another' }, { accepted: 'true' }]) {
@@ -1905,7 +1906,7 @@ test('foreign Claude HTTP route withholds its receipt without downgrading an ind
   for(const [kind,foreign] of [
     ['engine',{engineId:'FOREIGN_ENGINE'}],['profile',{engineProfileId:'FOREIGN_PROFILE'}],
     ['nested engine',{engine:{id:'FOREIGN_ENGINE'}}],['nested profile',{engine:{engineProfileId:'FOREIGN_PROFILE'}}],
-  ]) for(const eventFirst of [false,true]) await t.test(`${kind}; ${eventFirst?'prior same-engine event':'no prior event'}`,async()=>{
+  ]) for(const eventFirst of [false,true]) for(const newer of eventFirst?[false,true]:[false]) await t.test(`${kind}; ${eventFirst?'prior same-engine event':'no prior event'}${newer?'; newer draft':''}`,async()=>{
     const inputs=[fileInput('keep')];let ui;
     ui=surface({thread:{inputSources:inputs},fetchJson:async(path,options)=>{
       assert.equal(path,'/chat/send');const requestId=JSON.parse(options.body).requestId;
@@ -1913,8 +1914,8 @@ test('foreign Claude HTTP route withholds its receipt without downgrading an ind
         ChatState.reduceChatEvent(ui.protocol,{type:'chat.event',v:2,event:'run.started',streamId:'own-stream',seq:1,
           engineId:'claude',engineProfileId:'claude-default',clientThreadId:'ui',requestId,
           conversationId:'own-conversation',runId:'own-run',answerId:'own-conversation/own-run',details:{}},['claude']);
-        ui.state.codex.threadDrafts.ui='newer draft';ui.state.codex.threadDraftRevisions.ui++;
-        ui.thread().inputSources=[fileInput('newer')];
+        if(newer){ui.state.codex.threadDrafts.ui='newer draft';ui.state.codex.threadDraftRevisions.ui++;
+          ui.thread().inputSources=[fileInput('newer')];}
       }
       return {accepted:true,durable:true,requestId,clientThreadId:'ui',conversationId:'FOREIGN_CONVERSATION',
         runId:'FOREIGN_RUN',answerId:'FOREIGN_CONVERSATION/FOREIGN_RUN',localConversationId:'FOREIGN_LOCAL_CONVERSATION',
@@ -1923,8 +1924,11 @@ test('foreign Claude HTTP route withholds its receipt without downgrading an ind
     ui.subscribe(()=>{})(); // Production normalizes the thread before the send watch is installed.
     const result=await ui.sendMessage();
     assert.deepEqual({accepted:result.accepted,status:result.status},eventFirst?{accepted:true,status:'accepted'}:{accepted:false,status:'unconfirmed'});
-    assert.equal(ui.state.codex.threadDrafts.ui,eventFirst?'newer draft':'  keep my draft  ');
-    assert.deepEqual(ui.thread().inputSources,eventFirst?[fileInput('newer')]:inputs);
+    // The message alone keeps what went: offered in the composer again, one Enter after the run (or after a recheck that finds it) would say it twice.
+    assert.equal(ui.state.codex.threadDrafts.ui,newer?'newer draft':'');
+    assert.deepEqual(ui.thread().inputSources,newer?[fileInput('newer')]:[]);
+    const [row]=ui.thread().messages;assert.equal(row.content,'keep my draft');assert.equal(row.inputReferences.length,1);
+    if(!eventFirst)assert.equal(row.status,'unconfirmed');
     assert.equal(ui.thread().engineId,'claude');assert.equal(ui.thread().engineProfileId,'claude-default');
     assert.equal(Object.values(ui.protocol.requests)[0].status,eventFirst?'accepted':'unconfirmed');
     assert.ok(Object.values(ui.protocol.requests).every(request=>!request.acceptedInputMessageId));
@@ -1932,6 +1936,7 @@ test('foreign Claude HTTP route withholds its receipt without downgrading an ind
     assert.doesNotMatch(ui.thread().sendError,/FOREIGN_/);
     ui.state.codex.activityThreadId='ui';ui.render();
     assert.doesNotMatch(JSON.stringify(attributes(ui.root))+ui.root.textContent,/FOREIGN_/,'the conflicting response IDs never reach the DOM');
+    ui.state.codex.threadDrafts.ui='written again';
     await ui.sendMessage();
     assert.equal(ui.effects.requests.filter(row=>row.path==='/chat/send').length,1,'neither an unknown outcome nor an accepted run is automatically retried');
     assert.equal(ui.effects.timers,0);
@@ -2083,8 +2088,9 @@ test('real HTTP uncertain failures retain their optimistic row and do not unlock
       assert.equal(Object.hasOwn(failure.payload,'code'),false);
       assert.equal(ui.thread().sendError,`접수 여부를 확인하지 못했습니다. 자동으로 다시 보내지 않습니다. ${failure.payload.error.message}`);
     }
-    assert.equal(ui.state.codex.threadDrafts.ui,'  keep my draft  ');
-    assert.deepEqual(ui.thread().inputSources,selected);
+    // The unconfirmed message keeps the words and its file; the composer does not offer them again.
+    assert.equal(ui.state.codex.threadDrafts.ui,'');
+    assert.deepEqual(ui.thread().inputSources,[]);
     ui.setThreadEngine('ui','codex');assert.equal(ui.thread().engineId,'claude');
     if(failure?.status===202){
       assert.equal(ui.thread().conversationId,'exists');
@@ -2111,11 +2117,12 @@ test('exact durable unknown with nested Context error is not a refusal, acceptan
   assert.equal(ui.thread().messages[0].status,'unconfirmed');
   assert.equal(ui.thread().sendError,`접수 여부를 확인하지 못했습니다. 자동으로 다시 보내지 않습니다. ${ChatState.claudeContextReadErrorText(code)||payload.error.message}`);
   assert.doesNotMatch(ui.thread().sendError,/PRIVATE_READER_DETAILS|전송하지 않았으며/);
-  assert.equal(ui.state.codex.threadDrafts.ui,'  keep my draft  ');
-  assert.deepEqual(ui.thread().inputSources,selected);
+  assert.equal(ui.state.codex.threadDrafts.ui,'');
+  assert.deepEqual(ui.thread().inputSources,[]);
   assert.equal(ui.effects.synced.length,0);
   ui.setThreadEngine('ui','codex');
   assert.equal(ui.thread().engineId,'claude');
+  ui.state.codex.threadDrafts.ui='written again';
   await ui.sendMessage();
   assert.equal(ui.effects.requests.length,3,'unconfirmed request remains blocked without an automatic or repeated send');
   assert.equal(ui.effects.timers,0);
@@ -2186,7 +2193,7 @@ test('actual reopened-store unknown replay without resumeRequired keeps the UI u
   assert.equal(ui.thread().messages[0].status,'unconfirmed');
   assert.equal(Object.values(ui.protocol.requests)[0].status,'unconfirmed');
   assert.equal(ui.thread().sendError,'접수 여부를 확인하지 못했습니다. 자동으로 다시 보내지 않습니다. Fake lost native reply');
-  assert.equal(ui.state.codex.threadDrafts.ui,'  keep my draft  ');
+  assert.equal(ui.state.codex.threadDrafts.ui,'');
   assert.equal(ui.thread().conversationId,replay.conversationId);
   assert.equal(ui.thread().bindingState,'server-check-required');
   assert.equal(ui.thread().engineProfileId,'claude-default');

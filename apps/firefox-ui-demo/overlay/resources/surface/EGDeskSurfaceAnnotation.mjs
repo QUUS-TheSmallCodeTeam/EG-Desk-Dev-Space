@@ -140,13 +140,24 @@ export function createAnnotationZone(deps) {
     return {
       documentId: source.documentId,
       ...(Number.isSafeInteger(source.revision) ? { revision: source.revision } : {}),
-      ...(source.viewport ? { viewport: { ...source.viewport } } : {}),
+      ...(source.viewport ? { viewport: annotationViewport(source.viewport, card) } : {}),
       ...(source.scroll ? { scroll: { ...source.scroll } } : {}),
     };
   }
 
-  // Marks sit in the card's content: the scaled Browser page (1440-wide
-  // logical wrap) or the window body. Controls stay unscaled in the body.
+  // The page is laid out again when its card is resized, and then its words are elsewhere.
+  function annotationViewport(seen, card) {
+    const wrap = card.querySelector('.egd-card-wrap');
+    if (!wrap) return { ...seen };
+    const { width, height } = annotationHostRect(wrap);
+    const zoom = Number(card._xulBrowser?.fullZoom) || 1;
+    // The page counts in whole px of its own zoom, so a px or two is the same size.
+    const now = (size, was) => (size > 0 && Math.abs(size / zoom - was) > 2 ? Math.round(size / zoom) : was);
+    return { width: now(width, seen.width), height: now(height, seen.height) };
+  }
+
+  // Marks sit in the card's content: the scaled Browser page (the logical
+  // wrap, as wide as the page) or the window body. Controls stay unscaled in the body.
   function annotationMarkHost(card) {
     return card.querySelector('.egd-card-wrap') || card.querySelector('.egd-card-body') || card;
   }
@@ -222,7 +233,7 @@ export function createAnnotationZone(deps) {
     const activeBodies = new Set();
     for (const entry of annotationEntries.values()) {
       if (entry.set.space !== 'card' || AnnotationState.annotationSetStatus(entry.set) === 'dismissed') continue;
-      if (entry.card?.isConnected) activeBodies.add(annotationBarHost(entry.card));
+      if (entry.card?.isConnected) activeBodies.add(annotationBarHost(entry.card)).add(annotationMarkHost(entry.card));
     }
     for (const body of [...observedBodies]) {
       if (!body.isConnected || !activeBodies.has(body)) {
@@ -271,11 +282,13 @@ export function createAnnotationZone(deps) {
         flush();
       }
     });
-    const body = annotationBarHost(card);
-    if (body._egdAnnotationObserved) return;
-    body._egdAnnotationObserved = true;
-    observedBodies.add(body);
-    annotationResizeObserver.observe(body);
+    // The page can get wider for its site while the card keeps its size.
+    for (const box of new Set([annotationBarHost(card), annotationMarkHost(card)])) {
+      if (box._egdAnnotationObserved) continue;
+      box._egdAnnotationObserved = true;
+      observedBodies.add(box);
+      annotationResizeObserver.observe(box);
+    }
   }
 
   function annotationBarStack(parent) {

@@ -451,7 +451,7 @@ test('O7 paid credit dates stay visible without counting as resets, including st
     assert.equal(item.resetsAt, fact.at);
     assert.equal(item.resetsAtMs, resetsAtMs);
     assert.equal(item.countdownText, '');
-    assert.equal(item.badge, '비소멸 보호');
+    assert.equal(item.badge, '만료 없음');
     assert.doesNotMatch([item.title, item.summary, item.detail].join(' '), /초기화/);
     assert.ok(item.summary.includes(fact.time));
   }
@@ -463,7 +463,7 @@ test('O7 paid credit dates stay visible without counting as resets, including st
   const unknown = { id: 'resource:quota:unknown', type: 'resource', resetsAt: fact.at };
   const legacy = MapV2.buildResourceTimelineModel(base, { resourceGraph: { nodes: [unknown] }, nowMs });
   assert.equal(legacy.bands[1].items[0].countdownText, '1시간 15분 후 초기화');
-  assert.equal(legacy.bands[1].items[0].badge, '초기화 예정');
+  assert.equal(legacy.bands[1].items[0].badge, '', 'the countdown right above already says it');
   const brief = MapV2.buildResourceTimelineVisualBrief(model, { nowMs });
   assert.equal(BriefSchema.validateVisualBrief(brief).ok, true);
   assert.ok(brief.blocks[0].badges.includes('초기화 예정 1건'));
@@ -488,11 +488,11 @@ test('O7 current reset facts and persisted quotas sharing the same ID do not mix
     const model = MapV2.buildResourceTimelineModel(base, { resourceGraph, nowMs });
     const item = model.bands[1].items[0];
     assert.equal(model.quotaResetCount, paid ? 0 : 1);
-    assert.equal(item.badge, paid ? '비소멸 보호' : '초기화 예정');
+    assert.equal(item.badge, paid ? '만료 없음' : '');
     assert.equal(item.resetsAt, fact.at);
     assert.equal(item.remainingPct, 68);
     assert.match(item.summary, paid ? /사용량 기준일/ : /1시간 15분 후 초기화/);
-    assert.doesNotMatch([item.summary, item.detail].join(' '), paid ? /초기화/ : /비소멸|기준일/);
+    assert.doesNotMatch([item.summary, item.detail].join(' '), paid ? /초기화/ : /만료 없음|기준일/);
     assert.deepEqual(resourceGraph, original);
   }
 });
@@ -509,7 +509,7 @@ test('O7 changed paid reference dates cannot inherit stale numbers when current 
   const reset = current.nodes.find(n => n.predicate === 'resets_at');
   const capacity = current.nodes.find(n => n.predicate === 'has_quota_capacity');
   for (const patch of [null, { subjectId: 'other' }, { ephemeralResourceProjection: false },
-    { isPaidCredit: false }, { value: '남은 사용량 68% 추정' }, { value: '남은 사용량 101% (사용 0%) · 비소멸 유료 크레딧 보호됨' }]) {
+    { isPaidCredit: false }, { value: '남은 사용량 68% 추정' }, { value: '남은 사용량 101% (사용 0%) · 만료 없음' }]) {
     const nodes = patch ? [saved, reset, { ...capacity, ...patch }] : [saved, reset];
     const opts = { nowMs, resourceGraph: { nodes } };
     const timeline = MapV2.buildResourceTimelineModel(base, opts);
@@ -580,7 +580,7 @@ test('O7 incomplete projected resets never inherit a saved date, balance or gene
       assert.equal(item.remainingPct, withReading ? 68 : null);
       assert.equal(item.countdownText, '');
       assert.equal(item.perishable, !paid);
-      assert.equal(item.badge, paid ? '비소멸 보호' : '초기화 예정');
+      assert.equal(item.badge, paid ? '만료 없음' : '');
       assert.match(item.summary, /미상/);
       assert.equal(item.detail, '보존할 메모');
       const brief = MapV2.buildResourceTimelineVisualBrief(model, { nowMs });
@@ -758,6 +758,10 @@ test('O7-02: Human Map renders 5th pill 실물 · 시간축 alongside 전체/과
   const briefBtn = m1.cardBody.querySelector('[data-testid="ontology-resource-timeline-brief"]');
   assert.ok(briefBtn, 'renders [현황 브리프] when onOpenResourceBrief is provided');
   assert.equal(briefBtn.textContent, '현황 브리프');
+  // The style puts this button on the line of the first part, and finds it by this order.
+  const timelineHead = m1.cardBody.querySelector('[data-testid="ontology-resource-timeline-head"]');
+  const afterHead = timelineHead.parentNode.children[timelineHead.parentNode.children.indexOf(timelineHead) + 1];
+  assert.equal(afterHead.dataset.testid, 'ontology-resource-timeline');
   clickEl(briefBtn);
   assert.equal(resourceBriefCalls.length, 1);
   assert.equal(resourceBriefCalls[0].kind, 'resource');

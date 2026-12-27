@@ -212,9 +212,12 @@ export function createDeskRecoveryStore({ read, write, listKeys, prefix = 'egdes
     try { const rawKeys = listKeys(prefix); keys = Array.isArray(rawKeys) ? rawKeys : []; } catch { keys = []; }
     return keys.map(get).filter(Boolean).sort((a, b) => (Number.isFinite(b.savedAt) ? b.savedAt : 0) - (Number.isFinite(a.savedAt) ? a.savedAt : 0));
   };
-  const preserve = (raw, reason) => {
+  // A window updates only the scratch copy it created. Other windows and
+  // immutable recovery originals must never share its key, even for equal text.
+  let windowKey = null;
+  const preserve = (raw, reason, windowCopy = false) => {
     if (typeof raw !== 'string') throw new Error('복구 원본을 읽지 못했습니다.');
-    const existing = list().find(record => record.raw === raw);
+    const existing = !windowCopy && reason !== 'desk-window-conflict' && list().find(record => record.raw === raw && record.reason !== 'desk-window-conflict');
     if (existing) return existing;
     const baseId = makeId();
     let key = `${prefix}${baseId}`;
@@ -225,10 +228,12 @@ export function createDeskRecoveryStore({ read, write, listKeys, prefix = 'egdes
       const nextId = attempt < 8 ? makeId() : `${baseId}-${attempt}`;
       key = nextId === baseId ? `${prefix}${baseId}-${attempt}` : `${prefix}${nextId}`;
     }
+    if (windowCopy && windowKey && get(windowKey)?.reason === reason) key = windowKey;
     const record = { version: 1, raw, reason, savedAt: now() };
     write(key, JSON.stringify(record));
     const verified = get(key);
     if (!verified || verified.raw !== raw) throw new Error('복구 원본의 별도 저장을 확인하지 못했습니다.');
+    if (windowCopy) windowKey = key;
     return verified;
   };
   const recover = (raw, restore) => {
@@ -246,7 +251,540 @@ export function createDeskRecoveryStore({ read, write, listKeys, prefix = 'egdes
       return { ...result, backupKey: null, recoveryProtected: true, reason: sanitizeRecoveryText(msg) || '복구 원본의 별도 저장을 확인하지 못했습니다.' };
     }
   };
-  return { get, list, preserve, recover };
+  return { get, list, preserve, recover, saveWindowCopy: raw => preserve(raw, 'desk-window-conflict', true),
+    isWindowCopy: key => !!key && key === windowKey, keepWindowCopy: () => { windowKey = null; } };
+}
+
+// ── One Desk record, several windows ──
+// Each item is compared three ways: what this window last saw, what it draws now and what is saved.
+// Whatever stays undecided throws, and the window guard then keeps a separate copy instead of joining.
+const undecided = () => { throw new Error('desk merge undecided'); };
+
+// A restored window writes null, '' or an empty list where an older record had nothing.
+function comparable(value) {
+  if (Array.isArray(value)) return value.length ? value.map(item => comparable(item) ?? null) : undefined;
+  if (isPlainObject(value)) {
+    const out = Object.create(null);
+    for (const key of Object.keys(value).sort()) {
+      const item = comparable(value[key]);
+      if (item !== undefined) out[key] = item;
+    }
+    return Object.keys(out).length ? out : undefined;
+  }
+  return value === null || value === '' ? undefined : value;
+}
+const same = (a, b) => a === b || JSON.stringify(comparable(a)) === JSON.stringify(comparable(b));
+
+function pickSide(before, local, saved, loose = false) {
+  if (same(local, before) || same(local, saved)) return saved;
+  return loose || same(saved, before) ? local : undecided();
+}
+
+function mergeFields(before, local, saved, { loose = [], custom = {} } = {}) {
+  const out = {};
+  for (const key of new Set([...Object.keys(saved || {}), ...Object.keys(local || {})])) {
+    const value = Object.hasOwn(custom, key) ? custom[key](before?.[key], local?.[key], saved?.[key])
+      : pickSide(before?.[key], local?.[key], saved?.[key], loose === true || loose.includes(key));
+    if (value !== undefined) out[key] = value;
+  }
+  return out;
+}
+
+function mergeIds(before, local, saved) {
+  const had = new Set(before || []), has = new Set(local || []);
+  return [...new Set([...(saved || []).filter(id => has.has(id) || !had.has(id)), ...[...has].filter(id => !had.has(id))])];
+}
+
+// Removed on one side stays removed unless the other side changed what the item holds.
+function mergeRows(before, local, saved, { key = 'id', edited = (row, old) => !same(row, old), merge = pickSide } = {}) {
+  const index = (rows, strict) => {
+    const out = new Map();
+    for (const row of Array.isArray(rows) ? rows : []) {
+      const id = row?.[key];
+      if (typeof id === 'string' && id && !out.has(id)) out.set(id, row);
+      else if (strict) undecided();
+    }
+    return out;
+  };
+  const old = index(before), mine = index(local, true), theirs = index(saved, true);
+  const out = [];
+  for (const id of new Set([...theirs.keys(), ...mine.keys()])) {
+    const was = old.get(id), here = mine.get(id), there = theirs.get(id);
+    if (here && there) out.push(merge(was, here, there));
+    else if (!was || edited(here || there, was)) out.push(here || there);
+  }
+  return out;
+}
+
+// Values a page, a window or a counter changes by itself are not a person's edit of the card.
+const VIEW_ONLY_FIELDS = {
+  browser: ['title', 'firstUseBrowser', 'fixedLogicalHeight', 'recentPages'],
+  memo: ['version', 'seq', 'anchor', 'expanded', 'foldedSize', 'author', 'revision', 'createdAt'],
+  file: ['scrollTop', 'sourceRevision', 'bufferRevision', 'savedRevision'],
+};
+const viewOnly = (type, key) => type === 'chat' || type === 'ontology' || key === 'updatedAt' || !!VIEW_ONLY_FIELDS[type]?.includes(key);
+const rectOf = view => ['x', 'y', 'width', 'height'].map(key => view.geometry?.[key]);
+
+function viewContent(view, shape = false) {
+  const { id, geometry, annotations, shapes, runtimeState, ...rest } = view;
+  const state = shape || !isPlainObject(runtimeState) ? runtimeState
+    : Object.fromEntries(Object.entries(runtimeState).filter(([key, value]) => !viewOnly(view.type, key)
+      && !(view.type === 'memo' && value === false)));
+  return [rest, state, shape ? rectOf(view).slice(2) : null];
+}
+// A link or mark that went away with its target holds nothing to keep; a new one does.
+const viewEdited = shape => (view, old) => {
+  const held = card => (card.type === 'memo' ? card.runtimeState?.links || [] : []).concat(card.annotations || [], card.shapes || []);
+  const bare = card => (card.type === 'memo' ? { ...card, runtimeState: { ...card.runtimeState, links: null } } : card);
+  return !same(viewContent(bare(view), shape), viewContent(bare(old), shape)) || held(view).some(row => !held(old).some(was => same(was, row)));
+};
+
+// Returns null when both windows changed what the same card or shape holds.
+function mergeView(before, local, saved, shape) {
+  const part = keys => {
+    const pick = view => keys.map(key => view?.geometry?.[key]);
+    return Object.fromEntries(keys.map(key => [key, (same(pick(local), pick(before)) ? saved : local).geometry?.[key]])
+      .filter(([, value]) => value !== undefined));
+  };
+  const content = view => (view ? viewContent(view, shape) : null);
+  const both = !same(content(local), content(before)) && !same(content(saved), content(before)) && !same(content(local), content(saved));
+  if (both && local.type !== 'memo') return null;
+  const rows = { links: 'targetViewId', replies: 'id', asks: 'askId' };
+  const wrote = !same(local.runtimeState?.text, before?.runtimeState?.text);
+  const memo = local.type !== 'memo' ? {} : {
+    ...Object.fromEntries(Object.entries(rows).map(([name, key]) => [name, (a, b, c) => mergeRows(a, b, c, { key })])),
+    seq: (a, b, c) => c ?? b,
+    resolved: (a, b, c) => pickSide(a === true, b === true, c === true),
+    revision: (a, b, c) => (wrote ? b : c),
+    updatedAt: (a, b, c) => Math.max(b || 0, c || 0) || undefined,
+  };
+  try {
+    return mergeFields(before, local, saved, { custom: {
+      geometry: () => ({ ...saved.geometry, ...part(['x', 'y']), ...part(['width', 'height']), ...part(['zIndex']) }),
+      annotations: (a, b, c) => mergeRows(a, b, c),
+      shapes: (a, b, c) => mergeRows(a, b, c),
+      runtimeState: (a, b, c) => (isPlainObject(b) && isPlainObject(c) && !shape
+        ? mergeFields(a, b, c, { loose: [...Object.keys(b), ...Object.keys(c)].filter(key => viewOnly(local.type, key)), custom: memo })
+        : pickSide(a, b, c)),
+    } });
+  } catch { return local.type === 'chat' ? undecided() : null; }
+}
+
+const viewsOf = desk => [...(desk.cards || []), ...(desk.shapes || [])];
+const memoIdOf = (view, renamed) => {
+  const id = view?.type === 'memo' && typeof view.runtimeState?.id === 'string' ? view.runtimeState.id : null;
+  return id && renamed?.get(id) || id;
+};
+// Never a counter: another open window may still draw a deleted card under the next number.
+const freshId = (id, used) => {
+  let made;
+  do { made = `${id}-w${Math.random().toString(36).slice(2, 10)}`; } while (used.has(made));
+  used.add(made);
+  return made;
+};
+
+// A card counter is per window, so the same id can stand for two cards. Finds the saved id of every view of this window.
+function matchViews(local, previous, shared, names) {
+  const saved = new Map(viewsOf(shared).map(view => [view.id, view]));
+  const memoAt = new Map();
+  for (const card of shared.cards) if (memoIdOf(card) && !memoAt.has(memoIdOf(card))) memoAt.set(memoIdOf(card), card.id);
+  const before = new Map(viewsOf(previous).map(view => [view.id, view]));
+  const used = new Set([...saved.keys(), ...before.keys(), ...viewsOf(local).map(view => view.id), ...names.views.values()]);
+  const shapeIds = new Set([previous, local].flatMap(desk => (desk.shapes || []).map(item => item.id)));
+  const shape = view => shapeIds.has(view.id);
+  const chats = shared.cards.filter(card => card.type === 'chat');
+  const find = view => {
+    const memo = memoIdOf(view, names.memos), id = names.views.get(view.id) || view.id, there = saved.get(id);
+    if (memo) return memoIdOf(there) === memo ? id : memoAt.get(memo) || null;
+    if (there?.type === view.type && !memoIdOf(there)) {
+      if (before.get(view.id)?.type === view.type) return id;
+      if (view.type === 'chat' || same(viewContent(view, shape(view)), viewContent(there, shape(view))) && same(rectOf(view), rectOf(there))) return id;
+      return null;
+    }
+    return view.type === 'chat' && chats.length === 1 && !before.has(view.id) ? chats[0].id : null;
+  };
+  const taken = new Set(), mine = new Map();
+  for (const view of viewsOf(local)) {
+    const id = find(view);
+    if (id && !taken.has(id)) { taken.add(id); mine.set(view.id, id); }
+  }
+  const place = view => {
+    const id = names.views.get(view.id) || view.id;
+    const free = saved.has(id) || taken.has(id) ? freshId(view.id, used) : id;
+    taken.add(free);
+    return free;
+  };
+  const drawn = new Map(viewsOf(local).map(view => [view.id, view]));
+  for (const view of drawn.values()) if (!mine.has(view.id)) mine.set(view.id, place(view));
+  const last = new Map();
+  for (const view of before.values()) {
+    const now = drawn.get(view.id);
+    last.set(view.id, now?.type === view.type && memoIdOf(now) === memoIdOf(view) ? mine.get(view.id) : find(view) || place(view));
+  }
+  return { mine, last };
+}
+
+// An older record holds the bare list; the canvas reads both.
+const connectorRecord = (record, map = item => item) => (Array.isArray(record) ? { version: 1, connectors: record.map(map) }
+  : { ...record, connectors: (record.connectors || []).map(map) });
+
+function renameViews(desk, map, memos = new Map()) {
+  const ids = Object.fromEntries([...map].filter(([from, to]) => from !== to));
+  if (!Object.keys(ids).length && !memos.size) return desk;
+  const name = id => (typeof id === 'string' && Object.hasOwn(ids, id) ? ids[id] : id);
+  const refs = value => remapMemberReferences(value, ids);
+  const out = { ...desk };
+  out.cards = desk.cards.map(card => {
+    const next = { ...card, id: name(card.id) };
+    if (card.annotations) next.annotations = refs(card.annotations);
+    if (card.type === 'memo' || card.type === 'widget') next.runtimeState = refs(card.runtimeState);
+    if (memoIdOf(card) && memos.has(memoIdOf(card))) next.runtimeState.id = memos.get(memoIdOf(card));
+    return next;
+  });
+  if (desk.shapes) out.shapes = desk.shapes.map(item => ({ ...item, id: name(item.id) }));
+  for (const key of ['annotations', 'groups', 'entityFrames', 'chat']) if (desk[key]) out[key] = refs(desk[key]);
+  const end = point => (isPlainObject(point) && point.kind !== 'frame' ? { ...point, id: name(point.id) } : point);
+  if (desk.canvasConnectors) out.canvasConnectors = connectorRecord(desk.canvasConnectors, item => ({ ...item, from: end(item?.from), to: end(item?.to) }));
+  if (desk.desk) out.desk = { ...desk.desk, activeCardId: name(desk.desk.activeCardId),
+    ...(Array.isArray(desk.desk.collapsedViewIds) ? { collapsedViewIds: desk.desk.collapsedViewIds.map(name) } : {}) };
+  if (desk.surface) out.surface = { ...desk.surface, browserCardId: name(desk.surface.browserCardId) };
+  return out;
+}
+
+// This window names its own version of a split card where the record still names the shared one: not an edit of the line or link.
+const acrossSplit = (splits, edited) => {
+  const plain = value => (typeof value === 'string' ? splits.get(value) || value : Array.isArray(value) ? value.map(plain)
+    : isPlainObject(value) ? Object.fromEntries(Object.entries(value).map(([key, item]) => [key, plain(item)])) : value);
+  return splits.size ? (row, old) => edited(plain(row), plain(old)) : edited;
+};
+
+// Opening a window alone rewrites these room fields; the conversation text itself lives in the bridge.
+const ROOM_STATE_FIELDS = ['clientBindingId', 'bindingAccountKey', 'retainedNativeBinding', 'earlierNativeBindings', 'bindingState', 'resuming', 'preparingInput',
+  'sendError', 'updatedAt', 'createdAt', 'unreadCount', 'coverage', 'stateless', 'forkedFrom', 'routing', 'clientThreadId', 'conversationId',
+  'localConversationId', 'engineProfileId', 'contextToolsAvailable', 'status', 'subtitle', 'participants', 'participantRoles'];
+const ROOM_WORDS = ['title', 'inputSources', 'briefingInputs', 'systemPrompt', 'requestProjectTarget'];
+const roomEdited = (room, old) => !same(room.draft, old.draft) || ROOM_WORDS.some(key => !same(room.thread[key], old.thread[key]))
+  || (room.thread.messages || []).some(item => !(old.thread.messages || []).some(was => was.id === item.id && same(was.content, item.content)));
+
+function mergeMessages(before, local, saved) {
+  if (same(local, before) || same(local, saved)) return saved;
+  if (same(saved, before) || !saved?.length) return local;
+  if (!local?.length) return saved;
+  return mergeRows(before, local, saved, { edited: (item, old) => !same(item?.content, old?.content), merge: (was, here, there) => {
+    if (same(here.content, there.content)) return here;
+    const [short, long] = String(here.content || '').length < String(there.content || '').length ? [here, there] : [there, here];
+    return typeof long.content === 'string' && long.content.startsWith(String(short.content || '')) ? long : undecided();
+  } });
+}
+
+const roomsOf = chat => (chat?.threads || []).map(thread => ({ id: thread?.id, thread, draft: chat.threadDrafts?.[thread?.id] }));
+function mergeChat(before, local, saved) {
+  if (!local || !saved) return local || saved;
+  const rooms = mergeRows(roomsOf(before), roomsOf(local), roomsOf(saved), { edited: roomEdited, merge: (was, here, there) => ({ id: there.id,
+    draft: pickSide(was?.draft, here.draft, there.draft),
+    thread: mergeFields(was?.thread, here.thread, there.thread, { loose: ROOM_STATE_FIELDS, custom: { messages: mergeMessages } }) }) });
+  const open = new Set(rooms.map(room => room.id)), listed = new Set([before, local, saved].flatMap(chat => (chat?.threads || []).map(t => t?.id)));
+  const loneDrafts = chat => Object.fromEntries(Object.entries(chat?.threadDrafts || {}).filter(([id]) => !listed.has(id)));
+  return mergeFields(before, local, saved, { loose: true, custom: {
+    threads: () => rooms.map(room => room.thread),
+    draftsInFlight: () => undefined, // which window's draft was kept is not known here, so none is taken as sent
+    threadDrafts: () => ({ ...mergeFields(loneDrafts(before), loneDrafts(local), loneDrafts(saved)),
+      ...Object.fromEntries(rooms.filter(room => room.draft !== undefined).map(room => [room.id, room.draft])) }),
+    activeThreadId: (a, b, c) => [pickSide(a, b, c, true), c, b].find(id => open.has(id)) ?? pickSide(a, b, c, true),
+  } });
+}
+
+const connectorEdited = (row, old) => ['from', 'to', 'label', 'direction', 'kind'].some(key => !same(row[key], old[key]));
+const frameEdited = (row, old) => ['label', 'subjectId', 'layerDescription', 'factSummary', 'cardIds'].some(key => !same(row[key], old[key]));
+// The canvas keeps 128 connectors and drops the rest when it opens.
+const CONNECTOR_LIMIT = 128;
+const GROUP_DEPTH = 8;
+
+// What names a view: [owner, view id] of every connector, group, frame and memo link.
+const viewRefs = desk => [
+  ...(desk.canvasConnectors?.connectors || []).flatMap(row => [row?.from, row?.to].filter(end => end?.kind !== 'frame').map(end => [row?.id, end?.id])),
+  ...(desk.groups || []).flatMap(row => (row?.viewIds || []).map(id => [row.id, id])),
+  ...(desk.entityFrames?.frames || []).flatMap(row => (row?.cardIds || []).map(id => [row.frameId, id])),
+  ...desk.cards.filter(card => card.type === 'memo').flatMap(card => (card.runtimeState?.links || []).map(link => [card.id, link?.targetViewId])),
+];
+
+// Except a memo, a card has no identity beyond its counter. One that holds something else at another place may be a new card
+// that took the number of a deleted one, so a line drawn to the old one is not moved onto it.
+function checkReplaced(before, here, shared, shapeIds) {
+  const old = new Map(viewsOf(before).map(view => [view.id, view]));
+  const replaced = new Set(viewsOf(shared).filter(view => {
+    const was = old.get(view.id), shape = shapeIds.has(view.id);
+    return was && !memoIdOf(view) && !same(viewContent(view, shape), viewContent(was, shape)) && !same(rectOf(view).slice(0, 2), rectOf(was).slice(0, 2));
+  }).map(view => view.id));
+  if (!replaced.size) return;
+  const drawn = new Set(viewRefs(before).map(ref => ref.join('\n')));
+  if (viewRefs(here).some(ref => replaced.has(ref[1]) && !drawn.has(ref.join('\n')))) undecided();
+}
+
+// Groups, frames and connectors name views; a view that is gone leaves them the way closing it on the canvas does.
+function mergeStructure(before, local, saved, kept, known, splits) {
+  const stays = id => kept.has(id) || !known.has(id);
+  const clean = desk => ({
+    groups: (desk.groups || []).map(row => ({ ...row, viewIds: (row?.viewIds || []).filter(stays) })),
+    frames: (desk.entityFrames?.frames || []).map(row => ({ ...row, cardIds: (row?.cardIds || []).filter(stays) })),
+    links: desk.entityFrames?.conceptLinks || [],
+    connectors: (desk.canvasConnectors?.connectors || [])
+      .filter(row => [row?.from, row?.to].every(end => !end || end.kind === 'frame' || stays(typeof end === 'object' ? end.id : end))),
+  });
+  const [a, b, c] = [before, local, saved].map(clean);
+  const once = lists => { const all = lists.flat(); if (new Set(all).size !== all.length) undecided(); };
+
+  let groups = mergeRows(a.groups, b.groups, c.groups, { edited: acrossSplit(splits, (row, old) => !same(row, old)), merge: (was, here, there) =>
+    mergeFields(was, here, there, { custom: { viewIds: mergeIds, groupIds: mergeIds } }) });
+  for (let size = -1; size !== groups.length;) {
+    size = groups.length;
+    const ids = new Set(groups.map(row => row.id));
+    groups = groups.map(row => (row.groupIds?.some(id => !ids.has(id)) ? { ...row, groupIds: row.groupIds.filter(id => ids.has(id)) } : row))
+      .filter(row => row.viewIds.length + (row.groupIds?.length || 0) >= 2);
+  }
+  once(groups.map(row => row.viewIds));
+  once(groups.map(row => row.groupIds || []));
+  const parent = new Map(groups.flatMap(row => (row.groupIds || []).map(id => [id, row.id])));
+  for (const row of groups) {
+    let depth = 1;
+    for (let id = row.id; parent.has(id); id = parent.get(id)) if (++depth > GROUP_DEPTH) undecided();
+  }
+
+  const frames = mergeRows(a.frames, b.frames, c.frames, { key: 'frameId', edited: acrossSplit(splits, frameEdited), merge: (was, here, there) =>
+    mergeFields(was, here, there, { loose: ['bounds', 'collapsed', 'collapsedSize', 'colorTone', 'factCount', 'createdAt', 'updatedAt'],
+      custom: { cardIds: mergeIds } }) });
+  once(frames.map(row => row.cardIds));
+  const frameIds = new Set(frames.map(row => row.frameId));
+  const knownFrames = new Set([a, b, c].flatMap(desk => desk.frames.map(row => row.frameId)));
+  const frameStays = id => frameIds.has(id) || !knownFrames.has(id);
+  const links = mergeRows(a.links, b.links, c.links).filter(row => frameStays(row.fromFrameId) && frameStays(row.toFrameId));
+
+  const pairs = new Map();
+  const connectors = mergeRows(a.connectors, b.connectors, c.connectors, { edited: acrossSplit(splits, connectorEdited), merge: (was, here, there) =>
+    mergeFields(was, here, there, { loose: ['state', 'createdAt', 'updatedAt'] }) }).filter(row => {
+    if ([row.from, row.to].some(end => end?.kind === 'frame' && !frameStays(end.id))) return false;
+    const pair = JSON.stringify([row.from, row.to].map(end => [end?.kind === 'frame', end?.id ?? end]));
+    const twin = pairs.get(pair);
+    // The canvas keeps one connector per direction; two equal ones are the same connection.
+    if (twin && connectorEdited({ ...row, from: twin.from, to: twin.to }, twin)) undecided();
+    if (!twin) pairs.set(pair, row);
+    return !twin;
+  });
+  if (connectors.length > CONNECTOR_LIMIT && connectors.length > c.connectors.length) undecided();
+  return { groups, frames, links, connectors };
+}
+
+// The board guard joins nothing: it only tells a window that merely opened from one that changed the Desk.
+function deskEdited(saved, before) {
+  const rows = (list, edited, key = 'id') => (now, was) => {
+    const old = new Map((list(was) || []).map(row => [row?.[key], row])), next = list(now) || [];
+    return old.size !== next.length || next.some(row => !old.has(row?.[key]) || edited(row, old.get(row[key])));
+  };
+  // A person deletes a highlight inside a card; it does not go away by itself.
+  const moved = shape => (view, old) => viewEdited(shape)(view, old) || !same(view.shapes, old.shapes) || !same(rectOf(view), rectOf(old));
+  return [
+    rows(desk => desk.cards, moved(false)), rows(desk => desk.shapes, moved(true)),
+    rows(desk => desk.annotations, (row, old) => !same(row, old)), rows(desk => desk.groups, (row, old) => !same(row, old)),
+    rows(desk => desk.entityFrames?.frames, (row, old) => frameEdited(row, old) || !same(row.bounds, old.bounds), 'frameId'),
+    rows(desk => desk.entityFrames?.conceptLinks, (row, old) => !same(row, old)),
+    rows(desk => desk.canvasConnectors?.connectors, connectorEdited), rows(desk => roomsOf(desk.chat), roomEdited),
+    (now, was) => !same([...(now.desk?.collapsedViewIds || [])].sort(), [...(was.desk?.collapsedViewIds || [])].sort()),
+  ].some(changed => changed(saved, before));
+}
+
+const DESK_FIELDS = new Set(['version', 'savedAt', 'desk', 'agenda', 'cards', 'shapes', 'annotations', 'groups', 'surface',
+  'boardProjections', 'entityFrames', 'canvasConnectors', 'chat']);
+
+// Which saved id this window's own cards and shapes got, and which of them were split from a card both windows changed.
+const noNames = () => ({ views: new Map(), memos: new Map(), splits: new Map() });
+
+// `own`: this window wrote the shared record last, so chat that differs from its drawing is what it joined itself, not a conflict.
+function reconcileDeskWindows(local, previous, shared, names, own = false) {
+  const valid = desk => {
+    if (desk?.version !== 1 || !own && desk.agenda?.id !== local.agenda?.id || !Array.isArray(desk.cards) || desk._deskCompact || desk.unreadable) return false;
+    const views = viewsOf(desk);
+    return desk.cards.every(view => view?.type && view.geometry) && views.every(view => view?.id) && new Set(views.map(view => view.id)).size === views.length;
+  };
+  if (!local.agenda?.id || ![local, previous, shared].every(valid)) undecided();
+  if (!same(shared.boardProjections, previous.boardProjections)) undecided();
+  [local, previous, shared] = [local, previous, shared].map(desk => (Array.isArray(desk.canvasConnectors)
+    ? { ...desk, canvasConnectors: connectorRecord(desk.canvasConnectors) } : desk));
+  const views = new Map(names.views), memos = new Map(names.memos), splits = new Map(names.splits);
+  // Making or opening a Board changes the agenda id.
+  if (shared.agenda?.id !== local.agenda.id || Object.keys(shared.boardProjections?.projections || {}).length || !same(local.boardProjections, previous.boardProjections)) {
+    const { last } = matchViews(local, previous, shared, names);
+    const was = renameViews(previous, last, memos);
+    if (deskEdited(own ? { ...shared, chat: was.chat } : shared, was)) undecided();
+    return { joined: { ...local, ...(local.chat || shared.chat ? { chat: mergeChat(previous.chat, local.chat, shared.chat) } : {}) },
+      names: noNames() };
+  }
+  for (let round = 0; round < 3; round += 1) {
+    const { mine, last } = matchViews(local, previous, shared, { views, memos });
+    const here = renameViews(local, mine, memos), before = renameViews(previous, last, memos);
+    const split = [];
+    const list = (name, shape) => mergeRows(before[name], here[name], shared[name], { edited: acrossSplit(splits, viewEdited(shape)), merge: (was, now, there) => {
+      const view = mergeView(was, now, there, shape);
+      if (!view) split.push(now.id);
+      return view;
+    } });
+    const cards = list('cards', false), shapes = list('shapes', true);
+    if (split.length) {
+      // Both windows changed the same card: this window's version goes on under its own id.
+      const own = new Map([...mine].map(([from, to]) => [to, from]));
+      const used = new Set([shared, local, previous, here, before].flatMap(viewsOf).map(view => view.id).concat([...views.values()]));
+      const usedMemos = new Set([shared, local, previous].flatMap(desk => desk.cards.map(card => memoIdOf(card))).concat([...memos.values()]));
+      for (const id of split) {
+        const drawn = viewsOf(local).find(view => view.id === own.get(id));
+        const made = freshId(drawn.id, used);
+        views.set(drawn.id, made);
+        splits.set(made, splits.get(id) || id);
+        if (memoIdOf(drawn)) memos.set(memoIdOf(drawn), freshId(memoIdOf(drawn).slice(0, 100), usedMemos));
+      }
+      continue;
+    }
+    checkReplaced(before, here, shared, new Set((shared.shapes || []).map(view => view.id)));
+    const kept = new Set([...cards, ...shapes].map(view => view.id));
+    const known = new Set([shared, here, before].flatMap(viewsOf).map(view => view.id));
+    const gone = id => known.has(id) && !kept.has(id);
+    const savedIds = new Set(shared.cards.map(card => card.id));
+    const numbers = new Set(cards.filter(card => card.type === 'memo' && savedIds.has(card.id)).map(card => card.runtimeState?.seq));
+    const drawnCards = cards.map(card => {
+      if (card.type !== 'memo' || !isPlainObject(card.runtimeState)) return card;
+      const state = { ...card.runtimeState };
+      if (state.links?.some(link => gone(link?.targetViewId))) state.links = state.links.filter(link => !gone(link?.targetViewId));
+      if (!savedIds.has(card.id) && Number.isSafeInteger(state.seq)) {
+        if (numbers.has(state.seq)) state.seq = Math.max(...[...numbers].filter(Number.isSafeInteger)) + 1;
+        numbers.add(state.seq);
+      }
+      return { ...card, runtimeState: state };
+    });
+    const { groups, frames, links, connectors } = mergeStructure(before, here, shared, kept, known, splits);
+    const has = key => [here, shared].some(desk => desk[key] !== undefined);
+    const present = id => (gone(id) ? null : id);
+    const camera = same([here.desk?.pan, here.desk?.zoom], [before.desk?.pan, before.desk?.zoom]) ? shared.desk : here.desk;
+    const joined = {
+      ...mergeFields(before, here, shared, { custom: Object.fromEntries([...DESK_FIELDS].map(key => [key, (a, b, c) => c ?? b])) }),
+      savedAt: local.savedAt, cards: drawnCards,
+      ...(has('desk') ? { desk: mergeFields(before.desk, here.desk, shared.desk, { loose: true, custom: {
+        pan: () => camera?.pan, zoom: () => camera?.zoom, activeCardId: (a, b, c) => present(pickSide(a, b, c, true)),
+        collapsedViewIds: (a, b, c) => mergeIds(a, b, c).filter(id => !gone(id)), expandedSpatialBriefIds: mergeIds } }) } : {}),
+      agenda: { ...mergeFields(before.agenda, here.agenda, shared.agenda, { loose: true }), memberCardIds: cards.map(card => card.id) },
+      ...(has('shapes') ? { shapes } : {}),
+      ...(has('annotations') ? { annotations: mergeRows(before.annotations, here.annotations, shared.annotations) } : {}),
+      ...(has('groups') ? { groups } : {}),
+      ...(has('surface') ? { surface: mergeFields(before.surface, here.surface, shared.surface, { loose: true,
+        custom: { browserCardId: (a, b, c) => present(pickSide(a, b, c, true)) } }) } : {}),
+      ...(has('entityFrames') ? { entityFrames: mergeFields(before.entityFrames, here.entityFrames, shared.entityFrames, {
+        custom: { frames: () => frames, conceptLinks: () => (links.length ? links : undefined) } }) } : {}),
+      ...(has('canvasConnectors') ? { canvasConnectors: mergeFields(before.canvasConnectors, here.canvasConnectors, shared.canvasConnectors, {
+        custom: { connectors: () => connectors } }) } : {}),
+      ...(has('chat') ? { chat: mergeChat(before.chat, here.chat, shared.chat) } : {}),
+    };
+    const drawnMemos = new Set(local.cards.map(card => memoIdOf(card)));
+    return { joined, names: { views: new Map([...mine].filter(([from, to]) => from !== to)),
+      memos: new Map([...memos].filter(([from]) => drawnMemos.has(from))), splits } };
+  }
+  return undecided();
+}
+
+// [지금 작업에 합치기]: a memo that is on the Desk now is never added again as an older version of itself.
+export function prepareDeskRecoveryMerge(incoming, current) {
+  const boardViews = new Set([incoming, current].flatMap(desk => Object.values(desk.boardProjections?.projections || {})
+    .flatMap(projection => projection.members?.map(member => member.viewId) || [])));
+  const live = new Map(viewsOf(current).map(view => [view.id, view]));
+  const memoAt = new Map(current.cards.filter(card => memoIdOf(card)).map(card => [memoIdOf(card), card.id]));
+  const used = new Set([...live.keys(), ...viewsOf(incoming).map(view => view.id)]);
+  const names = new Map(), skipped = new Set();
+  for (const card of incoming.cards) {
+    if (boardViews.has(card.id) || card.type === 'chat') continue;
+    const memo = memoIdOf(card);
+    if (memo && memoAt.has(memo)) { skipped.add(card.id); names.set(card.id, memoAt.get(memo)); continue; }
+    const there = live.get(card.id);
+    // A copy whose highlights are not all on the current card is another card, so none of them is dropped.
+    const equal = other => other.type === card.type && same(viewContent(other), viewContent(card))
+      && (card.shapes || []).every(mark => (other.shapes || []).some(now => same(now, mark)));
+    if (!there || equal(there) && !memo) continue;
+    const match = !memo && current.cards.find(other => other.id.startsWith(`${card.id}-`) && equal(other));
+    names.set(card.id, match ? match.id : freshId(card.id, used));
+  }
+  const desk = renameViews(incoming, names);
+  const numbers = new Set(current.cards.filter(card => card.type === 'memo').map(card => card.runtimeState?.seq).filter(Number.isSafeInteger));
+  const cards = desk.cards.filter((card, index) => !skipped.has(incoming.cards[index].id)).map(card => {
+    const seq = card.runtimeState?.seq;
+    if (card.type !== 'memo' || !Number.isSafeInteger(seq) || live.has(card.id) || boardViews.has(card.id)) return card;
+    const next = numbers.has(seq) ? Math.max(...numbers) + 1 : seq;
+    numbers.add(next);
+    return next === seq ? card : { ...card, runtimeState: { ...card.runtimeState, seq: next } };
+  });
+  return { ...desk, cards };
+}
+
+// Exact shared preference text, not timestamps (two saves may share a millisecond).
+// Only a successful primary write advances this window's baseline.
+export function createDeskWindowGuard({ read, recovery, notify }) {
+  let baseline = read();
+  let lastDrawing = null, staged = null, names = noNames(), taking = false;
+  const prepare = local => {
+    staged = null;
+    try {
+      const raw = read();
+      if (taking) {
+        const shared = JSON.parse(raw), before = lastDrawing || JSON.parse(baseline);
+        const chat = local.chat || shared.chat ? { chat: mergeChat(before.chat, local.chat, shared.chat) } : {};
+        staged = { joined: { ...local, ...chat }, names: noNames(), raw, local };
+        return staged.joined;
+      }
+      if (raw === baseline && !lastDrawing) return local;
+      staged = { ...reconcileDeskWindows(local, lastDrawing || JSON.parse(baseline), JSON.parse(raw), names, raw === baseline), raw, local };
+      return staged.joined;
+    } catch { /* Preserve the stale window separately when a merge is unsafe. */ }
+    return local;
+  };
+  let lastCopySaved = null;
+  const current = () => {
+    try { return read() === baseline; } catch { return false; }
+  };
+  const protect = snapshot => {
+    if (staged?.joined === snapshot) {
+      try { if (staged.raw === read()) return false; } catch { /* Preserve locally. */ }
+    }
+    if (!lastDrawing && current()) return false;
+    let kept = false;
+    try { recovery.saveWindowCopy(JSON.stringify(snapshot)); kept = true; } catch { /* Never fall through to the shared record. */ }
+    if (lastCopySaved !== kept) {
+      lastCopySaved = kept;
+      notify(kept);
+    }
+    return true;
+  };
+  const record = key => {
+    const copy = recovery.get(key);
+    if (copy?.reason !== 'desk-window-conflict') return null;
+    try {
+      const state = hydrateCompactedDeskSnapshot(JSON.parse(copy.raw));
+      if (!state?.agenda?.id || state.unreadable || !Array.isArray(state.cards)) return null;
+      return { generation: key, local: true, createdAt: copy.savedAt, state, preview: deskStatePreview(state) };
+    } catch { return null; }
+  };
+  const rows = () => recovery.list().filter(copy => copy.reason === 'desk-window-conflict').flatMap(copy => {
+    const item = record(copy.key);
+    if (!item) return [];
+    const [row] = deskGenerationRows({ generations: [{ ...item.preview, generation: copy.key, createdAt: copy.savedAt }] });
+    return [{ ...row, reason: '이전 책상 복구 기록', local: true }];
+  });
+  const accepted = snapshot => {
+    baseline = JSON.stringify(snapshot);
+    lastCopySaved = null;
+    if (taking) { taking = false; recovery.keepWindowCopy(); } // a later conflict starts a copy of its own
+    if (staged?.joined === snapshot) {
+      lastDrawing = staged.local;
+      names = staged.names;
+      staged = null;
+    }
+  };
+  // The person chose a kept copy over the shared Desk: the next save replaces the Desk instead of joining it. Chat is still joined.
+  const takeOver = () => { taking = true; };
+  return { current, prepare, protect, accepted, rows, record, takeOver, isMine: key => recovery.isWindowCopy(key), get copySaved() { return lastCopySaved === true; } };
 }
 
 // Retry is additive: current entities win; only absent saved view IDs are added.
@@ -309,6 +847,26 @@ export function storeSafeCopy(value) {
     key && (key === '__proto__' || PRIVATE_KEY_SET.has(String(key).toLowerCase().replace(/[_-]/g, ''))) ? undefined : part)));
 }
 
+/** Same content, same key, as the store compares it: key order and savedAt do not count. */
+function boardContentKey(body) {
+  const { savedAt, ...content } = storeSafeCopy(body) || {};
+  const text = JSON.stringify(content, (_key, part) => (isPlainObject(part)
+    ? Object.fromEntries(Object.entries(part).sort(([a], [b]) => (a < b ? -1 : 1))) : part));
+  let a = 0xdeadbeef, b = 0x41c6ce57;
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    a = Math.imul(a ^ code, 2654435761);
+    b = Math.imul(b ^ code, 1597334677);
+  }
+  return `${text.length}:${(a ^ (a >>> 16)) >>> 0}:${(b ^ (b >>> 13)) >>> 0}`;
+}
+
+/** The Board list can rename a Board after its save; anything else that differs is another save. */
+function sameBoardButName(a, b) {
+  const unnamed = body => boardContentKey({ ...body, agenda: { ...body?.agenda, title: null } });
+  return unnamed(a) === unnamed(b);
+}
+
 /** Only what the Desk drawing depends on: panning, the Board label and Chat text are left out. */
 export function deskLayoutKey(state) {
   return JSON.stringify([
@@ -317,6 +875,9 @@ export function deskLayoutKey(state) {
     state?.boardProjections?.projections || {},
     state?.entityFrames || null,
     state?.canvasConnectors || null,
+    state?.groups || [],
+    state?.annotations || [],
+    state?.desk?.collapsedViewIds || [],
   ]);
 }
 
@@ -471,7 +1032,8 @@ function storeTitle(value) {
   if (typeof value !== 'string') return undefined;
   const text = value.normalize('NFC').trim();
   const length = Array.from(text).length;
-  return length && length <= 80 && !RECOVERY_UNSAFE_CTRL_RE.test(text) && !RECOVERY_LONE_SURROGATE_RE.test(text) ? text : undefined;
+  // search() starts at 0 every time; test() on these shared /g patterns goes on from the last name that matched.
+  return length && length <= 80 && text.search(RECOVERY_UNSAFE_CTRL_RE) < 0 && text.search(RECOVERY_LONE_SURROGATE_RE) < 0 ? text : undefined;
 }
 
 export const DESK_STORE_NOTICES = Object.freeze({
@@ -483,23 +1045,35 @@ export const DESK_STORE_NOTICES = Object.freeze({
   boardFailed: '보드를 버전 기록에 남기지 못했습니다. 이 컴퓨터 설정에는 그대로 저장했습니다.',
 });
 
+/** Which open window carries on with each unsent Board save; one Map for all windows of this run. */
+export const boardSaveClaims = new Map();
+
 /**
  * createDeskStoreSync({request, readRawDesk, readAgendaStore, now, onNotice, onChange})
+ * readBoardMarks/writeBoardMarks keep, beside the Board list, the version each
+ * Board was made on and which saves the store does not have yet, for the next
+ * start. boardClaims is shared by the windows of one run, so that one of them
+ * (isOpen) carries on with an unsent save.
  * request(method, path, body?, {timeoutMs}) → {status, body}; it throws when
  * the bridge cannot be reached (offline, timeout). Every method resolves; none
  * throws to the screen. A result with stored:'prefs' means only the
  * preference value holds this save.
  */
 export function createDeskStoreSync({ request, readRawDesk = () => null, readAgendaStore = () => null, now = Date.now,
+  canPublish = () => true, readBoardMarks = () => null, writeBoardMarks = () => {}, boardClaims = new Map(), isOpen = () => true,
   onNotice = () => {}, onChange = () => {}, saveTimeoutMs = 15000, importTimeoutMs = 60000, retryAfterMs = 30000 } = {}) {
   if (typeof request !== 'function') throw new TypeError('request is required');
   const status = { mode: 'unknown', generation: null, lastSavedAt: null, lastError: null, imported: null };
   const heads = new Map();
+  const basis = new Map(); // boardId → the head this window's Board was made on; a reconnect alone does not move it
+  const unsent = new Map(); // boardId → its newest save until the store has it, with the head it was made on
+  const lost = new Map(); // boardId → Map(content key → save order) of saves sent without an answer: the store may hold one of them
   const noticed = new Set();
   let available = false, lastHandshakeAt = -Infinity, lastLayout = null;
   // A reconnect can report the same Desk generation but owns different pending work.
-  const newConnection = () => ({ boardSaves: new Map(), deskEpoch: 0 });
+  const newConnection = () => ({ boardSaves: new Map(), savedHeads: new Map(), deskEpoch: 0 });
   let connection = newConnection();
+  let saveOrder = 0;
   // EGD-DESK-AUTOSAVE-413-NOTICE-BEGIN
   const notice413Option = arguments[0]?.notice413 === true;
   let notice413Enabled = notice413Option;
@@ -520,8 +1094,54 @@ export function createDeskStoreSync({ request, readRawDesk = () => null, readAge
     noticed.add(key);
     try { onNotice(message); } catch { /* Same. */ }
   };
-  const safeReadRawDesk = () => { try { return readRawDesk(); } catch { return null; } };
   const safeReadAgendaStore = () => { try { return readAgendaStore(); } catch { return null; } };
+  const safeReadRawDesk = () => { try { return readRawDesk(); } catch { return null; } };
+  const readMarks = () => { try { const marks = readBoardMarks(); return isPlainObject(marks) ? marks : {}; } catch { return {}; } };
+  const savedTime = body => (Number.isFinite(body?.savedAt) ? body.savedAt : 0);
+  // The version a Board was made on outlives this window. Read as the window opens, with the Board list it shows:
+  // what another window saves before this one connects has not been seen here.
+  const marksAtOpen = readMarks();
+  let connectedBefore = false;
+  for (const [boardId, mark] of Object.entries(marksAtOpen)) {
+    if (Number.isSafeInteger(mark?.rev)) basis.set(boardId, mark.rev);
+    if (mark?.unsent === true && !boardClaims.get(boardId)?.()) rememberLost(boardId, mark.lost, 0);
+  }
+  // A build without marks saves a Board and leaves its mark behind. The Board list then holds a later save than the
+  // mark: a head with that same content has been seen here.
+  const savedPastMark = new Map(Object.entries(safeReadAgendaStore()?.agendas || {})
+    .filter(([boardId, body]) => marksAtOpen[boardId] && savedTime(body) > (marksAtOpen[boardId].at ?? 0)));
+  function rememberLost(boardId, keys, order) {
+    if (Array.isArray(keys) && keys.length) lost.set(boardId, new Map(keys.map(key => [key, order])));
+  }
+  function markBoard(boardId, body, rev = basis.get(boardId)) {
+    if (typeof boardId !== 'string' || !DESK_STORE_BOARD_ID.test(boardId)) return;
+    const marks = readMarks(), save = unsent.get(boardId);
+    const at = body ? savedTime(body) : now();
+    if (marks[boardId]?.at > (save ? savedTime(save.body) : at)) return; // another window saved after this
+    if (save) marks[boardId] = { rev: save.base, at: savedTime(save.body), unsent: true, lost: [...(lost.get(boardId) || new Map()).keys()], ...(save.refused ? { refused: true } : {}) };
+    else if (Number.isSafeInteger(rev)) marks[boardId] = { rev, at };
+    else delete marks[boardId];
+    try { writeBoardMarks(marks); } catch { /* The Board list itself is already saved. */ }
+  }
+  /**
+   * Saves the last run, or a window closed since, could not send. A window that was already open
+   * then has not seen them: it only passes them on (order Infinity) and its own Board stays where it was.
+   */
+  function takeUnsent() {
+    const marks = Object.entries(readMarks()).filter(([boardId, mark]) => mark?.unsent === true && !unsent.has(boardId) && !boardClaims.get(boardId)?.());
+    if (!marks.length) return;
+    const list = safeReadAgendaStore();
+    for (const [boardId, mark] of marks) {
+      const body = list?.agendas?.[boardId];
+      if (!body) continue;
+      boardClaims.set(boardId, isOpen);
+      const rev = Number.isSafeInteger(mark.rev) ? mark.rev : null;
+      const order = marksAtOpen[boardId]?.at === mark.at ? 0 : Infinity;
+      if (order === 0) { if (rev === null) basis.delete(boardId); else basis.set(boardId, rev); }
+      rememberLost(boardId, mark.lost, order);
+      unsent.set(boardId, { body, title: list.meta?.[boardId]?.title, order, from: [], base: rev, late: mark.refused !== true, refused: mark.refused === true, sending: null, before: null });
+    }
+  }
   const call = async (method, path, body, options = {}) => {
     try {
       const response = await request(method, path, body, options);
@@ -561,6 +1181,7 @@ export function createDeskStoreSync({ request, readRawDesk = () => null, readAge
     if (current.body?.generation == null && current.body?.lastImport == null) {
       const prepared = deskImportBody({ rawDesk: safeReadRawDesk(), agendaStore: safeReadAgendaStore() });
       if (prepared) {
+        const carried = new Map(unsent);
         const imported = await call('POST', '/v1/desk/import', prepared.body, { timeoutMs: importTimeoutMs });
         if (owner !== connection) return { ready: false, mode: owner.closed };
         if (!ok(imported)) {
@@ -571,6 +1192,13 @@ export function createDeskStoreSync({ request, readRawDesk = () => null, readAge
           return { ready: false, mode: 'import-failed' };
         }
         const importedBoards = Array.isArray(imported.body?.boards) ? imported.body.boards : [];
+        for (const board of importedBoards) {
+          const save = carried.get(board?.boardId);
+          if (board?.status !== 'imported' || !save || unsent.get(board.boardId) !== save) continue;
+          unsent.delete(board.boardId);
+          if (Number.isSafeInteger(board.revision)) basis.set(board.boardId, board.revision);
+          markBoard(board.boardId, save.body, board.revision);
+        }
         status.imported = { desk: imported.body?.desk?.status || null, boards: importedBoards.map(board => board?.status ?? null) };
         if (prepared.skippedBoards > 0) notice('import-skipped', DESK_STORE_NOTICES.importSkipped(prepared.skippedBoards));
         current = await call('GET', '/v1/desk/current');
@@ -585,6 +1213,19 @@ export function createDeskStoreSync({ request, readRawDesk = () => null, readAge
     for (const board of Array.isArray(boards.body?.boards) ? boards.body.boards : []) {
       if (typeof board?.boardId === 'string' && DESK_STORE_BOARD_ID.test(board.boardId)) rememberHead(owner, board.boardId, board.headRevision);
     }
+    takeUnsent();
+    // Only a Board from before the marks existed starts from the head. One that came later is compared by what it was made from.
+    if (!connectedBefore) for (const [boardId, head] of heads) if (!basis.has(boardId) && !unsent.has(boardId) && marksAtOpen[boardId]?.unsent !== true) basis.set(boardId, head);
+    connectedBefore = true;
+    // Versions only go up. A lower or missing head is another store (rebuilt or restored), not a change to this Board.
+    const inStore = (boardId, rev) => (rev === null || heads.get(boardId) >= rev ? rev : heads.get(boardId) ?? null);
+    for (const [boardId, rev] of basis) {
+      if (inStore(boardId, rev) === null) basis.delete(boardId);
+      else basis.set(boardId, inStore(boardId, rev));
+    }
+    for (const [boardId, save] of unsent) save.base = inStore(boardId, save.base);
+    const marks = readMarks(), unmarked = [...basis].filter(([boardId]) => !marks[boardId]);
+    if (unmarked.length) try { writeBoardMarks({ ...marks, ...Object.fromEntries(unmarked.map(([boardId, rev]) => [boardId, { rev }])) }); } catch { /* Same as markBoard. */ }
     lastLayout = null;
     // EGD-DESK-AUTOSAVE-413-NOTICE-BEGIN
     lastTooLargeKey = null;
@@ -620,6 +1261,8 @@ export function createDeskStoreSync({ request, readRawDesk = () => null, readAge
   async function sendDesk(state, { reason = 'autosave' } = {}, epoch = connection.deskEpoch) {
     if (!ready()) return notReady();
     const owner = connection;
+    // A queued write can outlive ownership of the shared preference.
+    if (!canPublish()) return { conflict: true };
     const safe = storeSafeCopy(state);
     const layout = deskLayoutKey(safe);
     if (reason === 'autosave' && layout === lastLayout) return { stored: 'prefs', skipped: 'same-layout' };
@@ -684,6 +1327,7 @@ export function createDeskStoreSync({ request, readRawDesk = () => null, readAge
    * time; while one is out, only the newest waiting Desk is sent next.
    */
   async function saveDesk(state, options = {}) {
+    if (!canPublish()) return { conflict: true };
     const owner = connection;
     if (!ready() && available && status.mode === 'offline' && !owner.handshake && now() - lastHandshakeAt >= retryAfterMs) {
       await observeBridge({ deskStorageReady: true });
@@ -740,6 +1384,7 @@ export function createDeskStoreSync({ request, readRawDesk = () => null, readAge
 
   /** Publish an earlier generation as a new one (reason restore) and return the Desk to draw. */
   async function restoreGeneration(id) {
+    if (!canPublish()) return { conflict: true };
     if (!ready()) return { unavailable: true };
     if (!Number.isSafeInteger(id) || id < 1) return { missing: true };
     const owner = connection;
@@ -754,20 +1399,33 @@ export function createDeskStoreSync({ request, readRawDesk = () => null, readAge
     owner.deskEpoch += 1;
     owner.queued = null;
     const current = await call('GET', '/v1/desk/current');
+    if (owner !== connection) return { unavailable: true };
     if (!ok(current) || !isPlainObject(current.body?.state)) return { error: codeOf(current) };
     const state = hydrateCompactedDeskSnapshot(current.body.state);
     if (state?.unreadable) return { error: state.compactError || 'DESK_STATE_UNREADABLE' };
-    const result = { restored: true, generation: current.body.generation, unchanged: response.body?.unchanged === true, state };
-    if (owner !== connection) return result;
+    const restoredGen = response.body?.generation;
+    const currentGen = current.body?.generation;
+    if (!Number.isSafeInteger(restoredGen) || !Number.isSafeInteger(currentGen)) {
+      return { error: 'DESK_GENERATION_CONFLICT' };
+    }
+    if (currentGen !== restoredGen) {
+      if (currentGen > restoredGen) set({ generation: currentGen });
+      return { conflict: true, generation: currentGen, restoredGeneration: restoredGen };
+    }
+    const result = { restored: true, generation: currentGen, unchanged: response.body?.unchanged === true, state };
     lastLayout = null;
     // EGD-DESK-AUTOSAVE-413-NOTICE-BEGIN
     lastTooLargeKey = null;
     // EGD-DESK-AUTOSAVE-413-NOTICE-END
-    set({ generation: current.body.generation, lastSavedAt: now() });
+    set({ generation: currentGen, lastSavedAt: now() });
     return result;
   }
 
-  async function putBoard(boardId, body, title, expectedRevision) {
+  function rememberSent(boardId, body, order) {
+    try { lost.set(boardId, new Map([...lost.get(boardId) || [], [boardContentKey(body), order]].slice(-8))); } catch { /* An unreadable body was never sent. */ }
+  }
+
+  async function putBoard(boardId, body, title, expectedRevision, order) {
     const owner = connection;
     const name = storeTitle(title);
     const payload = { body: storeSafeCopy(body), expectedRevision, ...(name ? { title: name } : {}) };
@@ -775,6 +1433,14 @@ export function createDeskStoreSync({ request, readRawDesk = () => null, readAge
     if (ok(response)) {
       const head = response.body?.board?.headRevision ?? response.body?.revision;
       rememberHead(owner, boardId, head);
+      lost.delete(boardId);
+      if (Number.isSafeInteger(head) && order !== Infinity) {
+        if (!(owner.savedHeads.get(boardId)?.head > head)) owner.savedHeads.set(boardId, { head, order });
+        basis.set(boardId, Math.max(head, basis.get(boardId) ?? head));
+        // A save made while this one was on its way is built on it.
+        const next = unsent.get(boardId);
+        if (next && next.base === expectedRevision) next.base = head;
+      }
       return { stored: 'both', revision: response.body?.revision ?? null, headRevision: head ?? null,
         unchanged: response.body?.unchanged === true, boardCreated: response.body?.boardCreated === true };
     }
@@ -782,25 +1448,124 @@ export function createDeskStoreSync({ request, readRawDesk = () => null, readAge
       return { stored: 'prefs', conflict: true, headRevision: response.body.headRevision ?? null };
     }
     if (unreachable(response)) {
+      rememberSent(boardId, payload.body, order);
       if (owner === connection) set({ mode: 'offline', lastError: codeOf(response) });
       return { stored: 'prefs', offline: true };
     }
-    if (owner !== connection) return { stored: 'prefs', error: codeOf(response) };
+    const failed = { stored: 'prefs', error: codeOf(response), ...(response.status < 500 ? { refused: true } : {}) };
+    if (owner !== connection) return failed;
     set({ lastError: codeOf(response) });
     notice(`board-failed:${codeOf(response)}`, DESK_STORE_NOTICES.boardFailed);
-    return { stored: 'prefs', error: codeOf(response) };
+    return failed;
   }
 
-  /** Board save (saveCurrentAgendaState): expectedRevision is the head this window knows, null for a new Board. */
-  async function sendBoard(boardId, body, { title } = {}) {
+  /** Board save (saveCurrentAgendaState): built on the version this window's Board was made on, null for a new Board. */
+  async function sendBoard(boardId, save, earlier) {
     if (!ready()) return notReady();
     if (!DESK_STORE_BOARD_ID.test(boardId || '')) return { stored: 'prefs', skipped: 'board-id' };
-    try { return await putBoard(boardId, body, title, heads.has(boardId) ? heads.get(boardId) : null); }
-    catch { return { stored: 'prefs', error: 'BOARD_BODY_UNREADABLE' }; }
+    return putOnOwnHead(boardId, save.body, save.title, save.base, { earlier, order: save.order, from: save.from });
+  }
+  /** A head this window wrote is not a change made elsewhere: an earlier save in a row, or one whose answer was lost. */
+  async function putOnOwnHead(boardId, body, title, expected, { earlier, order, from }) {
+    const owner = connection;
+    try {
+      let result = await putBoard(boardId, body, title, expected, order), checked = false;
+      if (result.conflict) await earlier;
+      while (result.conflict) {
+        const mine = owner.savedHeads.get(boardId);
+        let next = mine?.head >= result.headRevision && mine.head !== expected ? mine.head : null;
+        if (next !== null && (mine.order > order || order === Infinity)) return { stored: 'prefs', superseded: true }; // a newer save is already there
+        if (next === null && !checked) {
+          checked = true;
+          next = await ownHead(boardId, order, from, body);
+          if (next === null && owner.savedHeads.get(boardId) !== mine) continue;
+        }
+        if (owner !== connection || next === undefined) return { stored: 'prefs', offline: true };
+        if (next === null) break;
+        expected = next;
+        result = await putBoard(boardId, body, title, expected, order);
+      }
+      return result;
+    } catch { return { stored: 'prefs', error: 'BOARD_BODY_UNREADABLE' }; }
+  }
+  /** The store's head when it holds exactly what this window sent, up to this save, without hearing back, or what its Board was made from; else null. undefined when it could not be read. */
+  async function ownHead(boardId, order, from, mine) {
+    const keys = lost.get(boardId);
+    if (!keys && !from.length) return null;
+    const latest = await latestBoard(boardId);
+    if (latest.error || latest.unavailable) return undefined;
+    if (!latest.body || !Number.isSafeInteger(latest.headRevision)) return null;
+    const key = boardContentKey(latest.body);
+    // Only the name differs: a later name from elsewhere stands unless this save already has it.
+    const name = body => body?.agenda?.title, theirs = name(latest.body);
+    const seen = body => sameBoardButName(body, latest.body)
+      && (name(body) === theirs || name(mine) === theirs || !(savedTime(latest.body) > savedTime(body)));
+    return keys?.get(key) <= order || from.some(seen) ? latest.headRevision : null;
   }
   function saveBoard(boardId, body, options = {}) {
+    const { boardSaves } = connection, prior = unsent.get(boardId), order = ++saveOrder;
+    const save = { body, title: options.title, order, from: [...new Set([prior?.from[0], options.from || savedPastMark.get(boardId)])].filter(Boolean), base: basis.get(boardId) ?? prior?.base ?? null, late: false, sending: null,
+      before: prior && (prior.sending || prior.before) ? Promise.all([prior.sending, prior.before]).then(() => {}) : null };
+    unsent.set(boardId, save);
+    if (prior?.sending) rememberSent(boardId, prior.body, prior.order); // the app may close before its answer
+    boardClaims.set(boardId, isOpen);
+    markBoard(boardId, body);
+    return trackUnsent(boardId, save, sendBoard(boardId, save, boardSaves.get(boardId)));
+  }
+  function trackUnsent(boardId, save, pending) {
+    const settled = pending.then(result => {
+      save.sending = null;
+      save.late = result.offline === true || Boolean(result.mode);
+      save.refused = result.refused === true || result.error === 'BOARD_BODY_UNREADABLE'; // the next start does not send it again by itself
+      if (unsent.get(boardId) === save && (result.stored === 'both' || result.superseded || result.skipped)) unsent.delete(boardId);
+      if (!unsent.has(boardId) && boardClaims.get(boardId) === isOpen) boardClaims.delete(boardId);
+      markBoard(boardId, save.body, result.stored === 'both' ? result.headRevision : undefined);
+      return result;
+    });
+    save.sending = settled;
+    return trackBoardSave(boardId, settled);
+  }
+  /**
+   * Sends the newest save the store does not have once more, as the Board list on this PC holds it now.
+   * Never over a head it was not made on. null when there is nothing to send.
+   */
+  async function resendBoard(boardId, { lateOnly = false } = {}) {
+    const save = unsent.get(boardId);
+    if (!save) return null;
+    const { sending } = save;
+    if (sending || save.before) {
+      const [sent] = await Promise.all([sending, save.before]);
+      if (sent?.stored === 'both') return sent;
+      save.before = null;
+      return resendBoard(boardId, { lateOnly });
+    }
+    if (lateOnly && !save.late) return null;
+    if (!ready()) return notReady();
+    const list = safeReadAgendaStore();
+    const local = list?.agendas ? list.agendas[boardId] : save.body;
+    if (!local || local.savedAt < save.body?.savedAt) { unsent.delete(boardId); markBoard(boardId, save.body); return null; }
+    if (local.savedAt !== save.body?.savedAt && !sameBoardButName(local, save.body)) {
+      save.late = false; // the list holds another window's save: that window sends it, this one asks at its next save
+      return { stored: 'prefs' };
+    }
+    return trackUnsent(boardId, save, putOnOwnHead(boardId, local, list?.meta?.[boardId]?.title || save.title, save.base, { order: save.order, from: save.from }));
+  }
+  /** The person opened this version instead of their own: the next save is built on exactly this one. */
+  function openedLatestBoard(boardId, head) {
+    unsent.delete(boardId);
+    lost.delete(boardId);
+    if (!Number.isSafeInteger(head)) return;
+    heads.set(boardId, head);
+    basis.set(boardId, head);
+    markBoard(boardId);
+  }
+  /** After a reconnect: Boards saved while the connection was down go to the version history, each once. */
+  function sendLateBoards(run = (_boardId, send) => send()) {
+    return Promise.all([...unsent].filter(([, save]) => save.late || save.sending)
+      .map(([boardId]) => run(boardId, () => resendBoard(boardId, { lateOnly: true }))));
+  }
+  function trackBoardSave(boardId, pending) {
     const { boardSaves } = connection;
-    const pending = sendBoard(boardId, body, options);
     boardSaves.set(boardId, pending);
     void pending.then(() => { if (boardSaves.get(boardId) === pending) boardSaves.delete(boardId); });
     return pending;
@@ -811,10 +1576,18 @@ export function createDeskStoreSync({ request, readRawDesk = () => null, readAge
   }
 
   /** After a conflict the person chose to keep theirs: a new version on top of the latest head. */
-  async function saveBoardAsNewVersion(boardId, body, { title, headRevision } = {}) {
+  function saveBoardAsNewVersion(boardId, body, options = {}) {
+    const save = unsent.get(boardId);
+    return trackBoardSave(boardId, sendNewVersion(boardId, body, options).then(result => {
+      if (result.stored === 'both' && unsent.get(boardId) === save && !save?.sending) unsent.delete(boardId);
+      markBoard(boardId, body);
+      return result;
+    }));
+  }
+  async function sendNewVersion(boardId, body, { title, headRevision } = {}, order = ++saveOrder) {
     if (!ready()) return notReady();
     if (typeof boardId !== 'string' || !DESK_STORE_BOARD_ID.test(boardId)) return { stored: 'prefs', skipped: 'board-id' };
-    try { return await putBoard(boardId, body, title, Number.isSafeInteger(headRevision) ? headRevision : (heads.get(boardId) ?? null)); }
+    try { return await putBoard(boardId, body, title, Number.isSafeInteger(headRevision) ? headRevision : (heads.get(boardId) ?? null), order); }
     catch { return { stored: 'prefs', error: 'BOARD_BODY_UNREADABLE' }; }
   }
 
@@ -874,6 +1647,10 @@ export function createDeskStoreSync({ request, readRawDesk = () => null, readAge
     if (response.status === 404) return { missing: true };
     if (!ok(response)) return { error: codeOf(response) };
     rememberHead(owner, boardId, response.body?.revision);
+    if (Number.isSafeInteger(response.body?.revision)) basis.set(boardId, response.body.revision);
+    unsent.delete(boardId);
+    lost.delete(boardId);
+    markBoard(boardId);
     return { reverted: true, revision: response.body?.revision ?? null, revertedFrom: response.body?.revertedFrom ?? null,
       unchanged: response.body?.unchanged === true };
   }
@@ -883,38 +1660,65 @@ export function createDeskStoreSync({ request, readRawDesk = () => null, readAge
    * autosave: the Desk to draw (state null when the import left it alone) and
    * the Board heads, so later saves build on the imported versions.
    */
-  async function reloadAfterImport({ desk = true } = {}) {
+  async function reloadAfterImport({ desk = true, expectedGeneration = null } = {}) {
     if (!ready()) return { unavailable: true };
     const owner = connection;
     let generation = status.generation;
     let state = null;
+    let deskFailure = null;
     if (desk) {
       const current = await call('GET', '/v1/desk/current');
-      if (!ok(current) || !isPlainObject(current.body?.state)) return { error: codeOf(current) };
-      state = hydrateCompactedDeskSnapshot(current.body.state);
-      if (state?.unreadable) return { error: state.compactError || 'DESK_STATE_UNREADABLE' };
       if (owner !== connection) return { unavailable: true };
-      owner.deskEpoch += 1;
-      owner.queued = null;
-      lastLayout = null;
-      // EGD-DESK-AUTOSAVE-413-NOTICE-BEGIN
-      lastTooLargeKey = null;
-      // EGD-DESK-AUTOSAVE-413-NOTICE-END
-      generation = current.body.generation ?? status.generation;
-      set({ generation, lastSavedAt: now() });
+      let currentGen = null;
+      if (!ok(current) || !isPlainObject(current.body?.state)) {
+        deskFailure = { error: codeOf(current) };
+      } else {
+        state = hydrateCompactedDeskSnapshot(current.body.state);
+        if (state?.unreadable) {
+          deskFailure = { error: state.compactError || 'DESK_STATE_UNREADABLE' };
+          state = null;
+        } else {
+          currentGen = current.body?.generation;
+          if (Number.isSafeInteger(expectedGeneration)) {
+            if (!Number.isSafeInteger(currentGen)) {
+              state = null;
+              deskFailure = { error: 'DESK_GENERATION_CONFLICT' };
+            } else if (currentGen !== expectedGeneration) {
+              const knownGen = Number.isSafeInteger(status.generation) ? status.generation : 0;
+              if (currentGen > Math.max(expectedGeneration, knownGen)) set({ generation: currentGen });
+              state = null;
+              deskFailure = { conflict: true, generation: currentGen, expectedGeneration };
+            }
+          }
+        }
+      }
+      if (!deskFailure) {
+        owner.deskEpoch += 1;
+        owner.queued = null;
+        lastLayout = null;
+        // EGD-DESK-AUTOSAVE-413-NOTICE-BEGIN
+        lastTooLargeKey = null;
+        // EGD-DESK-AUTOSAVE-413-NOTICE-END
+        generation = currentGen ?? status.generation;
+        set({ generation, lastSavedAt: now() });
+      }
     }
     if (owner !== connection) return { unavailable: true };
     const boards = await call('GET', '/v1/boards');
-    if (!ok(boards)) return { error: codeOf(boards), state };
-    for (const board of Array.isArray(boards.body?.boards) ? boards.body.boards : []) {
-      if (typeof board?.boardId === 'string' && DESK_STORE_BOARD_ID.test(board.boardId)) rememberHead(owner, board.boardId, board.headRevision);
+    if (owner !== connection) return { unavailable: true };
+    if (ok(boards)) {
+      for (const board of Array.isArray(boards.body?.boards) ? boards.body.boards : []) {
+        if (typeof board?.boardId === 'string' && DESK_STORE_BOARD_ID.test(board.boardId)) rememberHead(owner, board.boardId, board.headRevision);
+      }
     }
+    if (deskFailure) return deskFailure;
+    if (!ok(boards)) return { error: codeOf(boards), state };
     return { reloaded: true, state, generation: owner === connection ? status.generation : generation };
   }
 
   return {
     observeBridge, markOffline, saveDesk, generations, generation, restoreGeneration, reloadAfterImport,
-    saveBoard, pendingBoardSave, saveBoardAsNewVersion, latestBoard, placeTopics, boardRevisions, boardRevision, revertBoard,
+    saveBoard, pendingBoardSave, sendLateBoards, resendBoard, openedLatestBoard, saveBoardAsNewVersion, latestBoard, placeTopics, boardRevisions, boardRevision, revertBoard,
     status: snapshot, knownHead: boardId => heads.get(boardId) ?? null,
   };
 }

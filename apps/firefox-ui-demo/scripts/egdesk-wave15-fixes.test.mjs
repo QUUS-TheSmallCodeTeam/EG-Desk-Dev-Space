@@ -272,7 +272,7 @@ test('W15-02 [P1]: clearCanvasEntitiesForRestore clears Spatial Briefs (0 leaks)
       'restoreChatCardThreadBinding', 'getCodexThreadById', 'spawnCodexChatCard',
       'retargetRestoredEntityId', 'applyPersistentEntityGeometry', 'MinimapLayout',
       'syncRestoredMemoReferences', 'activeBoardProjection', 'syncViewportAgendaRail',
-      'refreshDeskMinimap', 'queueMicrotask', 'cloneJson',
+      'refreshDeskMinimap', 'queueMicrotask', 'cloneJson', 'restoreChatCard',
       `${restoreSrc}\nreturn restoreDeskSession;`,
     )(
       { hydrateCompactedDeskSnapshot: s => s },
@@ -282,6 +282,7 @@ test('W15-02 [P1]: clearCanvasEntitiesForRestore clears Spatial Briefs (0 leaks)
       rState,
       {
         chatSpeechOnly: msgs => (Array.isArray(msgs) ? msgs.map(m => ({ ...m })) : []),
+        settleLeftSends: msgs => msgs,
         detachNativeThread: t => ({ ...t }),
         reconcileNativeThread: t => ({ ...t }),
       },
@@ -299,6 +300,7 @@ test('W15-02 [P1]: clearCanvasEntitiesForRestore clears Spatial Briefs (0 leaks)
       () => {},
       fn => queued.push(fn),
       v => JSON.parse(JSON.stringify(v)),
+      runtime => { if (runtime?.threadBinding) restoredBindings.push(runtime.threadBinding); return { id: 'egd-chat-card-2', style: {}, dataset: {}, classList: { contains: () => false } }; },
     );
     const ok = restoreFn({
       agenda: { id: 'desk', title: 'Desk' },

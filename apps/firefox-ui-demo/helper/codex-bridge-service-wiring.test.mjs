@@ -328,6 +328,7 @@ async function harness(t, { constructionRoots = false, failingUnsubscribe = fals
   chat.setConnection(true)
   const opening = openWorkflowRuntime({ dataDir, chat, port: 0, broadcast: event => events.push(event),
     ensureAuth: async () => assert.fail('no workflow task may authenticate'), getOwnerKey: () => owner,
+    rootInUse: rootId => contexts.usesRoot(rootId),
     watch: (folder, _options, change) => {
       const watcher = { change, closed: false, on() {}, close() { this.closed = true } }
       watchers.set(folder, watcher)
@@ -496,6 +497,20 @@ test('service integration: a replaced project blocks dispatch instead of falling
   assert.equal(await h.localFiles.resolveProjectWorkspace({ boardId: 'unattached', roomId: 'ordinary-room' }), null)
   await h.send({ boardId: 'unattached', clientThreadId: 'ordinary-room', cwd: h.otherRoot })
   assert.equal(h.calls.find(call => call.method === 'thread/start').params.cwd, h.otherRoot)
+})
+
+test('service integration: a file sent after its folder was let go of has the folder watched again', async t => {
+  const h = await harness(t), folder = await h.adapter.registerAuthorizedRoot({ absolutePath: h.root })
+  await h.file('listDirectory', { directoryId: folder.directoryId })
+  await h.file('releaseRoot', { rootId: folder.rootId })
+  assert.equal(h.watchers.get(h.root).closed, true, 'nobody shows it')
+  const { captures } = await h.contexts.capture({ clientThreadId: 'room-1', attachments: [
+    { id: 'path', kind: 'file', label: 'source.txt', sourceRef: { path: h.sourceFile }, captureScope: { type: 'file' } }] })
+  await h.send({ contextSnapshotIds: captures.map(capture => capture.sourceId), contextCapabilities: capabilities })
+  assert.equal(h.watchers.get(h.root).closed, false)
+  assert.equal(h.workflow.snapshot().watchedRoots, 1)
+  h.watchers.get(h.root).change('change', 'source.txt')
+  await until(() => captures.every(capture => tracked(h, capture.sourceId).state === 'stale'))
 })
 
 test('service integration: mounted working-copy and path captures become stale through the real workflow bus without recapture or a model call', async t => {

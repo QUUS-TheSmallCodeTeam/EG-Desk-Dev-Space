@@ -13,6 +13,13 @@
       "description": "A SQLite map of the current git repository with notes, wired in through MCP tools and hooks.",
       "version": "0.1.0",
       "category": "development"
+    },
+    {
+      "name": "egdesk-dev-wiki",
+      "source": "./plugins/egdesk-dev-wiki",
+      "description": "Rules, vision, protocols and corrections for working on EG-Desk, wired in through MCP tools and hooks.",
+      "version": "0.1.0",
+      "category": "development"
     }
   ]
 }

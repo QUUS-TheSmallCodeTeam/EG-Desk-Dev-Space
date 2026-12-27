@@ -573,15 +573,10 @@ test('display tab: choice feedback, context-suggest completion feedback, and res
   const m = mountSettings({ tab: 'display', displayInit: { theme: 'system', motion: 'system' } });
   await drain();
 
-  // Theme choice shows proximate inline feedback directly below theme radiogroup
+  // Theme choice: the pressed button and the whole screen say it, no line says it again
   q(m.card, '[data-testid="settings-display-theme-dark"]').click();
-  const themeGroup = q(m.card, '[data-testid="settings-display-theme"]');
-  const themeFeedback = q(m.card, '[data-testid="settings-display-feedback"][data-field="theme"]');
-  assert.ok(themeFeedback);
-  assert.equal(themeFeedback.getAttribute('role'), 'status');
-  assert.ok(themeFeedback.classList.contains('egd-settings-inline-feedback-ok'));
-  assert.equal(themeFeedback.textContent, "화면 모드를 '어둡게' 상태로 적용했습니다.");
-  assert.equal(themeGroup.parent.children.indexOf(themeFeedback), themeGroup.parent.children.indexOf(themeGroup) + 1);
+  assert.equal(q(m.card, '[data-testid="settings-display-theme-dark"]').getAttribute('aria-checked'), 'true');
+  assert.equal(q(m.card, '[data-testid="settings-display-feedback"][data-field="theme"]'), null);
 
   // Motion choice shows proximate inline feedback directly below motion radiogroup
   q(m.card, '[data-testid="settings-display-motion-reduce"]').click();
@@ -614,13 +609,9 @@ test('display tab: choice feedback, context-suggest completion feedback, and res
   csStatus = q(m.card, '[data-testid="settings-context-suggest-status"]');
   assert.match(csStatus.textContent, /뺐습니다/);
 
-  // Display reset displays explicit confirmation next to button and keeps focus on the status line
-  q(m.card, '[data-testid="settings-display-reset"]').click();
-  const resetNote = q(m.card, '[data-testid="settings-display-reset-note"]');
-  assert.equal(resetNote.getAttribute('role'), 'status');
-  assert.equal(resetNote.getAttribute('tabindex'), '-1');
-  assert.equal(resetNote.textContent, '화면·입력 설정을 초기 상태로 되돌렸습니다.');
-  assert.equal(m.document.activeElement, resetNote);
+  // The reset is on 데이터와 초기화 only (next test); here each choice is one press away from its first value.
+  assert.equal(q(m.card, '[data-testid="settings-display-reset"]'), null);
+  assert.equal(q(m.card, '[data-testid="settings-display-reset-note"]'), null);
 });
 
 test('data tab: display reset keeps proximate focus on status line instead of jumping to top tab bar', async () => {
@@ -705,7 +696,6 @@ test('settings card D-12 focus retention, Batch 2 optional copy hooks, and memo 
     displayModuleOverride: {
       ...DisplaySettings,
       DISPLAY_FEEDBACK_TEXT: {
-        themeSaved: label => `[B2] 화면: ${label}`,
         motionSaved: label => `[B2] 동작: ${label}`,
         resetDone: '[B2] 초기화 완료',
       },
@@ -725,8 +715,9 @@ test('settings card D-12 focus retention, Batch 2 optional copy hooks, and memo 
   assert.ok(m.card.classList.contains('egd-entity-active'));
 
   // Batch 2 display hook check
-  q(m.card, '[data-testid="settings-display-theme-light"]').click();
-  assert.equal(q(m.card, '[data-testid="settings-display-feedback"][data-field="theme"]').textContent, '[B2] 화면: 밝게');
+  q(m.card, '[data-testid="settings-display-motion-reduce"]').click();
+  assert.equal(q(m.card, '[data-testid="settings-display-feedback"][data-field="motion"]').textContent, '[B2] 동작: 항상 줄이기');
+  q(m.card, '[data-testid="settings-tab-data"]').click();
   q(m.card, '[data-testid="settings-display-reset"]').click();
   assert.equal(q(m.card, '[data-testid="settings-display-reset-note"]').textContent, '[B2] 초기화 완료');
 
@@ -920,21 +911,17 @@ test('Z-DESIGN-V2-UX: OpenAI dot displayText, empty key warn tone, delete null-g
   await drain();
   assert.match(q(agentMount.card, '[data-testid="settings-agent-notice"]').textContent, /Agent Agent를 삭제했습니다/);
 
-  // 4. Data & Reset tab navigation buttons carry egd-settings-data-tab-link while preserving class, text, and tab switch
+  // 4. A Data & Reset row names the tab that does the work, and that tab's own button above is the way there
   const dataMount = mountSettings({ tab: 'data' });
   await drain();
-  const openAccountBtn = q(dataMount.card, '[data-testid="settings-data-open-account"]');
-  const openAgentsBtn = q(dataMount.card, '[data-testid="settings-data-open-agents"]');
-  assert.ok(openAccountBtn, 'open account tab link present');
-  assert.ok(openAgentsBtn, 'open agents tab link present');
-  for (const [btn, expectedText] of [[openAccountBtn, '계정 탭 열기'], [openAgentsBtn, 'Agent 관리 탭 열기']]) {
-    assert.ok(btn.classList.contains('egd-settings-link'), `${expectedText} keeps egd-settings-link`);
-    assert.ok(btn.classList.contains('egd-settings-data-tab-link'), `${expectedText} has egd-settings-data-tab-link`);
-    assert.equal(btn.textContent, expectedText);
+  for (const [id, sentence] of [['account', '[계정] 탭에서'], ['agents', '[Agent 관리] 탭에서']]) {
+    const row = q(dataMount.card, `[data-testid="settings-data-${id}"]`);
+    assert.ok(row.textContent.includes(sentence), `${id} says where to go`);
+    assert.equal(row.querySelectorAll('button').length, 0, `${id} adds no second way to the same tab`);
+    const tabButton = q(dataMount.card, `[data-testid="settings-tab-${id}"]`);
+    assert.ok(sentence.includes(tabButton.textContent), 'the sentence uses the name on the tab');
+    tabButton.click();
+    assert.equal(q(dataMount.card, `[data-testid="settings-tab-${id}"]`).getAttribute('aria-selected'), 'true');
+    q(dataMount.card, '[data-testid="settings-tab-data"]').click();
   }
-  openAccountBtn.click();
-  assert.equal(q(dataMount.card, '[data-testid="settings-tab-account"]').getAttribute('aria-selected'), 'true');
-  q(dataMount.card, '[data-testid="settings-tab-data"]').click();
-  q(dataMount.card, '[data-testid="settings-data-open-agents"]').click();
-  assert.equal(q(dataMount.card, '[data-testid="settings-tab-agents"]').getAttribute('aria-selected'), 'true');
 });

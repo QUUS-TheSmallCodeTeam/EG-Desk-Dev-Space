@@ -1201,7 +1201,7 @@ test('codex-bridge-server.mjs exposes additive /health.vpc and serves loopback-g
       EGDESK_APP_SERVER_PORT: String(appServerPort),
       EGDESK_CODEX_BIN: '/nonexistent/egdesk-test-codex',
       EGDESK_CLAUDE_BIN: '/nonexistent/egdesk-test-claude',
-      EGDESK_ANTIGRAVITY: 'off',
+      EGDESK_ENGINE_ANTIGRAVITY: 'off',
       EGDESK_GRACEFUL_EXIT: 'on',
       EGDESK_VPC: 'on',
     },

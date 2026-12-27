@@ -40,5 +40,5 @@ test('surface wiring: createThread and normalizeThreads use the pure rule behind
   assert.match(src, /function defaultCodexThreads\(peer = 'Codex'\) \{/);
   assert.match(src, /typeof ChatState\.rememberEngineListed === 'function' && typeof ChatState\.newRoomPeerName === 'function' && ChatState\.rememberEngineListed\(state\.codex\.chatCapabilities\)/);
   assert.match(src, /const engineId = ChatState\.chatThreadEngineId\(\{\}, state\.codex\);/);
-  assert.match(src, /this\.createThread\('dm', \{ engineId: 'codex', openConversation: true \}\)/);
+  assert.match(src, /this\.createThread\('dm', \{ engineId: 'codex', \.\.\.this\.goesOnStateless\(thread\), openConversation: true \}\)/);
 });

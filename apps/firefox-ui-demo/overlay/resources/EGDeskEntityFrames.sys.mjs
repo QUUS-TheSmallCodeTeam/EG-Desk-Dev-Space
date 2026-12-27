@@ -6,6 +6,7 @@
 // globals required for pure math/store helpers).
 
 import { setSystemTimeout, clearSystemTimeout } from './EGDeskSystemTimer.sys.mjs';
+import { SCREEN_LABELS_WORLD_FIXED_ATTR, frameNameBox } from './EGDeskScreenLabels.sys.mjs';
 
 export const ENTITY_FRAME_STORAGE_VERSION = 1;
 export const ENTITY_FRAME_EVENT_PROMOTE = ['egdesk', 'ontology', 'promote', 'frame'].join('-');
@@ -246,10 +247,10 @@ export function clampEntityFrameBoundsToSafeLeft(
 export function rectCenter(rect) {
   const normalized = normalizeEntityRect(rect);
   if (!normalized) return null;
-  return {
-    x: normalized.x + normalized.width / 2,
-    y: normalized.y + normalized.height / 2,
-  };
+  const x = normalized.x + normalized.width / 2;
+  const y = normalized.y + normalized.height / 2;
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+  return { x, y };
 }
 
 /**
@@ -783,6 +784,14 @@ export function createEntityFrameStore(options = {}) {
   ) => {
     const cleanCard = cleanString(cardId);
     if (!cleanCard) return { action: 'none', frameId: null, frame: null };
+    if (!rectCenter(cardRect)) {
+      const existingOwner = findInternalForCard(cleanCard);
+      return {
+        action: 'none',
+        frameId: existingOwner ? existingOwner.frameId : null,
+        frame: existingOwner ? cloneFrame(existingOwner) : null,
+      };
+    }
     const hit = hitTestEntityFrameForCard(Array.from(frames.values()), cardRect, { excludeCollapsed, margin });
     if (hit) {
       const res = bindCardToFrame(hit.frameId, cleanCard, { cardRect, cardRects });
@@ -995,14 +1004,15 @@ export function createEntityFrameStore(options = {}) {
   // Provenance must survive spreading, structured cloning and JSON. Reserve
   // only the generated directional ID, not labels, kinds or legacy pair IDs.
   // A user-created replacement has a new ID (or omits it for the legacy default).
-  const graphLinkId = link => 'ontology:auto:' + link.fromFrameId + '->' + link.toFrameId;
+  const graphLinkId = link => 'ontology:auto:' + cleanString(link.fromFrameId) + '->' + cleanString(link.toFrameId);
   const manualLinks = links => normalizeConceptLinks((Array.isArray(links) ? links : [])
     .filter(l => isPlainObject(l) && cleanString(l.id) !== graphLinkId(l)));
   const listConceptLinks = () => normalizeConceptLinks([...conceptLinks, ...graphConceptLinks]);
 
   const setGraphConceptLinks = (nextLinks, frameId = null) => {
     // A promotion replaces just its incident edges. A reload replaces all of them.
-    const retained = frameId ? graphConceptLinks.filter(l => l.fromFrameId !== frameId && l.toFrameId !== frameId) : [];
+    const targetFrameId = cleanString(frameId);
+    const retained = targetFrameId ? graphConceptLinks.filter(l => l.fromFrameId !== targetFrameId && l.toFrameId !== targetFrameId) : [];
     const incoming = Array.isArray(nextLinks) ? nextLinks : [];
     graphConceptLinks = normalizeConceptLinks([...retained, ...incoming]).map(l => ({ ...l, id: graphLinkId(l) }));
   };
@@ -1040,7 +1050,10 @@ export function createEntityFrameStore(options = {}) {
       const subjectId = cleanString(raw.subjectId);
       const label = cleanString(raw.label) || subjectId || ENTITY_FRAME_COPY.untitled;
       const normalizedSubject = subjectId || `subject:${slugifyId(label)}`;
-      const id = nextFrameId(normalizedSubject, raw.frameId);
+      const rawExplicit = cleanString(raw.frameId);
+      const id = (rawExplicit && frames.has(rawExplicit))
+        ? nextFrameId(normalizedSubject, null)
+        : nextFrameId(normalizedSubject, rawExplicit);
       const cardIds = uniqueStringIds(raw.cardIds).filter((cid) => {
         if (ownedCards.has(cid)) return false;
         ownedCards.add(cid);
@@ -1103,22 +1116,51 @@ export function createEntityFrameStore(options = {}) {
     const lookup = typeof idMap.get === 'function'
       ? (k) => idMap.get(k)
       : (k) => (Object.prototype.hasOwnProperty.call(idMap, k) ? idMap[k] : undefined);
-    let remapped = 0;
+    const framePlans = [];
+    const globalOwned = new Map();
     for (const frame of frames.values()) {
       if (!Array.isArray(frame.cardIds) || !frame.cardIds.length) continue;
+      const entries = frame.cardIds.map((cid) => {
+        const rawMapped = lookup(cid);
+        const mapped = (typeof rawMapped === 'string' && rawMapped.trim()) ? rawMapped.trim() : cid;
+        const pinned = mapped === cid;
+        if (pinned && cid) globalOwned.set(cid, frame.frameId);
+        return { cid, mapped, target: mapped, pinned };
+      });
+      framePlans.push({ frame, entries });
+    }
+    let rolledBack = true;
+    while (rolledBack) {
+      rolledBack = false;
+      const claimed = new Map(globalOwned);
+      for (const { frame, entries } of framePlans) {
+        for (const entry of entries) {
+          if (entry.pinned) continue;
+          const owner = claimed.get(entry.target);
+          if (owner && owner !== frame.frameId) {
+            entry.target = entry.cid;
+            entry.pinned = true;
+            if (entry.cid) globalOwned.set(entry.cid, frame.frameId);
+            rolledBack = true;
+          } else if (entry.target) {
+            claimed.set(entry.target, frame.frameId);
+          }
+        }
+      }
+    }
+    let remapped = 0;
+    for (const { frame, entries } of framePlans) {
       let changed = false;
       const next = [];
       const seen = new Set();
-      for (const cid of frame.cardIds) {
-        const rawMapped = lookup(cid);
-        const mapped = (typeof rawMapped === 'string' && rawMapped.trim()) ? rawMapped.trim() : cid;
-        if (mapped !== cid) {
+      for (const entry of entries) {
+        if (!entry.pinned && entry.target !== entry.cid) {
           changed = true;
           remapped += 1;
         }
-        if (mapped && !seen.has(mapped)) {
-          seen.add(mapped);
-          next.push(mapped);
+        if (entry.target && !seen.has(entry.target)) {
+          seen.add(entry.target);
+          next.push(entry.target);
         }
       }
       if (changed) frame.cardIds = next;
@@ -1645,17 +1687,10 @@ export function createEntityFrameController(doc, options = {}) {
   const onInspectSubject = typeof options.onInspectSubject === 'function'
     ? options.onInspectSubject
     : onOpenSubject;
+  const onRename = typeof options.onRename === 'function' ? options.onRename : null;
   const readCardRectForHeader = typeof options.getCardRect === 'function' ? options.getCardRect : null;
 
-  const syncHeaderZoomOffset = (entry, frame, isMacroFolded) => {
-    const headerEl = entry?.header;
-    if (!headerEl || !headerEl.style) return;
-    if (!frame || frame.collapsed === true || isMacroFolded || !Array.isArray(frame.cardIds) || frame.cardIds.length === 0 || lastZoom >= 1) {
-      if (headerEl.style.transform) headerEl.style.transform = '';
-      if (headerEl.dataset?.egdZoomHeaderOffset) delete headerEl.dataset.egdZoomHeaderOffset;
-      return;
-    }
-    const frameTop = Number.isFinite(frame.bounds?.y) ? frame.bounds.y : NaN;
+  const firstCardTop = (frame) => {
     let minMemberY = Infinity;
     for (const cid of frame.cardIds) {
       let y = NaN;
@@ -1674,6 +1709,62 @@ export function createEntityFrameController(doc, options = {}) {
       }
       if (Number.isFinite(y) && y < minMemberY) minMemberY = y;
     }
+    return minMemberY;
+  };
+
+  const worldFixedCanvas = () => doc?.documentElement?.getAttribute?.(SCREEN_LABELS_WORLD_FIXED_ATTR) === '1';
+
+  // World-fixed canvas: the stylesheet holds the name's size and place while the camera moves. It needs the room over the first card and whether
+  // the buttons fit, so the cards are read once after they moved and not on every step of a zoom.
+  const syncFrameName = (entry, frame, { isMacroFolded = false, cardsMoved = true } = {}) => {
+    const { root } = entry;
+    const on = Boolean(frame) && !isMacroFolded && worldFixedCanvas();
+    const folded = frame?.collapsed === true;
+    const setLength = (name, px) => {
+      const value = px === null ? '' : `${Math.round(px * 100) / 100}px`;
+      entry.nameLengths ||= {};
+      if ((entry.nameLengths[name] || '') === value) return;
+      entry.nameLengths[name] = value;
+      if (value) root.style?.setProperty?.(name, value);
+      else root.style?.removeProperty?.(name);
+    };
+    if (cardsMoved || !on || folded) entry.headRoom = null;
+    if (on && !folded && entry.headRoom === null) {
+      const top = firstCardTop(frame);
+      entry.headRoom = Number.isFinite(top) && Number.isFinite(frame.bounds?.y) ? Math.max(0, top - frame.bounds.y) : undefined;
+    }
+    const name = on ? frameNameBox({ zoom: lastZoom, headRoom: entry.headRoom ?? undefined, room: entry.nameRoom, width: frame.bounds.width, folded, text: frame.label }) : null;
+    setLength('--egd-frame-head', Number.isFinite(entry.headRoom) && (lastZoom < 1 || name?.fit) ? entry.headRoom : null);
+    setLength('--egd-frame-wide', on && folded ? frame.bounds.width : null);
+    const cut = Boolean(name?.cut);
+    if (cut !== Boolean(entry.nameCut)) {
+      entry.nameCut = cut;
+      if (cut) root.setAttribute('data-egd-name-cut', 'true');
+      else root.removeAttribute?.('data-egd-name-cut');
+    }
+    const nameOnly = Boolean(name?.nameOnly), fit = !name ? '' : entry.nameHidden ? 'none' : name.fit;
+    if (fit !== (entry.nameFit || '')) {
+      entry.nameFit = fit;
+      if (fit) root.setAttribute('data-egd-name-fit', fit);
+      else root.removeAttribute?.('data-egd-name-fit');
+    }
+    if (nameOnly === Boolean(entry.nameOnly)) return;
+    entry.nameOnly = nameOnly;
+    if (nameOnly) root.setAttribute('data-egd-name-only', 'true');
+    else root.removeAttribute?.('data-egd-name-only');
+  };
+
+  const syncHeaderZoomOffset = (entry, frame, isMacroFolded, { cardsMoved = true } = {}) => {
+    const headerEl = entry?.header;
+    if (!headerEl || !headerEl.style) return;
+    syncFrameName(entry, frame, { isMacroFolded, cardsMoved });
+    if (!frame || frame.collapsed === true || isMacroFolded || !Array.isArray(frame.cardIds) || frame.cardIds.length === 0 || lastZoom >= 1 || worldFixedCanvas()) {
+      if (headerEl.style.transform) headerEl.style.transform = '';
+      if (headerEl.dataset?.egdZoomHeaderOffset) delete headerEl.dataset.egdZoomHeaderOffset;
+      return;
+    }
+    const frameTop = Number.isFinite(frame.bounds?.y) ? frame.bounds.y : NaN;
+    const minMemberY = firstCardTop(frame);
     // Use fixed CSS header height (34px) to avoid forced synchronous layout reflow during zoom/pan reprojection.
     const measuredH = 34;
     const shiftUp = computeEntityFrameHeaderZoomOffset({
@@ -2075,6 +2166,61 @@ export function createEntityFrameController(doc, options = {}) {
     }
   };
 
+  // Same keys as the connector label editor: Enter and an outside press save, Escape cancels, an IME Enter does neither.
+  const openTitleEditor = (frameId) => {
+    const frame = store.getFrame(frameId);
+    const entry = frame ? nodes.get(frame.frameId) : null;
+    if (!entry || !onRename || entry.titleEl.hidden) return false;
+    const { titleEl } = entry;
+    const view = doc.defaultView || null;
+    const input = doc.createElement('input');
+    input.type = 'text';
+    input.className = 'egd-conn-inline-input';
+    input.value = frame.label;
+    input.setAttribute('maxlength', '96');
+    input.setAttribute('aria-label', `${frame.label} 이름 변경`);
+    input.setAttribute('data-testid', 'entity-frame-title-input');
+    let settled = false;
+    let composing = false;
+    let imeEndedAt = 0;
+    const finish = (save, restoreFocus) => {
+      if (settled) return;
+      settled = true;
+      view?.removeEventListener?.('pointerdown', onOutsidePress, true);
+      const label = cleanString(input.value);
+      input.remove?.();
+      titleEl.hidden = false;
+      const live = store.getFrame(frame.frameId);
+      if (save && live && label && label !== frame.label) onRename(live, label);
+      if (restoreFocus) entry.collapseBtn.focus?.({ preventScroll: true });
+    };
+    const onOutsidePress = (ev) => { if (ev.target !== input) finish(true, false); };
+    // The header is a drag handle and a collapsed frame opens on click; presses in the field are neither.
+    for (const type of ['pointerdown', 'mousedown', 'click', 'dblclick']) input.addEventListener?.(type, (ev) => ev.stopPropagation());
+    input.addEventListener?.('compositionstart', () => { composing = true; });
+    input.addEventListener?.('compositionend', () => { composing = false; imeEndedAt = Date.now(); });
+    input.addEventListener?.('keydown', (ev) => {
+      ev.stopPropagation();
+      if (composing || ev.isComposing || ev.keyCode === 229 || ev.which === 229 || ev.key === 'Process') return;
+      if (ev.key === 'Enter') {
+        if (imeEndedAt > 0 && Date.now() - imeEndedAt < 60) { imeEndedAt = 0; return; }
+        ev.preventDefault();
+        finish(true, true);
+      } else if (ev.key === 'Escape') {
+        ev.preventDefault();
+        finish(false, true);
+      }
+    });
+    input.addEventListener?.('keyup', (ev) => { if (ev.key === 'Enter') imeEndedAt = 0; });
+    input.addEventListener?.('blur', () => finish(true, false));
+    view?.addEventListener?.('pointerdown', onOutsidePress, true);
+    titleEl.hidden = true;
+    entry.header.insertBefore(input, titleEl);
+    input.focus?.({ preventScroll: true });
+    input.select?.();
+    return true;
+  };
+
   const createFrameElement = (frame) => {
     if (!doc || typeof doc.createElement !== 'function') return null;
     const root = doc.createElement('div');
@@ -2095,6 +2241,15 @@ export function createEntityFrameController(doc, options = {}) {
     const titleEl = doc.createElement('span');
     titleEl.className = 'egd-entity-frame-title';
     titleEl.setAttribute('data-testid', 'entity-frame-title');
+    // A double click that opened a collapsed frame was meant for opening, not for its name.
+    let pressedCollapsed = false;
+    titleEl.addEventListener?.('click', (ev) => {
+      if (!(ev?.detail > 1)) pressedCollapsed = store.getFrame(frame.frameId)?.collapsed === true;
+    });
+    titleEl.addEventListener?.('dblclick', (ev) => {
+      if (pressedCollapsed || isSuppressedAfterDrag()) return;
+      if (openTitleEditor(frame.frameId)) ev?.stopPropagation?.();
+    });
     header.appendChild(titleEl);
 
     const metaEl = doc.createElement('div');
@@ -2155,6 +2310,7 @@ export function createEntityFrameController(doc, options = {}) {
       } else {
         toggleCollapse(frame.frameId, undefined, {
           reason: liveFrame.collapsed ? 'action-expand' : 'action-collapse',
+          byPerson: true,
         });
       }
     });
@@ -2227,7 +2383,7 @@ export function createEntityFrameController(doc, options = {}) {
       if (isSuppressedAfterDrag()) return false;
       if (isInteractiveFrameControl(ev?.target)) return false;
       ev?.stopPropagation?.();
-      toggleCollapse(frame.frameId, false, { reason });
+      toggleCollapse(frame.frameId, false, { reason, byPerson: true });
       return true;
     };
 
@@ -2247,7 +2403,7 @@ export function createEntityFrameController(doc, options = {}) {
       if (!liveFrame || liveFrame.collapsed !== true) return;
       ev.preventDefault?.();
       ev.stopPropagation?.();
-      toggleCollapse(frame.frameId, false, { reason: 'action-expand-key' });
+      toggleCollapse(frame.frameId, false, { reason: 'action-expand-key', byPerson: true });
       const afterFrame = store.getFrame(frame.frameId);
       if (afterFrame && afterFrame.collapsed !== true) {
         const liveEntry = nodes.get(frame.frameId);
@@ -2366,14 +2522,15 @@ export function createEntityFrameController(doc, options = {}) {
   };
 
   const syncFrame = (frameId) => {
-    const frame = store.getFrame(frameId);
+    const id = cleanString(frameId);
+    const frame = store.getFrame(id);
     if (!frame) {
-      const existing = nodes.get(frameId);
+      const existing = nodes.get(id);
       if (existing) {
         existing.root.remove?.();
-        nodes.delete(frameId);
+        nodes.delete(id);
       }
-      releaseRemovedFrame(frameId);
+      releaseRemovedFrame(id);
       syncFlowEdges();
       return null;
     }
@@ -2450,12 +2607,13 @@ export function createEntityFrameController(doc, options = {}) {
   const setDropHighlight = (frameIdOrNull) => setDropTarget(frameIdOrNull);
 
   const adoptCardIntoFrame = (frameId, cardId, options = {}) => {
-    const result = store.adoptCardIntoFrame(frameId, cardId, options);
+    const cleanCard = cleanString(cardId);
+    const result = store.adoptCardIntoFrame(frameId, cleanCard, options);
     if (result.adopted) {
       if (activeDropFrameId) activeDropFrameId = null;
       syncAll();
       if (result.frame?.collapsed === true && onCardVisibilityChange) {
-        try { onCardVisibilityChange(cardId, true, result.frame); } catch {}
+        try { onCardVisibilityChange(cleanCard, true, result.frame); } catch {}
       }
       syncZoomLod(lastZoom);
     }
@@ -2507,18 +2665,19 @@ export function createEntityFrameController(doc, options = {}) {
     return activePreziFrameId;
   };
 
-  const toggleCollapse = (frameId, forceCollapsed = undefined, { reason } = {}) => {
-    const prevFolded = macroFoldedByFrame.get(frameId);
+  const toggleCollapse = (frameId, forceCollapsed = undefined, { reason, byPerson = false } = {}) => {
     const result = store.toggleFrameCollapsed(frameId, forceCollapsed);
     if (!result.frame) return result;
-    macroFoldedByFrame.delete(frameId);
+    const id = result.frame.frameId;
+    const prevFolded = macroFoldedByFrame.get(id);
+    macroFoldedByFrame.delete(id);
     if (result.collapsed) {
-      collapsedHiddenByFrame.set(frameId, new Set(result.frame.cardIds));
+      collapsedHiddenByFrame.set(id, new Set(result.frame.cardIds));
     } else {
-      collapsedHiddenByFrame.delete(frameId);
+      collapsedHiddenByFrame.delete(id);
     }
-    lastMacroRenderKeyByFrame.delete(frameId);
-    const entry = nodes.get(frameId);
+    lastMacroRenderKeyByFrame.delete(id);
+    const entry = nodes.get(id);
     if (entry) {
       entry.root.classList?.toggle?.('egd-entity-frame-macro-folded', false);
       if (entry.macroStackEl) entry.macroStackEl.hidden = true;
@@ -2545,13 +2704,13 @@ export function createEntityFrameController(doc, options = {}) {
     if (onToggleCollapse) {
       const resolvedReason = cleanString(reason) || (result.collapsed ? 'action-collapse' : 'action-expand');
       try {
-        onToggleCollapse(result.frame, result.collapsed, { reason: resolvedReason });
+        onToggleCollapse(result.frame, result.collapsed, { reason: resolvedReason, ...(byPerson ? { byPerson } : {}) });
       } catch {
         /* listener isolation */
       }
     }
     if (onLayoutOrVisibilityChange) {
-      try { onLayoutOrVisibilityChange({ reason: 'toggle-collapse', frameId, collapsed: result.collapsed }); } catch {}
+      try { onLayoutOrVisibilityChange({ reason: 'toggle-collapse', frameId: id, collapsed: result.collapsed }); } catch {}
     }
     return result;
   };
@@ -2659,9 +2818,11 @@ export function createEntityFrameController(doc, options = {}) {
   };
 
     const togglePinOpen = (frameId, forcePin = undefined) => {
-      const next = forcePin === undefined ? !pinnedOpenIds.has(frameId) : Boolean(forcePin);
-      if (next) pinnedOpenIds.add(frameId);
-      else pinnedOpenIds.delete(frameId);
+      const id = cleanString(frameId);
+      if (!id) return false;
+      const next = forcePin === undefined ? !pinnedOpenIds.has(id) : Boolean(forcePin);
+      if (next) pinnedOpenIds.add(id);
+      else pinnedOpenIds.delete(id);
       syncZoomLod(lastZoom);
       return next;
     };
@@ -2769,7 +2930,7 @@ export function createEntityFrameController(doc, options = {}) {
         entry.root.classList?.toggle?.('egd-entity-frame-macro-folded', shouldMacroFold);
         entry.pinOpenBtn?.setAttribute?.('aria-pressed', pinAttr);
         if (entry.pinOpenBtn) entry.pinOpenBtn.hidden = !autoMacroFold || frame.collapsed || shouldMacroFold;
-        syncHeaderZoomOffset(entry, frame, shouldMacroFold);
+        syncHeaderZoomOffset(entry, frame, shouldMacroFold, { cardsMoved: force });
 
         // Two-pass visibility reconciliation: compute desired hidden cards across ALL frames
         // so moving a card between macro-folded/collapsed frames never leaves it unhidden.
@@ -2895,18 +3056,53 @@ export function createEntityFrameController(doc, options = {}) {
       return summary;
     };
 
+    // The frames' names as they stand now, for whoever has to keep off them. Empty where a name shrinks with the camera.
+    const nameOf = (frame, zoom = lastZoom) => {
+      const entry = nodes.get(frame.frameId);
+      if (!entry) return null;
+      const macroFolded = Boolean(macroFoldedByFrame.get(frame.frameId)?.size);
+      syncFrameName(entry, frame, { isMacroFolded: macroFolded, cardsMoved: false });
+      const rect = macroFolded ? null : resolveEntityFrameDisplayRect(frame);
+      return rect && {
+        frameId: frame.frameId, zoom, headRoom: entry.headRoom ?? undefined, x: rect.x, y: rect.y, width: rect.width, height: rect.height,
+        folded: frame.collapsed === true, room: entry.nameRoom, text: frame.label, cardIds: [...frame.cardIds],
+      };
+    };
+    const listNames = (zoom = lastZoom) => (worldFixedCanvas() ? store.listFrames().map(frame => nameOf(frame, zoom)).filter(Boolean) : []);
+    // From placeFrameNames, worked out where the camera rests: the room is kept, so that the name stands right at every zoom from there on.
+    // Returns whether the name is drawn in another place now.
+    const setNameFit = (frameId, { fit = '', room = Infinity } = {}) => {
+      const id = cleanString(frameId), entry = nodes.get(id), frame = store.getFrame(id);
+      if (!entry || !frame) return false;
+      const was = `${entry.nameFit || ''} ${Boolean(entry.nameOnly)}`;
+      entry.nameRoom = room;
+      entry.nameHidden = fit === 'none';
+      syncFrameName(entry, frame, { isMacroFolded: Boolean(macroFoldedByFrame.get(id)?.size), cardsMoved: false });
+      return was !== `${entry.nameFit || ''} ${Boolean(entry.nameOnly)}`;
+    };
+    const getNameBox = (frameId) => {
+      const frame = worldFixedCanvas() ? store.getFrame(cleanString(frameId)) : null;
+      const name = frame ? nameOf(frame) : null;
+      if (!name) return null;
+      const box = frameNameBox(name);
+      return { x: name.x + box.x, y: name.y + box.y, width: box.width, height: box.height };
+    };
+
     return {
     store,
     syncAll,
     syncFrame,
     syncZoomLod,
+    listNames,
+    setNameFit,
+    getNameBox,
     setConceptLinks,
     getConceptLinks,
     syncFlowEdges,
     togglePinOpen,
-    isPinnedOpen: (frameId) => pinnedOpenIds.has(frameId),
-    isMacroFolded: (frameId) => Boolean(macroFoldedByFrame.get(frameId)?.size),
-    getZoomLod: (frameId) => lodByFrameId.get(frameId) || 'meso',
+    isPinnedOpen: (frameId) => pinnedOpenIds.has(cleanString(frameId)),
+    isMacroFolded: (frameId) => Boolean(macroFoldedByFrame.get(cleanString(frameId))?.size),
+    getZoomLod: (frameId) => lodByFrameId.get(cleanString(frameId)) || 'meso',
     setDropTarget,
     setDropHighlight,
     adoptCardIntoFrame,
@@ -2917,7 +3113,7 @@ export function createEntityFrameController(doc, options = {}) {
     beginFrameDrag,
     stepFrameDrag,
     endFrameDrag,
-    getElement: (frameId) => nodes.get(frameId)?.root || null,
+    getElement: (frameId) => nodes.get(cleanString(frameId))?.root || null,
     getDropTarget: () => activeDropFrameId,
     destroy,
   };

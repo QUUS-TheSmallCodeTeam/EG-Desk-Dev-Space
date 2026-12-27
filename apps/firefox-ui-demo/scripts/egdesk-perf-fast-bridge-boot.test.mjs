@@ -642,7 +642,7 @@ test('real isolated codex-bridge-server.mjs: OFF vs ON /health, /ontology/health
         EGDESK_APP_SERVER_PORT: String(appPort),
         EGDESK_CODEX_BIN: fakeCodex,
         EGDESK_CLAUDE_BIN: fakeClaude,
-        EGDESK_ANTIGRAVITY_BIN: fakeAgy,
+        EGDESK_AGY_BIN: fakeAgy,
         EGDESK_PERF_FAST_BRIDGE_BOOT: flag,
       },
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -696,7 +696,7 @@ test('real isolated codex-bridge-server.mjs: OFF vs ON /health, /ontology/health
   const off = await runBridgeOnce('off');
   const on = await runBridgeOnce('on');
 
-  const normHealth = h => ({ ...h, port: 0 });
+  const normHealth = h => ({ ...h, port: 0, process: { ...h.process, pid: 0 } });
   assert.deepEqual(normHealth(on.health1), normHealth(off.health1), '/health first response matches 100%');
   assert.deepEqual(normHealth(on.health2), normHealth(off.health2), '/health cached response matches 100%');
   assert.equal(on.health1.bridge.buildHash, expectedHash);

@@ -3536,6 +3536,13 @@ function matchesSourceProfile(sourceProfile, pattern) {
   return false
 }
 
+// Writing one event stops this process until the disk has it (10-150 ms, seconds on a busy disk), so events that arrive
+// together are written together. 32 keeps the rest of one write short.
+const BUS_EVENTS_PER_WRITE = 32
+// Bus events can wait in their queue, so writing them never holds the bridge up for another process's lock.
+const BUS_LOCK_WAIT_MS = 50
+const isLocked = err => err?.errcode === 5 || err?.errcode === 6 || /database (?:table )?is locked/i.test(err?.message || '')
+
 /**
  * Create the live Agent Wiki Runtime (W0-W5 SQLite WAL + Philosophy #1/#2/#8/#10/#11).
  * Strictly additive: does not mutate legacy DM openWikiWrites serialization.
@@ -3611,8 +3618,7 @@ export function createAgentWikiRuntime({
           db.exec('CREATE TABLE IF NOT EXISTS _meta_lock (id INTEGER PRIMARY KEY CHECK (id = 1));')
           break
         } catch (err) {
-          const busy = err?.errcode === 5 || err?.errcode === 6 || /database (?:table )?is locked/i.test(err?.message || '')
-          if (!busy || attempt === 24) throw err
+          if (!isLocked(err) || attempt === 24) throw err
           Atomics.wait(META_LOCK_WAIT_BUF, 0, 0, Math.min(40, 4 + attempt * 2) + Math.floor(Math.random() * 6))
         }
       }
@@ -3623,10 +3629,11 @@ export function createAgentWikiRuntime({
     metaLockDb = db
     return metaLockDb
   }
-  function withMetadataLock(fn) {
+  function withMetadataLock(fn, lockWaitMs = 5000) {
     if (metaLockDepth > 0) return fn()
     const db = getMetaLockDb()
-    db.exec('BEGIN IMMEDIATE')
+    if (lockWaitMs !== 5000) db.exec(`PRAGMA busy_timeout=${lockWaitMs};`)
+    try { db.exec('BEGIN IMMEDIATE') } finally { if (lockWaitMs !== 5000) db.exec('PRAGMA busy_timeout=5000;') }
     metaLockDepth += 1
     try {
       const result = fn()
@@ -3651,6 +3658,7 @@ export function createAgentWikiRuntime({
   let lastEpochAt = typeof savedEpoch?.updatedAt === 'string' ? savedEpoch.updatedAt : safeNowIso()
   let entryEpochs = readEntryEpochs(savedEpoch)
   const unsubscribers = []
+  const closers = [] // what still has to be written before the stores close
   let closed = false
 
   function entryEpochKey(agentId, entryId) {
@@ -3692,9 +3700,9 @@ export function createAgentWikiRuntime({
   }
 
   function advanceStateEpoch(reason = 'mutation', { agentId = null, recordEntryId = null, removeEntryId = null, targetEpoch = null, publish = writeJsonFileAtomic } = {}) {
-    const candidate = Number.isSafeInteger(targetEpoch) && targetEpoch > stateEpoch
-      ? Math.max(targetEpoch, nextMonotonicStateEpoch())
-      : nextMonotonicStateEpoch()
+    // publish null: inside withMetadataRollback, which has read the file already; the caller writes it once, at the end.
+    const next = publish ? nextMonotonicStateEpoch() : stateEpoch + 1
+    const candidate = Number.isSafeInteger(targetEpoch) && targetEpoch > stateEpoch ? Math.max(targetEpoch, next) : next
     stateEpoch = candidate
     lastEpochReason = safeSlice(reason || 'mutation', 80)
     lastEpochAt = safeNowIso()
@@ -3712,14 +3720,14 @@ export function createAgentWikiRuntime({
       if (agentId) entryEpochs.delete(entryEpochKey(agentId, removeEntryId))
       else entryEpochs.delete(String(removeEntryId))
     }
-    persistEpochState(publish)
+    if (publish) persistEpochState(publish)
     return stateEpoch
   }
 
   // No backup files or fallible filesystem cleanup after SQLite commits. Previous
   // bytes are held only for this call, including during synchronous error recovery.
-  function withMetadataRollback(store, action) {
-    if (store.inTransaction) throw new Error('Agent Wiki mutation requires its own transaction')
+  function withMetadataRollback(store, action, lockWaitMs) {
+    if (store?.inTransaction) throw new Error('Agent Wiki mutation requires its own transaction')
     return withMetadataLock(() => {
       syncStateEpochFromDisk()
       const prior = [stateEpoch, lastEpochReason, lastEpochAt, new Map(entryEpochs)]
@@ -3748,7 +3756,7 @@ export function createAgentWikiRuntime({
       } finally {
         for (const { file } of publications) metadataBeforeCommit.delete(file)
       }
-    })
+    }, lockWaitMs)
   }
 
   const observedOrg = new Set()
@@ -3831,10 +3839,6 @@ export function createAgentWikiRuntime({
       revokedSources: raw.revokedSources,
       auditLog: raw.auditLog,
     }
-  }
-
-  function saveAclPolicy(policy) {
-    writeJsonFileAtomic(aclPath, policy)
   }
 
   function loadTombstones() {
@@ -3929,13 +3933,18 @@ export function createAgentWikiRuntime({
     return { allowed: true, aclEpoch: policy.epoch }
   }
 
+  // 임시 이름: 제어·서식·공백·기본무시 비가시 문자 제거용 정규식
+  const INVISIBLE_ACL_PATTERN_RE = /[\p{Cc}\p{Cf}\p{White_Space}\p{Default_Ignorable_Code_Point}\u2800]+/gu
+
   function revokeSourceAcl({ sourcePattern, agentId = '*', reason = 'authority_revoked', actor = 'owner' } = {}) {
+    if (closed) throw Object.assign(new Error('Agent Wiki runtime is closed'), { code: 'AGENT_WIKI_CLOSED', httpStatus: 503 })
     const pattern = typeof sourcePattern === 'string' ? sourcePattern.trim() : ''
-    if (!pattern || pattern.length > 512) {
+    const visiblePattern = trimAsciiC0AndSpace(pattern).replace(INVISIBLE_ACL_PATTERN_RE, '')
+    if (!pattern || !visiblePattern || pattern.length > 512) {
       throw Object.assign(new Error('sourcePattern is required'), { code: 'ACL_INVALID_INPUT', httpStatus: 400 })
     }
     const targetAgent = agentId === '*' ? '*' : cleanAgentId(agentId, defaultAgentId)
-    return withMetadataLock(() => {
+    return withMetadataRollback(null, publish => {
       const policy = loadAclPolicy()
       const ts = safeNowIso()
       policy.epoch += 1
@@ -3959,19 +3968,21 @@ export function createAgentWikiRuntime({
         at: ts,
       })
       if (policy.auditLog.length > 200) policy.auditLog = policy.auditLog.slice(-200)
-      saveAclPolicy(policy)
-      const nextStateEpoch = advanceStateEpoch('acl-revoke')
+      publish(aclPath, policy)
+      const nextStateEpoch = advanceStateEpoch('acl-revoke', { publish })
       return { ok: true, stateEpoch: nextStateEpoch, aclEpoch: policy.epoch, sourcePattern: pattern, agentId: targetAgent, revokedAt: ts }
     })
   }
 
   function grantSourceAcl({ sourcePattern, agentId = '*', actor = 'owner' } = {}) {
+    if (closed) throw Object.assign(new Error('Agent Wiki runtime is closed'), { code: 'AGENT_WIKI_CLOSED', httpStatus: 503 })
     const pattern = typeof sourcePattern === 'string' ? sourcePattern.trim() : ''
-    if (!pattern) {
+    const visiblePattern = trimAsciiC0AndSpace(pattern).replace(INVISIBLE_ACL_PATTERN_RE, '')
+    if (!pattern || !visiblePattern || pattern.length > 512) {
       throw Object.assign(new Error('sourcePattern is required'), { code: 'ACL_INVALID_INPUT', httpStatus: 400 })
     }
     const targetAgent = agentId === '*' ? '*' : cleanAgentId(agentId, defaultAgentId)
-    return withMetadataLock(() => {
+    return withMetadataRollback(null, publish => {
       const policy = loadAclPolicy()
       const normPattern = normalizeUriForAclMatch(pattern, { allowWildcard: true, stripControls: true })
       const before = policy.revokedSources.length
@@ -3990,8 +4001,8 @@ export function createAgentWikiRuntime({
         at: ts,
       })
       if (policy.auditLog.length > 200) policy.auditLog = policy.auditLog.slice(-200)
-      saveAclPolicy(policy)
-      const nextStateEpoch = advanceStateEpoch('acl-grant')
+      publish(aclPath, policy)
+      const nextStateEpoch = advanceStateEpoch('acl-grant', { publish })
       return { ok: true, stateEpoch: nextStateEpoch, aclEpoch: policy.epoch, sourcePattern: pattern, agentId: targetAgent, restoredCount: before - policy.revokedSources.length, grantedAt: ts }
     })
   }
@@ -4018,23 +4029,26 @@ export function createAgentWikiRuntime({
     return ['page', 'event']
   }
 
-  function listIndex({ agentId = defaultAgentId, query = '', kind = null, include = 'all', limit = 60, includeArchived = false } = {}) {
+  // newestEvents: pages and events come newest first, at most limit of each (Infinity: all), and only that many events are looked at. skipOrgShared: the rows do not say whether they are shared.
+  function listIndex({ agentId = defaultAgentId, query = '', kind = null, include = 'all', limit = 60, includeArchived = false, newestEvents = null, skipOrgShared = false } = {}) {
     syncStateEpochFromDisk()
     const resolvedAgent = cleanAgentId(agentId, defaultAgentId)
     const store = getStore(resolvedAgent)
     const policy = loadAclPolicy()
-    const maxItems = Math.max(1, Math.min(200, Number(limit) || 60))
+    const maxItems = newestEvents && limit === Infinity ? Infinity : Math.max(1, Math.min(200, Number(limit) || 60))
     const raw = store.listWikiIndex({
       include: normalizeIncludeTypes(include),
       includeArchived: Boolean(includeArchived),
       limit: null,
+      ...(newestEvents ? { newestEvents } : {}),
     })
     const needle = fastNfc(String(query || '').trim()).toLowerCase()
     const kindFilter = typeof kind === 'string' && kind.trim() ? kind.trim().toLowerCase() : ''
     const items = []
+    const taken = { page: 0, event: 0 }
     let quarantinedCount = 0
     let totalActiveCount = 0
-    for (const item of raw.items || []) {
+    for (const item of newestEvents ? newestPagesFirst(raw.items) : raw.items || []) {
       const srcRef = resolveItemSourceRef(store, item)
       const verdict = checkSourceAcl(srcRef, { agentId: resolvedAgent, policy })
       if (!verdict.allowed) {
@@ -4056,7 +4070,8 @@ export function createAgentWikiRuntime({
         if (!hay.includes(needle)) continue
       }
       totalActiveCount += 1
-      if (items.length < maxItems) {
+      if ((newestEvents ? taken[item.itemType] : items.length) < maxItems) {
+        taken[item.itemType] += 1
         items.push({
           ...item,
           sourceRef: srcRef,
@@ -4064,8 +4079,8 @@ export function createAgentWikiRuntime({
       }
     }
     // Resolve only the rows returned after ACL, search and limit, never the first N shares.
-    const shared = store.getOrgShareFlags('org-default', items)
-    for (const [i, item] of items.entries()) item.orgShared = shared[i]
+    const shared = skipOrgShared ? [] : store.getOrgShareFlags('org-default', items)
+    for (const [i, isShared] of shared.entries()) items[i].orgShared = isShared
     return {
       ok: true,
       agentId: resolvedAgent,
@@ -4078,6 +4093,31 @@ export function createAgentWikiRuntime({
       count: items.length,
       items,
     }
+  }
+
+  // The events after them are in that order already.
+  const newestPagesFirst = items => [...items.filter(item => item.itemType !== 'event').sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt))), ...items.filter(item => item.itemType === 'event')]
+
+  // One entry as it is stored now, or null: forgotten, put aside for a corrected one, expired, or from a source that may not be read any more.
+  // policy: what aclPolicy() answered a moment ago, for one who reads many at once; without it the policy is read now.
+  function readEntry({ agentId = defaultAgentId, itemType = 'page', id, policy = null } = {}) {
+    const resolvedAgent = cleanAgentId(agentId, defaultAgentId)
+    if (!hasStore(resolvedAgent)) return null
+    const store = getStore(resolvedAgent)
+    const entry = cleanItemType(itemType, 'page') === 'event' ? store.getEvent(id) : store.getPage(id)
+    if (!entry || (entry.state && entry.state !== 'active') || entry.supersededBy || (entry.expiresAt && Date.parse(entry.expiresAt) <= safeNowMs())) return null
+    return checkSourceAcl(entry.sourceRef, { agentId: resolvedAgent, policy }).allowed ? entry : null
+  }
+
+  // The Agents that have a store here, open or not.
+  function storeAgentIds() {
+    return fs.readdirSync(rootDir).filter(name => name.endsWith('.sqlite')).map(name => name.slice(0, -'.sqlite'.length)).filter(id => AGENT_ID_RE.test(id)).sort()
+  }
+
+  // Asking what an Agent remembers does not make a store for an Agent that has none.
+  function hasStore(agentId) {
+    const id = cleanAgentId(agentId, defaultAgentId)
+    return stores.has(id) || fs.existsSync(path.join(rootDir, `${id}.sqlite`))
   }
 
   function inspectEntry({ agentId = defaultAgentId, itemType = 'page', id } = {}) {
@@ -4209,9 +4249,9 @@ export function createAgentWikiRuntime({
       const saved = store.putPage({
         id: pageId,
         kind: pageInput.kind || 'note',
-        title: String(pageInput.title || '').trim(),
+        title: typeof pageInput.title === 'string' ? pageInput.title.trim() : pageInput.title,
         ...(cleanSummary ? { summary: cleanSummary } : {}),
-        body: String(pageInput.body || '').trim(),
+        body: typeof pageInput.body === 'string' ? pageInput.body.trim() : pageInput.body,
         ...(pageInput.boardId ? { boardId: String(pageInput.boardId) } : {}),
         ...(pageInput.sourceRef ? { sourceRef: pageInput.sourceRef } : {}),
         ...(Array.isArray(pageInput.links) ? { links: pageInput.links } : {}),
@@ -4233,31 +4273,33 @@ export function createAgentWikiRuntime({
     assertNoTechnicalSecret({ newPageId, reason, title, summary, body, sourceRef, correctedBy }, 'agent-wiki correction')
     const resolvedAgent = cleanAgentId(agentId, defaultAgentId)
     const store = getStore(resolvedAgent)
-    const prev = store.getPage(pageId)
-    if (!prev) {
-      throw Object.assign(new Error('Target page to correct was not found'), { code: 'AGENT_WIKI_NOT_FOUND', httpStatus: 404 })
-    }
-    const verdict = checkSourceAcl(prev.sourceRef, { agentId: resolvedAgent })
-    if (!verdict.allowed) {
-      throw Object.assign(new Error('Target page is quarantined due to revoked source ACL'), {
-        code: 'SOURCE_ACL_REVOKED',
-        httpStatus: 403,
-      })
-    }
-    const replacementId = (typeof newPageId === 'string' && newPageId.trim() && newPageId.trim() !== pageId)
-      ? newPageId.trim()
-      : `${pageId.split(':r')[0].slice(0, 108)}:r${Date.now().toString(36).slice(-4)}${randomUUID().slice(0, 4)}`
     return withMetadataRollback(store, publish => store.transaction(() => {
+      const prev = store.getPage(pageId)
+      if (!prev) {
+        throw Object.assign(new Error('Target page to correct was not found'), { code: 'AGENT_WIKI_NOT_FOUND', httpStatus: 404 })
+      }
+      const verdict = checkSourceAcl(prev.sourceRef, { agentId: resolvedAgent })
+      if (!verdict.allowed) {
+        throw Object.assign(new Error('Target page is quarantined due to revoked source ACL'), {
+          code: 'SOURCE_ACL_REVOKED',
+          httpStatus: 403,
+        })
+      }
+      const replacementId = (typeof newPageId === 'string' && newPageId.trim() && newPageId.trim() !== pageId)
+        ? newPageId.trim()
+        : `${pageId.split(':r')[0].slice(0, 108)}:r${Date.now().toString(36).slice(-4)}${randomUUID().slice(0, 4)}`
       const candidateEpoch = stateEpoch + 1
+      const effectiveReason = (reason === undefined || reason === null || reason === '') ? '사용자 정정' : reason
+      const effectiveCorrectedBy = (correctedBy === undefined || correctedBy === null || correctedBy === '') ? 'user' : correctedBy
       const res = store.correctPage(pageId, {
         id: replacementId,
-        title: title !== undefined ? String(title) : prev.title,
-        summary: summary === undefined ? prev.summary : (summary === null ? null : String(summary)),
-        body: body !== undefined ? String(body) : prev.body,
+        title: title === undefined ? prev.title : title,
+        summary: summary === undefined ? prev.summary : summary,
+        body: body === undefined ? prev.body : body,
         ...(sourceRef !== undefined ? { sourceRef } : {}),
-        reason: String(reason || '사용자 정정').trim(),
-        correctedBy: String(correctedBy || 'user').trim(),
-        provenance: { kind: 'human_correction', by: String(correctedBy || 'user').trim(), observedEpoch: candidateEpoch },
+        reason: typeof effectiveReason === 'string' ? effectiveReason.trim() : effectiveReason,
+        correctedBy: typeof effectiveCorrectedBy === 'string' ? effectiveCorrectedBy.trim() : effectiveCorrectedBy,
+        provenance: { kind: effectiveCorrectedBy === 'memory-upkeep' ? 'upkeep_correction' : 'human_correction', by: typeof effectiveCorrectedBy === 'string' ? effectiveCorrectedBy.trim() : 'user', observedEpoch: candidateEpoch },
       })
       const savedPage = res.replacement || res.current || res.page || null
       const nextStateEpoch = advanceStateEpoch('correct-page', {
@@ -4268,6 +4310,62 @@ export function createAgentWikiRuntime({
       })
       return { ok: true, agentId: resolvedAgent, stateEpoch: nextStateEpoch, page: savedPage, result: res }
     }))
+  }
+
+  // Memory upkeep (flag EGDESK_MEMORY_UPKEEP): pages whose expiresAt has passed are archived, never deleted. The epoch rises only when something was archived.
+  function expireOverdue({ agentId = defaultAgentId, now: at } = {}) {
+    const resolvedAgent = cleanAgentId(agentId, defaultAgentId)
+    const store = getStore(resolvedAgent)
+    return withMetadataRollback(store, publish => store.transaction(() => {
+      const result = store.expireOverdue({ agentId: resolvedAgent, ...(at === undefined ? {} : { now: at }) })
+      const epoch = result.archivedPageCount > 0 ? advanceStateEpoch('expire-overdue', { agentId: resolvedAgent, publish }) : stateEpoch
+      return { ok: true, stateEpoch: epoch, ...result }
+    }))
+  }
+
+  // One page put away or brought back in the background. An organization's page is left to people. Nothing changed: no new epoch.
+  function changePageState(done, agentId, action) {
+    const resolvedAgent = cleanAgentId(agentId, defaultAgentId)
+    if (!stores.has(resolvedAgent) && !fs.existsSync(path.join(rootDir, `${resolvedAgent.replace(/[^A-Za-z0-9._-]/g, '_')}.sqlite`))) return { status: 'noop' } // no wiki, no page: none is made by asking
+    const store = getStore(resolvedAgent)
+    return withMetadataRollback(store, publish => {
+      if (getOwnership(store) === 'org') return { status: 'refused', reason: 'org_page' }
+      return store.transaction(() => {
+        if (!action(store)) return { status: 'noop' }
+        return { status: done, stateEpoch: advanceStateEpoch(`${done}-page`, { agentId: resolvedAgent, publish }) }
+      })
+    })
+  }
+  const archivePage = ({ agentId = defaultAgentId, pageId } = {}) => changePageState('archived', agentId, store => store.archivePage(pageId))
+  const restorePage = ({ agentId = defaultAgentId, pageId, clearExpiry = false } = {}) => changePageState('restored', agentId, store => store.restorePage(pageId, { clearExpiry }))
+
+  // The pages that name a file as their source, of the stores that are open: what the upkeep holds against that file. An organization's pages are left to people.
+  // personMade: said, corrected or decided by a person, so far as the page itself says it.
+  function listFilePages() {
+    const out = []
+    for (const agentId of listOpenAgentIds()) {
+      const store = stores.get(agentId)
+      if (getOwnership(store) === 'org') continue
+      for (const page of store.listPages()) {
+        if (typeof page.sourceRef !== 'string' || !page.sourceRef.startsWith('file://') || page.status === 'superseded' || page.supersededBy) continue
+        const { by, kind } = page.provenance, person = value => ['user', 'person', 'human', 'owner'].includes(String(value ?? '').toLowerCase())
+        out.push({ agentId, pageId: page.id, title: page.title, summary: page.summary, body: page.body, sourceRef: page.sourceRef,
+          personMade: person(by) || person(page.correctedBy) || kind === 'utterance' || kind === 'human_correction' || page.kind === 'decision' })
+      }
+    }
+    return out
+  }
+
+  const listOpenAgentIds = () => [...stores].filter(([, store]) => store && store.closed !== true).map(([id]) => id)
+
+  // Only stores that are open already: looking for passed pages never opens (or makes) a file.
+  function expireOverdueOpenStores({ now: at } = {}) {
+    const agents = []
+    for (const agentId of listOpenAgentIds()) {
+      const { archivedPageCount, archivedPageIds } = expireOverdue({ agentId, ...(at === undefined ? {} : { now: at }) })
+      if (archivedPageCount > 0) agents.push({ agentId, archivedPageCount, archivedPageIds })
+    }
+    return { archivedPageCount: agents.reduce((sum, item) => sum + item.archivedPageCount, 0), agents }
   }
 
   /**
@@ -4282,38 +4380,53 @@ export function createAgentWikiRuntime({
     cleanOwnership(ownership)
     const requestedAt = safeNowIso()
     const store = getStore(resolvedAgent)
-    const effectiveOwnership = getOwnership(store)
+    let effectiveOwnership = 'personal'
     let tombstone = null
-    const result = withMetadataRollback(store, publish => store.forgetWikiEntry({
-      itemType: resolvedType,
-      ...(resolvedType === 'page' ? { pageId: id } : { eventId: id }),
-    }, deleted => {
-      if (effectiveOwnership === 'org') {
-        const tombstones = loadTombstones()
-        tombstone = {
-          tombstoneId: 'tmb-' + randomUUID().slice(0, 12),
-          ownership: 'org',
-          agentId: resolvedAgent,
-          itemType: resolvedType,
-          requestedAt,
-          deletedAt: deleted.forgottenAt || safeNowIso(),
+    const result = withMetadataRollback(store, publish => {
+      effectiveOwnership = getOwnership(store)
+      return store.forgetWikiEntry({
+        itemType: resolvedType,
+        ...(resolvedType === 'page' ? { pageId: id } : { eventId: id }),
+      }, deleted => {
+        if (effectiveOwnership === 'org') {
+          const tombstones = loadTombstones()
+          tombstone = {
+            tombstoneId: 'tmb-' + randomUUID().slice(0, 12),
+            ownership: 'org',
+            agentId: resolvedAgent,
+            itemType: resolvedType,
+            requestedAt,
+            deletedAt: deleted.forgottenAt || safeNowIso(),
+          }
+          tombstones.push(tombstone)
+          if (tombstones.length > 2000) tombstones.splice(0, tombstones.length - 2000)
+          publish(tombstonesPath, tombstones)
         }
-        tombstones.push(tombstone)
-        if (tombstones.length > 2000) tombstones.splice(0, tombstones.length - 2000)
-        publish(tombstonesPath, tombstones)
-      }
-      advanceStateEpoch('forget-entry', { agentId: resolvedAgent, removeEntryId: id, publish })
-    }))
+        advanceStateEpoch('forget-entry', { agentId: resolvedAgent, removeEntryId: id, publish })
+      })
+    })
     return { ok: true, ownership: effectiveOwnership, tombstoneRecorded: !!tombstone, tombstone, result }
   }
 
-  function ingestWorkflowEvent(busEvent, { agentId = defaultAgentId } = {}) {
+  function hasMeaningfulPayload(value, depth = 0) {
+    if (depth > 8) return true
+    if (typeof value === 'string') return value.trim().length > 0
+    if (typeof value === 'number') return Number.isFinite(value)
+    if (typeof value === 'boolean') return true
+    if (Array.isArray(value)) return value.some(item => hasMeaningfulPayload(item, depth + 1))
+    if (isPlainObject(value)) return Object.values(value).some(item => hasMeaningfulPayload(item, depth + 1))
+    return false
+  }
+
+  // What one workflow event is stored as: null for an event that is not kept, or why it was refused.
+  // work (flag EGDESK_WIKI_AGENT_READ, default off: absent): whose work it was, in which project and conversation; it is stored with the event.
+  function workflowEventRecord(busEvent, work = null) {
     if (!isPlainObject(busEvent) || !busEvent.topic || !busEvent.id) return null
     const topic = String(busEvent.topic)
     const payload = isPlainObject(busEvent.payload) ? busEvent.payload : {}
     let kind = null
     let sourceRef = null
-    let title = String(busEvent.summary || topic).slice(0, 160)
+    let title = safeSlice(String(busEvent.summary || topic), 160)
 
     if (topic === 'file.changed') {
       kind = 'file'
@@ -4331,46 +4444,91 @@ export function createAgentWikiRuntime({
       kind = 'task'
       sourceRef = `task://${payload.graphId || 'graph'}/${payload.taskId || 'task'}`
       title = `사용자 계속 진행 (${payload.gateId || 'gate'})`
+    } else if (topic === 'command.completed' && work) { // a command an Agent ran in its own turn; not a topic of the bus
+      kind = 'command'
+      sourceRef = `terminal://${busEvent.id}`
+      title = `명령 끝남${payload.program ? `: ${payload.program}` : ''} (code=${payload.exitCode ?? 'null'})`
     } else {
       return null
     }
 
-    if (containsTechnicalSecret({ title, summary: busEvent.summary, source: busEvent.source, sourceRef, payload })) {
+    const cleanedSummary = typeof busEvent.summary === 'string' ? busEvent.summary.replace(/\0/g, '').trim() : ''
+    if (containsTechnicalSecret({ title, summary: busEvent.summary, cleanedSummary, source: busEvent.source, sourceRef, payload, ...(work ? { work } : {}) })) {
       return { skipped: true, reason: 'SECRET_POLICY_VIOLATION' }
     }
 
-    const resolvedAgent = cleanAgentId(agentId, defaultAgentId)
-    const store = getStore(resolvedAgent)
-    const idempotencyKey = `bus:${topic}:${busEvent.id}`
-    const alreadyExists = Boolean(store.getEventByIdempotencyKey?.(idempotencyKey))
-    const candidateEpoch = alreadyExists ? stateEpoch : nextMonotonicStateEpoch()
-    const registered = store.registerEvent({
-      idempotencyKey,
+    const rawSummary = cleanedSummary || title
+    const cleanSummary = safeSlice(rawSummary, 240)
+    const cleanTitle = safeSlice(title, 160)
+    const includePayload = hasMeaningfulPayload(payload)
+    return {
+      idempotencyKey: `bus:${topic}:${busEvent.id}`,
       kind,
-      title,
-      summary: String(busEvent.summary || title).slice(0, 240),
-      body: JSON.stringify({ topic, source: busEvent.source || null, at: busEvent.at || null, payload }),
+      title: cleanTitle,
+      summary: cleanSummary,
+      body: JSON.stringify({ topic, source: busEvent.source || null, at: busEvent.at || null, payload, ...(work ? { work } : {}) }),
       sourceRef,
       occurredAt: busEvent.at || safeNowIso(),
-      payload,
-      provenance: { kind: 'workflow_event', by: 'workflow_bus', observedEpoch: candidateEpoch },
-    })
-    const evId = registered?.eventId || registered?.id || null
-    const nextStateEpoch = !alreadyExists
-      ? advanceStateEpoch('ingest-event', { agentId: resolvedAgent, recordEntryId: evId, targetEpoch: candidateEpoch })
-      : stateEpoch
-    return { skipped: false, agentId: resolvedAgent, stateEpoch: nextStateEpoch, event: registered }
+      ...(includePayload ? { payload } : {}),
+    }
   }
 
-  function attachWorkflowEventBus(eventBus, { owner = 'egdesk-local', agentId = defaultAgentId } = {}) {
+  // All of these events or none: one SQLite commit and one state-epoch.json write, however many there are.
+  function recordWorkflowEvents(records, agentId, lockWaitMs) {
+    const resolvedAgent = cleanAgentId(agentId, defaultAgentId)
+    const store = getStore(resolvedAgent)
+    return withMetadataRollback(store, publish => store.transaction(() => {
+      const before = stateEpoch
+      const results = records.map(entry => {
+        const alreadyExists = Boolean(store.getEventByIdempotencyKey?.(entry.idempotencyKey))
+        const candidateEpoch = alreadyExists ? stateEpoch : stateEpoch + 1
+        const registered = store.registerEvent({ ...entry, provenance: { kind: 'workflow_event', by: 'workflow_bus', observedEpoch: candidateEpoch } })
+        const evId = registered?.eventId || registered?.id || null
+        const nextStateEpoch = !alreadyExists
+          ? advanceStateEpoch('ingest-event', { agentId: resolvedAgent, recordEntryId: evId, targetEpoch: candidateEpoch, publish: null })
+          : stateEpoch
+        return { skipped: false, agentId: resolvedAgent, stateEpoch: nextStateEpoch, event: registered }
+      })
+      if (stateEpoch !== before) persistEpochState(publish)
+      return results
+    }, { lockWaitMs }), lockWaitMs)
+  }
+
+  function ingestWorkflowEvent(busEvent, { agentId = defaultAgentId } = {}) {
+    const entry = workflowEventRecord(busEvent)
+    return !entry || entry.skipped ? entry : recordWorkflowEvents([entry], agentId)[0]
+  }
+
+  // Events that arrived together. If they cannot be stored together, each is tried alone and only the bad one is lost.
+  // Answers false when another process holds a lock: none of them is to blame, and all are to be handed over again.
+  function ingestWorkflowEvents(busEvents, agentId, workOf = null) {
+    const records = []
+    for (const busEvent of busEvents) {
+      try {
+        const entry = workflowEventRecord(busEvent, workOf?.(busEvent) ?? null)
+        if (entry && !entry.skipped) records.push(entry)
+      } catch {}
+    }
+    if (!records.length) return true
+    try { recordWorkflowEvents(records, agentId, BUS_LOCK_WAIT_MS) } catch (err) {
+      if (isLocked(err)) return false
+      if (records.length > 1) for (const entry of records) {
+        // What was stored before the lock is recognised by its key the next time.
+        try { recordWorkflowEvents([entry], agentId, BUS_LOCK_WAIT_MS) } catch (cause) { if (isLocked(cause)) return false }
+      }
+    }
+    return true
+  }
+
+  // deliver: takes the events instead of the one shared store (it says whose each is and calls ingestWorkflowEvents); false asks for them again. beforeClose: called while the stores are still open.
+  function attachWorkflowEventBus(eventBus, { owner = 'egdesk-local', agentId = defaultAgentId, deliver = null, beforeClose = null } = {}) {
     if (!eventBus || typeof eventBus.subscribe !== 'function') return () => {}
     const unsub = eventBus.subscribe(
-      { owner, topics: ['file.changed', 'terminal.exit', 'browser.loaded', 'browser.navigated', 'user.action'] },
-      (ev) => {
-        try { ingestWorkflowEvent(ev, { agentId }) } catch {}
-      },
+      { owner, topics: ['file.changed', 'terminal.exit', 'browser.loaded', 'browser.navigated', 'user.action'], batch: BUS_EVENTS_PER_WRITE },
+      deliver ?? (events => ingestWorkflowEvents(Array.isArray(events) ? events : [events], agentId)),
     )
     unsubscribers.push(unsub)
+    if (beforeClose) closers.push(beforeClose)
     return unsub
   }
 
@@ -4556,40 +4714,44 @@ export function createAgentWikiRuntime({
     const resolvedAgent = cleanAgentId(agentId, defaultAgentId)
     const resolvedType = cleanItemType(itemType, 'page')
     const store = getStore(resolvedAgent)
-    const target = resolvedType === 'event' ? store.getEvent(id) : store.getPage(id)
-    if (!target) {
-      throw Object.assign(new Error('Target wiki entry to share was not found'), { code: 'AGENT_WIKI_NOT_FOUND', httpStatus: 404 })
-    }
-    const verdict = checkSourceAcl(target.sourceRef, { agentId: resolvedAgent })
-    if (!verdict.allowed) {
-      throw Object.assign(new Error('Quarantined wiki entry cannot be shared to an organization'), {
-        code: 'SOURCE_ACL_REVOKED',
-        httpStatus: 403,
-      })
-    }
     const cleanReason = typeof reason === 'string' && reason.trim() ? reason.trim() : '사용자 승인 조직 공유'
-    const shared = store.shareWikiEntryToOrg({
-      orgId,
-      itemType: resolvedType,
-      ...(resolvedType === 'page' ? { pageId: id } : { eventId: id }),
-      approvedBy,
-      reason: cleanReason,
-    })
-    const nextStateEpoch = advanceStateEpoch('org-share', { agentId: resolvedAgent, recordEntryId: id })
-    return { ok: true, stateEpoch: nextStateEpoch, shared }
+    return withMetadataRollback(store, publish => store.transaction(() => {
+      const target = resolvedType === 'event' ? store.getEvent(id) : store.getPage(id)
+      if (!target) {
+        throw Object.assign(new Error('Target wiki entry to share was not found'), { code: 'AGENT_WIKI_NOT_FOUND', httpStatus: 404 })
+      }
+      const verdict = checkSourceAcl(target.sourceRef, { agentId: resolvedAgent })
+      if (!verdict.allowed) {
+        throw Object.assign(new Error('Quarantined wiki entry cannot be shared to an organization'), {
+          code: 'SOURCE_ACL_REVOKED',
+          httpStatus: 403,
+        })
+      }
+      const shared = store.shareWikiEntryToOrg({
+        orgId,
+        itemType: resolvedType,
+        ...(resolvedType === 'page' ? { pageId: id } : { eventId: id }),
+        approvedBy,
+        reason: cleanReason,
+      })
+      const nextStateEpoch = advanceStateEpoch('org-share', { agentId: resolvedAgent, recordEntryId: id, publish })
+      return { ok: true, stateEpoch: nextStateEpoch, shared }
+    }))
   }
 
   function revokeOrgShare({ agentId = defaultAgentId, orgId, itemType = 'page', id } = {}) {
     const resolvedAgent = cleanAgentId(agentId, defaultAgentId)
     const resolvedType = cleanItemType(itemType, 'page')
     const store = getStore(resolvedAgent)
-    const revoked = store.revokeOrgShare({
-      orgId,
-      itemType: resolvedType,
-      ...(resolvedType === 'page' ? { pageId: id } : { eventId: id }),
-    })
-    const nextStateEpoch = advanceStateEpoch('org-revoke', { agentId: resolvedAgent, recordEntryId: id })
-    return { ok: true, stateEpoch: nextStateEpoch, revoked }
+    return withMetadataRollback(store, publish => store.transaction(() => {
+      const revoked = store.revokeOrgShare({
+        orgId,
+        itemType: resolvedType,
+        ...(resolvedType === 'page' ? { pageId: id } : { eventId: id }),
+      })
+      const nextStateEpoch = advanceStateEpoch('org-revoke', { agentId: resolvedAgent, recordEntryId: id, publish })
+      return { ok: true, stateEpoch: nextStateEpoch, revoked }
+    }))
   }
 
   function runSandboxLint({ agentId = defaultAgentId } = {}) {
@@ -4670,6 +4832,7 @@ export function createAgentWikiRuntime({
 
   function close() {
     if (closed) return
+    for (const beforeClose of closers.splice(0)) { try { beforeClose() } catch {} }
     closed = true
     for (const unsub of unsubscribers.splice(0)) {
       try { unsub() } catch {}
@@ -4690,11 +4853,22 @@ export function createAgentWikiRuntime({
     getStore,
     getOpenStoreCount: () => stores.size,
     listIndex,
+    hasStore,
+    storeAgentIds,
+    readEntry,
+    aclPolicy: loadAclPolicy,
     inspectEntry,
     putPage,
     correctPage,
+    expireOverdue,
+    expireOverdueOpenStores,
+    listOpenAgentIds,
+    listFilePages,
+    archivePage,
+    restorePage,
     forgetEntry,
     ingestWorkflowEvent,
+    ingestWorkflowEvents,
     attachWorkflowEventBus,
     getHealth,
     getStateEpoch,

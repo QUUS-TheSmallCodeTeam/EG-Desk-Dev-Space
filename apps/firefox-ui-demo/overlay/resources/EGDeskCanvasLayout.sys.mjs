@@ -255,8 +255,8 @@ export function snapCanvasRect({
   const base = toWorldRect(rect);
   if (!base) return null;
   const unchanged = { ...base, dx: 0, dy: 0, guides: [], snappedX: null, snappedY: null };
-  const limit = Number.isFinite(threshold) ? threshold : CANVAS_SNAP_SCREEN_PX / (zoom > 0 ? zoom : 1);
-  if (free || !(limit > 0) || (!enableGrid && !enableObject)) return unchanged;
+  const limit = Number.isFinite(threshold) ? threshold : CANVAS_SNAP_SCREEN_PX / (Number.isFinite(zoom) && zoom > 0 ? zoom : 1);
+  if (free || !Number.isFinite(limit) || !(limit > 0) || (!enableGrid && !enableObject)) return unchanged;
   const others = enableObject ? snapCandidates(base, candidates, { viewport, excludeIds, threshold: limit }) : [];
   const resize = !!edges && typeof edges === 'object';
   const sourcesX = resize ? (edges.right ? ['high'] : edges.left ? ['low'] : []) : ['low', 'center', 'high'];
@@ -291,24 +291,27 @@ export function snapCanvasRect({
 // alignment and a bar across the 24px gap for 'gap'. The screen file draws
 // them as fixed elements, so they never scale with the camera.
 export function snapGuideScreenBoxes(guides = [], { pan, zoom, thickness = 1 } = {}) {
-  if (!finite(pan?.x, pan?.y) || !(zoom > 0)) return [];
+  if (!finite(pan?.x, pan?.y, zoom) || !(zoom > 0)) return [];
   const sx = x => x * zoom + pan.x;
   const sy = y => y * zoom + pan.y;
   const size = Number.isFinite(thickness) && thickness > 0 ? thickness : 1;
   const half = size / 2;
   const out = [];
+  const push = box => {
+    if (finite(box.left, box.top, box.width, box.height)) out.push(box);
+  };
   for (const guide of Array.isArray(guides) ? guides : []) {
     if (!guide || typeof guide !== 'object') continue;
     if (guide.kind === 'v' && finite(guide.x, guide.y1, guide.y2)) {
-      out.push({ kind: 'v', reason: guide.reason || null, left: sx(guide.x) - half,
+      push({ kind: 'v', reason: guide.reason || null, left: sx(guide.x) - half,
         top: sy(Math.min(guide.y1, guide.y2)), width: size, height: Math.abs(guide.y2 - guide.y1) * zoom });
     } else if (guide.kind === 'h' && finite(guide.y, guide.x1, guide.x2)) {
-      out.push({ kind: 'h', reason: guide.reason || null, left: sx(Math.min(guide.x1, guide.x2)),
+      push({ kind: 'h', reason: guide.reason || null, left: sx(Math.min(guide.x1, guide.x2)),
         top: sy(guide.y) - half, width: Math.abs(guide.x2 - guide.x1) * zoom, height: size });
     } else if (guide.kind === 'gap' && finite(guide.start, guide.end, guide.at)) {
       const length = Math.abs(guide.end - guide.start) * zoom;
-      if (guide.axis === 'x') out.push({ kind: 'gap', axis: 'x', left: sx(Math.min(guide.start, guide.end)), top: sy(guide.at) - half, width: length, height: size });
-      else out.push({ kind: 'gap', axis: 'y', left: sx(guide.at) - half, top: sy(Math.min(guide.start, guide.end)), width: size, height: length });
+      if (guide.axis === 'x') push({ kind: 'gap', axis: 'x', left: sx(Math.min(guide.start, guide.end)), top: sy(guide.at) - half, width: length, height: size });
+      else push({ kind: 'gap', axis: 'y', left: sx(guide.at) - half, top: sy(Math.min(guide.start, guide.end)), width: size, height: length });
     }
   }
   return out;
@@ -320,18 +323,25 @@ export function moveRegionWithMembers({ region, members = [], dx = 0, dy = 0, sn
   const frame = toWorldRect(region);
   if (!frame || !finite(dx, dy)) return null;
   const desired = { ...frame, x: frame.x + dx, y: frame.y + dy };
+  if (!isSafeWorldRect(desired)) return null;
   const memberIds = (Array.isArray(members) ? members : []).map(member => member?.id).filter(id => id != null);
   const snapped = snap && typeof snap === 'object'
     ? snapCanvasRect({ ...snap, rect: desired, edges: null, excludeIds: [...(snap.excludeIds || []), ...memberIds] })
     : { ...desired, guides: [] };
+  if (!snapped) return null;
   const moveX = snapped.x - frame.x;
   const moveY = snapped.y - frame.y;
+  const movedMembers = [];
+  for (const member of Array.isArray(members) ? members : []) {
+    const rect = toWorldRect(member?.rect);
+    if (member?.id == null || !rect) continue;
+    const next = { id: member.id, ...rect, x: rect.x + moveX, y: rect.y + moveY };
+    if (!isSafeWorldRect(next)) return null;
+    movedMembers.push(next);
+  }
   return {
     region: { ...frame, x: snapped.x, y: snapped.y },
-    members: (Array.isArray(members) ? members : []).map(member => {
-      const rect = toWorldRect(member?.rect);
-      return member?.id != null && rect ? { id: member.id, ...rect, x: rect.x + moveX, y: rect.y + moveY } : null;
-    }).filter(Boolean),
+    members: movedMembers,
     dx: moveX, dy: moveY, guides: snapped.guides,
   };
 }
@@ -359,7 +369,7 @@ export function createLayoutHistory({ limit = LAYOUT_HISTORY_LIMIT, tolerance = 
   // `extra` ({before, after}, plain JSON owned by the host: e.g. stacking and camera of an arrangement), `token` (host identity of
   // the step) and `guard(expect)` (host check that the extra is still as the step left it) let one history carry a step whose
   // effect is more than rects. The history never interprets them.
-  function record({ label = 'move', items = [], groups = null, extra = null, token = null, guard = null } = {}) {
+  function record({ label = 'move', items = [], groups = null, extra = null, token = null, guard = null, replaceToken = null, batch = null } = {}) {
     const byId = new Map();
     for (const item of Array.isArray(items) ? items : []) {
       const id = viewId(item?.id);
@@ -367,7 +377,8 @@ export function createLayoutHistory({ limit = LAYOUT_HISTORY_LIMIT, tolerance = 
       const after = toWorldRect(item?.after);
       if (!id || !before || !after) continue;
       const known = byId.get(id);
-      byId.set(id, { id, before: known ? known.before : plainRect(before), after: plainRect(after) });
+      const tie = item.tie ? { tie: JSON.parse(JSON.stringify(item.tie)) } : known?.tie ? { tie: known.tie } : {};
+      byId.set(id, { id, before: known ? known.before : plainRect(before), after: plainRect(after), ...tie });
     }
     const changed = [...byId.values()].filter(item => !sameRect(item.before, item.after, 0));
     const groupStep = groups && typeof groups === 'object'
@@ -375,9 +386,12 @@ export function createLayoutHistory({ limit = LAYOUT_HISTORY_LIMIT, tolerance = 
     const groupsChanged = !!groupStep && JSON.stringify(groupStep.before) !== JSON.stringify(groupStep.after);
     const hostExtra = extra && typeof extra === 'object' && extra.before && extra.after ? JSON.parse(JSON.stringify({ before: extra.before, after: extra.after })) : null;
     if (!changed.length && !groupsChanged && !hostExtra) return false;
+    if (replaceToken != null) undos = undos.filter(entry => entry.token !== replaceToken);
     undos.push({ label: typeof label === 'string' && LABEL_PATTERN.test(label) ? label : 'move', items: changed, groups: groupsChanged ? groupStep : null,
-      extra: hostExtra, token: token ?? null, guard: typeof guard === 'function' ? guard : null });
-    if (undos.length > max) undos = undos.slice(undos.length - max);
+      extra: hostExtra, token: token ?? null, guard: typeof guard === 'function' ? guard : null, batch });
+    // What one press did together counts as one step, and leaves as one.
+    const press = entry => entry.batch ?? entry;
+    while (undos.length > max && new Set(undos.map(press)).size > max) { const oldest = press(undos[0]); undos = undos.filter(entry => press(entry) !== oldest); }
     redos = [];
     return true;
   }
@@ -386,13 +400,15 @@ export function createLayoutHistory({ limit = LAYOUT_HISTORY_LIMIT, tolerance = 
     const entry = from.pop();
     if (!entry) return { status: 'empty', label: null, rects: [], staleIds: [], groups: null };
     const read = typeof readRect === 'function' ? readRect : () => null;
-    const staleIds = entry.items.filter(item => !sameRect(toWorldRect(read(item.id)), item[expect], tol)).map(item => item.id);
+    const staleIds = entry.items.filter(item => !sameRect(toWorldRect(read(item.id, entry.extra?.[expect], { ...item[expect] })), item[expect], tol)).map(item => item.id);
     if (staleIds.length) return { status: 'stale', label: entry.label, rects: [], staleIds, groups: null };
     let guarded = true;
     try { guarded = !entry.guard || entry.guard(expect) === true; } catch { guarded = false; }
     if (!guarded) return { status: 'stale', label: entry.label, rects: [], staleIds: [], groups: null };
     to.push(entry);
+    const tied = entry.items.filter(item => item.tie);
     return {
+      ...(tied.length ? { ties: JSON.parse(JSON.stringify(Object.fromEntries(tied.map(item => [item.id, item.tie[apply]])))) } : {}),
       status: done, label: entry.label, rects: entry.items.map(item => ({ id: item.id, ...item[apply] })), staleIds: [],
       extra: entry.extra ? JSON.parse(JSON.stringify(entry.extra[apply])) : null, token: entry.token,
       groups: entry.groups ? entry.groups[apply].map(group => ({ id: group.id, viewIds: [...group.viewIds], ...(group.groupIds ? { groupIds: [...group.groupIds] } : {}) })) : null,
@@ -420,13 +436,47 @@ export function createLayoutHistory({ limit = LAYOUT_HISTORY_LIMIT, tolerance = 
     undo(readRect) { return step(undos, redos, 'after', 'before', readRect, 'undone'); },
     redo(readRect) { return step(redos, undos, 'before', 'after', readRect, 'redone'); },
     // Identity of the newest undoable step, so a host can tell whether its own step is the latest one.
-    top: () => (undos.length ? { label: undos.at(-1).label, token: undos.at(-1).token } : null),
+    top(redo = false) {
+      const entry = (redo ? redos : undos).at(-1);
+      return entry ? { label: entry.label, token: entry.token } : null;
+    },
+    // The newest step was part of what `batch` (any host identity) did together.
+    batchTop(batch) { const entry = undos.at(-1); if (entry) entry.batch = batch; },
+    // What a drop changed besides rects belongs to the move it ended, so one undo takes both back.
+    extendTop(label, extra) {
+      const entry = undos.at(-1);
+      if (!entry || entry.label !== label || entry.extra || !extra?.before || !extra?.after) return false;
+      entry.extra = JSON.parse(JSON.stringify({ before: extra.before, after: extra.after }));
+      return true;
+    },
+    // What the host tied a View of this step to, before and after. With `at`, only for a View a move left right there; its first `before` stays.
+    tieTop(id, tie, at = null) {
+      const entry = undos.at(-1);
+      const item = entry && (!at || entry.label === 'move') ? entry.items.find(row => row.id === id) : null;
+      if (!item || !tie?.before || !tie?.after) return false;
+      if (at && !(Math.abs(item.after.x - at.x) <= tol && Math.abs(item.after.y - at.y) <= tol)) return false;
+      item.tie = JSON.parse(JSON.stringify({ before: (at && item.tie?.before) || tie.before, after: tie.after }));
+      return true;
+    },
+    // The host took this step back by itself, wherever it stands: redo does it again, and undo goes on with the others in their order.
+    undone(token) {
+      const at = token == null ? -1 : undos.findLastIndex(entry => entry.token === token);
+      if (at < 0) return false;
+      redos.push(...undos.splice(at, 1));
+      return true;
+    },
     drop(token) {
       if (token == null) return false;
       const n = undos.length + redos.length;
       undos = undos.filter(entry => entry.token !== token); redos = redos.filter(entry => entry.token !== token);
       return undos.length + redos.length !== n;
     },
+    // A View that closed itself: the steps that held nothing else have nothing left to undo.
+    dropView(id) {
+      const holdsMore = entry => !!entry.groups || !!entry.extra || !entry.items.length || entry.items.some(item => item.id !== id);
+      undos = undos.filter(holdsMore); redos = redos.filter(holdsMore);
+    },
+    inRedo: token => token != null && redos.some(entry => entry.token === token),
     canUndo: () => undos.length > 0,
     canRedo: () => redos.length > 0,
     size: () => ({ undo: undos.length, redo: redos.length }),
@@ -482,6 +532,7 @@ export function arrangeWithoutOverlap({
     rowHeight = Math.max(rowHeight, item.rect.height);
   }
   let block = unionRect(placed);
+  if (!block) return { placements: [], bounds: null, unplaced: true, changed: false };
   const blockers = (Array.isArray(obstacles) ? obstacles : []).filter(item => !(item?.id != null && seen.has(item.id)))
     .map(toWorldRect).filter(rect => rect && rect.width > 0 && rect.height > 0);
   const extraY = safeRowGap - safeGap;
@@ -504,6 +555,37 @@ export function arrangeWithoutOverlap({
   }
   const original = new Map(list.map(item => [item.id, item.rect]));
   return { placements: placed, bounds: block, unplaced, changed: placed.some(item => !sameRect(item, original.get(item.id), 0)) };
+}
+
+// One free spot per block inside the area: near its own place, else stacked from
+// the corner, in reading order and then largest first. Failing that, a block
+// whose own place is free stays there and the others may pass the right or
+// bottom edge with their title row in view. Null when that fails too.
+function spreadBlocks(blocks, obstacles, { box, minTop, pad, gap, rowGap }) {
+  const rows = blocks.map((block, index) => ({ id: `b${index}`, rect: plainRect(block.rect) }));
+  const reading = [...rows].sort((a, b) => a.rect.y - b.rect.y || a.rect.x - b.rect.x);
+  const largest = [...reading].sort((a, b) => b.rect.width * b.rect.height - a.rect.width * a.rect.height);
+  const bounds = { left: box.left + pad, top: minTop + pad, right: box.right - pad, bottom: box.bottom - pad };
+  const extraY = rowGap - gap;
+  const solid = obstacles.filter(rect => rect.width > 0 && rect.height > 0);
+  const own = rect => ({ x: rect.x, y: rect.y });
+  const corner = () => ({ x: bounds.left, y: bounds.top });
+  const tries = [[reading, own], [largest, own], [reading, corner], [largest, corner]];
+  for (const [order, target, stay] of [...tries, ...tries.slice(0, 2).map(entry => [...entry, true])]) {
+    const taken = [...solid];
+    const spots = new Map();
+    for (const { id, rect } of order) {
+      const occupied = extraY > 0 && !stay ? taken.map(other => ({ ...other, y: other.y - extraY, height: other.height + extraY * 2 })) : taken;
+      const free = stay && intersectsBox(rect, box) && !taken.some(other => intersectsBox(rect, toBox(other)));
+      const reach = stay ? { ...bounds, right: bounds.right + rect.width / 2, bottom: bounds.bottom + Math.max(0, rect.height - COLLAPSED_VIEW_SIZE.height) } : bounds;
+      const spot = free ? rect : nearestFreeCanvasSpot({ width: rect.width, height: rect.height, target: target(rect), occupied, gap, bounds: reach, perfBoardScale: true }); // same answer, without trying every pair of edges
+      if (!spot) break;
+      spots.set(id, { x: spot.x, y: spot.y });
+      taken.push({ ...rect, x: spot.x, y: spot.y });
+    }
+    if (spots.size === rows.length) return spots;
+  }
+  return null;
 }
 
 // [선택 N개 겹침 없이 정리] inside the visible area (world box of the safe
@@ -566,15 +648,19 @@ export function arrangeInVisibleArea({
     if (y < top || y >= box.bottom - pad) y = top;
     wrapWidth = Math.max(step, box.right - pad - x);
   }
-  // Block ids are internal; a group's key never collides with a View id
-  // because View ids cannot contain ':'.
+  // Filter obstacles against real selected View ids and strip ids so no obstacle
+  // named b0, b1, ... can collide with internal block ids inside arrangeWithoutOverlap.
+  const cleanObstacles = (Array.isArray(obstacles) ? obstacles : [])
+    .filter(item => !(item?.id != null && seen.has(item.id)))
+    .map(toWorldRect)
+    .filter(Boolean);
   const packed = arrangeWithoutOverlap({
     items: blocks.map((block, index) => ({ id: `b${index}`, rect: block.rect })),
-    gap, ...(effectiveRowGap > baseGap ? { rowGap: effectiveRowGap } : {}), grid, obstacles, start: { x, y }, wrapWidth,
+    gap, ...(effectiveRowGap > baseGap ? { rowGap: effectiveRowGap } : {}), grid, obstacles: cleanObstacles, start: { x, y }, wrapWidth,
     bounds: box ? { left: box.left + pad, top: minTop + pad, right: box.right - pad, bottom: box.bottom - pad } : null,
   });
   // A chosen View never leaves the visible area: when no free spot inside it
-  // exists the blocks may overlap Views that are not chosen. A single block
+  // exists for the whole set, the blocks are spread below. A single block
   // already fully inside stays where it is; the rest move together the least
   // that puts the whole set inside (a set larger than the area in one
   // direction keeps its start and its gaps there; it is never squeezed).
@@ -606,6 +692,14 @@ export function arrangeInVisibleArea({
       }
     }
   }
+  // The set did not fit as one block: rather than cover a View that was not
+  // chosen, each block goes to the free spot nearest its own place, or stays.
+  // A single View keeps the rule above.
+  const covers = list => list.some(item => cleanObstacles.some(rect => rect.width > 0 && rect.height > 0 && intersectsBox(item, toBox(rect))));
+  if (box && blocks.length > 1 && covers([...placedById.values()])) {
+    const spread = spreadBlocks(blocks, cleanObstacles, { box, minTop, pad, gap: baseGap, rowGap: effectiveRowGap });
+    if (spread) for (const [id, spot] of spread) Object.assign(placedById.get(id), spot);
+  }
   const placements = [];
   packed.placements.forEach(source => {
     const placed = placedById.get(source.id);
@@ -629,49 +723,67 @@ export const CANVAS_GROUP_MAX_VIEWS = 200;
 export const CANVAS_GROUP_MAX_DEPTH = 8;
 
 export function normalizeCanvasGroups(value) {
-  const byId = new Map(), ownedViews = new Set(), parent = new Map();
+  const initial = [];
+  const seenIds = new Set();
   for (const item of Array.isArray(value) ? value : []) {
     const id = viewId(item?.id);
-    if (!id || byId.has(id) || byId.size >= 1000) continue;
+    if (!id || seenIds.has(id) || initial.length >= 1000) continue;
+    seenIds.add(id);
     const viewIds = [...new Set((Array.isArray(item.viewIds) ? item.viewIds : []).map(viewId).filter(Boolean))].slice(0, CANVAS_GROUP_MAX_VIEWS);
     const groupIds = [...new Set((Array.isArray(item.groupIds) ? item.groupIds : []).map(viewId).filter(Boolean))].slice(0, CANVAS_GROUP_MAX_VIEWS);
-    if (viewIds.length + groupIds.length >= 2) byId.set(id, { id, viewIds, groupIds });
+    if (viewIds.length + groupIds.length >= 2) initial.push({ id, viewIds, groupIds });
   }
-  for (const group of byId.values()) {
-    if (group.viewIds.filter(id => !ownedViews.has(id)).length + group.groupIds.length < 2) {
-      byId.delete(group.id); continue;
+  const dead = new Set();
+  for (let pass = 0; pass <= initial.length; pass += 1) {
+    const byId = new Map(), ownedViews = new Set(), parent = new Map();
+    for (const item of initial) {
+      if (!dead.has(item.id)) byId.set(item.id, { id: item.id, viewIds: [...item.viewIds], groupIds: [...item.groupIds] });
     }
-    group.viewIds = group.viewIds.filter(id => !ownedViews.has(id));
-    group.viewIds.forEach(id => ownedViews.add(id));
-  }
-  for (const group of byId.values()) {
-    group.groupIds = group.groupIds.slice(0, CANVAS_GROUP_MAX_VIEWS - group.viewIds.length).filter(id => {
-      if (!byId.has(id) || id === group.id || parent.has(id)) return false;
-      let above = 1, cursor = group.id;
-      while (parent.has(cursor)) { cursor = parent.get(cursor); above++; }
-      if (cursor === id) return false;
-      // Inspect only already accepted links, not raw (possibly cyclic) input.
-      let below = 1;
-      const pending = [[id, 1]];
-      while (pending.length) {
-        const [node, depth] = pending.pop(); below = Math.max(below, depth);
-        for (const child of byId.get(node).groupIds) if (parent.get(child) === node) pending.push([child, depth + 1]);
-      }
-      if (above + below > CANVAS_GROUP_MAX_DEPTH) return false;
-      parent.set(id, group.id); return true;
-    });
-  }
-  // Collapse groups with fewer than two direct children. Their remaining
-  // children become independent, never dragged or repositioned implicitly.
-  let changed;
-  do {
-    changed = false;
     for (const group of byId.values()) {
-      group.groupIds = group.groupIds.filter(id => byId.has(id));
-      if (group.viewIds.length + group.groupIds.length < 2) { byId.delete(group.id); changed = true; }
+      if (group.viewIds.filter(id => !ownedViews.has(id)).length + group.groupIds.length < 2) {
+        byId.delete(group.id); continue;
+      }
+      group.viewIds = group.viewIds.filter(id => !ownedViews.has(id));
+      group.viewIds.forEach(id => ownedViews.add(id));
     }
-  } while (changed);
-  return [...byId.values()].map(({ id, viewIds, groupIds }) => ({ id, viewIds, ...(groupIds.length ? { groupIds } : {}) }));
+    for (const group of byId.values()) {
+      group.groupIds = group.groupIds.slice(0, CANVAS_GROUP_MAX_VIEWS - group.viewIds.length).filter(id => {
+        if (!byId.has(id) || id === group.id || parent.has(id)) return false;
+        let above = 1, cursor = group.id;
+        while (parent.has(cursor)) { cursor = parent.get(cursor); above++; }
+        if (cursor === id) return false;
+        // Inspect only already accepted links, not raw (possibly cyclic) input.
+        let below = 1;
+        const pending = [[id, 1]];
+        while (pending.length) {
+          const [node, depth] = pending.pop(); below = Math.max(below, depth);
+          for (const child of byId.get(node).groupIds) if (parent.get(child) === node) pending.push([child, depth + 1]);
+        }
+        if (above + below > CANVAS_GROUP_MAX_DEPTH) return false;
+        parent.set(id, group.id); return true;
+      });
+    }
+    // Collapse groups with fewer than two direct children. Their remaining
+    // children become independent, never dragged or repositioned implicitly.
+    let changed;
+    let collapsedOwned = false;
+    do {
+      changed = false;
+      for (const group of byId.values()) {
+        group.groupIds = group.groupIds.filter(id => byId.has(id));
+        if (group.viewIds.length + group.groupIds.length < 2) {
+          if (group.viewIds.length > 0) collapsedOwned = true;
+          dead.add(group.id);
+          byId.delete(group.id);
+          changed = true;
+        }
+      }
+    } while (changed);
+    if (!collapsedOwned) {
+      return [...byId.values()].map(({ id, viewIds, groupIds }) => ({ id, viewIds, ...(groupIds.length ? { groupIds } : {}) }));
+    }
+  }
+  return [];
 }
 
 export function canvasGroupOf(groups, id) {
@@ -728,10 +840,12 @@ export function createCanvasGroup(groups, ids, { id = null, groupIds = [] } = {}
   const members = [...new Set((Array.isArray(ids) ? ids : []).map(viewId).filter(Boolean))].slice(0, CANVAS_GROUP_MAX_VIEWS);
   const taken = new Set(current.map(group => group.id));
   const reject = { groups: current, group: null, changed: false };
-  if (new Set(groupIds).size !== groupIds.length || groupIds.some(key => !taken.has(key) || key === id
+  if (groupIds != null && !Array.isArray(groupIds)) return reject;
+  const childGroupIds = Array.isArray(groupIds) ? groupIds : [];
+  if (new Set(childGroupIds).size !== childGroupIds.length || childGroupIds.some(key => !taken.has(key) || key === id
       || current.some(group => group.groupIds?.includes(key)))) return reject;
-  if (members.length + groupIds.length < 2 || members.length + groupIds.length > CANVAS_GROUP_MAX_VIEWS) return reject;
-  if (groupIds.length && members.some(key => canvasGroupOf(current, key))) return reject;
+  if (members.length + childGroupIds.length < 2 || members.length + childGroupIds.length > CANVAS_GROUP_MAX_VIEWS) return reject;
+  if (childGroupIds.length && members.some(key => canvasGroupOf(current, key))) return reject;
   let groupId = viewId(id) && !taken.has(id) ? id : null;
   for (let n = 1; !groupId; n += 1) {
     const candidate = `egd-group-${n}`;
@@ -739,9 +853,9 @@ export function createCanvasGroup(groups, ids, { id = null, groupIds = [] } = {}
   }
   const memberSet = new Set(members);
   const kept = current.map(group => ({ ...group, viewIds: group.viewIds.filter(key => !memberSet.has(key)) }));
-  const next = normalizeCanvasGroups([...kept, { id: groupId, viewIds: members, groupIds }]);
+  const next = normalizeCanvasGroups([...kept, { id: groupId, viewIds: members, groupIds: childGroupIds }]);
   const group = next.find(item => item.id === groupId);
-  if (!group || (group.groupIds?.length || 0) !== groupIds.length) return reject;
+  if (!group || (group.groupIds?.length || 0) !== childGroupIds.length) return reject;
   return { groups: next, group, changed: true };
 }
 
@@ -769,7 +883,7 @@ export function changeCanvasGroupParent(groups, childId, parentId, { remove = fa
 export function dissolveCanvasGroups(groups, ids, { groupIds = [] } = {}) {
   const current = normalizeCanvasGroups(groups);
   const keys = new Set((Array.isArray(ids) ? ids : []).map(viewId).filter(Boolean));
-  const explicit = new Set(groupIds);
+  const explicit = new Set(Array.isArray(groupIds) ? groupIds : []);
   const dissolved = current.filter(group => explicit.has(group.id) || group.viewIds.some(key => keys.has(key))).map(group => group.id);
   if (!dissolved.length) return { groups: current, dissolved: [], changed: false };
   return { groups: normalizeCanvasGroups(current.filter(group => !dissolved.includes(group.id))), dissolved, changed: true };
@@ -819,13 +933,14 @@ export function canvasGroupFrames(groups, rectById, { padding = 8 } = {}) {
 // left empty keeps its current value; a field that is not a number names
 // itself in `field`.
 export function parsePlacementInput(values = {}, { minWidth, minHeight, width, height, maxAbs = 1e6 } = {}) {
+  const safeMaxAbs = Number.isFinite(maxAbs) && maxAbs > 0 ? maxAbs : 1e6;
   const number = raw => {
-    if (typeof raw === 'number') return Number.isFinite(raw) ? raw : null;
+    if (typeof raw === 'number') return Number.isFinite(raw) && Math.abs(raw) <= safeMaxAbs ? raw : null;
     if (typeof raw !== 'string') return null;
     const text = raw.trim();
     if (!/^-?\d+(\.\d+)?$/.test(text)) return null;
     const value = Number(text);
-    return Number.isFinite(value) && Math.abs(value) <= maxAbs ? value : null;
+    return Number.isFinite(value) && Math.abs(value) <= safeMaxAbs ? value : null;
   };
   const floorW = Math.max(1, Number.isFinite(minWidth) ? minWidth : (Number.isFinite(width) ? width : 1));
   const floorH = Math.max(1, Number.isFinite(minHeight) ? minHeight : (Number.isFinite(height) ? height : 1));
@@ -858,7 +973,7 @@ export function placeBesideOpener({
   const anchor = toWorldRect(opener);
   const width = size?.width;
   const height = size?.height;
-  if (!anchor || !(width > 0 && height > 0) || !Number.isFinite(gap)) return null;
+  if (!anchor || !finite(width, height, gap) || !(width > 0 && height > 0)) return null;
   const view = safe ? toBox(safe) : null;
   const blocks = (Array.isArray(occupied) ? occupied : []).map(toWorldRect)
     .filter(rect => rect && rect.width > 0 && rect.height > 0)
@@ -903,7 +1018,7 @@ export function placeBesideOpener({
 export function edgeIndicatorPoint({ rect, viewport, pan, zoom, inset = 8 } = {}) {
   const world = toWorldRect(rect);
   const box = toBox(viewport);
-  if (!world || !box || !finite(pan?.x, pan?.y) || !(zoom > 0)) return null;
+  if (!world || !box || !finite(pan?.x, pan?.y, zoom) || !(zoom > 0)) return null;
   const left = world.x * zoom + pan.x;
   const top = world.y * zoom + pan.y;
   const screen = { left, top, right: left + world.width * zoom, bottom: top + world.height * zoom };
@@ -915,7 +1030,8 @@ export function edgeIndicatorPoint({ rect, viewport, pan, zoom, inset = 8 } = {}
   const ty = (screen.top + screen.bottom) / 2;
   const dx = tx - cx;
   const dy = ty - cy;
-  const room = Math.max(0, Math.min(inset, (box.right - box.left) / 2, (box.bottom - box.top) / 2));
+  const safeInset = Number.isFinite(inset) && inset >= 0 ? inset : 8;
+  const room = Math.max(0, Math.min(safeInset, (box.right - box.left) / 2, (box.bottom - box.top) / 2));
   const hx = (box.right - box.left) / 2 - room;
   const hy = (box.bottom - box.top) / 2 - room;
   const sx = dx === 0 ? Infinity : hx / Math.abs(dx);
@@ -950,30 +1066,53 @@ export function edgeIndicators(targets = [], { viewport, pan, zoom, inset = 8, l
 // typed. Only titles are used; Board or View contents are never searched.
 
 const searchText = value => String(value ?? '').normalize('NFC').toLocaleLowerCase();
+const sliceSafe = (text, max) => {
+  if (text.length <= max) return text;
+  const cut = text.slice(0, max);
+  return /[\uD800-\uDBFF]$/.test(cut) ? cut.slice(0, -1) : cut;
+};
+const findMatchRange = (title, needle) => {
+  if (!needle) return null;
+  const lower = title.toLocaleLowerCase();
+  const at = lower.indexOf(needle);
+  if (at < 0) return null;
+  if (lower.length === title.length) return { start: at, length: needle.length };
+  const targetEnd = at + needle.length;
+  let pos = 0;
+  let start = -1;
+  let end = title.length;
+  for (let i = 0; i < title.length; i += 1) {
+    const step = title[i].toLocaleLowerCase().length;
+    if (start < 0 && pos + step > at) start = i;
+    pos += step;
+    if (pos >= targetEnd) { end = i + 1; break; }
+  }
+  return start >= 0 ? { start, length: Math.max(1, end - start) } : { start: 0, length: 0 };
+};
 
 export function minimapSearchRows({
   query = '', boards = [], views = [], viewport = null, activeId = null, limit = MINIMAP_ROW_LIMIT,
 } = {}) {
-  const needle = searchText(query).trim().slice(0, MINIMAP_QUERY_MAX);
+  const needle = sliceSafe(searchText(query).trim(), MINIMAP_QUERY_MAX);
   const box = viewport ? toBox(viewport) : null;
   const order = (a, b) => a.rect.y - b.rect.y || a.rect.x - b.rect.x;
   // A View's Board is named only from the open Boards passed in here; a saved
   // Board that is not on the Desk is never resolved.
   const boardTitles = new Map((Array.isArray(boards) ? boards : [])
-    .filter(board => board?.id != null).map(board => [board.id, String(board.title || 'Board').slice(0, 200)]));
+    .filter(board => board?.id != null).map(board => [board.id, sliceSafe(String(board.title || 'Board').normalize('NFC'), 200)]));
   const collect = (list, kind) => (Array.isArray(list) ? list : []).map(item => {
     const rect = toWorldRect(item?.rect);
     if (item?.id == null || !rect) return null;
-    const title = String(item.title ?? '').slice(0, 200);
-    const at = needle ? searchText(title).indexOf(needle) : -1;
-    if (needle && at < 0) return null;
+    const title = sliceSafe(String(item.title ?? '').normalize('NFC'), 200);
+    const match = needle ? findMatchRange(title, needle) : null;
+    if (needle && !match) return null;
     const projectionId = kind === 'view' ? item.projectionId ?? null : null;
     return {
       id: item.id, kind, title, rect,
       viewKind: kind === 'view' && typeof item.kind === 'string' ? item.kind : null,
       projectionId,
       boardTitle: projectionId != null ? boardTitles.get(projectionId) ?? null : null,
-      match: needle ? { start: at, length: needle.length } : null,
+      match,
       visible: !!box && intersectsBox(rect, box),
       active: item.id === activeId,
     };
@@ -1011,7 +1150,7 @@ export function minimapRowKindLabel({ kind = 'view', viewKind = null, current = 
 export function minimapFocusCamera({ rect, safe, pan, zoom, padding = 24 } = {}) {
   const world = toWorldRect(rect);
   const box = toBox(safe);
-  if (!world || !box || !finite(pan?.x, pan?.y) || !(zoom > 0)) return null;
+  if (!world || !box || !finite(pan?.x, pan?.y, zoom) || !(zoom > 0)) return null;
   const left = world.x * zoom + pan.x;
   const top = world.y * zoom + pan.y;
   if (left >= box.left && top >= box.top && left + world.width * zoom <= box.right && top + world.height * zoom <= box.bottom) return null;
@@ -1028,13 +1167,13 @@ export function minimapFocusCamera({ rect, safe, pan, zoom, padding = 24 } = {})
 const svgNumber = value => Math.round(value * 100) / 100;
 export function minimapViewBox({ content = null, view, width, height, offsetScale = 5 } = {}) {
   const visible = toWorldRect(view);
-  if (!visible || !(width > 0 && height > 0)) return null;
+  if (!visible || !finite(width, height) || !(width > 0 && height > 0)) return null;
   const bounds = unionRect([content, visible].filter(Boolean));
   const scale = Math.max(bounds.width / width, bounds.height / height);
   if (!(scale > 0)) return null;
   const viewWidth = scale * width;
   const viewHeight = scale * height;
-  const offset = (Number.isFinite(offsetScale) ? offsetScale : 5) * scale;
+  const offset = (Number.isFinite(offsetScale) && offsetScale >= 0 ? offsetScale : 5) * scale;
   const x = bounds.x - (viewWidth - bounds.width) / 2 - offset;
   const y = bounds.y - (viewHeight - bounds.height) / 2 - offset;
   const w = viewWidth + offset * 2;
@@ -1075,8 +1214,8 @@ export function displayRect(rect, { collapsed = false, collapsedSize = COLLAPSED
   const world = toWorldRect(rect);
   if (!world) return null;
   if (!collapsed) return world;
-  const width = collapsedSize?.width > 0 ? collapsedSize.width : COLLAPSED_VIEW_SIZE.width;
-  const height = collapsedSize?.height > 0 ? collapsedSize.height : COLLAPSED_VIEW_SIZE.height;
+  const width = Number.isFinite(collapsedSize?.width) && collapsedSize.width > 0 ? collapsedSize.width : COLLAPSED_VIEW_SIZE.width;
+  const height = Number.isFinite(collapsedSize?.height) && collapsedSize.height > 0 ? collapsedSize.height : COLLAPSED_VIEW_SIZE.height;
   return { x: world.x, y: world.y, width, height };
 }
 
@@ -1955,10 +2094,19 @@ function findUpdateExistingCandidate(topo, intent, excludeSet) {
     const titleOverlap = tokenJaccard(intentTitleTokens, artTitleTokens);
     const textOverlap = Math.max(allOverlap, topicOverlap, titleOverlap);
 
-    const exactTopicMatch = normIntentTopic.length > 0 && normPlacementText(artifact.topic) === normIntentTopic;
+    const normArtTopic = normPlacementText(artifact.topic);
+    const rawTopicBag = (norm) => norm.split(/[^\p{L}\p{N}]+/u).filter(Boolean).sort().join(' ');
+    const artTopicBag = normArtTopic.length > 0 ? rawTopicBag(normArtTopic) : '';
+    const intentTopicBag = normIntentTopic.length > 0 ? rawTopicBag(normIntentTopic) : '';
+    const explicitTopicConflict = normIntentTopic.length > 0 && normArtTopic.length > 0
+      && normArtTopic !== normIntentTopic && (!artTopicBag || artTopicBag !== intentTopicBag);
+
+    const exactTopicMatch = normIntentTopic.length > 0 && normArtTopic === normIntentTopic;
     const exactTitleMatch = normIntentTitle.length > 0 && normPlacementText(artifact.title) === normIntentTitle;
-    const effectiveTextScore = Math.max(textOverlap, exactTopicMatch || exactTitleMatch ? 1 : 0);
-    const highTextOverlap = effectiveTextScore >= 0.6;
+    const effectiveTextScore = explicitTopicConflict
+      ? 0
+      : Math.max(textOverlap, exactTopicMatch || exactTitleMatch ? 1 : 0);
+    const highTextOverlap = !explicitTopicConflict && effectiveTextScore >= 0.6;
 
     if (!anchorsMatch && !highTextOverlap) continue;
 
@@ -1978,11 +2126,12 @@ function findUpdateExistingCandidate(topo, intent, excludeSet) {
       matchScore = round3(anchorOverlap);
       tier = 0;
     }
-    matches.push({ cardId: cid, reason, matchScore, tier, anchorsMatch, highTextOverlap });
+    matches.push({ cardId: cid, reason, matchScore, tier, anchorsMatch, highTextOverlap, explicitTopicConflict });
   }
 
   if (!matches.length) return null;
-  matches.sort((a, b) => b.tier - a.tier || b.matchScore - a.matchScore
+  matches.sort((a, b) => Number(a.explicitTopicConflict) - Number(b.explicitTopicConflict)
+    || b.tier - a.tier || b.matchScore - a.matchScore
     || (a.cardId < b.cardId ? -1 : a.cardId > b.cardId ? 1 : 0));
   return matches[0];
 }
@@ -2225,18 +2374,23 @@ export function resolveContextualPlacement(topography, intent = {}) {
   }
 
   // Step A: Anti-Duplication / Update-In-Place Check
+  const hasExplicitUpdateId = typeof safeIntent.updateExistingCandidate === 'string'
+    && safeIntent.updateExistingCandidate.length > 0;
   const explicitUpdateId = cleanPlacementId(safeIntent.updateExistingCandidate);
   let updateMatch = null;
   if (relation !== 'extend-flow') {
-    if (explicitUpdateId && !excludeSet.has(explicitUpdateId) && cardById.has(explicitUpdateId)) {
-      updateMatch = {
-        cardId: explicitUpdateId,
-        reason: 'explicit-update-candidate',
-        matchScore: 1,
-        tier: 3,
-        anchorsMatch: true,
-        highTextOverlap: true,
-      };
+    if (hasExplicitUpdateId) {
+      if (explicitUpdateId && !excludeSet.has(explicitUpdateId) && cardById.has(explicitUpdateId)) {
+        updateMatch = {
+          cardId: explicitUpdateId,
+          reason: 'explicit-update-candidate',
+          matchScore: 1,
+          tier: 3,
+          anchorsMatch: true,
+          highTextOverlap: true,
+          explicitTopicConflict: false,
+        };
+      }
     } else {
       updateMatch = findUpdateExistingCandidate(topo, safeIntent, excludeSet);
     }
@@ -2246,7 +2400,9 @@ export function resolveContextualPlacement(topography, intent = {}) {
     : null;
 
   const shouldUpdateInPlace = Boolean(updateMatch)
-    && (relation === 'update-existing' || (updateMatch.anchorsMatch && updateMatch.highTextOverlap));
+    && (relation === 'update-existing'
+      ? !updateMatch.explicitTopicConflict
+      : (updateMatch.anchorsMatch && updateMatch.highTextOverlap));
 
   if (shouldUpdateInPlace) {
     const matchedCard = cardById.get(updateMatch.cardId);
@@ -3185,12 +3341,13 @@ function buildLocalStorylineFormation(normItems, pattern, safeGap, { heroPositio
   const spokes = normItems.slice(1);
   const spokeCount = spokes.length;
 
-  const collidesPlaced = (fp) => placedFps.some((other) => (
+  const findCollider = (fp) => placedFps.find((other) => (
     rectOverlapArea(
       { x: fp.x - safeGap + 1, y: fp.y - safeGap + 1, width: fp.width + (safeGap - 1) * 2, height: fp.height + (safeGap - 1) * 2 },
       other,
     ) > 0
   ));
+  const collidesPlaced = (fp) => Boolean(findCollider(fp));
 
   if (spokeCount <= 4) {
     const cardinalDirs = [
@@ -3290,11 +3447,17 @@ function buildLocalStorylineFormation(normItems, pattern, safeGap, { heroPositio
       sx += dir.dx * ringIdx * stepX;
       sy += dir.dy * ringIdx * stepY;
     }
-    for (let tries = 0; tries < 24; tries += 1) {
+    const maxTries = placedFps.length * 4 + 24;
+    for (let tries = 0; tries < maxTries; tries += 1) {
       const candFp = { x: sx, y: sy - sp.chromeTop, width: sp.width, height: sp.height + sp.chromeTop };
-      if (!collidesPlaced(candFp)) break;
-      sx += dir.dx * Math.max(48, Math.round(stepX * 0.5));
-      sy += dir.dy * Math.max(48, Math.round(stepY * 0.5));
+      const hit = findCollider(candFp);
+      if (!hit) break;
+      const minStepX = Math.max(48, Math.round(stepX * 0.5));
+      const minStepY = Math.max(48, Math.round(stepY * 0.5));
+      if (dir.dx > 0) sx = Math.max(sx + minStepX, Math.ceil(right(hit) + safeGap));
+      else if (dir.dx < 0) sx = Math.min(sx - minStepX, Math.floor(hit.x - safeGap - sp.width));
+      if (dir.dy > 0) sy = Math.max(sy + minStepY, Math.ceil(bottom(hit) + safeGap + sp.chromeTop));
+      else if (dir.dy < 0) sy = Math.min(sy - minStepY, Math.floor(hit.y - safeGap - sp.height));
     }
     const finalFp = { x: Math.round(sx), y: Math.round(sy) - sp.chromeTop, width: sp.width, height: sp.height + sp.chromeTop };
     placedFps.push(finalFp);
@@ -3614,13 +3777,22 @@ export function planStorylineSequenceLayout({
       }))
     : undefined;
 
+  let actualOverlapPx2 = 0;
+  for (let i = 0; i < footprints.length; i += 1) {
+    actualOverlapPx2 += totalObstacleOverlapPx2(footprints[i], allObstacles);
+    for (let j = i + 1; j < footprints.length; j += 1) {
+      actualOverlapPx2 += rectOverlapArea(footprints[i], footprints[j]);
+    }
+  }
+  actualOverlapPx2 = round2(actualOverlapPx2);
+
   return {
-    ok: true,
+    ok: actualOverlapPx2 === 0,
     pattern: normalizedPattern,
     placements,
     bounds: unionRect(placements),
     footprintBounds: unionRect(footprints),
-    overlapPx2: 0,
+    overlapPx2: actualOverlapPx2,
     hudOverlapPx2: round2(best.hudOverlap || 0),
     anchorId: resolvedAnchorId,
     ...(lanes ? { lanes } : {}),
@@ -3677,8 +3849,8 @@ export function planJointCardCollisionRepair(cards = [], opts = {}) {
       origY: Math.round(rect.y),
       x: Math.round(rect.x),
       y: Math.round(rect.y),
-      width: Math.round(rect.width),
-      height: Math.round(rect.height),
+      width: Math.max(1, Math.round(rect.width)),
+      height: Math.max(1, Math.round(rect.height)),
       chromeTop,
       pinned,
     });
@@ -3853,25 +4025,7 @@ export function planJointCardCollisionRepair(cards = [], opts = {}) {
     }
   }
 
-  // Phase 4: Optional min-bounds shift (preserving all relative gutters when safe).
-  const boundBox = bounds ? toBox(bounds) : null;
-  if (boundBox) {
-    const curFpUnion = unionRect(list.map(c => fpOf(c)));
-    if (curFpUnion && !list.some(c => c.pinned)) {
-      const shiftX = curFpUnion.x < boundBox.left ? Math.ceil(boundBox.left - curFpUnion.x) : 0;
-      const shiftY = curFpUnion.y < boundBox.top ? Math.ceil(boundBox.top - curFpUnion.y) : 0;
-      if (shiftX > 0 || shiftY > 0) {
-        const snapShiftX = safeGrid > 0 ? Math.ceil(shiftX / safeGrid) * safeGrid : shiftX;
-        const snapShiftY = safeGrid > 0 ? Math.ceil(shiftY / safeGrid) * safeGrid : shiftY;
-        for (const c of list) {
-          c.x += snapShiftX;
-          c.y += snapShiftY;
-        }
-      }
-    }
-  }
-
-  // Phase 5: Deterministic fallback parking if any non-pinned pair still violates safeGap after iterations.
+  // Phase 4: Deterministic fallback parking if any non-pinned pair still violates safeGap after iterations.
   if (countViolations() > 0) {
     const settled = [];
     // Lock pinned cards first so unpinned cards always clear every pinned anchor.
@@ -3915,6 +4069,24 @@ export function planJointCardCollisionRepair(cards = [], opts = {}) {
         const env = unionRect(settled);
         c.x = Math.ceil((env ? right(env) : 0) + safeGap);
         settled.push(fpOf(c));
+      }
+    }
+  }
+
+  // Phase 5: Optional min-bounds shift (preserving all relative gutters after fallback parking).
+  const boundBox = bounds ? toBox(bounds) : null;
+  if (boundBox) {
+    const curFpUnion = unionRect(list.map(c => fpOf(c)));
+    if (curFpUnion && !list.some(c => c.pinned)) {
+      const shiftX = curFpUnion.x < boundBox.left ? Math.ceil(boundBox.left - curFpUnion.x) : 0;
+      const shiftY = curFpUnion.y < boundBox.top ? Math.ceil(boundBox.top - curFpUnion.y) : 0;
+      if (shiftX > 0 || shiftY > 0) {
+        const snapShiftX = safeGrid > 0 ? Math.ceil(shiftX / safeGrid) * safeGrid : shiftX;
+        const snapShiftY = safeGrid > 0 ? Math.ceil(shiftY / safeGrid) * safeGrid : shiftY;
+        for (const c of list) {
+          c.x += snapShiftX;
+          c.y += snapShiftY;
+        }
       }
     }
   }

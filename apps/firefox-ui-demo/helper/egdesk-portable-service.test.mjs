@@ -207,3 +207,27 @@ test('portable Agent slot fields are excluded on export and discarded before imp
   assert.equal(repeated.profiles[0].status, 'duplicate')
   assert.equal(target.list().profiles.length, 2)
 })
+
+test('a Desk exported without its chats while an answer is awaited carries no words, file paths or evidence of them; with chats it is as before', async t => {
+  const root = tempDir(t), file = '/fixture/secret-folder/quote.md', source = { id: 'input-1', kind: 'file', label: 'quote.md', sourceRef: { path: file } }
+  const chat = { threads: [{ id: 'room-qa-1', title: 'room title', messages: [{ id: 'm1', role: 'user', content: 'sent words' }], inputSources: [source], briefingInputs: [{ sourceId: 'evidence-qa', snapshotId: 'evidence-qa' }] }],
+    activeThreadId: 'room-qa-1', codexAccountKey: 'account-qa', unobservedPreviousRun: false, threadDrafts: { 'room-qa-1': 'draft words' }, hudView: 'list', recentEngineId: 'claude', localHistoryBackupKey: null,
+    draftsInFlight: { 'room-qa-1': 'request-qa' }, typedInFlight: { 'room-qa-1': 'typed words' }, inputsInFlight: { 'room-qa-1': ['input-1'] },
+    nextInFlight: { 'room-qa-1': { inputSources: [source], briefingInputs: [{ sourceId: 'evidence-qa', snapshotId: 'evidence-qa' }], project: true } }, addedLater: { note: 'words of a field added later' } }
+  const run = async (chats, folder) => {
+    const service = createPortableService({ desk: deskStore({ ...state(), chat }), chat: { listConversations: () => ({ threads: [] }) }, dependencies, now: () => at, home: root,
+      location: () => ({ directory: path.join(root, folder), folder: 'custom' }) })
+    const exported = await service.exportBundle({ scope: 'desk', include: { chats, profiles: false } })
+    const bytes = fs.readFileSync(path.join(root, folder, exported.fileName)), bodies = JSON.parse(bytes.toString('utf8')).map(entry => Buffer.from(entry.data, 'base64').toString('utf8'))
+    return { bytes, all: bodies.join('\n'), chat: bodies.filter(body => body.includes('"egdesk.portable.root"')).map(body => JSON.parse(body).desk.state.chat)[0] }
+  }
+  const without = await run(false, 'without')
+  for (const words of ['typed words', 'draft words', 'sent words', 'room title', 'secret-folder', 'quote.md', 'evidence-qa', 'request-qa', 'room-qa-1', 'words of a field added later']) assert.equal(without.all.includes(words), false, words)
+  assert.deepEqual(without.chat, { threads: [], activeThreadId: null, threadDrafts: {}, codexAccountKey: null, localHistoryBackupKey: null, hudView: 'list', recentEngineId: 'claude' })
+  // Another Desk opens it: an empty list of rooms, no draft and the view it had.
+  const target = deskStore(), imported = await createPortableService({ desk: target, dependencies, now: () => at, home: root }).importBundle({ bundle: without.bytes.toString('base64'), mode: 'asNew' })
+  assert.equal(imported.verified, true)
+  assert.deepEqual(target.current().state.chat, without.chat)
+  // The person chose to take the chats along: every field goes, the account key alone is emptied.
+  assert.deepEqual((await run(true, 'with')).chat, { ...chat, codexAccountKey: null })
+})

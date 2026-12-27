@@ -1,15 +1,25 @@
 import { guardBridgeRequest, readJsonBody, sendJson } from './codex-bridge-http.mjs'
 import { procedureFlagOn } from './egdesk-browser-procedure.mjs'
+import { procedureAutoOn } from './egdesk-browser-procedure-auto-store.mjs'
+import { RECORDING_LIST } from './egdesk-recording-to-procedure.mjs'
 
 // Round g (L59): /v1/procedures routes, loopback only. Flag off: 404 {status:'off'}.
 //   GET /v1/procedures -> { procedures: [summary] }     GET /v1/procedures/:id -> { procedure }
 //   POST /v1/procedures {procedure} or the procedure itself -> 201 { procedure }     PUT /v1/procedures/:id -> { procedure }
 //   DELETE /v1/procedures/:id -> { status: 'deleted' }  POST /v1/procedures/capture {clientThreadId, cardId, runId?, name?} -> { draft } (409 {status:'empty'} when that run has no act)
 //   round g2: GET /v1/procedures/runs?days=14[&clientThreadId=..&cardId=..] -> { runs: [{ runId, clientThreadId, cardId, startedAt, endedAt, stepCount, host, title, labels }] } newest first
-export const PROCEDURE_HTTP = Object.freeze({ base: '/v1/procedures', bodyBytes: 1024 * 1024 + 4096, talkBodyBytes: 64 * 1024 })
+// Flag EGDESK_BROWSER_PROCEDURE_AUTO (default off: the paths below are unknown ids, 404, and no answer above has `auto`). On, the list and one procedure also carry `auto` (how its runs went), and:
+//   PUT /v1/procedures/:id { procedure, expectedRevision?, expectedUpdatedAt? } or a bare procedure with the same checks.
+//   A mismatch returns 409 { ok: false, status: 'procedure-changed', error, procedure: { ...current, auto } }. The public auto view is nested at procedure.auto.
+//   POST /v1/procedures/:id/suggestion/accept -> { procedure, auto } (409 {status:'no-suggestion'})      POST /v1/procedures/:id/suggestion/dismiss -> { status: 'dismissed', auto }
+//   Both take an optional { suggestionId }. If that suggestion is no longer pending, 409 { ok: false, status: 'suggestion-changed', error }.
+//   POST /v1/procedures/:id/stale/clear -> { status: 'cleared', auto }      GET /v1/procedures/recordings?limit=20 -> { recordings: [...] } newest first (egdesk-recording-to-procedure.mjs)
+//   POST /v1/procedures/from-recording {recordingId, cardId?, name?} -> { draft, stats }, never saved (409 {status:'recording-active'} | {status:'empty', reason, stats}, 413 {status:'too-large'}, 422 {status:'corrupt'})
+export const PROCEDURE_HTTP = Object.freeze({ base: '/v1/procedures', bodyBytes: 1024 * 1024 + 4096, talkBodyBytes: 64 * 1024, recordingBodyBytes: 64 * 1024 })
 const ID = /^proc-[0-9a-f]{12,32}$/
+const AUTO_ACT = /^(proc-[0-9a-f]{12,32})\/(suggestion\/accept|suggestion\/dismiss|stale\/clear)$/
 
-export function createProcedureHttp({ service, enabled = () => procedureFlagOn(), port = 39218, talk = null } = {}) {
+export function createProcedureHttp({ service, enabled = () => procedureFlagOn(), port = 39218, talk = null, auto = () => procedureAutoOn(), recordings = null } = {}) {
   async function handle(req, res, url) {
     const base = PROCEDURE_HTTP.base
     if (!url || (url.pathname !== base && !url.pathname.startsWith(`${base}/`))) return false
@@ -27,9 +37,9 @@ export function createProcedureHttp({ service, enabled = () => procedureFlagOn()
       const svc = typeof service === 'function' ? service() : service
       if (!svc) return reply(503, { status: 'unavailable' })
       if (url.pathname.includes('//')) return reply(404, { status: 'not-found' })
-      const sub = url.pathname.slice(base.length).replace(/^\/|\/$/g, '')
+      const sub = url.pathname.slice(base.length).replace(/^\/|\/$/g, ''), autoOn = auto() === true
       if (sub === '') {
-        if (req.method === 'GET') return reply(200, { procedures: svc.list() })
+        if (req.method === 'GET') return reply(200, { procedures: autoOn ? svc.listWithAuto() : svc.list() })
         if (req.method !== 'POST') return allow('GET, POST')
         const data = await body(); if (!data) return true
         return result(svc.save(procedurePayload(data)), 201)
@@ -73,11 +83,59 @@ export function createProcedureHttp({ service, enabled = () => procedureFlagOn()
         if (req.method !== 'GET') return allow('GET')
         return reply(200, { status: 'ok', judgments: talking.judgments() })
       }
+      if (autoOn && (sub === 'recordings' || sub === 'from-recording')) {
+        const method = sub === 'recordings' ? 'GET' : 'POST'
+        if (req.method !== method) return allow(method)
+        const source = typeof recordings === 'function' ? recordings() : recordings
+        if (!source) return reply(503, { status: 'unavailable' })
+        if (sub === 'recordings') {
+          const limit = url.searchParams.get('limit') || String(RECORDING_LIST.limit)
+          if (!/^[1-9]\d{0,5}$/.test(limit)) return reply(400, { status: 'invalid', reason: 'limit' })
+          return reply(200, { recordings: await source.list({ limit: Number(limit) }) })
+        }
+        const data = await body(PROCEDURE_HTTP.recordingBodyBytes); if (!data) return true
+        for (const key of ['cardId', 'name']) if (data[key] !== undefined && typeof data[key] !== 'string') return reply(400, { status: 'invalid', reason: key })
+        const made = source.draft({ recordingId: data.recordingId, cardId: data.cardId || null, name: data.name || null })
+        if (made.ok) return reply(200, { draft: made.draft, stats: made.stats })
+        if (made.reason === 'invalid') return reply(400, { status: 'invalid', reason: 'recordingId' })
+        if (made.reason === 'not-found') return reply(404, { status: 'not-found' })
+        if (made.reason === 'too-large') return reply(413, { status: 'too-large' })
+        if (made.reason === 'corrupt') return reply(422, { status: 'corrupt' })
+        return reply(409, made.reason === 'recording-active' ? { status: 'recording-active' } : { status: 'empty', reason: made.reason, stats: made.stats })
+      }
+      const [, own, act] = (autoOn && AUTO_ACT.exec(sub)) || []
+      if (act) {
+        if (req.method !== 'POST') return allow('POST')
+        let done
+        if (act === 'stale/clear') done = svc.clearStale(own)
+        else {
+          const data = await body(); if (!data) return true
+          const { suggestionId } = data
+          if (suggestionId !== undefined && (typeof suggestionId !== 'string' || !suggestionId.trim())) return reply(400, { status: 'invalid', reason: 'suggestionId' })
+          done = act === 'suggestion/accept' ? svc.acceptSuggestion(own, suggestionId) : svc.dismissSuggestion(own, suggestionId)
+        }
+        if (done.notFound) return reply(404, { status: 'not-found' })
+        if (done.suggestionChanged) return reply(409, { ok: false, status: 'suggestion-changed', error: 'The suggestion changed or is no longer pending.' })
+        if (done.noSuggestion) return reply(409, { status: 'no-suggestion' })
+        if (done.errors) return reply(400, { status: 'invalid', errors: done.errors })
+        return reply(200, act === 'suggestion/accept' ? { procedure: done.procedure, auto: done.auto } : { status: act === 'stale/clear' ? 'cleared' : 'dismissed', auto: done.auto })
+      }
       if (!ID.test(sub)) return reply(404, { status: 'not-found' })
-      if (req.method === 'GET') { const procedure = svc.get(sub); return procedure ? reply(200, { procedure }) : reply(404, { status: 'not-found' }) }
+      if (req.method === 'GET') { const procedure = svc.get(sub); return procedure ? reply(200, { procedure, ...(autoOn ? { auto: svc.getAutoMeta(sub) } : {}) }) : reply(404, { status: 'not-found' }) }
       if (req.method === 'PUT') {
         const data = await body(); if (!data) return true
-        return result(svc.update(sub, procedurePayload(data)), 200)
+        const procedure = procedurePayload(data)
+        if (!autoOn) return result(svc.update(sub, procedure), 200)
+        const checks = {}
+        for (const key of ['expectedRevision', 'expectedUpdatedAt']) {
+          // A wrapped procedure may carry its own checks. Never silently discard a conflicting one.
+          if (data[key] !== undefined && procedure[key] !== undefined && data[key] !== procedure[key]) return reply(400, { status: 'invalid', reason: key })
+          checks[key] = data[key] === undefined ? procedure[key] : data[key]
+        }
+        const done = svc.update(sub, procedure, checks)
+        if (done.procedureChanged) return reply(409, { ok: false, status: 'procedure-changed',
+          error: '그사이 다른 곳에서 절차가 바뀌어 저장하지 않았습니다. 최신 내용을 확인한 뒤 다시 저장해 주세요.', procedure: done.procedure })
+        return result(done, 200)
       }
       if (req.method === 'DELETE') return svc.remove(sub) ? reply(200, { status: 'deleted' }) : reply(404, { status: 'not-found' })
       return allow('GET, PUT, DELETE')

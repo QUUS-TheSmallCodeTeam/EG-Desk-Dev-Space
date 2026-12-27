@@ -593,6 +593,25 @@ test('W13 runtime: resting composer hides tray behind single aria-expanded toggl
 // C. Static invariants: BRIDGE_COMPOSITION, capability, JS hooks, CSS tokens/a11y
 // ============================================================================
 
+test('with nothing but attach in the row, ＋ and Alt+. open the attach window at once; a run project that needs a look still unfolds the row', () => {
+  const dom = buildFakeComposerFooter({ threadId: 'room-1' });
+  dom.projectChip.remove();
+  const rt = createSurfaceRuntime({ virtualOn: true });
+  rt.registerFooter(dom.footer);
+  rt.api.bridgeChatFirstComposerField({ capabilities: { chatFirstComposer: true } });
+  rt.api.chatFirstComposerEnhance({ footer: dom.footer, thread: { id: 'room-1', inputSources: [], briefingInputs: [] }, codex: rt.state.codex });
+  const toggle = dom.inputRow.querySelector('[data-testid="chat-composer-controls-toggle"]');
+  assert.deepEqual([toggle.getAttribute('aria-label'), toggle.title], ['자료 첨부 열기', '자료 첨부 (Alt+.)']);
+  toggle.click();
+  dom.input.dispatchEvent({ type: 'keydown', altKey: true, key: '.', code: 'Period', preventDefault() {}, stopPropagation() {} });
+  assert.deepEqual(rt.openedAttach, ['room-1', 'room-1']);
+  assert.equal(dom.inputRow.dataset.egdComposerRevealed, 'false');
+  dom.tray.appendChild(dom.projectChip);
+  toggle.click();
+  assert.equal(dom.inputRow.dataset.egdComposerRevealed, 'true');
+  assert.equal(rt.openedAttach.length, 2);
+});
+
 test('W13 bridge capability, BRIDGE_COMPOSITION, JS hook order, hook scope, and single copy constant', () => {
   assert.ok(BRIDGE_COMPOSITION.notReproduced.flags.includes('EGDESK_CHAT_FIRST_COMPOSER'));
 

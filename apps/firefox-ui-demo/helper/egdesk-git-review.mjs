@@ -14,9 +14,11 @@
 // renderer-supplied path. Callers pass the verified real root path from the
 // file service. stderr and absolute paths never leave this module.
 import { execFile as nodeExecFile } from 'node:child_process'
+import { isUtf8 } from 'node:buffer'
 import { constants } from 'node:fs'
 import * as fs from 'node:fs/promises'
 import path from 'node:path'
+import { readText } from './egdesk-file-encoding.mjs'
 
 export const EGDESK_GIT_REVIEW_LIMITS = Object.freeze({
   timeoutMs: 5000,
@@ -48,6 +50,27 @@ const STRIPPED_ENV_PATTERN = /^GIT_CONFIG_(?:KEY|VALUE)_\d+$/
 const PORCELAIN_V2_FIELDS_BEFORE_PATH = Object.freeze({ 1: 8, 2: 9, u: 10, '?': 1, '!': 1 })
 const decoder = new TextDecoder('utf-8')
 const decode = bytes => decoder.decode(bytes || new Uint8Array())
+
+/**
+ * A patch as text. Its lines are in the file's own encoding, which one line is too short to tell: they are read together, all of them, then the
+ * lines before and the lines after the change (a file can be turned from CP949 into UTF-8). What reads as neither stays as UTF-8 shows it.
+ */
+function patchText(bytes) {
+  if (isUtf8(bytes)) return decode(bytes)
+  const lines = bytes.toString('latin1').split('\n') // one character per byte, so a line goes back to its bytes; no CP949 letter holds a newline byte
+  const text = lines.map(line => decode(Buffer.from(line, 'latin1')))
+  let inHunk = false
+  const content = lines.flatMap((line, index) => {
+    if (line.startsWith('@@ ')) inHunk = true
+    else if (line.startsWith('diff ')) inHunk = false
+    return inHunk && ' -+'.includes(line[0] || '@') ? [index] : []
+  })
+  for (const markers of [' -+', ' -', ' +']) {
+    const side = content.filter(index => markers.includes(lines[index][0]))
+    readText(Buffer.from(side.map(index => lines[index]).join('\n'), 'latin1'))?.text.split('\n').forEach((line, n) => { if (side.length) text[side[n]] = line })
+  }
+  return text.join('\n')
+}
 
 export class GitReviewError extends Error {
   constructor(code, message) {
@@ -396,8 +419,7 @@ export function createEGDeskGitReview({ execFile = nodeExecFile, gitExecutable =
     const result = await run(rootPath, ['diff-index', '-p', '-M', '--no-ext-diff', '--no-textconv', '--no-color', '--src-prefix=a/', '--dst-prefix=b/', '--relative', base, '--', target, ...(previous && previous !== target ? [previous] : [])], { maxBytes: bounds.patchMaxBytes })
     if (result.timedOut) fail('GIT_TIMEOUT', 'git diff did not finish in time')
     if (result.code !== 0 && !result.truncated) fail('GIT_FAILED', 'git diff failed')
-    let patch = decode(result.stdout)
-    if (result.truncated) patch = patch.slice(0, patch.lastIndexOf('\n') + 1)
+    const patch = patchText(result.truncated ? result.stdout.subarray(0, result.stdout.lastIndexOf(10) + 1) : result.stdout)
     const binary = /^(?:Binary files .* differ|GIT binary patch)$/m.test(patch)
     return { patch, hunks: binary ? [] : unifiedPatchToHunks(patch), binary, truncated: result.truncated }
   }

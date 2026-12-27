@@ -368,6 +368,7 @@ test('R1 actual Settings handoff opens the account tab, uses only existing contr
   const calls = [];
   const key = { focus: () => calls.push('focus-key') }, mode = { focus: () => calls.push('focus-mode') };
   const decisionSection = { isConnected: true, scrollIntoView: () => calls.push('scroll'), querySelector: q => {
+    if (q === 'input[type="password"][data-testid="settings-decision-gemini-key"]') return null;
     if (q === 'input[type="password"][data-testid="settings-decision-key"]') return key;
     if (q === '[data-testid="settings-decision-mode"][data-mode="on"]') return mode;
     assert.fail(`unexpected selector: ${q}`);
@@ -549,7 +550,7 @@ test('R1 ordinary cancel and manual after POST discard option edits instead of s
   assertCounts(manual.calls, 2, 1, 0);
 });
 
-const listShell = section('      const shellClasses = [', '      const currentNotices = body.querySelector');
+const listShell = section('      const shellClasses = [', "      if (typeof waitingAskSeen !== 'undefined' && typeof activeThread");
 const navigateHeader = section("            el('button', {\n              class: 'egd-codex-conversation-back',", "            el('div', { class: 'egd-codex-conversation-hud-center'").trim().replace(/,$/, '');
 const rowStart = '          const item = el(\'div\', {\n            class: `egd-codex-thread-item';
 const listRow = section(rowStart, '          const lastMsg =');
@@ -564,7 +565,7 @@ function listFixture(f) {
     vm.runInNewContext(listShell, { el, choice: f.choice, mode: 'hud', body: { appendChild() {} },
       activeThread: { id: room, type: 'dm' }, hudView: isHudListView ? 'list' : 'conversation', isHudListView,
       allowComposer: !isHudListView, threadRail: null, conversation: null, footer: null, chromeRow: null,
-      connectionNotice: null, authCard: null, diagnostics: null });
+      connectionNotice: null, engineTrouble: null, authCard: null });
   };
   const codexBridge = { setHudView: view => { assert.equal(view, 'list'); render(true); },
     selectThread: id => { room = id; render(false); } };

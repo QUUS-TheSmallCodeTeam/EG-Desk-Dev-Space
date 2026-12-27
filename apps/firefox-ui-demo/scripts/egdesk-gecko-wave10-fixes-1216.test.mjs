@@ -473,6 +473,8 @@ test('W10-05 [P1]: Restored dirty File Card & async board-project hydration keep
       return {
         element: elNode,
         snapshot: () => ({ ...snap }),
+        // Being typed in right after the start: the case that still keeps the old card apart and opens the project beside it.
+        hasInput: () => true,
         openRoot: async () => { throw Object.assign(new Error('expired'), { code: 'ROOT_EXPIRED' }); },
         restoreDraft: async () => {
           snap = { ...snap, fileId: 'file-1', draftId: 'draft-1', dirty: true, sourceConnection: 'reconnect-required' };

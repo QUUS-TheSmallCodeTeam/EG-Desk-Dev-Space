@@ -122,7 +122,7 @@ export function interpolateRevealCamera(fromCamera, toCamera, t) {
  * Computes the Desk safe viewport rect even while 4-sided chrome is display:none
  * during focus mode, falling back to canonical Desk chrome insets.
  */
-export function computeDeskSafeRect({ viewport, railRect, dockRect, bagRect, margin = 24 } = {}) {
+export function computeDeskSafeRect({ viewport, railRect, dockRect, bagRect, margin = 24, cardBarRow = 0 } = {}) {
   const m = Number.isFinite(margin) && margin >= 0 ? margin : 24;
   const rawVw = finiteNum(viewport?.width, 0);
   const rawVh = finiteNum(viewport?.height, 0);
@@ -131,7 +131,8 @@ export function computeDeskSafeRect({ viewport, railRect, dockRect, bagRect, mar
   const hasRail = Number.isFinite(railRect?.height) && railRect.height > 0 && Number.isFinite(railRect?.bottom);
   const hasDock = Number.isFinite(dockRect?.height) && dockRect.height > 0 && Number.isFinite(dockRect?.top);
   const hasBag = Number.isFinite(bagRect?.width) && bagRect.width > 0 && Number.isFinite(bagRect?.right);
-  let top = hasRail ? Math.max(m, railRect.bottom + m) : 52 + m;
+  const belowRail = Math.max(m, finiteNum(cardBarRow, 0));
+  let top = hasRail ? Math.max(m, railRect.bottom + belowRail) : 52 + belowRail;
   let bottom = hasDock ? Math.min(vh - m, dockRect.top - m) : vh - 58 - m;
   let left = hasBag ? Math.max(m, bagRect.right + m) : 123 + m;
   let right = Math.max(left + 1, vw - m);

@@ -240,6 +240,111 @@ export function createOntologyZone(deps) {
     for (const [mark, re] of ONTO_SECRET_PATTERNS) out = out.replace(re, mark);
     return out.replace(ONTO_BASIC_AUTH_RE, (match, tok) => (ontoIsPlausibleBasicToken(tok) ? '[token]' : match));
   }
+  const ONTOLOGY_COPY_FAILED_TEXT = '복사하지 못했습니다';
+  const ONTOLOGY_BRIEF_UNAVAILABLE_TEXT = '표시할 브리프가 없습니다.';
+  function setOntologyNonDestructiveBanner(v2, note) {
+    if (!v2) return;
+    if (v2.bannerNote?.changeId) {
+      v2._secondaryBannerNote = note ? { ...note, forChangeId: v2.bannerNote.changeId } : null;
+      return;
+    }
+    v2._secondaryBannerNote = null;
+    v2.bannerNote = note;
+  }
+  function shouldRestoreOntologyButtonFocus(isAsync, clickedBtn, activeAtClick) {
+    if (!isAsync) return true;
+    const curActive = typeof document !== 'undefined' ? document.activeElement : null;
+    const isEditable = (node) => Boolean(node && (node.tagName === 'INPUT' || node.tagName === 'TEXTAREA' || node.isContentEditable));
+    if (isEditable(curActive) && curActive !== clickedBtn) return false;
+    return curActive === clickedBtn || (curActive == null && activeAtClick == null);
+  }
+  function performOntologyCopyText(text, copyTextHandler, onSettled) {
+    if (typeof text !== 'string' || !text) return false;
+    let settled = false;
+    const safeSettle = (ok, isAsync) => {
+      if (settled) return;
+      settled = true;
+      try { onSettled(ok === true, isAsync === true); } catch { /* UI error never retries write */ }
+    };
+    const injected = typeof copyTextHandler === 'function';
+    let write;
+    let thenFn = null;
+    try {
+      if (injected) {
+        write = copyTextHandler(text);
+        if (typeof write === 'boolean') {
+          safeSettle(write === true, false);
+          return true;
+        }
+      } else {
+        const clip = typeof navigator !== 'undefined' ? navigator?.clipboard : null;
+        if (!clip || typeof clip.writeText !== 'function') {
+          safeSettle(false, false);
+          return true;
+        }
+        write = clip.writeText(text);
+      }
+      if (write != null && (typeof write === 'object' || typeof write === 'function')) {
+        thenFn = write.then;
+      }
+    } catch {
+      safeSettle(false, false);
+      return true;
+    }
+    if (typeof thenFn === 'function') {
+      try {
+        Promise.resolve(write).then(
+          (val) => safeSettle(injected ? val === true : val === undefined, true),
+          () => safeSettle(false, true),
+        );
+      } catch {
+        safeSettle(false, false);
+      }
+    } else {
+      safeSettle(false, false);
+    }
+    return true;
+  }
+  function invokeOntologyBriefOpen(buildPayload, openBriefHandler, onSettled) {
+    let settled = false;
+    const safeSettle = (ok, isAsync, empty) => {
+      if (settled) return;
+      settled = true;
+      try { onSettled({ ok: ok === true, isAsync: isAsync === true, empty: empty === true }); } catch { /* isolate UI */ }
+    };
+    let result;
+    let thenFn = null;
+    try {
+      const payload = buildPayload();
+      if (!payload) {
+        safeSettle(false, false, true);
+        return;
+      }
+      result = openBriefHandler(payload);
+      if (result === true || result?.ok === true) {
+        safeSettle(true, false, false);
+        return;
+      }
+      if (result != null && (typeof result === 'object' || typeof result === 'function')) {
+        thenFn = result.then;
+      }
+    } catch {
+      safeSettle(false, false, false);
+      return;
+    }
+    if (typeof thenFn === 'function') {
+      try {
+        Promise.resolve(result).then(
+          (val) => safeSettle(val === true || val?.ok === true, true, false),
+          () => safeSettle(false, true, false),
+        );
+      } catch {
+        safeSettle(false, false, false);
+      }
+    } else {
+      safeSettle(false, false, false);
+    }
+  }
   const ENTITY_FRAME_PROMOTE_EVENT = ['egdesk', 'ontology', 'promote', 'frame'].join('-');
   const ENTITY_FRAME_PROMOTE_COPY = Object.freeze({
     label: '캔버스에 묶기',
@@ -254,9 +359,30 @@ export function createOntologyZone(deps) {
     const cards = [];
     const seen = new Set();
     for (const card of nodes) {
-      if (!card || !card.id || seen.has(card.id)) continue;
+      if (!card || !card.id || seen.has(card.id) || card.isConnected === false || card.hidden || card.dataset?.closeState) continue;
       const cls = String(card.className || '');
       if (card.classList?.contains?.('egd-ontology-card') || cls.includes('egd-ontology-card')) continue;
+      if (card.classList?.contains?.('egd-side-dock-card') || cls.includes('egd-side-dock-card') || card.dataset?.sideDockPinned === 'true') continue;
+      if (card.dataset?.jointManaged || card.getAttribute?.('data-joint-managed') === 'true') continue;
+      if (card.classList?.contains?.('egd-card-dragging') || cls.includes('egd-card-dragging')
+          || card._memoDragging === true || card._egdImeComposing === true || card._egdInlineEditing === true) {
+        continue;
+      }
+      if (card.dataset?.codexRole === 'auth' || card.getAttribute?.('data-codex-role') === 'auth'
+          || card.authRole === true || card.loginOnly === true
+          || card._contextUserExcluded === true || card.dataset?.egdExcluded === 'true' || card.getAttribute?.('data-egd-excluded') === 'true'
+          || card.userExcluded === true || card.opaque === true || card.private === true || card.isPrivate === true || card.sensitive === true
+          || card.privateBrowsing === true || (typeof card.privateBrowsingId === 'number' && card.privateBrowsingId > 0)
+          || (typeof card._xulBrowser?.browsingContext?.originAttributes?.privateBrowsingId === 'number' && card._xulBrowser.browsingContext.originAttributes.privateBrowsingId > 0)
+          || card._xulBrowser?.browsingContext?.usePrivateBrowsing === true
+          || card._xulBrowser?.loadContext?.usePrivateBrowsing === true
+          || (typeof card._browserIdentity?.privateBrowsingId === 'number' && card._browserIdentity.privateBrowsingId > 0)
+          || (card.dataset && Object.hasOwn(card.dataset, 'private') && String(card.dataset.private).toLowerCase() !== 'false')
+          || (card.dataset && Object.hasOwn(card.dataset, 'sensitive') && String(card.dataset.sensitive).toLowerCase() !== 'false')
+          || (card.getAttribute?.('data-private') != null && String(card.getAttribute('data-private')).toLowerCase() !== 'false')
+          || (card.getAttribute?.('data-sensitive') != null && String(card.getAttribute('data-sensitive')).toLowerCase() !== 'false')) {
+        continue;
+      }
       seen.add(card.id);
       const isBrowser = card.classList?.contains?.('egd-browser-card') || cls.includes('egd-browser-card');
       const isFile = card.classList?.contains?.('egd-file-card') || cls.includes('egd-file-card');
@@ -424,8 +550,12 @@ export function createOntologyZone(deps) {
       create_present: '새로 만듦 · 현재', create_plan: '새로 만듦 · 계획', create_past: '새로 만듦 · 과거', // create_past: round l L117 (Main, real window)
       agent_note: 'Agent 기록', fact_note: '사실', place_topics: '논의 관측', place_sync: '장소 정리',
       conflict_resolve: '충돌 해결', lint_repair: '구조 정리', person_record: '직접 기록',
+      expire_overdue: '기한 지남 정리', memory_shelve: '자동 치움', memory_restore: '되살림', memory_disagreement: '서로 다른 내용 표시',
     }),
     unknownKind: '기록',
+    upkeepSource: '자동 정리',
+    upkeepAsked: '직접 되살림',
+    upkeepMore: (first, more) => `${first} 외 ${more}건`,
     arrow: (from, to) => `${from} → ${to}`,
     created: (names) => `새로: ${names}`,
     unconfirmed: '확인 없는 관측',
@@ -710,6 +840,23 @@ export function createOntologyZone(deps) {
     const value = String(fact.value ?? fact.label ?? '');
     return { target, detail: value.length > WINDOW_LOG_FACT_CLIP ? `${value.slice(0, WINDOW_LOG_FACT_CLIP - 1)}…` : value };
   }
+  // Flag EGDESK_MEMORY_UPKEEP: the same three slots as in helper/egdesk-ontology-window-log.mjs. What was put right in the background never stands before the person's own undo.
+  const WINDOW_LOG_UPKEEP_KINDS = new Set(['expire_overdue', 'memory_shelve', 'memory_restore', 'memory_disagreement']);
+  function windowLogSlotOf(row) {
+    if (row?.kind === 'place_topics' || row?.kind === 'place_sync') return 'place';
+    return WINDOW_LOG_UPKEEP_KINDS.has(row?.kind) || (row?.provenance?.source === 'memory-upkeep' && row.provenance.auto === true) ? 'upkeep' : 'own';
+  }
+  // Such a row names the memory it is about: the thing, and the memory's own words (of several, the first and how many more).
+  function windowLogUpkeepName(graph, entry) {
+    if (!WINDOW_LOG_UPKEEP_KINDS.has(entry?.kind)) return null;
+    const ids = [...(Array.isArray(entry.changes) ? entry.changes : []).map((change) => change?.key), ...(Array.isArray(entry.added) ? entry.added : []).map((item) => item?.record?.target)].filter(Boolean);
+    const nodes = Array.isArray(graph?.nodes) ? graph.nodes : [];
+    const found = nodes.find((node) => node?.type === 'fact' && node.id === ids[0]);
+    if (!found) return null;
+    const value = String(found.value ?? found.label ?? '').replace(/\s+/g, ' ').trim();
+    const shown = value.length > WINDOW_LOG_FACT_CLIP ? `${value.slice(0, WINDOW_LOG_FACT_CLIP - 1)}…` : value;
+    return { target: String(nodes.find((node) => node?.id === found.about)?.label ?? ''), detail: ids.length > 1 ? ONTOLOGY_WINDOW_LOG_TEXT.upkeepMore(shown, ids.length - 1) : shown };
+  }
   function windowLogRows(graph, now = Date.now()) {
     const log = Array.isArray(graph?.membrainLog) ? graph.membrainLog.filter((item) => item && typeof item === 'object') : [];
     const PROH_STATUS = new Set(['prohibited', 'forbidden', 'do_not_remember', 'forbid', 'tombstoned']);
@@ -727,10 +874,9 @@ export function createOntologyZone(deps) {
       || PROH_STATUS.has(low(item.status)) || PROH_STATUS.has(low(item.snapshotStatus))
       || PROH_POLICY.has(low(item.memoryPolicy)) || PROH_TYPE.has(low(item.type)) || PROH_TYPE.has(low(item.kind))
     ));
-    const isPlaceObs = (item) => item?.kind === 'place_topics' || item?.kind === 'place_sync';
     const reversible = item => !item.revertedAt && !isProhEntry(item) && !(item.removed ?? []).some(row => !row?.record);
-    const newestUser = [...log].reverse().find((item) => reversible(item) && !isPlaceObs(item));
-    const newestPlace = [...log].reverse().find((item) => reversible(item) && isPlaceObs(item));
+    const newestOf = (slot) => [...log].reverse().find((item) => reversible(item) && windowLogSlotOf(item) === slot);
+    const newest = { place: newestOf('place'), upkeep: newestOf('upkeep'), own: newestOf('own') };
     const blocked = new Set();
     const addBlocked = (v) => { if (typeof v === 'string' && v.trim()) blocked.add(v.trim()); };
     for (const list of [graph?.prohibitions, graph?.tombstones, graph?.doNotRemember, graph?.forbidRules]) {
@@ -797,7 +943,7 @@ export function createOntologyZone(deps) {
       }
       const snapshot = (Array.isArray(graph?.snapshots) ? graph.snapshots : []).find((item) => item?.snapshotId === entry.snapshotId);
       const snapshotNode = (Array.isArray(entry.added) ? entry.added : []).find((item) => item?.collection === 'nodes' && item.record?.snapshotId === entry.snapshotId && entry.snapshotId);
-      const factName = typeof windowLogFactName === 'function' ? windowLogFactName(graph, entry) : null;
+      const factName = windowLogUpkeepName(graph, entry) || (typeof windowLogFactName === 'function' ? windowLogFactName(graph, entry) : null);
       const target = factName?.target || (snapshot ? windowLogNodeLabel(graph, entry, snapshot.id) : '') || snapshotNode?.record?.label || windowLogNodeLabel(graph, entry, entry.subjectId) || '';
       let detail = '';
       if (factName?.detail) detail = factName.detail;
@@ -812,14 +958,15 @@ export function createOntologyZone(deps) {
       if (provenance.scope === 'agent') {
         const note = (Array.isArray(entry.added) ? entry.added : []).find((item) => item?.record?.scope?.agentLabel);
         source = agentOnly(note?.record?.scope?.agentLabel || unknownAgent);
-      } else if (provenance.confirmedByPerson === false) source = T.unconfirmed;
+      } else if (windowLogSlotOf(entry) === 'upkeep') source = provenance.auto === false ? T.upkeepAsked : T.upkeepSource;
+      else if (provenance.confirmedByPerson === false) source = T.unconfirmed;
       // L132: the room's name, else the piece of the message, else 'no source' (only when both are missing)
       else source = (typeof provenance.roomName === 'string' && wlRedact(provenance.roomName)) || (typeof provenance.messageSnippet === 'string' && wlRedact(provenance.messageSnippet)) || T.noSource;
       const at = Date.parse(entry.at);
       return {
         changeId: String(entry.changeId ?? ''), kind: String(entry.kind ?? ''), kindLabel: ownKind(entry.kind),
         target: wlRedact(String(target)), detail: wlRedact(detail), source, snippet: typeof provenance.messageSnippet === 'string' ? wlRedact(provenance.messageSnippet) : '',
-        when: windowLogAgo(at, now), reverted: Boolean(entry.revertedAt), canRevert: graph?.windowLog === true && !entry.revertedAt && (isPlaceObs(entry) ? newestPlace === entry : newestUser === entry),
+        when: windowLogAgo(at, now), reverted: Boolean(entry.revertedAt), canRevert: graph?.windowLog === true && !entry.revertedAt && newest[windowLogSlotOf(entry)] === entry,
         subjectId: String(entry.subjectId ?? ''),
         ...(typeof logLinkRowMarks === 'function' ? logLinkRowMarks(graph, entry) : {}),
         // Lane ONTOLINK: the turn this entry stored, only while the bridge marks the graph (AUTO on). typeof: a test evaluates this block on its own, without the zone's deps.
@@ -837,7 +984,11 @@ export function createOntologyZone(deps) {
       }
       rows.push({ ...row, count: 1 });
     }
-    return rows.slice(0, WINDOW_LOG_ROWS);
+    const shown = rows.slice(0, WINDOW_LOG_ROWS);
+    // Many rows of the upkeep never push the person's own undo off the list.
+    const own = rows.find((row) => row.canRevert && row.changeId === String(newest.own?.changeId ?? ''));
+    if (own && !shown.includes(own) && log.some((item) => windowLogSlotOf(item) === 'upkeep')) shown[shown.length - 1] = own;
+    return shown;
   }
   // What a conversation just made (a create or a structure change, not reverted, within a day): the occurrences and the new concept nodes the map marks as new.
   function windowLogNewMarks(graph, now = Date.now()) {
@@ -977,6 +1128,7 @@ export function createOntologyZone(deps) {
   function ontoSinceRoot(stage) { try { return stage?.ownerDocument?.documentElement || null; } catch { return null; } }
   // Look on, flag on: the only case in which anything is changed. Everything before it only reads.
   function ontoSinceActive(stage) {
+    if (stage?.inert) return false;
     try { return recordLinks?.sinceOn?.() === true && (recordLinks?.designOn?.() === true || ontoSinceRoot(stage)?.classList?.contains('egd-design-virtual') === true); } catch { return false; }
   }
   function ontoSinceStep(stage) {
@@ -1146,25 +1298,53 @@ export function createOntologyZone(deps) {
     }
     return localState._mapV2;
   }
-  function bindMapV2AutoReload(card, v2) {
+  function bindMapV2AutoReload(card, v2, stage) {
     if (!card || card._mapV2RefreshBound) return;
     card._mapV2RefreshBound = true;
     const triggerAutoReload = () => {
+      if (stage?.inert) return;
       if (card._ontologyGraph?.mapV2 !== true || card._ontologyReloading || v2.reloading || typeof card._ontologyReload !== 'function') return;
       const now = Date.now();
       if (now - v2.lastAutoReloadAt < 1500) return;
       v2.lastAutoReloadAt = now;
       void card._ontologyReload();
     };
+    // Reloading between pointerdown and click replaces the button before it can hand off the draft.
+    const deferTalkReload = ev => {
+      const button = ev?.target?.closest?.('[data-testid="ontology-loop-forbid-talk"], [data-testid="ontology-loop-correct-talk"]');
+      if (!button) return false;
+      button.addEventListener('click', triggerAutoReload, { once: true });
+      return true;
+    };
+    // Pressing a talk button can move focus from the composer to the map stage.
+    const pointerRoot = card.ownerDocument || card;
+    let pressingTalk = false;
+    const endTalkPress = () => {
+      if (!pressingTalk) return;
+      pressingTalk = false;
+      pointerRoot.removeEventListener('pointerup', endTalkPress, true);
+      pointerRoot.removeEventListener('pointercancel', endTalkPress, true);
+    };
     const onCardPointerDown = (ev) => {
+      endTalkPress();
+      if (ev?.target?.closest?.('.egd-ontology-sources')) return;
       if (card.classList?.contains?.('egd-entity-active')) return;
       if (ev?.target?.closest?.('.egd-ontology-mapv2-refresh-btn, .egd-ontology-human-more-wrap')) return;
+      if (deferTalkReload(ev)) {
+        pressingTalk = true;
+        pointerRoot.addEventListener('pointerup', endTalkPress, true);
+        pointerRoot.addEventListener('pointercancel', endTalkPress, true);
+        return;
+      }
       triggerAutoReload();
     };
     const onCardFocusIn = (ev) => {
+      if (pressingTalk) return;
+      if (ev?.target?.closest?.('.egd-ontology-sources')) return;
       if (ev?.target?.closest?.('.egd-ontology-human-more-wrap')) return;
       if (card.classList?.contains?.('egd-entity-active') && !ev?.relatedTarget) return;
       if (ev?.relatedTarget && card.contains?.(ev.relatedTarget)) return;
+      if (deferTalkReload(ev)) return;
       triggerAutoReload();
     };
     const onWindowFocus = () => {
@@ -1178,6 +1358,7 @@ export function createOntologyZone(deps) {
       window.addEventListener('focus', onWindowFocus);
     }
     card._mapV2Cleanup = () => {
+      endTalkPress();
       card.removeEventListener?.('pointerdown', onCardPointerDown, { capture: true });
       card.removeEventListener?.('focusin', onCardFocusIn);
       if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
@@ -1415,6 +1596,7 @@ export function createOntologyZone(deps) {
     } else if (
       directCtx?.canMutate === true
       && selected.superseded === true
+      && !selected.putAway // nothing took its place; the memory tab brings it back
       && selected.factId
       && typeof directCtx?.onResolveConflict === 'function'
     ) {
@@ -1641,6 +1823,13 @@ export function createOntologyZone(deps) {
     });
   }
 
+  // With EGDESK_DESK_AUTHORING_PLUS on (default off) a summary is handed over as what it is made from, the view and the graph of this same moment,
+  // and becomes widget cards. `legacyBrief` still makes the older one, for when there is too little for the cards.
+  function ontologyBriefRequest(native, legacyBrief) {
+    const openNative = deps?.state?.deskAuthoringPlusUi === true && typeof onOpenVisualBrief?.openNativeOntologyBrief === 'function'
+      ? onOpenVisualBrief.openNativeOntologyBrief : null;
+    return openNative ? { build: () => ({ ...native, legacyBrief }), open: openNative } : { build: legacyBrief, open: null };
+  }
   function launchResourceTimelineVisualBrief({ mapV2, graph, v2, rtModel = null, openResourceBriefHandler, openBriefHandler }) {
     if (typeof mapV2?.buildResourceTimelineVisualBrief !== 'function') return;
     const model = rtModel || buildResourceTimelineModelForGraph(mapV2, graph, v2);
@@ -1936,30 +2125,14 @@ export function createOntologyZone(deps) {
     const edgesByNodeId = new Map();
     const nodeElMap = new Map();
     const nodeRecordMap = new Map();
-    const patternId = `egd-onto-graph-dots-${String(humanCard?.id || 'card').replace(/[^A-Za-z0-9_-]/g, '_')}`;
-
-    const defs = svgEl('defs', {},
-      svgEl('pattern', {
-        id: patternId,
-        width: '24',
-        height: '24',
-        patternUnits: 'userSpaceOnUse',
-      },
-      svgEl('circle', {
-        cx: '2',
-        cy: '2',
-        r: '1',
-        fill: 'var(--egd-outline, rgba(130, 140, 160, 0.24))',
-      })),
-    );
-
+    // It only takes the press on empty ground. Dots here stayed put while the map moved over them.
     const bgRect = svgEl('rect', {
       class: 'egd-ontology-graph-bg',
       x: String(vb.x),
       y: String(vb.y),
       width: String(vb.width),
       height: String(vb.height),
-      fill: `url(#${patternId})`,
+      fill: 'transparent',
       onclick: (ev) => {
         ev?.stopPropagation?.();
         if (v2._suppressGraphBgClick) {
@@ -2488,7 +2661,7 @@ export function createOntologyZone(deps) {
         height: String(bgH),
         rx: '5',
         ry: '5',
-        fill: 'var(--egdv-onto-surface, var(--egd-surface-elevated, #FAF7F2))',
+        fill: 'var(--egd-surface-elevated, #FAF7F2)',
         opacity: '1',
         style: { pointerEvents: 'none' },
       });
@@ -2608,7 +2781,7 @@ export function createOntologyZone(deps) {
         searchActive: gvm.searchActive ? 'true' : 'false',
         searchMatches: String(gvm.searchMatchCount || 0),
       },
-    }, defs, bgRect, cameraGroup);
+    }, bgRect, cameraGroup);
 
     const startPan = (ev) => {
       if (ev?.target?.closest?.('.egd-ontology-graph-node, .egd-ontology-graph-controls, .egd-ontology-graph-node-card')) return;
@@ -2661,7 +2834,7 @@ export function createOntologyZone(deps) {
         gap: '4px',
         padding: '4px',
         borderRadius: '999px',
-        border: '1px solid color-mix(in srgb, var(--egdv-onto-on-surface-variant, var(--egd-on-surface-variant, #646a61)) 86%, var(--egdv-onto-surface-elevated, var(--egd-surface-elevated, #ffffff)))',
+        border: '1px solid var(--egdv-edge, var(--egd-outline, rgba(128,128,128,0.28)))',
         background: 'var(--egdv-onto-surface-elevated, var(--egd-surface-elevated, var(--egd-surface, #ffffff)))',
       },
     },
@@ -2693,7 +2866,7 @@ export function createOntologyZone(deps) {
     );
 
     const summaryBase = typeof A.graphFocusSummary === 'function'
-      ? A.graphFocusSummary(gvm.subjectCount, gvm.edgeCount)
+      ? A.graphFocusSummary(gvm.subjectCount, gvm.edgeCount, gvm.totalSubjectCount)
       : `${gvm.subjectCount} / ${gvm.edgeCount}`;
     const liveSummaryBit = gvm.liveResourceCount > 0 && typeof A.graphLiveResourcesCount === 'function'
       ? A.graphLiveResourcesCount(gvm.liveResourceCount)
@@ -2745,7 +2918,7 @@ export function createOntologyZone(deps) {
         padding: '4px 10px',
         borderRadius: '999px',
         fontSize: '11px',
-        border: '1px solid var(--egd-outline, rgba(128,128,128,0.22))',
+        border: '1px solid var(--egdv-quiet-edge, var(--egd-outline, rgba(128,128,128,0.22)))',
         background: 'var(--egd-surface-elevated, var(--egd-surface, #ffffff))',
         maxWidth: 'calc(100% - 24px)',
         overflow: 'hidden',
@@ -2777,12 +2950,15 @@ export function createOntologyZone(deps) {
             : selectedNode.kind === 'fact'
               ? (A.graphNodeKindFact || '')
               : (A.graphNodeKindSubject || '');
+      // The line under this one already gives the reading and counts down to the reset. A protected balance is said nowhere else.
+      const liveBadge = [A.resourceTimelineLiveBadge, A.resourceTimelinePerishableBadge].includes(selectedNode.liveBadge) ? '' : selectedNode.liveBadge;
       const metaBits = [
         kindLabel,
-        selectedNode.isLiveResource ? (selectedNode.liveBadge || '') : '',
+        selectedNode.isLiveResource ? (liveBadge || '') : '',
         layerLabel,
         typeof A.graphNodeFactsCount === 'function' && selectedNode.kind === 'subject' ? A.graphNodeFactsCount(selectedNode.activeFactCount) : '',
-        typeof A.graphNodeLinksCount === 'function' ? A.graphNodeLinksCount(selectedNode.neighborCount) : '',
+        // Nothing records a link to a live reading, so its count could only ever say 0.
+        typeof A.graphNodeLinksCount === 'function' && !selectedNode.isLiveResource ? A.graphNodeLinksCount(selectedNode.neighborCount) : '',
       ].filter((v, idx, arr) => Boolean(v) && arr.indexOf(v) === idx);
 
       const cardActions = [];
@@ -2815,7 +2991,7 @@ export function createOntologyZone(deps) {
           }, A.viewSwitchTimeline || A.resourceTimelinePill));
         }
       } else {
-        if (selectedNode.subjectId) {
+        if (selectedNode.subjectId && graph?.readerOnly !== true) {
           cardActions.push(el('button', {
             type: 'button',
             class: 'egd-ontology-human-filter-btn egd-ontology-graph-card-action',
@@ -2971,7 +3147,7 @@ export function createOntologyZone(deps) {
           zIndex: '5',
           padding: '10px 12px',
           borderRadius: '12px',
-          border: '2px solid var(--egd-outline, rgba(128,128,128,0.28))',
+          border: '1px solid var(--egdv-edge, var(--egd-outline, rgba(128,128,128,0.28)))',
           background: 'var(--egd-surface-elevated, var(--egd-surface, #ffffff))',
           display: 'flex',
           flexDirection: 'column',
@@ -3028,7 +3204,7 @@ export function createOntologyZone(deps) {
       if (escWin && typeof escWin.addEventListener === 'function') {
         const onGraphCardEsc = (ev) => {
           if (ev?.key !== 'Escape' || ev?.defaultPrevented || ev?.isComposing || ev?.keyCode === 229) return;
-          if (!v2.graphCardOpen || v2.viewMode !== 'graph' || v2.debugMode) return;
+          if (stage?.inert || !v2.graphCardOpen || v2.viewMode !== 'graph' || v2.debugMode) return;
           if (humanCard && (humanCard.hidden || humanCard.isConnected === false)) return;
           ev?.preventDefault?.();
           ev?.stopPropagation?.();
@@ -3076,7 +3252,7 @@ export function createOntologyZone(deps) {
         flex: '1 1 auto',
         height: '100%',
         minHeight: hvm?.compact ? '220px' : '240px',
-        borderRadius: '14px',
+        borderRadius: 'var(--egdv-onto-map-radius, 14px)',
         border: '1px solid var(--egd-outline, rgba(128,128,128,0.24))',
         background: 'var(--egd-surface-elevated, var(--egd-surface, transparent))',
         overflow: 'hidden',
@@ -3310,6 +3486,131 @@ export function createOntologyZone(deps) {
   // exposing it in the rendered or serializable card state.
   const pendingWikiInteractions = new WeakMap();
 
+  // The memory tab over what the upkeep put right in the background (flag EGDESK_MEMORY_UPKEEP; the bridge marks the graph with upkeep: true). Nothing is asked for without the mark, and
+  // with it only while that tab is open: once for every graph that was read, and again when the person asks. Leaving the tab forgets all of it.
+  const UPKEEP_NOTICE_ROWS = 3;
+  function resetUpkeep(v2) {
+    Object.assign(v2, { upkeepGen: (v2.upkeepGen || 0) + 1, upkeepVisit: {}, upkeepLoadedFor: null, upkeepNotices: [], upkeepHistory: null, upkeepFailed: false, upkeepTidied: false,
+      upkeepBusy: null, upkeepReading: null, upkeepDismissing: new Set(), upkeepNote: null, wikiAgentId: null });
+  }
+  async function loadUpkeep(v2, graph, stage, rerender) {
+    const gen = v2.upkeepGen = (v2.upkeepGen || 0) + 1;
+    v2.upkeepLoadedFor = graph;
+    const read = (path) => postOntologyAction(path, null).then((res) => (res.ok ? res.result : null), () => null);
+    const [notices, history] = await Promise.all([read('upkeep/notices'), read('upkeep/history')]);
+    if (gen !== v2.upkeepGen || v2.viewMode !== 'wiki' || stage.isConnected === false) return;
+    if (Array.isArray(notices?.notices)) v2.upkeepNotices = notices.notices;
+    if (history) v2.upkeepHistory = history;
+    v2.upkeepFailed = !history;
+    if (!v2.searchComposing) rerender();
+  }
+  const dismissUpkeepNotice = (id) => postOntologyAction(`upkeep/notices/${id}/dismiss`);
+  async function confirmUpkeepNotice({ v2, H, rerender }, id) {
+    const visit = v2.upkeepVisit, sending = v2.upkeepDismissing ||= new Set();
+    if (sending.has(id)) return;
+    sending.add(id);
+    let seen = false;
+    try {
+      const res = await dismissUpkeepNotice(id);
+      seen = res.ok || res.result?.code === 'ONTOLOGY_NOTICE_NOT_FOUND'; // already confirmed somewhere else
+    } catch { /* it stays, and says so */ }
+    sending.delete(id);
+    if (visit !== v2.upkeepVisit) return;
+    if (seen) v2.upkeepNotices = v2.upkeepNotices.filter((notice) => notice.id !== id);
+    else v2.upkeepNote = { key: id, text: H.upkeepNoticeSeenFailed, tone: 'error' };
+    rerender();
+  }
+  /** One at a time, until what was read after it is there: a history read before the next one would stand over the mark on that row. */
+  async function undoUpkeep({ v2, H, stage, graph, rerender, reloadWiki }, row) {
+    if (v2.upkeepBusy || !row.undo) return;
+    const undo = row.undo, visit = v2.upkeepVisit;
+    v2.upkeepBusy = row.key;
+    v2.upkeepNote = null;
+    rerender();
+    let back = false, note = { key: row.key, text: H.upkeepUndoFailed, tone: 'error' };
+    try {
+      const res = await postOntologyAction(undo.path, undo.body), result = res.result;
+      if (res.ok && (result?.status === 'restored' || result?.status === 'reverted')) { back = true; note = { key: row.key, text: undo.done, tone: 'ok' }; }
+      else if (res.ok && (result?.status === 'noop' || result?.reason === 'already_reverted')) { back = true; note = null; } // brought back somewhere else: the mark on the row says it
+      else if (result?.reason === 'changed_since' || result?.reason === 'not_latest') note = { ...note, text: H.upkeepChangedSince };
+    } catch { /* the note says so */ }
+    const here = visit === v2.upkeepVisit, stillHere = () => here && visit === v2.upkeepVisit;
+    if (here) {
+      if (back) row.source.undone = true;
+      Object.assign(v2, { upkeepBusy: back ? row.key : null, upkeepNote: note });
+      rerender();
+    }
+    if (!back) return;
+    try {
+      if (undo.kind !== 'page') await stage._ontologyReloadLog?.(); // the memory is in the other views again, also when the person went there meanwhile
+      if (stillHere() && (undo.kind === 'page' || v2.upkeepLoadedFor === graph)) { // a new graph brought its own history
+        v2.upkeepLoadedFor = null;
+        if (undo.kind === 'page') await reloadWiki(); else rerender();
+      }
+      for (let read = null; stillHere() && v2.upkeepReading !== read;) await (read = v2.upkeepReading);
+    } finally {
+      if (stillHere()) {
+        v2.upkeepBusy = null;
+        if (!v2.searchComposing) rerender();
+      }
+    }
+  }
+  /** What stands over and in the list of the memory tab. keep(node) puts the focus back where it was when the node is drawn again. */
+  function upkeepNoticeNodes(ctx, keep) {
+    const v2 = ctx.v2, H = ctx.H, notices = v2.upkeepNotices || [], more = notices.length - UPKEEP_NOTICE_ROWS;
+    if (!notices.length) return [];
+    return [el('div', { class: 'egd-ontology-upkeep-notices', role: 'status' },
+      ...notices.slice(0, UPKEEP_NOTICE_ROWS).map((notice) => el('div', { class: 'egd-ontology-upkeep-notice', data: { testid: 'ontology-upkeep-notice' } },
+        el('span', { class: 'egd-ontology-upkeep-notice-text' }, String(notice.text || '')),
+        ...upkeepNoteNodes(v2, notice.id),
+        keep(el('button', {
+          type: 'button', class: 'egd-ontology-human-filter-btn', data: { testid: 'ontology-upkeep-notice-dismiss', key: notice.id },
+          onclick: (ev) => { ev?.stopPropagation?.(); void confirmUpkeepNotice(ctx, notice.id); },
+        }, H.upkeepNoticeSeen)))),
+      ...(more > 0 ? [el('span', { class: 'egd-ontology-upkeep-more', data: { testid: 'ontology-upkeep-notice-more' } }, H.upkeepNoticeMore(more))] : []))];
+  }
+  function upkeepNoteNodes(v2, key) {
+    const note = v2.upkeepNote?.key === key ? v2.upkeepNote : null;
+    return note ? [el('span', { class: 'egd-ontology-upkeep-note', role: note.tone === 'error' ? 'alert' : 'status', data: { testid: 'ontology-upkeep-note', tone: note.tone } }, note.text)] : [];
+  }
+  /** A row of buttons of which one is pressed. options: [{ key, label, on, press }] */
+  function wikiChoiceNode({ label, testidOf, options }, keep) {
+    return el('div', { class: 'egd-ontology-human-filters egd-ontology-upkeep-bar', role: 'group', 'aria-label': label }, ...options.map(({ key, label: text, on, press }) => keep(el('button', {
+      type: 'button', class: 'egd-ontology-human-filter-btn', 'aria-pressed': on ? 'true' : 'false', data: { testid: testidOf(key), key },
+      onclick: (ev) => { ev?.stopPropagation?.(); press(); },
+    }, text))));
+  }
+  function upkeepListNodes(ctx, rows, keep) {
+    const v2 = ctx.v2, H = ctx.H, query = String(v2.searchQuery || '').trim(), needle = query.toLowerCase();
+    const shown = needle ? rows.filter((row) => [row.title, row.about, row.detail, row.reason].some((text) => text.toLowerCase().includes(needle))) : rows;
+    const line = (testid, text, role = null) => el('div', { class: 'egd-ontology-human-empty', role, data: { testid } }, text);
+    if (!v2.upkeepHistory && !v2.upkeepFailed) return [line('ontology-upkeep-loading', H.upkeepLoading, 'status')];
+    const cards = shown.map((row) => {
+      const busy = v2.upkeepBusy === row.key;
+      return keep(el('article', { class: 'egd-ontology-wiki-row egd-ontology-upkeep-item', tabindex: '-1', data: { testid: 'ontology-upkeep-item', key: row.key } },
+        el('div', { class: 'egd-ontology-wiki-row-main' },
+          el('div', { class: 'egd-ontology-wiki-row-head' },
+            el('span', { class: 'egd-ontology-human-owner-badge egd-ontology-upkeep-reason' }, row.reason),
+            ...(row.about ? [el('span', { class: 'egd-ontology-upkeep-about' }, row.about)] : []),
+            el('time', { class: 'egd-ontology-upkeep-when', datetime: row.at }, ctx.mapV2.formatHumanTime(row.at))),
+          el('strong', { class: 'egd-ontology-wiki-row-title egd-ontology-upkeep-title' }, row.title),
+          ...(row.detail ? [el('p', { class: 'egd-ontology-wiki-row-summary' }, row.detail)] : []),
+          ...upkeepNoteNodes(v2, row.key)),
+        el('div', { class: 'egd-ontology-wiki-row-actions' },
+          ...(row.undone ? [el('span', { class: 'egd-ontology-upkeep-undone', data: { testid: 'ontology-upkeep-undone' } }, H.upkeepUndone)]
+            : row.undo ? [keep(el('button', {
+              type: 'button', class: 'egd-ontology-human-filter-btn', 'aria-label': H.upkeepUndoOf(row.title), 'aria-disabled': v2.upkeepBusy ? 'true' : null, // not disabled: the focus stays on it
+              data: { testid: 'ontology-upkeep-undo', key: row.key },
+              onclick: (ev) => { ev?.stopPropagation?.(); void undoUpkeep(ctx, row); },
+            }, busy ? H.upkeepUndoing : H.upkeepUndo))] : []))));
+    });
+    return [
+      ...(v2.upkeepFailed ? [line('ontology-upkeep-failed', H.upkeepFailed, 'alert')] : []),
+      ...(cards.length ? [el('div', { class: 'egd-ontology-wiki-list', data: { testid: 'ontology-upkeep-panel' } }, ...cards)]
+        : v2.upkeepHistory ? [line('ontology-upkeep-empty', needle && rows.length ? H.upkeepSearchEmpty(query) : H.upkeepEmpty)] : []),
+    ];
+  }
+
   function renderOntologyMapV2(stage, graph, localState) {
     const mapV2 = recordLinks?.mapV2Module?.() || null;
     if (!mapV2 || typeof mapV2.buildOntologyWorldModel !== 'function' || !mapV2.ONTOLOGY_MAP_V2_TEXT) return false;
@@ -3343,7 +3644,7 @@ export function createOntologyZone(deps) {
         if (graph?.mapV2 === true) humanCard.dataset.ontologyHumanMap = 'true';
         else if (humanCard.dataset?.ontologyHumanMap !== undefined) delete humanCard.dataset.ontologyHumanMap;
         recordLinks?.fitCardToViewport?.(humanCard);
-        bindMapV2AutoReload(humanCard, v2);
+        bindMapV2AutoReload(humanCard, v2, stage);
       }
       const worldLoopOn = worldLoopEnabled(mapV2); // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
       const worldLoopFocus = worldLoopOn ? worldLoopConsumeFocus(localState, v2) : { pendingFactIds: null, pendingSnapshotIds: null, pendingUsedItems: null, hasFocus: false }; // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
@@ -3370,6 +3671,8 @@ export function createOntologyZone(deps) {
           const activeTid = activeEl.dataset?.testid || '';
           if (activeTid === 'ontology-human-topic' && activeEl.dataset?.subjectId) {
             restoreFocus = { kind: 'topic', subjectId: activeEl.dataset.subjectId };
+          } else if (activeEl.dataset?.readerKey) {
+            restoreFocus = { kind: 'reader', focus: activeEl.dataset.readerKey };
           } else if (activeTid === 'ontology-human-debug-toggle') {
             restoreFocus = { kind: 'debug-toggle' };
           } else if (activeTid === 'ontology-human-search') {
@@ -3378,6 +3681,8 @@ export function createOntologyZone(deps) {
             restoreFocus = { kind: 'wiki-inspect', itemType: activeEl.dataset.itemType, entryId: activeEl.dataset.entryId };
           } else if (activeTid.startsWith('ontology-view-tab-') || activeTid === 'ontology-human-resource-timeline-toggle') {
             restoreFocus = { kind: 'view-tab', testid: activeTid };
+          } else if (activeTid.startsWith('ontology-upkeep-') || activeTid === 'ontology-agent-wiki-agent') {
+            restoreFocus = { kind: 'upkeep', testid: activeTid, key: activeEl.dataset.key || '' };
           } else if (activeTid === 'ontology-human-jump-source') {
             restoreFocus = { kind: 'jump' };
           } else if (activeTid === 'ontology-human-provenance-close') {
@@ -3408,12 +3713,30 @@ export function createOntologyZone(deps) {
             for (let k = 0; k < s.length; k += 1) { h ^= s.charCodeAt(k); h = Math.imul(h, 16777619) >>> 0; }
             h ^= 31; h = Math.imul(h, 16777619) >>> 0;
           };
-          step(ns.length); step(es.length); step(cs.length); step(g.updatedAt || '');
+          step(ns.length); step(es.length); step(cs.length); step(g.updatedAt || ''); step(g.readerOnly);
+          for (const f of Array.isArray(g.snapshots) ? g.snapshots : []) {
+            step(f?.snapshotId); step(f?.timeSlice); step(f?.status); step(f?.evidenceAt); step(f?.continuesFrom);
+          }
+          for (const p of Array.isArray(g.occurrences) ? g.occurrences : []) {
+            step(p?.refId); step(p?.snapshotId); step(p?.conceptId); step(p?.parentRef); step(p?.layer); step(p?.label); step(p?.order);
+          }
+          for (const e of Array.isArray(g.referenceEdges) ? g.referenceEdges : []) {
+            step(e?.sourceRef); step(e?.relation); step(e?.targetRef);
+          }
+          for (const row of Array.isArray(g.readerEvidence) ? g.readerEvidence : []) {
+            step(row?.refId); step(row?.snapshotId); step(row?.at); step(row?.state); step(row?.stale);
+            step(row?.kind); step(row?.aspect); step(row?.environment); step(row?.source); step(row?.timeSlice);
+            step(row?.provider); step(row?.feature); step(row?.version); step(row?.target);
+            for (const s of Array.isArray(row?.statements) ? row.statements : []) {
+              step(s?.source); step(s?.at); step(s?.state); step(s?.stale); step(s?.timeSlice); step(s?.aspect); step(s?.kind);
+            }
+          }
           for (let k = 0; k < ns.length; k += 1) {
             const n = ns[k];
             if (!n) continue;
             step(n.id); step(n.label); if (n.value !== undefined) step(n.value);
             if (n.prohibited) step('P'); if (n.supersededBy) step(n.supersededBy);
+            if (n.expiredAt || n.shelvedAt) step(n.status); // put away or brought back by the upkeep (flag EGDESK_MEMORY_UPKEEP)
           }
           for (let k = 0; k < cs.length; k += 1) {
             const c = cs[k];
@@ -3466,6 +3789,10 @@ export function createOntologyZone(deps) {
             v2.quickAddOpen === true ? 1 : 0,
             v2.bannerNote?.text || '',
             v2.bannerNote?.tone || '',
+            v2.bannerNote?.changeId || '',
+            v2._secondaryBannerNote?.text || '',
+            v2._secondaryBannerNote?.tone || '',
+            v2._secondaryBannerNote?.forChangeId || '',
             v2.actionNote?.text || '',
             v2.actionNote?.tone || '',
             v2.roomId || 'all',
@@ -3473,6 +3800,7 @@ export function createOntologyZone(deps) {
             v2.selectedKey || '',
             v2.logsOpen === true ? 1 : 0,
             v2.copiedSubjectId || '',
+            v2.copiedItemKey || '',
             v2.reloading === true ? 1 : 0,
             v2.resourceTimelineLoading === true ? 1 : 0,
             v2.resourceTimelineOffline === true ? 1 : 0,
@@ -3512,16 +3840,11 @@ export function createOntologyZone(deps) {
         }; // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
         const buildHvm = (opts) => (worldLoopOn ? mapV2.buildOntologyWorldLoopModel(graph, { ...opts, pendingFactIds: worldLoopFocus.pendingFactIds, pendingSnapshotIds: worldLoopFocus.pendingSnapshotIds, pendingUsedItems: worldLoopFocus.pendingUsedItems, sourceExists: typeof recordLinks?.sourceExists === 'function' ? (cid, aid) => recordLinks.sourceExists(cid, aid) : null }) : mapV2.buildOntologyHumanModel(graph, opts)); // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
         let hvm = buildHvm(hvmOpts); // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
-        if (v2.humanFilter === 'conflicts' && hvm.totalConflictCount === 0 && v2.bannerNote?.tone === 'ok') {
+        if (v2.humanFilter === 'conflicts' && hvm.totalConflictCount === 0 && v2.bannerNote?.tone === 'ok' && v2.bannerNote?.source !== 'copy') {
           v2.humanFilter = 'all';
           const clearedOpts = { ...hvmOpts };
           delete clearedOpts.filter;
           hvm = buildHvm(clearedOpts);
-        }
-        if (humanCard && H.headerLensHuman) {
-          const lensEl = humanCard.querySelector?.('.egd-ontology-header-lens')
-            || (humanCard._egdChromeSubbarNode?.classList?.contains?.('egd-ontology-header-lens') ? humanCard._egdChromeSubbarNode : null);
-          if (lensEl) lensEl.textContent = H.headerLensHuman;
         }
         const barWrapMaxWidth = 840;
         v2.humanLayout = hvm.layout;
@@ -3548,7 +3871,7 @@ export function createOntologyZone(deps) {
               v2._resizeRenderRaf = 0;
             };
             const ro = new ResizeObserver((entries) => {
-              if (stage.isConnected === false || humanCard.isConnected === false || v2.debugMode === true) return;
+              if (stage.inert || stage.isConnected === false || humanCard.isConnected === false || v2.debugMode === true) return;
               if (recordLinks?.humanMapOn?.() !== true) return;
               const last = entries?.[entries.length - 1];
               const w = Number(last?.contentRect?.width) || Number(stage.clientWidth) || Number(humanCard?.clientWidth) || 0;
@@ -3569,7 +3892,7 @@ export function createOntologyZone(deps) {
                 if (v2._resizeRenderRaf) return;
                 v2._resizeRenderRaf = rafApi.raf(() => {
                   v2._resizeRenderRaf = 0;
-                  if (stage.isConnected === false || humanCard.isConnected === false || v2.debugMode === true) return;
+                  if (stage.inert || stage.isConnected === false || humanCard.isConnected === false || v2.debugMode === true) return;
                   if (recordLinks?.humanMapOn?.() !== true) return;
                   const latestW = Number(stage.clientWidth) || Number(humanCard?.clientWidth) || v2.humanObservedWidth || 0;
                   if (latestW > 0) v2.humanObservedWidth = latestW;
@@ -3592,6 +3915,13 @@ export function createOntologyZone(deps) {
           } catch { /* ignore */ }
         }
         const prevHumanSubjectId = v2.humanSubjectId;
+        // A read-only observation opens on the scene once. A user's later
+        // switch to the graph survives refreshes and changes of subject.
+        if (humanDesignOn && graph?.readerOnly === true && !prevHumanSubjectId && hvm.focusedTopic?.reader
+            && v2.viewMode === 'graph' && !v2.humanResourceTimeline && !v2.searchQuery) {
+          v2.viewMode = 'list';
+          v2.prevNonTimelineViewMode = 'list';
+        }
         if (worldLoopOn && worldLoopFocus.hasFocus && Array.isArray(hvm.highlightedKeys)) { v2.worldLoopHighlightedKeys = new Set(hvm.highlightedKeys); v2.worldLoopHighlightKey = hvm.selectedKey || ''; v2.worldLoopUsedMemories = Array.isArray(hvm.usedMemories) && hvm.usedMemories.length > 1 ? hvm.usedMemories : null; } // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
         if (humanCard?._ontologyReloading === true && (pendingConceptId || pendingSnapshotId) && typeof mapV2.findSubjectAndItemForFocus === 'function') {
           const checkWorld = mapV2.buildOntologyWorldModel(graph, { roomId: 'all', subjectId: null, ...(factSplitActive ? { factSplit: true } : (graph?.factSplit === true ? { factSplit: false } : {})) });
@@ -3620,7 +3950,9 @@ export function createOntologyZone(deps) {
           else if (hvm.focusedTopic?.id) restoreFocus = { kind: 'topic', subjectId: hvm.focusedTopic.id }; // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
         } // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
         const humanButtonsByKey = new Map();
+        const readerTargets = new Map();
         let wikiInspectFocusTarget = null;
+        let upkeepFocusTarget = null;
         const humanButtonsOrder = [];
         const registerHumanBtn = (itemKey, node) => {
           if (!itemKey || !node) return;
@@ -3765,38 +4097,79 @@ export function createOntologyZone(deps) {
               },
               onclick: (ev) => {
                 ev?.stopPropagation?.();
-                const rawCopyText = typeof mapV2.formatSingleMemoryCopyText === 'function'
-                  ? mapV2.formatSingleMemoryCopyText(selected, hvm.focusedTopic?.label || '')
-                  : String(selected.title || '');
-                const copyText = redactOntologyCopyText(rawCopyText);
+                let copyText = '';
+                try {
+                  const rawCopyText = typeof mapV2.formatSingleMemoryCopyText === 'function'
+                    ? mapV2.formatSingleMemoryCopyText(selected, hvm.focusedTopic?.label || '')
+                    : String(selected.title || '');
+                  copyText = redactOntologyCopyText(rawCopyText);
+                } catch {
+                  copyText = '';
+                }
                 if (!copyText) return;
                 const copyTextHandler = typeof recordLinks?.copyText === 'function' ? recordLinks.copyText : null;
-                try {
-                  if (copyTextHandler) {
-                    void Promise.resolve(copyTextHandler(copyText)).catch(() => {});
-                  } else if (typeof navigator !== 'undefined' && typeof navigator?.clipboard?.writeText === 'function') {
-                    void Promise.resolve(navigator.clipboard.writeText(copyText)).catch(() => {});
+                const seq = (v2._copyProvSeq || 0) + 1;
+                v2._copyProvSeq = seq;
+                const targetItemKey = selected.itemKey;
+                const clickedBtn = ev?.currentTarget || provCopyBtn;
+                const activeAtClick = typeof document !== 'undefined' ? document.activeElement : null;
+                performOntologyCopyText(copyText, copyTextHandler, (ok, isAsync) => {
+                  if (
+                    v2._copyProvSeq !== seq
+                    || stage.isConnected === false
+                    || localState._mapV2 !== v2
+                    || v2.viewMode === 'wiki'
+                    || v2.humanSelectedKey !== targetItemKey
+                  ) {
+                    return;
                   }
-                } catch { /* clipboard unavailable */ }
-                if (v2.copiedItemTimer) {
-                  try { clearTimeout(v2.copiedItemTimer); } catch { /* ignore */ }
-                  v2.copiedItemTimer = null;
-                }
-                v2.copiedItemKey = selected.itemKey;
-                if (provCopyAgency.copyFactDone) {
-                  v2.actionNote = null;
-                  v2.bannerNote = { text: provCopyAgency.copyFactDone, tone: 'ok' };
-                }
-                v2.pendingHumanFocus = { kind: 'prov-copy' };
-                v2.copiedItemTimer = setTimeout(() => {
-                  v2.copiedItemTimer = null;
-                  if (v2.copiedItemKey === selected.itemKey) {
-                    v2.copiedItemKey = null;
-                    if (stage.isConnected !== false) updateProvenancePane();
+                  if (!ok) {
+                    if (v2.copiedItemKey === targetItemKey) {
+                      if (v2.copiedItemTimer) {
+                        try { clearTimeout(v2.copiedItemTimer); } catch { /* ignore */ }
+                        v2.copiedItemTimer = null;
+                      }
+                      v2.copiedItemKey = null;
+                    }
+                    setOntologyNonDestructiveBanner(v2, { text: ONTOLOGY_COPY_FAILED_TEXT, tone: 'error', source: 'copy' });
+                    humanRerender();
+                    return;
                   }
-                }, 1600);
-                v2.copiedItemTimer?.unref?.();
-                humanRerender();
+                  if (v2.copiedItemTimer) {
+                    try { clearTimeout(v2.copiedItemTimer); } catch { /* ignore */ }
+                    v2.copiedItemTimer = null;
+                  }
+                  const copiedItemSuccessSeq = (v2._copiedItemSuccessSeq || 0) + 1;
+                  v2._copiedItemSuccessSeq = copiedItemSuccessSeq;
+                  v2.copiedItemKey = targetItemKey;
+                  if (v2._secondaryBannerNote?.source === 'copy') v2._secondaryBannerNote = null;
+                  if (!v2.bannerNote?.changeId && v2.bannerNote?.tone === 'error' && v2.bannerNote?.source === 'copy') v2.bannerNote = null;
+                  if (provCopyAgency.copyFactDone) {
+                    if (v2.actionNote && v2.actionNote.tone !== 'error') v2.actionNote = null;
+                    setOntologyNonDestructiveBanner(v2, { text: provCopyAgency.copyFactDone, tone: 'ok', source: 'copy' });
+                  }
+                  if (shouldRestoreOntologyButtonFocus(isAsync, clickedBtn, activeAtClick)) {
+                    v2.pendingHumanFocus = { kind: 'prov-copy' };
+                  }
+                  const timerId = setTimeout(() => {
+                    if (v2.copiedItemTimer === timerId) v2.copiedItemTimer = null;
+                    if (v2._copiedItemSuccessSeq !== copiedItemSuccessSeq || localState._mapV2 !== v2) return;
+                    if (v2.copiedItemKey === targetItemKey) {
+                      v2.copiedItemKey = null;
+                      if (stage.isConnected !== false) {
+                        const liveBtn = stage.querySelector?.('[data-testid="ontology-human-prov-copy"]');
+                        if (liveBtn && (!liveBtn.dataset?.itemKey || liveBtn.dataset.itemKey === targetItemKey)) {
+                          if (liveBtn.dataset) liveBtn.dataset.copied = 'false';
+                          liveBtn.textContent = provCopyAgency.copyFact;
+                        }
+                        stage._egdHumanRenderKey = null;
+                      }
+                    }
+                  }, 1600);
+                  v2.copiedItemTimer = timerId;
+                  v2.copiedItemTimer?.unref?.();
+                  humanRerender();
+                });
               },
             }, isProvCopied ? (provCopyAgency.copiedFact || provCopyAgency.copyFact) : provCopyAgency.copyFact)
             : null;
@@ -3928,7 +4301,7 @@ export function createOntologyZone(deps) {
             for (const drawerEl of stage.querySelectorAll?.('.egd-ontology-human-log-drawer') || []) drawerEl.remove?.();
             for (const toggleEl of stage.querySelectorAll?.('[data-testid="ontology-human-log-toggle"]') || []) toggleEl.setAttribute?.('aria-expanded', 'false');
           }
-          if (nextKey) v2.bannerNote = null;
+          if (nextKey && !v2.bannerNote?.changeId) v2.bannerNote = null;
           if (v2.actionNote && v2.actionNote.key !== nextKey) v2.actionNote = null;
           if (worldLoopOn) worldLoopClearHighlight(stage, v2); // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
           if (prevKey && humanButtonsByKey.has(prevKey)) {
@@ -3972,7 +4345,16 @@ export function createOntologyZone(deps) {
         const humanPanelId = `egd-ontology-human-panel-${humanCardSlug}`;
         const topicButtonsById = new Map();
         const topicTabIdFor = (topic, idx) => `egd-ontology-human-tab-${humanCardSlug}-${idx}-${String(topic.id || idx).replace(/[^A-Za-z0-9_-]/g, '_')}`;
-        const activateTopic = (topicId) => {
+        const activateTopic = (topicId, nextFocus = null, destination = null) => {
+          if (v2.reader && v2.reader.subjectId !== topicId && (destination || v2.reader.pins?.length || v2.reader.pinUndo || v2._readerPins)) {
+            // Personal pins belong to this card and this read of its graph.
+            const saved = v2._readerPins?.get(graph) || new Map();
+            if (v2.reader.pins?.length) saved.set(v2.reader.subjectId, v2.reader.pins);
+            else saved.delete(v2.reader.subjectId);
+            v2.reader = { ...destination, subjectId: topicId, pins: saved.get(topicId) || [] };
+            saved.delete(topicId);
+            v2._readerPins = saved.size ? new WeakMap([[graph, saved]]) : null;
+          }
           v2._graphNativeClick = null;
           v2.humanSubjectId = topicId;
           v2.graphSelectedNodeId = topicId;
@@ -3980,7 +4362,8 @@ export function createOntologyZone(deps) {
           v2.humanSliceFilter = 'all';
           v2.humanResourceTimeline = false;
           if (v2.viewMode === 'timeline' || v2.viewMode === 'wiki') {
-            v2.viewMode = v2.prevNonTimelineViewMode || 'graph';
+            const before = v2.prevNonTimelineViewMode;
+            v2.viewMode = before && before !== 'wiki' ? before : 'graph'; // the memory tab shows no topic
             cancelAgentWikiPending();
           }
           v2.resourceTimelineGen = (v2.resourceTimelineGen || 0) + 1;
@@ -3989,7 +4372,7 @@ export function createOntologyZone(deps) {
           v2.jumpMissingKey = null;
           if (worldLoopOn) worldLoopClearHighlight(stage, v2); // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
           v2.resetHumanScroll = true;
-          v2.pendingHumanFocus = { kind: 'topic', subjectId: topicId };
+          v2.pendingHumanFocus = nextFocus || { kind: 'topic', subjectId: topicId };
           humanRerender();
         };
         const navigateRelatedTopic = (topicId) => {
@@ -4091,7 +4474,7 @@ export function createOntologyZone(deps) {
           onclick: (ev) => {
             ev?.stopPropagation?.();
             v2.humanMoreOpen = false;
-            if (recordLinks?.unifiedDebugDrawerOn?.() === true && typeof recordLinks?.openUnifiedDebugDrawer === 'function' && recordLinks.openUnifiedDebugDrawer({ tab: 'ontology', opener: ev?.currentTarget || debugToggleBtn, card: humanCard, graph, renderWorldDebug: (host, nextGraph) => { host._unifiedDebugDrawerHost = true; const dState = { ...localState, _mapV2: { ...v2, debugMode: true } }; return renderOntologyMapV2(host, nextGraph || graph, dState); } }) === true) return; // EGDESK_UNIFIED_DEBUG_DRAWER (default off)
+            if (recordLinks?.unifiedDebugDrawerOn?.() === true && typeof recordLinks?.openUnifiedDebugDrawer === 'function' && recordLinks.openUnifiedDebugDrawer({ tab: 'ontology', opener: ev?.currentTarget || debugToggleBtn, card: humanCard, graph, renderWorldDebug: (host, nextGraph) => { if (humanCard?._ontologyDisposed === true || !host) return false; host._unifiedDebugDrawerHost = true; const g = nextGraph || humanCard?._ontologyGraph || null; if (!g) return false; const dState = { ...localState, _mapV2: { ...v2, debugMode: true } }; return renderOntologyMapV2(host, g, dState); } }) === true) return; // EGDESK_UNIFIED_DEBUG_DRAWER (default off)
             v2.debugMode = true;
             v2.resourceTimelineGen = (v2.resourceTimelineGen || 0) + 1;
             v2.resourceTimelineLoading = false;
@@ -4286,6 +4669,12 @@ export function createOntologyZone(deps) {
             ? recordLinks.onLoadResourceTimeline
             : (typeof recordLinks?.loadResourceTimeline === 'function' ? recordLinks.loadResourceTimeline : null));
         const triggerResourceTimelineLoad = async () => {
+          if (stage.inert) {
+            v2.pendingResourceTimelineLoad = true;
+            stage._egdHumanRenderKey = null;
+            return;
+          }
+          if (v2.pendingResourceTimelineLoad) v2.pendingResourceTimelineLoad = false;
           v2.resourceTimelineGen = (v2.resourceTimelineGen || 0) + 1;
           const gen = v2.resourceTimelineGen;
           v2.resourceTimelineLoading = true;
@@ -4325,6 +4714,7 @@ export function createOntologyZone(deps) {
           }
         };
         const triggerGraphResourceEnrich = async () => {
+          if (stage.inert) { stage._egdHumanRenderKey = null; return; }
           if (v2.graphResourceLoading || v2.graphResourceLoadedFor === graph) return;
           const retrying = v2.graphResourceRetry?.once === true;
           v2.graphResourceRetry = null;
@@ -4409,6 +4799,7 @@ export function createOntologyZone(deps) {
           pendingWikiInteractions.delete(v2);
           // Leaving the view detaches the input, which may never emit compositionend.
           if (!keepComposition && wikiViewActive) v2.searchComposing = false;
+          if (!keepComposition) resetUpkeep(v2);
           if (v2.agentWikiNoticeTimer != null) {
             clearTimeout(v2.agentWikiNoticeTimer);
             v2.agentWikiNoticeTimer = null;
@@ -4469,6 +4860,7 @@ export function createOntologyZone(deps) {
           return { kind: 'wiki-inspect', itemType, entryId, revision: row.revision, updatedAt: row.updatedAt };
         };
         const triggerAgentWikiLoad = async ({ notice = '', transient = false, aclEpoch, stateEpoch, searchFocus = null } = {}) => {
+          if (stage.inert) { v2.pendingAgentWikiLoad = true; return; }
           // Keep only confirmed interaction state, never an old title or detail.
           // A share acknowledgment advances state ahead of the last index.
           const editing = !v2.agentWikiEditSavingId && v2.agentWikiEditingId && wikiRow('page', v2.agentWikiEditingId);
@@ -4526,6 +4918,7 @@ export function createOntologyZone(deps) {
             const qParam = v2.searchQuery ? `&q=${encodeURIComponent(String(v2.searchQuery).trim())}` : '';
             // The two endpoints run separately. Retry a torn read once, never poll.
             for (let attempt = 0; attempt < 2; attempt++) {
+              if (stage.inert) { v2.pendingAgentWikiLoad = true; return; }
               const [idxRes, healthRes] = await Promise.all([
                 agentWikiBridgeFetch(`/v1/agent-wiki/index?limit=60${qParam}`),
                 agentWikiBridgeFetch('/v1/agent-wiki/health'),
@@ -4686,6 +5079,7 @@ export function createOntologyZone(deps) {
         };
         if (humanCard) {
           humanCard._openResourceTimeline = () => {
+            sourcesByCard.get(humanCard)?.showPersonal();
             if (v2.viewMode !== 'timeline') v2.prevNonTimelineViewMode = v2.viewMode || 'graph';
             cancelGraphResourceEnrich();
             cancelAgentWikiPending();
@@ -4700,6 +5094,7 @@ export function createOntologyZone(deps) {
           };
           humanCard._setOntologyViewMode = (mode) => {
             if (mode !== 'graph' && mode !== 'list' && mode !== 'timeline' && mode !== 'wiki') return;
+            sourcesByCard.get(humanCard)?.showPersonal();
             if (mode === 'timeline') {
               humanCard._openResourceTimeline();
               return;
@@ -4799,10 +5194,35 @@ export function createOntologyZone(deps) {
             data: { testid: 'ontology-human-overview-brief' },
             onclick: (ev) => {
               ev?.stopPropagation?.();
-              v2.humanMoreOpen = false;
-              const payload = mapV2.buildOverviewVisualBrief(hvm, { graph });
-              if (payload) openBriefHandler(payload);
-              humanRerender();
+              const seq = (v2._briefOpenSeq || 0) + 1;
+              v2._briefOpenSeq = seq;
+              const startMoreSeq = v2._humanMoreSeq || 0;
+              const request = ontologyBriefRequest({ mode: 'overview', hvm, graph }, () => mapV2.buildOverviewVisualBrief(hvm, { graph }));
+              invokeOntologyBriefOpen(
+                request.build,
+                request.open || openBriefHandler,
+                ({ ok }) => {
+                  if (
+                    v2._briefOpenSeq !== seq
+                    || !v2.humanMoreOpen
+                    || (v2._humanMoreSeq || 0) !== startMoreSeq
+                    || stage.isConnected === false
+                    || localState._mapV2 !== v2
+                    || v2.viewMode === 'wiki'
+                  ) {
+                    return;
+                  }
+                  if (ok) {
+                    v2.humanMoreOpen = false;
+                    v2._humanMoreSeq = (v2._humanMoreSeq || 0) + 1;
+                    if (v2._secondaryBannerNote?.source === 'brief') v2._secondaryBannerNote = null;
+                    if (!v2.bannerNote?.changeId && v2.bannerNote?.tone === 'error' && v2.bannerNote?.source === 'brief') v2.bannerNote = null;
+                  } else {
+                    setOntologyNonDestructiveBanner(v2, { text: ONTOLOGY_BRIEF_UNAVAILABLE_TEXT, tone: 'error', source: 'brief' });
+                  }
+                  humanRerender();
+                },
+              );
             },
           }, agencyCopy.overviewBrief)
           : null;
@@ -4836,24 +5256,48 @@ export function createOntologyZone(deps) {
             data: { testid: 'ontology-human-export-md' },
             onclick: (ev) => {
               ev?.stopPropagation?.();
-              v2.humanMoreOpen = false;
-              const rawMd = mapV2.formatAllMemoriesMarkdown(graph, {
-                resolveRoomName: typeof recordLinks?.roomNameFor === 'function' ? (cid) => recordLinks.roomNameFor(cid) : null,
-                ...(factSplitActive ? { factSplit: true } : {}),
-              });
-              const md = redactOntologyCopyText(rawMd);
-              if (md) {
-                const copyTextHandler = typeof recordLinks?.copyText === 'function' ? recordLinks.copyText : null;
-                try {
-                  if (copyTextHandler) {
-                    void Promise.resolve(copyTextHandler(md)).catch(() => {});
-                  } else if (typeof navigator !== 'undefined' && typeof navigator?.clipboard?.writeText === 'function') {
-                    void Promise.resolve(navigator.clipboard.writeText(md)).catch(() => {});
-                  }
-                } catch { /* clipboard unavailable */ }
-                v2.bannerNote = agencyCopy.exportAllMdDone ? { text: agencyCopy.exportAllMdDone, tone: 'ok' } : null;
+              let md = '';
+              try {
+                const rawMd = mapV2.formatAllMemoriesMarkdown(graph, {
+                  resolveRoomName: typeof recordLinks?.roomNameFor === 'function' ? (cid) => recordLinks.roomNameFor(cid) : null,
+                  ...(factSplitActive ? { factSplit: true } : {}),
+                });
+                md = redactOntologyCopyText(rawMd);
+              } catch {
+                md = '';
               }
-              humanRerender();
+              const seq = (v2._copyExportSeq || 0) + 1;
+              v2._copyExportSeq = seq;
+              if (!md) {
+                setOntologyNonDestructiveBanner(v2, { text: ONTOLOGY_COPY_FAILED_TEXT, tone: 'error', source: 'copy' });
+                humanRerender();
+                return;
+              }
+              const copyTextHandler = typeof recordLinks?.copyText === 'function' ? recordLinks.copyText : null;
+              const startMoreSeq = v2._humanMoreSeq || 0;
+              performOntologyCopyText(md, copyTextHandler, (ok) => {
+                if (
+                  v2._copyExportSeq !== seq
+                  || !v2.humanMoreOpen
+                  || (v2._humanMoreSeq || 0) !== startMoreSeq
+                  || stage.isConnected === false
+                  || localState._mapV2 !== v2
+                  || v2.viewMode === 'wiki'
+                ) {
+                  return;
+                }
+                if (ok) {
+                  v2.humanMoreOpen = false;
+                  v2._humanMoreSeq = (v2._humanMoreSeq || 0) + 1;
+                  if (v2._secondaryBannerNote?.source === 'copy') v2._secondaryBannerNote = null;
+                  if (agencyCopy.exportAllMdDone) {
+                    setOntologyNonDestructiveBanner(v2, { text: agencyCopy.exportAllMdDone, tone: 'ok', source: 'copy' });
+                  }
+                } else {
+                  setOntologyNonDestructiveBanner(v2, { text: ONTOLOGY_COPY_FAILED_TEXT, tone: 'error', source: 'copy' });
+                }
+                humanRerender();
+              });
             },
           }, agencyCopy.exportAllMd)
           : null;
@@ -4869,6 +5313,7 @@ export function createOntologyZone(deps) {
           onclick: (ev) => {
             ev?.stopPropagation?.();
             v2.humanMoreOpen = !v2.humanMoreOpen;
+            v2._humanMoreSeq = (v2._humanMoreSeq || 0) + 1;
             v2.pendingHumanFocus = { kind: 'more-menu' };
             humanRerender();
           },
@@ -4968,8 +5413,8 @@ export function createOntologyZone(deps) {
               flexShrink: '0',
               padding: '2px',
               borderRadius: '999px',
-              border: '2px solid var(--egdv-onto-on-surface-variant, var(--egd-on-surface-variant, #646a61))',
-              background: 'var(--egdv-onto-surface-elevated, var(--egd-surface-elevated, transparent))',
+              border: '1px solid var(--egdv-quiet-edge, var(--egd-outline-variant))',
+              background: 'var(--egdv-onto-well, var(--egd-surface-elevated, transparent))',
             },
           },
             el('button', {
@@ -4985,7 +5430,7 @@ export function createOntologyZone(deps) {
               'aria-pressed': activeViewMode === 'list' ? 'true' : 'false',
               data: { testid: 'ontology-view-tab-list', viewMode: 'list' },
               onclick: (ev) => switchViewMode('list', ev),
-            }, agencyCopy.viewSwitchList),
+            }, humanDesignOn && hvm.focusedTopic?.reader && !v2.searchQuery && H.reader ? H.reader.explore : agencyCopy.viewSwitchList),
             ...(typeof mapV2.buildResourceTimelineModel === 'function' && (agencyCopy.viewSwitchTimeline || agencyCopy.resourceTimelinePill)
               ? [el('button', {
                 type: 'button',
@@ -5066,7 +5511,7 @@ export function createOntologyZone(deps) {
             class: 'egd-ontology-human-prov-close',
             'aria-label': H.closeProvenance,
             data: { testid: 'ontology-human-banner-close' },
-            onclick: (ev) => { ev?.stopPropagation?.(); v2.bannerNote = null; humanRerender(); },
+            onclick: (ev) => { ev?.stopPropagation?.(); v2.bannerNote = null; v2._secondaryBannerNote = null; humanRerender(); },
           }, '\u00D7'));
           mainChildren.push(el('div', {
             class: 'egd-ontology-human-banner egd-ontology-human-banner-status',
@@ -5087,10 +5532,19 @@ export function createOntologyZone(deps) {
               data: { testid: 'ontology-human-banner-error', tone: 'error' },
             }, localState.logNote.text));
           }
+          if (bannerChangeId && v2._secondaryBannerNote?.text && v2._secondaryBannerNote.forChangeId === bannerChangeId) {
+            mainChildren.push(el('div', {
+              class: 'egd-ontology-human-action-status',
+              role: 'status',
+              data: { testid: 'ontology-human-banner-secondary', tone: v2._secondaryBannerNote.tone || 'error' },
+            }, v2._secondaryBannerNote.text));
+          }
         }
         const availSlices = Array.isArray(hvm.focusedTopic?.availableSlices) ? hvm.focusedTopic.availableSlices : [];
         const activeSlice = v2.humanSliceFilter || 'all';
-        const showSliceFilters = availSlices.length >= 2 || activeSlice !== 'all';
+        const onlyReader = humanDesignOn && hvm.focusedTopic?.reader && !v2.searchQuery
+          && hvm.focusedTopic.slices.every((sl) => sl.entries.every((entry) => entry.kind === 'snapshot'));
+        const showSliceFilters = (!onlyReader && availSlices.length >= 2) || activeSlice !== 'all';
         const showFilterBar = hvm.totalConflictCount > 0 || hvm.supersededCount > 0 || showSliceFilters || Boolean(v2.searchQuery) || v2.humanFilter !== 'all' || v2.humanHideSuperseded === true;
         const hideSecondaryFilterBar = graphViewActive || resourceTimelineActive || wikiViewActive;
         if (showFilterBar) {
@@ -5362,9 +5816,31 @@ export function createOntologyZone(deps) {
             },
           }, ...rtBandNodes));
         } else if (wikiViewActive) {
+          if (v2.pendingAgentWikiLoad === true) { // the window was opened at this tab
+            v2.pendingAgentWikiLoad = false;
+            void Promise.resolve().then(() => { if (wikiVisible() && v2.debugMode !== true) void triggerAgentWikiLoad(); });
+          }
           const wikiData = v2.agentWikiIndex || null;
           const wikiHealth = v2.agentWikiHealth || null;
-          const wikiItems = Array.isArray(wikiData?.items) ? wikiData.items : [];
+          const everyItem = Array.isArray(wikiData?.items) ? wikiData.items : [];
+          // More than one Agent's memory in the list (flag EGDESK_WIKI_AGENT_READ): each row says whose it is, and one of them can be looked at alone.
+          const agentIds = [...new Set(everyItem.map((item) => item.agentId).filter(Boolean))].sort((a, b) => Number(b === 'agent-main') - Number(a === 'agent-main'));
+          const manyAgents = agentIds.length > 1, agentId = manyAgents && agentIds.includes(v2.wikiAgentId) ? v2.wikiAgentId : null;
+          const agentLabelOf = (id) => (id === 'agent-main' ? H.wikiAgentShared : recordLinks?.agentName?.(id) || H.wikiAgentUnknown);
+          const wikiItems = agentId ? everyItem.filter((item) => item.agentId === agentId) : everyItem;
+          // What the upkeep did (flag EGDESK_MEMORY_UPKEEP): asked for only when the bridge says it is there.
+          const upkeepOn = graph?.upkeep === true, tidied = upkeepOn && v2.upkeepTidied === true;
+          const renderNow = () => (typeof humanCard?._ontologyRender === 'function' ? humanCard._ontologyRender() : humanRerender()); // over the graph the window has then
+          const upkeepCtx = { v2, H, mapV2, stage, graph, rerender: renderNow, reloadWiki: () => triggerAgentWikiLoad() };
+          let focusRank = 0;
+          const keepFocus = (node) => {
+            const testid = node.dataset.testid, key = node.dataset.key || '';
+            const rank = restoreFocus?.kind !== 'upkeep' ? 0 : testid === restoreFocus.testid ? (key === restoreFocus.key ? 3 : 1) : key && key === restoreFocus.key ? 2 : 0;
+            if (rank > focusRank) { focusRank = rank; upkeepFocusTarget = node; }
+            return node;
+          };
+          if (upkeepOn && v2.upkeepLoadedFor !== graph) v2.upkeepReading = loadUpkeep(v2, graph, stage, renderNow);
+          const upkeepRows = upkeepOn ? mapV2.buildUpkeepRows(v2.upkeepHistory || {}) : [];
           const aclEpoch = wikiData?.aclEpoch;
           const quarantinedCount = Number(wikiData?.quarantinedCount) || 0;
           const expiredCount = Number(wikiHealth?.health?.expired?.count) || 0;
@@ -5372,9 +5848,8 @@ export function createOntologyZone(deps) {
             wikiHealth?.health?.superseded?.staleReferences?.length
             ?? wikiHealth?.health?.staleReferences?.length,
           ) || 0;
-          const statusParts = !wikiData ? [] : [
+          const statusParts = !wikiData || tidied ? [] : [
             H.wikiRecordsCount ? H.wikiRecordsCount(wikiItems.length) : `${wikiItems.length}`,
-            H.wikiAclEpoch ? H.wikiAclEpoch(aclEpoch) : `#${aclEpoch}`,
             ...(quarantinedCount > 0 ? [H.wikiQuarantinedCount ? H.wikiQuarantinedCount(quarantinedCount) : `${quarantinedCount}`] : []),
             ...(expiredCount > 0 ? [H.wikiExpiredCount ? H.wikiExpiredCount(expiredCount) : `${expiredCount}`] : []),
             ...(staleCount > 0 ? [H.wikiStaleCount ? H.wikiStaleCount(staleCount) : `${staleCount}`] : []),
@@ -5401,7 +5876,7 @@ export function createOntologyZone(deps) {
                 type: 'button',
                 class: 'egd-ontology-human-filter-btn',
                 data: { testid: 'ontology-agent-wiki-refresh' },
-                onclick: (ev) => { ev?.stopPropagation?.(); void triggerAgentWikiLoad(); },
+                onclick: (ev) => { ev?.stopPropagation?.(); v2.upkeepLoadedFor = null; void triggerAgentWikiLoad(); },
               }, H.refresh || 'Refresh'),
             ),
           );
@@ -5413,7 +5888,23 @@ export function createOntologyZone(deps) {
               data: { testid: 'ontology-agent-wiki-notice', tone: v2.agentWikiNoticeTone || 'info' },
             }, v2.agentWikiNotice));
           }
-          if (v2.agentWikiLoading) {
+          if (upkeepOn) {
+            const show = (value) => { Object.assign(v2, { upkeepTidied: value, upkeepNote: null, resetHumanScroll: true }); renderNow(); };
+            mainChildren.push(...upkeepNoticeNodes(upkeepCtx, keepFocus), wikiChoiceNode({ label: H.upkeepViewAria, testidOf: (key) => `ontology-upkeep-view-${key}`, options: [
+              { key: 'active', label: H.upkeepActive, on: !tidied, press: () => show(false) },
+              { key: 'tidied', label: H.upkeepTidied(upkeepRows.filter((row) => row.undo).length), on: tidied, press: () => show(true) },
+            ] }, keepFocus));
+          }
+          if (manyAgents && !tidied) {
+            const choose = (id) => { Object.assign(v2, { wikiAgentId: id, resetHumanScroll: true }); renderNow(); };
+            mainChildren.push(wikiChoiceNode({ label: H.wikiAgentFilterAria, testidOf: () => 'ontology-agent-wiki-agent', options: [
+              { key: '', label: H.wikiAgentAll, on: !agentId, press: () => choose(null) },
+              ...agentIds.map((id) => ({ key: id, label: agentLabelOf(id), on: id === agentId, press: () => choose(id) })),
+            ] }, keepFocus));
+          }
+          if (tidied) {
+            mainChildren.push(...upkeepListNodes(upkeepCtx, upkeepRows, keepFocus));
+          } else if (v2.agentWikiLoading) {
             mainChildren.push(el('div', {
               class: 'egd-ontology-human-action-status',
               role: 'status',
@@ -5445,6 +5936,9 @@ export function createOntologyZone(deps) {
               const detailError = v2.agentWikiInspectErrorId === entryId;
               const srcText = typeof item.sourceRef === 'string' ? item.sourceRef : '';
               const friendlySrc = srcText && H.wikiFormatSource ? H.wikiFormatSource(srcText) : srcText;
+              // The event's own English line, when it names nothing but the address or the file already in the title.
+              const eventTarget = /^(?:Browser (?:opened|loaded)|File changed:) (\S.*)$/.exec(String(item.summary || ''))?.[1];
+              const repeatsTitle = Boolean(eventTarget) && String(item.title || '').includes(eventTarget);
               const detailNodes = [];
               if (isExpanded) {
                 if (detailLoading) {
@@ -5619,9 +6113,10 @@ export function createOntologyZone(deps) {
                 el('div', { class: 'egd-ontology-wiki-row-main' },
                   el('div', { class: 'egd-ontology-wiki-row-head' },
                     el('span', { class: 'egd-ontology-human-owner-badge' }, kindLabelFor(item)),
+                    ...(manyAgents ? [el('span', { class: 'egd-ontology-human-owner-badge', data: { testid: 'ontology-agent-wiki-owner' } }, agentLabelOf(item.agentId))] : []),
                     el('strong', { class: 'egd-ontology-wiki-row-title' }, String(item.title || entryId)),
                   ),
-                  ...(item.summary ? [el('p', { class: 'egd-ontology-wiki-row-summary' }, String(item.summary))] : []),
+                  ...(item.summary && !repeatsTitle ? [el('p', { class: 'egd-ontology-wiki-row-summary' }, String(item.summary))] : []),
                   ...(friendlySrc ? [el('span', { class: 'egd-ontology-wiki-row-source', title: srcText }, friendlySrc)] : []),
                 ),
                 el('div', { class: 'egd-ontology-wiki-row-actions' },
@@ -5817,31 +6312,72 @@ export function createOntologyZone(deps) {
               },
               onclick: (ev) => {
                 ev?.stopPropagation?.();
-                const rawMd = mapV2.formatSubjectMemoryMarkdown(listModel, listFocused.id, { graph });
-                const md = redactOntologyCopyText(rawMd);
-                if (!md) return;
+                let md = '';
                 try {
-                  if (copyTextHandler) {
-                    void Promise.resolve(copyTextHandler(md)).catch(() => {});
-                  } else if (typeof navigator !== 'undefined' && typeof navigator?.clipboard?.writeText === 'function') {
-                    void Promise.resolve(navigator.clipboard.writeText(md)).catch(() => {});
-                  }
-                } catch { /* clipboard unavailable */ }
-                if (v2.copiedTimer) {
-                  try { clearTimeout(v2.copiedTimer); } catch { /* ignore */ }
-                  v2.copiedTimer = null;
+                  const rawMd = mapV2.formatSubjectMemoryMarkdown(listModel, listFocused.id, { graph });
+                  md = redactOntologyCopyText(rawMd);
+                } catch {
+                  md = '';
                 }
-                v2.copiedSubjectId = listFocused.id;
-                v2.pendingHumanFocus = { kind: 'copy-summary' };
-                v2.copiedTimer = setTimeout(() => {
-                  v2.copiedTimer = null;
-                  if (v2.copiedSubjectId === listFocused.id) {
-                    v2.copiedSubjectId = null;
-                    if (stage.isConnected !== false) humanRerender();
+                if (!md) return;
+                const seq = (v2._copySummarySeq || 0) + 1;
+                v2._copySummarySeq = seq;
+                const targetSubjectId = listFocused.id;
+                const clickedBtn = ev?.currentTarget || curCopySummaryBtn;
+                const activeAtClick = typeof document !== 'undefined' ? document.activeElement : null;
+                performOntologyCopyText(md, copyTextHandler, (ok, isAsync) => {
+                  if (
+                    v2._copySummarySeq !== seq
+                    || stage.isConnected === false
+                    || localState._mapV2 !== v2
+                    || v2.viewMode === 'wiki'
+                    || (v2.humanSubjectId && v2.humanSubjectId !== targetSubjectId)
+                  ) {
+                    return;
                   }
-                }, 1600);
-                v2.copiedTimer?.unref?.();
-                humanRerender();
+                  if (!ok) {
+                    if (v2.copiedSubjectId === targetSubjectId) {
+                      if (v2.copiedTimer) {
+                        try { clearTimeout(v2.copiedTimer); } catch { /* ignore */ }
+                        v2.copiedTimer = null;
+                      }
+                      v2.copiedSubjectId = null;
+                    }
+                    setOntologyNonDestructiveBanner(v2, { text: ONTOLOGY_COPY_FAILED_TEXT, tone: 'error', source: 'copy' });
+                    humanRerender();
+                    return;
+                  }
+                  if (v2.copiedTimer) {
+                    try { clearTimeout(v2.copiedTimer); } catch { /* ignore */ }
+                    v2.copiedTimer = null;
+                  }
+                  if (v2._secondaryBannerNote?.source === 'copy') v2._secondaryBannerNote = null;
+                  if (!v2.bannerNote?.changeId && v2.bannerNote?.tone === 'error' && v2.bannerNote?.source === 'copy') v2.bannerNote = null;
+                  const copiedSuccessSeq = (v2._copiedSuccessSeq || 0) + 1;
+                  v2._copiedSuccessSeq = copiedSuccessSeq;
+                  v2.copiedSubjectId = targetSubjectId;
+                  if (shouldRestoreOntologyButtonFocus(isAsync, clickedBtn, activeAtClick)) {
+                    v2.pendingHumanFocus = { kind: 'copy-summary' };
+                  }
+                  const timerId = setTimeout(() => {
+                    if (v2.copiedTimer === timerId) v2.copiedTimer = null;
+                    if (v2._copiedSuccessSeq !== copiedSuccessSeq || localState._mapV2 !== v2) return;
+                    if (v2.copiedSubjectId === targetSubjectId) {
+                      v2.copiedSubjectId = null;
+                      if (stage.isConnected !== false) {
+                        const liveBtn = stage.querySelector?.('[data-testid="ontology-human-copy-summary"]');
+                        if (liveBtn && (!liveBtn.dataset?.subjectId || liveBtn.dataset.subjectId === targetSubjectId)) {
+                          if (liveBtn.dataset) liveBtn.dataset.copied = 'false';
+                          liveBtn.textContent = A.copySummary;
+                        }
+                        stage._egdHumanRenderKey = null;
+                      }
+                    }
+                  }, 1600);
+                  v2.copiedTimer = timerId;
+                  v2.copiedTimer?.unref?.();
+                  humanRerender();
+                });
               },
             }, isCopied ? (A.copiedSummary || A.copySummary) : A.copySummary)
             : null;
@@ -5854,12 +6390,39 @@ export function createOntologyZone(deps) {
               data: { testid: 'ontology-human-brief-summary', subjectId: listFocused.id },
               onclick: (ev) => {
                 ev?.stopPropagation?.();
-                const payload = mapV2.buildSubjectVisualBrief(listModel, listFocused.id, { graph });
-                if (payload) openBriefHandler(payload);
+                const seq = (v2._briefOpenSeq || 0) + 1;
+                v2._briefOpenSeq = seq;
+                const targetSubjectId = listFocused.id;
+                const request = ontologyBriefRequest({ mode: 'subject', subjectId: targetSubjectId, hvm: listModel, graph },
+                  () => mapV2.buildSubjectVisualBrief(listModel, targetSubjectId, { graph }));
+                invokeOntologyBriefOpen(
+                  request.build,
+                  request.open || openBriefHandler,
+                  ({ ok }) => {
+                    if (
+                      v2._briefOpenSeq !== seq
+                      || stage.isConnected === false
+                      || localState._mapV2 !== v2
+                      || v2.viewMode === 'wiki'
+                      || (v2.humanSubjectId && v2.humanSubjectId !== targetSubjectId)
+                    ) {
+                      return;
+                    }
+                    if (!ok) {
+                      setOntologyNonDestructiveBanner(v2, { text: ONTOLOGY_BRIEF_UNAVAILABLE_TEXT, tone: 'error', source: 'brief' });
+                      humanRerender();
+                    } else {
+                      let cleared = false;
+                      if (v2._secondaryBannerNote?.source === 'brief') { v2._secondaryBannerNote = null; cleared = true; }
+                      if (!v2.bannerNote?.changeId && v2.bannerNote?.tone === 'error' && v2.bannerNote?.source === 'brief') { v2.bannerNote = null; cleared = true; }
+                      if (cleared) humanRerender();
+                    }
+                  },
+                );
               },
             }, A.briefSummary)
             : null;
-          const promoteFrameBtn = listFocused?.id
+          const promoteFrameBtn = listFocused?.id && graph?.readerOnly !== true
             ? el('button', {
               type: 'button',
               class: 'egd-ontology-human-promote-frame egd-ontology-human-ghost-btn',
@@ -5881,12 +6444,10 @@ export function createOntologyZone(deps) {
             }, ENTITY_FRAME_PROMOTE_COPY.label)
             : null;
           const topicActions = [curCopySummaryBtn, briefBtn, promoteFrameBtn].filter(Boolean);
-          listPanelChildren.push(
-            el('div', { class: 'egd-ontology-human-topic-head' },
-              el('h2', { class: 'egd-ontology-human-topic-title', data: { testid: 'ontology-human-topic-title' } }, ...hlText(listFocused.label)),
-              ...(topicActions.length ? [el('div', { class: 'egd-ontology-human-topic-actions' }, ...topicActions)] : []),
-            ),
-          );
+          const topicTitle = el('h2', { class: 'egd-ontology-human-topic-title', data: { testid: 'ontology-human-topic-title' } }, ...hlText(listFocused.label));
+          const topicHead = el('div', { class: 'egd-ontology-human-topic-head' }, topicTitle,
+            ...(topicActions.length ? [el('div', { class: 'egd-ontology-human-topic-actions' }, ...topicActions)] : []));
+          listPanelChildren.push(topicHead);
           {
             const hvm = listModel;
             const mergePeers = Array.isArray(hvm.focusedTopic?.nearDuplicatePeers) ? hvm.focusedTopic.nearDuplicatePeers : [];
@@ -5922,7 +6483,21 @@ export function createOntologyZone(deps) {
                 ),
               );
           }
-          const sliceNodes = hvm.focusedTopic.slices.map((sl) => {
+          const withReader = humanDesignOn && H.reader && listFocused.reader && !v2.searchQuery && v2.humanFilter !== 'conflicts'
+            && (!v2.humanSliceFilter || v2.humanSliceFilter === 'all') && getReaderView();
+          if (withReader) {
+            const jumpKey = (pendingConceptId || pendingSnapshotId || pendingChangeId || worldLoopFocus.hasFocus)
+              ? hvm.selectedKey : null;
+            listPanelChildren.push(withReader.renderSubjectReader({
+              topic: listFocused, v2, copy: H.reader, hlText, humanBtn, activateTopic,
+              isCurrent: () => !stage.inert && stage.isConnected !== false && !humanCard?._ontologyDisposed,
+              rerender: humanRerender, focusTargets: readerTargets, jumpKey, topicTitle, topicHead,
+            }));
+          }
+          // The tree is a view onto a single frame. Keep the full time index
+          // for source jumps, revised plan text and multi-item answer receipts.
+          const includeIndex = !withReader || graph?.readerOnly !== true;
+          const sliceNodes = (includeIndex ? listFocused.slices : []).map((sl) => {
             const entryNodes = sl.entries.map((entry) => {
               if (entry.parts && entry.parts.length) {
                 const groupHl = worldLoopOn && Boolean(entry.highlighted || v2.worldLoopHighlightedKeys?.has?.(entry.itemKey)); // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
@@ -6056,8 +6631,21 @@ export function createOntologyZone(deps) {
             el('span', { class: 'egd-ontology-human-empty-msg' }, topicEmptyMsg),
             ...(topicAddBtn ? [topicAddBtn] : []),
             ));
-          } else {
-            listPanelChildren.push(el('div', { class: 'egd-ontology-human-timeline', data: { testid: 'ontology-human-timeline' } }, ...sliceNodes));
+          } else if (includeIndex) {
+            const index = el('div', { class: 'egd-ontology-human-timeline', data: { testid: 'ontology-human-timeline' } }, ...sliceNodes);
+            if (!withReader) listPanelChildren.push(index);
+            else {
+              const chooser = el('details', { class: 'egd-reader-index', data: { testid: 'ontology-reader-index' } },
+                el('summary', {}, H.reader.index), index);
+              const initial = listFocused.slices.some(sl => sl.entries.some(e => e.kind !== 'snapshot' || e.bodyText));
+              chooser.open = Boolean(worldLoopFocus.hasFocus || v2.worldLoopHighlightedKeys?.size
+                || pendingConceptId || pendingSnapshotId || pendingChangeId
+                || (v2.openIndex?.subject === listFocused.id ? v2.openIndex.open : initial));
+              chooser.addEventListener?.('toggle', () => {
+                if (chooser.isConnected !== false) v2.openIndex = { subject: listFocused.id, open: chooser.open };
+              });
+              listPanelChildren.push(chooser);
+            }
           }
           }
           if (listFocused.extras.length) {
@@ -6132,17 +6720,18 @@ export function createOntologyZone(deps) {
             const key = ev?.key;
             if (!['ArrowDown', 'ArrowUp', 'ArrowRight', 'ArrowLeft', 'Home', 'End'].includes(key)) return;
             const cur = ev?.target;
-            const idx = humanButtonsOrder.indexOf(cur);
+            const order = humanButtonsOrder.filter(node => !node.closest?.('details.egd-reader-index:not([open])'));
+            const idx = order.indexOf(cur);
             if (idx < 0) return;
             let nextIdx = -1;
-            if (key === 'ArrowDown' || key === 'ArrowRight') nextIdx = (idx + 1) % humanButtonsOrder.length;
-            else if (key === 'ArrowUp' || key === 'ArrowLeft') nextIdx = (idx - 1 + humanButtonsOrder.length) % humanButtonsOrder.length;
+            if (key === 'ArrowDown' || key === 'ArrowRight') nextIdx = (idx + 1) % order.length;
+            else if (key === 'ArrowUp' || key === 'ArrowLeft') nextIdx = (idx - 1 + order.length) % order.length;
             else if (key === 'Home') nextIdx = 0;
-            else if (key === 'End') nextIdx = humanButtonsOrder.length - 1;
+            else if (key === 'End') nextIdx = order.length - 1;
             if (nextIdx < 0 || nextIdx === idx) return;
             ev?.preventDefault?.();
             ev?.stopPropagation?.();
-            humanButtonsOrder[nextIdx]?.focus?.();
+            order[nextIdx]?.focus?.();
           },
         }, ...mainChildren);
         humanRootEl = el('div', {
@@ -6164,6 +6753,7 @@ export function createOntologyZone(deps) {
             if (!v2.humanMoreOpen) return;
             if (ev?.target?.closest?.('.egd-ontology-human-more-wrap')) return;
             v2.humanMoreOpen = false;
+            v2._humanMoreSeq = (v2._humanMoreSeq || 0) + 1;
             humanRerender();
           },
           onkeydown: (ev) => {
@@ -6173,6 +6763,7 @@ export function createOntologyZone(deps) {
               ev?.preventDefault?.();
               ev?.stopPropagation?.();
               v2.humanMoreOpen = false;
+              v2._humanMoreSeq = (v2._humanMoreSeq || 0) + 1;
               v2.pendingHumanFocus = { kind: 'more-menu' };
               humanRerender();
               return;
@@ -6231,7 +6822,11 @@ export function createOntologyZone(deps) {
           }
         }
         if (restoreFocus) {
-          if (restoreFocus.kind === 'topic') {
+          if (restoreFocus.kind === 'reader') {
+            const target = readerTargets.get(restoreFocus.focus) || readerTargets.get('position');
+            target?.focus?.({ preventScroll: true });
+            if (target && v2.viewMode === 'list') worldLoopScrollInside(humanMain, target);
+          } else if (restoreFocus.kind === 'topic') {
             const tabTarget = topicButtonsById.get(restoreFocus.subjectId) || topicTabNodes[0];
             try { tabTarget?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' }); } catch { /* plain element */ }
             tabTarget?.focus?.();
@@ -6252,6 +6847,9 @@ export function createOntologyZone(deps) {
           } else if (restoreFocus.kind === 'view-tab') {
             const tab = Array.from(viewSwitchEl?.children || []).find((node) => node.dataset?.testid === restoreFocus.testid);
             tab?.focus?.({ preventScroll: true });
+          } else if (restoreFocus.kind === 'upkeep') {
+            const wikiTab = Array.from(viewSwitchEl?.children || []).find((node) => node.dataset?.viewMode === 'wiki');
+            (upkeepFocusTarget || wikiTab)?.focus?.({ preventScroll: true });
           } else if (restoreFocus.kind === 'jump') {
             (provenanceJumpBtn || humanButtonsByKey.get(v2.humanSelectedKey)?.[0])?.focus?.();
           } else if (restoreFocus.kind === 'prov-copy') {
@@ -6353,7 +6951,7 @@ export function createOntologyZone(deps) {
     if (card) {
       card.dataset.ontologyMapV2 = 'true';
       recordLinks?.fitCardToViewport?.(card);
-      bindMapV2AutoReload(card, v2);
+      bindMapV2AutoReload(card, v2, stage);
     }
     const buttonsByKey = new Map();
     const registerButton = (itemKey, node, isSubjectFilter = false) => {
@@ -7095,6 +7693,20 @@ export function createOntologyZone(deps) {
   } = deps;
   // Lane ONTOLINK (flag EGDESK_MEMBRAIN_AUTO): { text(), flashMs(), sourceOf(entry), openSource({ conversationId, answerId }) }; absent in older callers
   const recordLinks = ontologyRecordLinks || null;
+  // Resolve the optional view in this window only after a reader is needed.
+  // A window with the older module set can still use the ordinary time index.
+  let readerView;
+  function getReaderView() {
+    if (readerView) return readerView;
+    try {
+      const mod = recordLinks?.readerModule?.();
+      if (typeof mod?.renderWikiReaderPanel !== 'function') return null;
+      const renderSubjectReader = mod.createOntologyReaderView({ el, svgEl });
+      if (typeof renderSubjectReader !== 'function') return null;
+      readerView = { renderSubjectReader, renderWikiReaderPanel: mod.renderWikiReaderPanel };
+      return readerView;
+    } catch { return null; }
+  }
   // Lane ONTOLINK: a quiet link (a span with the link role, not a button). The underline on hover and the short mark are drawn by the canonical design's CSS only.
   function recordQuietLink(text, hint, testid, data, action) {
     const go = (ev) => { try { ev?.stopPropagation?.(); ev?.preventDefault?.(); } catch { /* a plain call */ } try { action(); } catch { /* best effort */ } };
@@ -7571,6 +8183,8 @@ export function createOntologyZone(deps) {
   }
 
   function renderOntologyMap(stage, graph, localState) {
+    // Background layout, resource and Agent Wiki completions all return here.
+    if (stage.inert) return;
     if (graph?.mapV2 === true && typeof renderOntologyMapV2 === 'function' && renderOntologyMapV2(stage, graph, localState)) return;
     const legacyCard = stage.closest?.('.egd-ontology-card'); // EGDESK_ONTOLOGY_HUMAN_MAP (default off)
     if (legacyCard?.dataset?.ontologyHumanMap !== undefined) delete legacyCard.dataset.ontologyHumanMap; // EGDESK_ONTOLOGY_HUMAN_MAP (default off)
@@ -8619,7 +9233,7 @@ export function createOntologyZone(deps) {
     stage.appendChild(el('div', {
       class: 'egd-ontology-stage-hint',
       'aria-hidden': 'true',
-    }, '드래그 이동  ·  휠 스크롤  ·  ⌘/Ctrl + 휠 확대'));
+    }, '드래그 이동  ·  휠 스크롤  ·  ⌘ + 휠 확대'));
 
     const minimap = el('div', {
       class: 'egd-ontology-minimap egd-ontology-v2-minimap',
@@ -8933,8 +9547,9 @@ export function createOntologyZone(deps) {
     stage.appendChild(panel);
   }
 
+  // payload null: it only asks (GET).
   async function postOntologyAction(pathSuffix, payload = {}) {
-    if (typeof pathSuffix !== 'string' || !/^[a-z0-9-]+(?:\/[a-z0-9-]+)*$/.test(pathSuffix) || pathSuffix.length > 128) {
+    if (typeof pathSuffix !== 'string' || !/^[A-Za-z0-9-]+(?:\/[A-Za-z0-9-]+)*$/.test(pathSuffix) || pathSuffix.length > 128) {
       throw new Error('Invalid ontology action path');
     }
     const controller = typeof AbortController === 'function' ? new AbortController() : null;
@@ -8947,17 +9562,17 @@ export function createOntologyZone(deps) {
       const marker = markerResponse.ok ? await markerResponse.json() : null;
       if (marker?.version !== 1 || !/^[a-f0-9]{64}$/.test(marker.profileId || '') || !/^[a-f0-9]{64}$/.test(marker.token || '')) throw new Error('marker');
       const response = await fetch(ontologyBridgeGraph().replace(/graph$/, pathSuffix), {
-        method: 'POST',
+        method: payload === null ? 'GET' : 'POST',
         cache: 'no-store',
         credentials: 'omit',
         redirect: 'error',
         ...(controller ? { signal: controller.signal } : {}),
         headers: {
-          'Content-Type': 'application/json',
+          ...(payload === null ? {} : { 'Content-Type': 'application/json' }),
           'X-EGDesk-Ontology-Profile': marker.profileId,
           'X-EGDesk-Ontology-Token': marker.token,
         },
-        body: JSON.stringify(payload),
+        ...(payload === null ? {} : { body: JSON.stringify(payload) }),
       });
       const result = await response.json().catch(() => null);
       return { ok: response.ok, status: response.status, result };
@@ -8995,6 +9610,7 @@ export function createOntologyZone(deps) {
     if (ok) {
       const msg = mode === 'restore' ? (A?.restoredOldValue || A?.resolvedConflict) : A?.resolvedConflict;
       v2.actionNote = msg ? { key: keepFactId, text: msg, tone: 'ok' } : null;
+      v2._secondaryBannerNote = null;
       v2.bannerNote = msg ? { text: msg, tone: 'ok', ...(resolvedChangeId ? { changeId: resolvedChangeId } : {}) } : null;
       v2.pendingHumanFocus = { kind: 'item', itemKey: `fact:${keepFactId}` };
       try { await stage._ontologyReloadLog?.(); } catch { /* next open reloads */ }
@@ -9014,6 +9630,7 @@ export function createOntologyZone(deps) {
     if (res?.ok && res.result?.status === 'forbidden') {
       v2.humanSelectedKey = null;
       v2.actionNote = null;
+      v2._secondaryBannerNote = null;
       v2.bannerNote = A?.forbidDone ? { text: A.forbidDone, tone: 'ok' } : null;
       v2.pendingHumanFocus = { kind: 'after-forbid', subjectId: v2.humanSubjectId || null };
       try { await stage._ontologyReloadLog?.(); } catch { /* next open reloads */ }
@@ -9269,6 +9886,7 @@ export function createOntologyZone(deps) {
         }
         const doneText = isEdit ? (A.editDone || A.quickAddDone) : A.quickAddDone;
         const doneChangeId = typeof resData.changeId === 'string' && resData.changeId ? resData.changeId : null;
+        v2._secondaryBannerNote = null;
         v2.bannerNote = doneText ? { text: doneText, tone: 'ok', ...(doneChangeId ? { changeId: doneChangeId } : {}) } : null;
         v2.pendingHumanFocus = savedKey ? { kind: 'item', itemKey: savedKey } : { kind: 'topic', subjectId: resData.subjectId };
         try { await stage._ontologyReloadLog?.(); } catch { rerender?.(); }
@@ -9351,11 +9969,13 @@ export function createOntologyZone(deps) {
       v2.humanSubjectId = nextFocusId;
       v2.humanSelectedKey = null;
       const doneMsg = typeof A?.mergeDone === 'function' ? A.mergeDone(sourceLabel || sourceId, targetLabel || targetId) : '';
+      v2._secondaryBannerNote = null;
       v2.bannerNote = doneMsg ? { text: doneMsg, tone: 'ok', ...(mergedChangeId ? { changeId: mergedChangeId } : {}) } : null;
       v2.pendingHumanFocus = { kind: 'topic', subjectId: nextFocusId };
       try { await stage._ontologyReloadLog?.(); } catch { rerender(); }
       return;
     }
+    v2._secondaryBannerNote = null;
     v2.bannerNote = { text: A?.mergeFailed || ONTOLOGY_WINDOW_LOG_TEXT.failed, tone: 'error' };
     rerender();
   }
@@ -9374,6 +9994,7 @@ export function createOntologyZone(deps) {
       const lintMsg = repairedCount > 0 ? T.lintRepaired(repairedCount) : T.lintClean;
       v2.actionNote = { key: 'lint', text: lintMsg, tone: 'ok' };
       if (repairedCount > 0) {
+        v2._secondaryBannerNote = null;
         v2.bannerNote = { text: lintMsg, tone: 'ok', ...(repairedChangeId ? { changeId: repairedChangeId } : {}) };
       }
       v2.pendingDebugFocus = { kind: 'lint-done' };
@@ -9400,6 +10021,7 @@ export function createOntologyZone(deps) {
       if (localState._mapV2) {
         const A = recordLinks?.mapV2Module?.()?.ONTOLOGY_AGENCY_TEXT;
         if (localState._mapV2.actionNote?.key === 'lint') localState._mapV2.actionNote = null;
+        localState._mapV2._secondaryBannerNote = null;
         localState._mapV2.bannerNote = A?.revertDone ? { text: A.revertDone, tone: 'ok' } : null;
         localState._mapV2.pendingHumanFocus = { kind: 'after-revert', subjectId: localState._mapV2.humanSubjectId || null };
         localState._mapV2.pendingDebugFocus = { kind: 'lint-done' };
@@ -9411,38 +10033,232 @@ export function createOntologyZone(deps) {
     rerender();
   }
 
-  async function loadOntologyGraph({ includeResources = false } = {}) {
-    const controller = new AbortController();
+  const boundProfiles = new WeakMap();
+  async function loadOntologyGraph({ includeResources = false, expectedProfile = null } = {}) {
+    const baseUrl = ontologyBridgeGraph();
+    const targetUrl = includeResources === true
+      ? `${baseUrl}${baseUrl.includes('?') ? '&' : '?'}includeResources=1`
+      : baseUrl;
+    return readBoundGraph(targetUrl, null, expectedProfile);
+  }
+
+  async function loadWikiReaderGraph(request, expectedProfile) {
+    const url = new URL('/ontology/wiki-reader', ontologyBridgeGraph());
+    const graph = await readBoundGraph(url.href, request, expectedProfile);
+    if (graph.mapV2 !== true || graph.readerOnly !== true || !Array.isArray(graph.readerEvidence)) {
+      throw new Error('Invalid wiki reader graph');
+    }
+    return graph;
+  }
+
+  function ontologyBindingFailed(error) {
+    return error?.code === 'ONTOLOGY_PROFILE_MISMATCH'
+      || error?.code === 'ONTOLOGY_TOKEN_REQUIRED'
+      || error?.code === 'ONTOLOGY_PROFILE_UNAVAILABLE';
+  }
+
+  async function readBoundGraph(targetUrl, request = null, expectedProfile = null) {
+    const controller = request || new AbortController();
     const timer = setTimeout(() => controller.abort(), 8000);
     try {
       // This private, launcher-created marker belongs to this Firefox profile;
       // it is never used as a path or copied into a bridge response.
-      const markerResponse = await fetch('chrome://userchrome/content/egdesk-ontology-binding.json', {
-        cache: 'no-store', signal: controller.signal,
-      });
-      if (!markerResponse.ok) throw Object.assign(new Error('Profile binding unavailable'), { code: 'ONTOLOGY_PROFILE_UNAVAILABLE' });
-      const marker = await markerResponse.json();
-      if (marker?.version !== 1 || !/^[a-f0-9]{64}$/.test(marker.profileId || '') || !/^[a-f0-9]{64}$/.test(marker.token || '')) {
-        throw Object.assign(new Error('Invalid profile binding'), { code: 'ONTOLOGY_PROFILE_UNAVAILABLE' });
+      let marker;
+      try {
+        const markerResponse = await fetch('chrome://userchrome/content/egdesk-ontology-binding.json', {
+          cache: 'no-store', signal: controller.signal,
+        });
+        marker = markerResponse.ok ? await markerResponse.json() : null;
+      } catch (error) {
+        if (controller.signal.aborted) throw error;
       }
-      const baseUrl = ontologyBridgeGraph();
-      const targetUrl = includeResources === true
-        ? `${baseUrl}${baseUrl.includes('?') ? '&' : '?'}includeResources=1`
-        : baseUrl;
+      const validField = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+      if (marker?.version !== 1 || !validField(marker.profileId) || !validField(marker.token)) {
+        throw Object.assign(new Error('Profile binding unavailable'), { code: 'ONTOLOGY_PROFILE_UNAVAILABLE' });
+      }
+      if (controller.signal.aborted) throw new Error('Ontology read cancelled');
+      if (expectedProfile && marker.profileId !== expectedProfile) {
+        throw Object.assign(new Error('Ontology profile changed'), { code: 'ONTOLOGY_PROFILE_MISMATCH' });
+      }
       const response = await fetch(targetUrl, {
         cache: 'no-store', credentials: 'omit', signal: controller.signal,
+        ...(request ? { method: 'GET', redirect: 'error' } : {}),
         headers: { 'X-EGDesk-Ontology-Profile': marker.profileId, 'X-EGDesk-Ontology-Token': marker.token },
       });
+      if (response.status === 401 || response.status === 403) {
+        throw Object.assign(new Error('Ontology access denied'), { code: 'ONTOLOGY_TOKEN_REQUIRED' });
+      }
+      const responseProfile = response.headers?.get?.('X-EGDesk-Ontology-Profile');
+      if ((response.ok || responseProfile != null) && responseProfile !== marker.profileId) {
+        throw Object.assign(new Error('Ontology response profile mismatch'), { code: 'ONTOLOGY_PROFILE_MISMATCH' });
+      }
       if (!response.ok) {
         let payload = null;
         try { payload = await response.json(); } catch {}
         throw Object.assign(new Error('Ontology storage unavailable'), { code: payload?.code || 'ONTOLOGY_STORE_UNAVAILABLE' });
       }
-      if (response.headers.get('X-EGDesk-Ontology-Profile') !== marker.profileId) {
-        throw Object.assign(new Error('Ontology response profile mismatch'), { code: 'ONTOLOGY_PROFILE_MISMATCH' });
-      }
-      return validateOntologyGraph(await response.json());
+      const graph = validateOntologyGraph(await response.json());
+      if (controller.signal.aborted) throw new Error('Ontology read cancelled');
+      boundProfiles.set(graph, marker.profileId);
+      return graph;
     } finally { clearTimeout(timer); }
+  }
+
+  function discardPersonalPinUndo(v2, stage) {
+    if (!v2?.reader?.pinUndo) return;
+    v2.reader = { ...v2.reader, pinUndo: null };
+    stage._egdHumanRenderKey = null;
+  }
+
+  // The source choice and reader navigation live only for this card. Neither
+  // the public graph nor its keys enter the saved desk or the personal model.
+  const sourcesByCard = new WeakMap();
+  function mountOntologySources(card, body, stage, mapV2, retireTimelineRead, revokeBinding, showLoadError) {
+    const T = mapV2.ONTOLOGY_HUMAN_MAP_TEXT.reader;
+    let request = null;
+    let state = {};
+    let host = null;
+    let bindingFailure = null;
+    let readerProfile = boundProfiles.get(card._ontologyGraph);
+    const button = (testid, label, action) => el('button', {
+      type: 'button', data: { testid }, onclick: ev => {
+        ev.stopPropagation();
+        if (sourcesByCard.get(card) !== sources || card._ontologyReloading) return;
+        if (allowed()) action();
+        else sources.remove();
+      },
+    }, label);
+    const personal = button('ontology-source-personal', T.personal, () => showPersonal(true));
+    const wiki = button('ontology-source-wiki', T.devWiki, () => {
+      if (!host) openWiki();
+    });
+    const readonly = el('span', { class: 'egd-ontology-source-readonly' }, T.readonly);
+    const refresh = button('ontology-source-refresh', T.refreshSource, () => {
+      if (host) void readWiki();
+    });
+    const row = el('div', { class: 'egd-ontology-sources', role: 'group', 'aria-label': T.sources }, personal, wiki);
+    const sources = {
+      get active() { return Boolean(host); },
+      wiki, showPersonal, allowed, reloadPending: false,
+      remove() {
+        const needsRetry = host && bindingFailure && !card._ontologyDisposed;
+        sourcesByCard.delete(card);
+        showPersonal();
+        state = {};
+        row.remove();
+        if (needsRetry) showLoadError(bindingFailure);
+      },
+    };
+    function allowed() {
+      if (sourcesByCard.get(card) !== sources || card._ontologyDisposed || card.isConnected === false
+          || recordLinks?.humanMapOn?.() !== true) return false;
+      if (bindingFailure) return card._ontologyGraph === null && stage.inert;
+      return card._ontologyGraph?.mapV2 === true && card._ontologyGraph.wikiReaderAvailable === true
+        && frameGraphByState.get(card._ontologyState) === card._ontologyGraph;
+    }
+    function selectWiki(active) {
+      personal.setAttribute('aria-pressed', String(!active));
+      wiki.setAttribute('aria-pressed', String(active));
+      stage.hidden = active || Boolean(bindingFailure);
+      stage.inert = stage.hidden;
+    }
+    function retireWiki() {
+      if (!host) return;
+      request?.abort();
+      request = null;
+      host.remove();
+      host = null;
+      // A late event on the detached reader may only change its own keys.
+      state = { ...state, reader: state.reader && { ...state.reader } };
+    }
+    function showPersonal(redraw = false) {
+      if (!host) return false;
+      retireWiki();
+      readonly.remove();
+      refresh.remove();
+      selectWiki(false);
+      if ((bindingFailure || sources.reloadPending) && sourcesByCard.get(card) === sources) {
+        if (bindingFailure) sources.remove();
+        void card._ontologyReload();
+        return true;
+      }
+      if (redraw) card._ontologyRender();
+      return false;
+    }
+    function openWiki() {
+      selectWiki(true);
+      const v2 = card._ontologyState._mapV2;
+      discardPersonalPinUndo(v2, stage);
+      cancelGraphPendingClick(v2);
+      v2._stopVisualGraphDrag?.();
+      if (v2.resourceTimelineLoading) {
+        retireTimelineRead();
+        v2.pendingResourceTimelineLoad = true;
+      }
+      if (v2.graphResourceLoading) {
+        v2.graphResourceGen = (v2.graphResourceGen || 0) + 1;
+        v2.graphResourceLoading = false;
+        v2.graphResourceLoadedFor = null;
+        stage._egdHumanRenderKey = null;
+      }
+      row.append(readonly, refresh);
+      void readWiki();
+    }
+    async function readWiki() {
+      retireWiki();
+      const current = new AbortController();
+      request = current;
+      const isCurrent = () => current === request && allowed();
+      host = el('div', { class: 'egd-ontology-wiki-reader-host', role: 'region', 'aria-label': T.devWiki },
+        el('p', { role: 'status', data: { testid: 'ontology-source-loading' } }, T.sourceLoading));
+      body.appendChild(host);
+      refresh.textContent = T.refreshSource;
+      refresh.dataset.testid = 'ontology-source-refresh';
+      try {
+        // After a denial the row is only a retry path. Recheck the source
+        // capability without rendering, caching or granting personal links.
+        if (!readerProfile) {
+          const base = await readBoundGraph(ontologyBridgeGraph(), current);
+          if (!isCurrent()) return;
+          if (base.mapV2 !== true || base.readerOnly === true || base.wikiReaderAvailable !== true) {
+            throw new Error('Wiki reader unavailable');
+          }
+          readerProfile = boundProfiles.get(base);
+        }
+        const response = await loadWikiReaderGraph(current, readerProfile);
+        if (!isCurrent()) return;
+        const graph = mapV2.filterProhibitedGraph(response);
+        host.textContent = '';
+        if (!graph.snapshots.length) {
+          state = {};
+          const needsCheck = graph.readerNeedsRecheck === true;
+          host.appendChild(el('p', { role: 'status', data: { testid: needsCheck ? 'ontology-source-recheck' : 'ontology-source-empty' } },
+            needsCheck ? T.sourceRecheck : T.sourceEmpty));
+          return;
+        }
+        const view = getReaderView();
+        if (!view) throw new Error('Ontology reader unavailable');
+        view.renderWikiReaderPanel({ host, graph, mapV2, state, el, renderSubjectReader: view.renderSubjectReader, isCurrent });
+      } catch (error) {
+        if (current !== request || sourcesByCard.get(card) !== sources || card._ontologyDisposed) return;
+        if (ontologyBindingFailed(error)) {
+          state = {};
+          readerProfile = null;
+          bindingFailure = error;
+          revokeBinding();
+        }
+        if (!isCurrent()) return;
+        host.textContent = '';
+        host.appendChild(el('p', { role: 'alert', data: { testid: 'ontology-source-failed' } }, T.sourceFailed));
+        refresh.textContent = T.sourceRetry;
+        refresh.dataset.testid = 'ontology-source-retry';
+      } finally {
+        if (current === request && !allowed()) sources.remove();
+      }
+    }
+    sourcesByCard.set(card, sources);
+    selectWiki(false);
+    body.prepend(row);
   }
 
   // Lane ONTOLINK2: options ({ placement, reveal }) come only from a receipt link (flag EGDESK_MEMBRAIN_AUTO): a spot beside the Chat it was opened from, framed with that Chat.
@@ -9457,7 +10273,8 @@ export function createOntologyZone(deps) {
     const explicitFocusSubjectId = typeof initialState?.focusSubjectId === 'string' && initialState.focusSubjectId
       ? initialState.focusSubjectId
       : null;
-    const explicitListMode = !openResourceTimeline && (
+    const openMemoryTab = !openResourceTimeline && initialState?.viewMode === 'wiki'; // a notice of the upkeep leads there (flag EGDESK_MEMORY_UPKEEP)
+    const explicitListMode = !openResourceTimeline && !openMemoryTab && (
       initialState?.humanMode === true
       || initialState?.viewMode === 'list'
       || Boolean(explicitFocusSubjectId)
@@ -9465,8 +10282,12 @@ export function createOntologyZone(deps) {
     const initialSubjectId = explicitFocusSubjectId
       || (typeof initialState?.subjectId === 'string' && initialState.subjectId ? initialState.subjectId : null);
     const initialViewMode = openResourceTimeline ? 'timeline' : (explicitListMode ? 'list' : 'graph');
+    const memoryTabState = () => ({
+      debugMode: false, viewMode: 'wiki', prevNonTimelineViewMode: 'wiki', humanResourceTimeline: false, pendingAgentWikiLoad: true, upkeepLoadedFor: null, humanSelectedKey: null, humanMoreOpen: false, resetHumanScroll: true,
+    });
     const existing = focusOpenSourceCard(sourceRef);
     if (existing) {
+      const resumedReload = sourcesByCard.get(existing)?.showPersonal();
       if (openResourceTimeline) {
         if (typeof existing._openResourceTimeline === 'function') {
           existing._openResourceTimeline();
@@ -9483,6 +10304,12 @@ export function createOntologyZone(deps) {
           };
           if (existing._ontologyGraph) existing._ontologyRender?.();
         }
+      } else if (openMemoryTab && existing._ontologyState) {
+        const held = existing._ontologyState._mapV2 ||= {}; // the same object: what is being taken back there answers into it
+        cancelGraphPendingClick(held);
+        exitResourceTimelineToMode(held, 'wiki');
+        Object.assign(held, memoryTabState());
+        if (existing._ontologyGraph) existing._ontologyRender?.();
       } else if (explicitListMode && existing._ontologyState) {
         existing._ontologyState._mapV2 = {
           ...(existing._ontologyState._mapV2 || {}),
@@ -9495,7 +10322,10 @@ export function createOntologyZone(deps) {
           resetHumanScroll: true,
         };
         if (existing._ontologyGraph) existing._ontologyRender?.();
-      } else if (existing._ontologyGraph?.mapV2 === true) {
+      } else if (!resumedReload && existing._ontologyGraph?.mapV2 === true) {
+        void existing._ontologyReload?.();
+      }
+      if (!resumedReload && existing._ontologyGraph === null && !existing._ontologyReloading) {
         void existing._ontologyReload?.();
       }
       return existing;
@@ -9552,29 +10382,31 @@ export function createOntologyZone(deps) {
     if (recordLinks?.humanMapOn?.() === true) card.dataset.ontologyHumanMap = 'true'; // EGDESK_ONTOLOGY_HUMAN_MAP (default off)
     if (options?.reveal) revealPlacedCanvasCard(card, placement, options.reveal); else revealPlacedCanvasCard(card, placement);
     deskWindow.slots.identity.classList.add('egd-ontology-titlebar-identity');
-    deskWindow.slots.identity.append(
-      el('div', { class: 'egd-ontology-title' }, ONTOLOGY_SURFACE_COPY.mapLabel),
-      el('div', { class: 'egd-ontology-header-lens' }, '과거 · 현재 · 미래  /  가상 · 물리'),
-    );
+    deskWindow.slots.identity.append(el('div', { class: 'egd-ontology-title' }, ONTOLOGY_SURFACE_COPY.mapLabel));
 
-    const initialSelectedRefId = initialState.selectedRefId || initialState.selectedId || 'present.server';
-    const initialPane = ONTOLOGY_TIME_PANE_ORDER.includes(initialState.activePane) ? initialState.activePane : 'present';
-    const initialLayer = ONTOLOGY_LAYER_ORDER.includes(initialState.activeLayer || initialState.activeStratum)
-      ? (initialState.activeLayer || initialState.activeStratum)
-      : 'virtual';
-    const localState = {
-      mode: 'composite',
-      selectedId: initialSelectedRefId,
-      selectedRefId: initialSelectedRefId,
-      selectedConceptId: initialState.selectedConceptId || 'server',
-      focusTarget: 'object',
-      activePane: initialPane,
-      activeLayer: initialLayer,
-      activeStratum: initialLayer,
-      activeDepth: initialLayer,
-      pan: initialState.pan || { x: 0, y: 0 },
-      zoom: Number.isFinite(initialState.zoom) ? initialState.zoom : 1,
-      cameraByCell: initialState.cameraByCell || {},
+    function baseState(start = {}) {
+      const initialSelectedRefId = start.selectedRefId || start.selectedId || 'present.server';
+      const initialPane = ONTOLOGY_TIME_PANE_ORDER.includes(start.activePane) ? start.activePane : 'present';
+      const initialLayer = ONTOLOGY_LAYER_ORDER.includes(start.activeLayer || start.activeStratum)
+        ? (start.activeLayer || start.activeStratum)
+        : 'virtual';
+      return {
+        mode: 'composite',
+        selectedId: initialSelectedRefId,
+        selectedRefId: initialSelectedRefId,
+        selectedConceptId: start.selectedConceptId || 'server',
+        focusTarget: 'object',
+        activePane: initialPane,
+        activeLayer: initialLayer,
+        activeStratum: initialLayer,
+        activeDepth: initialLayer,
+        pan: start.pan || { x: 0, y: 0 },
+        zoom: Number.isFinite(start.zoom) ? start.zoom : 1,
+        cameraByCell: start.cameraByCell || {},
+      };
+    }
+    let localState = {
+      ...baseState(initialState),
       ...(openResourceTimeline ? {
         _mapV2: {
           debugMode: false,
@@ -9586,7 +10418,7 @@ export function createOntologyZone(deps) {
           humanMoreOpen: false,
           resetHumanScroll: true,
         },
-      } : (explicitListMode || initialSubjectId ? {
+      } : openMemoryTab ? { _mapV2: memoryTabState() } : (explicitListMode || initialSubjectId ? {
         _mapV2: {
           debugMode: false,
           viewMode: initialViewMode,
@@ -9607,9 +10439,18 @@ export function createOntologyZone(deps) {
 
     let stage;
     card._ontologyRender = () => {
+      const sources = sourcesByCard.get(card);
+      if (sources?.active) {
+        if (!sources.allowed()) sources.remove();
+        else if (localState.pendingConceptId || localState.pendingShowConceptId || localState.pendingSnapshotId
+          || localState.pendingWorldLoopFocus || localState.pendingFactIds || localState.recordFocus
+          || localState._mapV2?.pendingHumanFocus?.kind === 'topic') sources.showPersonal();
+        else return;
+      }
       if (stage && card._ontologyGraph) renderOntologyMap(stage, card._ontologyGraph, localState);
     };
     card._ontologyApplyWheelDelta = (deltaX = 0, deltaY = 0, modifiers = {}) => {
+      if (stage?.inert) return;
       const camera = getOntologyCamera(localState);
       if (modifiers.ctrlKey || modifiers.metaKey) {
         adjustOntologyCameraZoom(camera, deltaY < 0 ? 1 : -1);
@@ -9628,19 +10469,21 @@ export function createOntologyZone(deps) {
       };
     };
     card._ontologyPanBy = (deltaX = 0, deltaY = 0) => {
+      if (stage?.inert) return;
       const camera = getOntologyCamera(localState);
       camera.x += deltaX;
       camera.y += deltaY;
       card._ontologyRender();
       return { x: camera.x, y: camera.y };
     };
-    stage = el('div', {
+    const createStage = () => el('div', {
       class: 'egd-ontology-stage',
       tabindex: '0',
       'aria-label': ONTOLOGY_SURFACE_COPY.mapLabel,
     },
       el('div', { class: 'egd-ontology-loading' }, ONTOLOGY_SURFACE_COPY.loadingGraph),
     );
+    stage = createStage();
     const body = deskWindow.slots.content;
     body.style.position = 'relative';
     body.appendChild(stage);
@@ -9658,7 +10501,7 @@ export function createOntologyZone(deps) {
         if (document.documentElement.classList.contains('egd-design-virtual')) stage.setAttribute('data-egd-hint-used', '');
       } catch {}
     };
-    stage.addEventListener('click', (ev) => { if (ev.target.closest?.('.egd-ontology-stage-mini-tools, .egd-ontology-stage-zoom-label')) hintUsed(); }, { capture: true });
+    const onStageClick = (ev) => { if (ev.target.closest?.('.egd-ontology-stage-mini-tools, .egd-ontology-stage-zoom-label')) hintUsed(); };
     // EGD-DESIGN-V9-SHOWNOTTELL2-JS-END
     let viewDrag = null;
     const beginViewPan = (ev) => {
@@ -9675,9 +10518,7 @@ export function createOntologyZone(deps) {
       viewDrag = { x: ev.clientX, y: ev.clientY, panX: camera.x, panY: camera.y, moved: false, pointerId: ev.pointerId ?? null };
       ev.preventDefault();
     };
-    stage.addEventListener('pointerdown', beginViewPan, { capture: true });
-    stage.addEventListener('mousedown', beginViewPan, { capture: true });
-    stage.addEventListener('wheel', (ev) => {
+    const onStageWheel = (ev) => {
       if (card._ontologyGraph?.mapV2 === true) {
         const inVisualGraph = Boolean(
           ev.target?.closest?.('.egd-ontology-visual-graph')
@@ -9691,11 +10532,11 @@ export function createOntologyZone(deps) {
       if (ev.target.closest('.egd-ontology-minimap, .egd-ontology-stage-mini-tools, .egd-ontology-stage-zoom-label')) return;
       hintUsed();
       card._ontologyApplyWheelDelta(ev.deltaX, ev.deltaY, { ctrlKey: ev.ctrlKey, metaKey: ev.metaKey });
-    }, { capture: true, passive: false });
+    };
     body.addEventListener('wheel', (ev) => {
       if (!stage.contains(ev.target)) ev.stopPropagation();
     }, { capture: true, passive: false });
-    stage.addEventListener('keydown', (ev) => {
+    const onStageKey = (ev) => {
       if (card._ontologyGraph?.mapV2 === true) return;
       if (ev.isComposing || ev.keyCode === 229) return;
       const targetEl = ev.target?.nodeType === 3 ? ev.target.parentElement : ev.target;
@@ -9720,7 +10561,7 @@ export function createOntologyZone(deps) {
       ev.preventDefault();
       ev.stopPropagation();
       if (card._ontologyGraph) renderOntologyMap(stage, card._ontologyGraph, localState);
-    });
+    };
 
     const onMove = (ev) => {
       if (viewDrag) {
@@ -9748,10 +10589,30 @@ export function createOntologyZone(deps) {
       viewDrag = null;
       stage.classList.remove('egd-ontology-stage-panning');
     };
-    stage.addEventListener('mousemove', onMove, { capture: true });
-    stage.addEventListener('mouseup', onUp, { capture: true });
-    stage.addEventListener('pointermove', onMove, { capture: true });
-    stage.addEventListener('pointerup', onUp, { capture: true });
+    function bindStage() {
+      stage.addEventListener('click', onStageClick, { capture: true });
+      stage.addEventListener('pointerdown', beginViewPan, { capture: true });
+      stage.addEventListener('mousedown', beginViewPan, { capture: true });
+      stage.addEventListener('wheel', onStageWheel, { capture: true, passive: false });
+      stage.addEventListener('keydown', onStageKey);
+      stage.addEventListener('mousemove', onMove, { capture: true });
+      stage.addEventListener('mouseup', onUp, { capture: true });
+      stage.addEventListener('pointermove', onMove, { capture: true });
+      stage.addEventListener('pointerup', onUp, { capture: true });
+      stage._ontologyReloadLog = loadGraph;
+    }
+    function unbindStage() {
+      stage.removeEventListener('click', onStageClick, { capture: true });
+      stage.removeEventListener('wheel', onStageWheel, { capture: true });
+      stage.removeEventListener('keydown', onStageKey);
+      stage.removeEventListener('pointerdown', beginViewPan, { capture: true });
+      stage.removeEventListener('mousedown', beginViewPan, { capture: true });
+      stage.removeEventListener('mousemove', onMove, { capture: true });
+      stage.removeEventListener('mouseup', onUp, { capture: true });
+      stage.removeEventListener('pointermove', onMove, { capture: true });
+      stage.removeEventListener('pointerup', onUp, { capture: true });
+      stage._ontologyReloadLog = null;
+    }
     document.addEventListener('mousemove', onMove);
     document.addEventListener('mouseup', onUp);
     document.addEventListener('pointermove', onMove);
@@ -9759,19 +10620,12 @@ export function createOntologyZone(deps) {
     deskWindow.registerCleanup(() => {
       card.removeEventListener?.('keydown', cancelPairOnEscape);
       invalidateGraphFrames(card, localState._mapV2);
-      try { localState._mapV2?._stopVisualGraphDrag?.(); } catch { /* ignore */ }
-      try { localState._mapV2?._stopVisualGraphCardEsc?.(); } catch { /* ignore */ }
       closeQuickAddModal(false);
       document.removeEventListener('mousemove', onMove);
       document.removeEventListener('mouseup', onUp);
       document.removeEventListener('pointermove', onMove);
       document.removeEventListener('pointerup', onUp);
-      stage.removeEventListener('pointerdown', beginViewPan, { capture: true });
-      stage.removeEventListener('mousedown', beginViewPan, { capture: true });
-      stage.removeEventListener('mousemove', onMove, { capture: true });
-      stage.removeEventListener('mouseup', onUp, { capture: true });
-      stage.removeEventListener('pointermove', onMove, { capture: true });
-      stage.removeEventListener('pointerup', onUp, { capture: true });
+      unbindStage();
     });
 
     let notice = null;
@@ -9791,10 +10645,60 @@ export function createOntologyZone(deps) {
       // A failed automatic reload keeps the old DOM instead of rerendering.
       if (!disposed && stage.isConnected !== false) stage.querySelector?.('[data-testid="ontology-resource-timeline-loading"]')?.remove?.();
     };
+    // Old render callbacks close over both the original stage and its state.
+    // Keep that stage inert permanently, even after a later successful read.
+    function revokeBinding() {
+      if (!card._ontologyGraph) return;
+      stage.hidden = stage.inert = true;
+      stage.textContent = '';
+      stage._egdHumanRenderKey = null;
+      viewDrag = null;
+      unbindStage();
+      card._ontologyGraph = null;
+      card._pendingQuotaSample = null;
+      delete card._openResourceTimeline;
+      delete card._setOntologyViewMode;
+      if (frameGraphByState.has(localState)) invalidateGraphFrames(card, localState._mapV2);
+      retireTimelineRead();
+      retirePersonalState();
+      closeQuickAddModal(false);
+      localState = { ...baseState(), _mapV2: { viewMode: 'list' } };
+      card._ontologyState = localState;
+    }
+    function showLoadError(error) {
+      notice?.remove();
+      const message = error?.code === 'ONTOLOGY_PROFILE_MISMATCH'
+        ? ONTOLOGY_SURFACE_COPY.bridgeProfileMismatch
+        : ontologyBindingFailed(error)
+          ? '이 Firefox 프로필의 기억 지도 연결을 확인할 수 없습니다.'
+          : ONTOLOGY_SURFACE_COPY.bridgeLoadFailed;
+      const errorThemed = recordLinks?.humanMapOn?.() === true && card.dataset?.ontologyHumanMap === 'true'; // EGDESK_ONTOLOGY_HUMAN_MAP (default off)
+      notice = el('div', {
+        class: 'egd-ontology-error', role: 'alert',
+        style: { position: 'absolute', inset: 'auto', top: '12px', left: '50%', transform: 'translateX(-50%)', zIndex: '20',
+          display: 'flex', gap: '10px', alignItems: 'center', maxWidth: 'min(90%, 620px)', padding: '10px 14px',
+          borderRadius: '8px', ...(errorThemed ? {} : { background: '#fff8f5', boxShadow: '0 2px 12px rgba(30, 38, 45, 0.18)' }) },
+      }, el('span', {}, message), el('button', { type: 'button', onclick: () => { void loadGraph(); } }, '다시 시도'));
+      body.appendChild(notice);
+      recordLinks?.syncCalmEmptyStates?.(body); // EGDESK_FIRST_RUN_CALM_ONBOARDING (default off)
+    }
     const loadGraph = async ({ diagnosticOnly = false, refreshGen = null, continuing = null } = {}) => {
+      if (disposed) return;
+      const sources = sourcesByCard.get(card);
+      if (sources?.active && sources.allowed()) {
+        // A background notification may ask for a new personal graph. Wait
+        // for the person to return before replacing that graph or its links.
+        sources.reloadPending = true;
+        return;
+      }
+      if (sources?.active) sources.remove();
       // OFF invalidated the first response before a model existed. Replace it
       // once for diagnostics; never retry an already visible startup error.
       if (diagnosticOnly && (notice || card._ontologyGraph || disposed)) return;
+      if (sources) {
+        sources.reloadPending = false;
+        sources.wiki.disabled = true;
+      }
       clearBootRetry();
       const generation = ++loadGeneration;
       retireTimelineRead();
@@ -9809,13 +10713,25 @@ export function createOntologyZone(deps) {
       }
       invalidateGraphFrames(card, localState._mapV2);
       card._ontologyReloading = true;
+      if (card._ontologyGraph === null) {
+        notice?.remove();
+        notice = el('div', { class: 'egd-ontology-loading', role: 'status' }, ONTOLOGY_SURFACE_COPY.loadingGraph);
+        body.appendChild(notice);
+      }
       try {
-        const graph = await loadOntologyGraph();
+        const graph = await loadOntologyGraph({ expectedProfile: boundProfiles.get(card._ontologyGraph) });
         if (disposed || generation !== loadGeneration) return;
         card._ontologyReloading = false;
         const previous = card._ontologyGraph;
+        if (previous === null) {
+          stage.remove();
+          stage = createStage();
+          body.appendChild(stage);
+          bindStage();
+        }
         const mapV2 = !diagnosticOnly && graph?.mapV2 === true && recordLinks?.humanMapOn?.() === true ? recordLinks.mapV2Module?.() : null;
-        if (typeof mapV2?.filterProhibitedGraph === 'function') frameGraphByState.set(localState, graph);
+        if (graph?.readerOnly !== true && typeof mapV2?.filterProhibitedGraph === 'function') frameGraphByState.set(localState, graph);
+        discardPersonalPinUndo(localState._mapV2, stage);
         try { renderOntologyMap(stage, graph, localState); }
         catch (error) {
           frameGraphByState.delete(card._ontologyState);
@@ -9827,8 +10743,13 @@ export function createOntologyZone(deps) {
         card._ontologyGraph = graph;
         cancelGraphPendingClick(localState._mapV2);
         const authorized = frameGraphByState.get(localState) === graph;
+        if (authorized && graph.wikiReaderAvailable === true && localState._mapV2 && mapV2.ONTOLOGY_HUMAN_MAP_TEXT?.reader) {
+          const currentSources = sourcesByCard.get(card);
+          if (currentSources) currentSources.wiki.disabled = false;
+          else mountOntologySources(card, body, stage, mapV2, retireTimelineRead, revokeBinding, showLoadError);
+        } else sourcesByCard.get(card)?.remove();
         // Either fresh read satisfies immediate focus; only an approved one grants links.
-        if ((authorized || diagnosticOnly) && localState._mapV2) localState._mapV2.lastAutoReloadAt = Date.now();
+        if ((authorized || diagnosticOnly || graph?.readerOnly === true) && localState._mapV2) localState._mapV2.lastAutoReloadAt = Date.now();
         if (authorized && recordLinks.syncGraphFrameLinks) {
           const subjects = new Set(mapV2.buildOntologyHumanModel(graph).topics.map(t => t.id));
           recordLinks.syncGraphFrameLinks(graphFrameEdges(mapV2, graph, subjects));
@@ -9854,26 +10775,12 @@ export function createOntologyZone(deps) {
         }
       } catch (error) {
         if (disposed || generation !== loadGeneration) return;
+        sourcesByCard.get(card)?.remove();
+        const isTerminalAuth = ontologyBindingFailed(error);
+        if (isTerminalAuth) revokeBinding();
         if (frameGraphByState.has(localState)) invalidateGraphFrames(card, localState._mapV2);
         if (!card._ontologyGraph) stage.textContent = '';
-        notice?.remove();
-        const isTerminalAuth = error?.code === 'ONTOLOGY_PROFILE_MISMATCH'
-          || error?.code === 'ONTOLOGY_TOKEN_REQUIRED'
-          || error?.code === 'ONTOLOGY_PROFILE_UNAVAILABLE';
-        const message = error?.code === 'ONTOLOGY_PROFILE_MISMATCH'
-          ? ONTOLOGY_SURFACE_COPY.bridgeProfileMismatch
-          : error?.code === 'ONTOLOGY_TOKEN_REQUIRED' || error?.code === 'ONTOLOGY_PROFILE_UNAVAILABLE'
-            ? '이 Firefox 프로필의 기억 지도 연결을 확인할 수 없습니다.'
-            : ONTOLOGY_SURFACE_COPY.bridgeLoadFailed;
-        const errorThemed = recordLinks?.humanMapOn?.() === true && card.dataset?.ontologyHumanMap === 'true'; // EGDESK_ONTOLOGY_HUMAN_MAP (default off)
-        notice = el('div', {
-          class: 'egd-ontology-error', role: 'alert',
-          style: { position: 'absolute', inset: 'auto', top: '12px', left: '50%', transform: 'translateX(-50%)', zIndex: '20',
-            display: 'flex', gap: '10px', alignItems: 'center', maxWidth: 'min(90%, 620px)', padding: '10px 14px',
-            borderRadius: '8px', ...(errorThemed ? {} : { background: '#fff8f5', boxShadow: '0 2px 12px rgba(30, 38, 45, 0.18)' }) },
-        }, el('span', {}, message), el('button', { type: 'button', onclick: () => { void loadGraph(); } }, '다시 시도'));
-        body.appendChild(notice);
-        recordLinks?.syncCalmEmptyStates?.(body); // EGDESK_FIRST_RUN_CALM_ONBOARDING (default off)
+        showLoadError(error);
         if (!diagnosticOnly && !card._ontologyGraph && !isTerminalAuth && bootRetryCount < BOOT_RETRY_DELAYS.length) {
           const delay = BOOT_RETRY_DELAYS[bootRetryCount++];
           bootRetryTimer = setTimeout(() => {
@@ -9886,30 +10793,41 @@ export function createOntologyZone(deps) {
       }
     };
     card._invalidateOntologyHumanMap = () => {
+      const interruptedRetry = card._ontologyReloading && card._ontologyGraph === null;
+      sourcesByCard.get(card)?.remove();
       const generation = ++loadGeneration;
       retireTimelineRead();
       clearBootRetry();
       card._ontologyReloading = false;
       invalidateGraphFrames(card, localState._mapV2);
+      if (!disposed && interruptedRetry) showLoadError({ code: 'ONTOLOGY_PROFILE_UNAVAILABLE' });
       if (localState._mapV2) localState._mapV2.lastAutoReloadAt = Date.now();
       return () => !disposed && generation === loadGeneration;
     };
     card._ontologyReload = loadGraph;
-    stage._ontologyReloadLog = loadGraph;
-    card._renderUnifiedOntologyDebug = (host, nextGraph) => { if (!host) return false; host._unifiedDebugDrawerHost = true; const g = nextGraph || card._ontologyGraph; if (!g) return false; const dState = { ...localState, _mapV2: { ...(localState._mapV2 || {}), debugMode: true } }; return renderOntologyMapV2(host, g, dState); }; // EGDESK_UNIFIED_DEBUG_DRAWER (default off)
-    deskWindow.registerCleanup(() => {
-      disposed = true;
-      loadGeneration += 1;
-      retireTimelineRead();
-      clearBootRetry();
+    bindStage();
+    card._renderUnifiedOntologyDebug = (host, nextGraph) => { // EGDESK_UNIFIED_DEBUG_DRAWER (default off)
+      const graph = nextGraph || card._ontologyGraph;
+      if (disposed || !host || !graph || graph !== card._ontologyGraph) return false;
+      host._unifiedDebugDrawerHost = true;
+      const debugState = { ...localState, _mapV2: { ...(localState._mapV2 || {}), debugMode: true } };
+      return renderOntologyMapV2(host, graph, debugState);
+    };
+    function retirePersonalState() {
       const v2 = localState._mapV2;
       if (v2) {
         cancelGraphPendingClick(v2);
+        try { v2._stopVisualGraphDrag?.(); } catch { /* ignore */ }
+        try { v2._stopVisualGraphCardEsc?.(); } catch { /* ignore */ }
+        v2.reloading = false;
+        v2.reloadingGraph = null;
+        v2.graphResourceGen = (v2.graphResourceGen || 0) + 1;
         for (const key of ['copiedTimer', 'copiedItemTimer', 'agentWikiNoticeTimer', 'agentWikiSearchTimer']) {
           if (v2[key] != null) { try { clearTimeout(v2[key]); } catch {} v2[key] = null; }
         }
         v2.agentWikiGen = (v2.agentWikiGen || 0) + 1;
         v2.agentWikiInspectGen = (v2.agentWikiInspectGen || 0) + 1;
+        v2.upkeepGen = (v2.upkeepGen || 0) + 1;
       }
       const seenConflict = conflictVisSeen.get(localState);
       if (seenConflict?.timerId != null) {
@@ -9919,12 +10837,27 @@ export function createOntologyZone(deps) {
       }
       card._ontoSinceWatchCleanup?.();
       card._mapV2Cleanup?.();
+      delete card._ontoSinceWatch;
+      delete card._ontoSinceWatchCleanup;
+      delete card._mapV2Cleanup;
+      card._mapV2RefreshBound = false;
+    }
+    deskWindow.registerCleanup(() => {
+      disposed = true;
+      card._ontologyDisposed = true;
+      sourcesByCard.get(card)?.remove();
+      loadGeneration += 1;
+      retireTimelineRead();
+      clearBootRetry();
+      retirePersonalState();
     });
     void loadGraph();
 
     return card;
   }
 
+  spawnOntologyMapCard.readGraph = () => loadOntologyGraph(); // EGDESK_MEMORY_USED_FACTS: the list under an answer reads the memory the way this window does
+  spawnOntologyMapCard.dismissUpkeepNotice = dismissUpkeepNotice; // EGDESK_MEMORY_UPKEEP: the line on the desk confirms a notice the way this window does
   spawnOntologyMapCard.renderVpcProvenanceChip = renderVpcProvenanceChip;
   spawnOntologyMapCard.renderVpcCandidateBadge = renderVpcCandidateBadge;
   return { spawnOntologyMapCard };

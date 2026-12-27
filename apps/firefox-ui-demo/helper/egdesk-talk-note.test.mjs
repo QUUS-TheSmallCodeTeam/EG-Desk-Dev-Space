@@ -113,11 +113,12 @@ test('static: outside the words of the note and its two new flow lines the modul
   const { execFileSync } = await import('node:child_process'); const { readFileSync } = await import('node:fs')
   // Round n (Main): a checkout without the base commit (the gate's copy) skips this static check, as the other lanes' checks do
   try { execFileSync('git', ['cat-file', '-e', '37c9b657^{commit}'], { cwd: new URL('.', import.meta.url), stdio: 'ignore' }) } catch { t.skip('base commit not in this checkout'); return }
-  const cut = text => text.split('\n').filter(line => !/^\/\/|^export const TALK_NOTE_(HEAD|TAIL|PROCEDURE|MEMORY|SHOW|OPEN|FLOW|MEMSHOW|MEMO) = |lines\.push\(TALK_NOTE_(PROCEDURE|MEMORY|SHOW|OPEN|FLOW|MEMSHOW|MEMO)\)$|^\s*\/\/ Round o \(fixready\)|if \(usable !== true\) return null|^ \* usable:/.test(line)).join('\n').replace(', usable = true', '')
+  const cut = text => text.split('\n').filter(line => !/^\/\/|^export const TALK_NOTE_(HEAD|TAIL|PROCEDURE|MEMORY|SHOW|OPEN|FLOW|MEMSHOW|MEMO) = |lines\.push\(TALK_NOTE_(PROCEDURE|MEMORY|SHOW|OPEN|FLOW|MEMSHOW|MEMO)\)$|^\s*\/\/ Round o \(fixready\)|if \(usable !== true\) return null|^ \* (usable|efforts):|if \(efforts !== true\) env = /.test(line)).join('\n').replace(', usable = true', '').replace(', efforts = true', '')
   const base = execGitSyncCached(['show', '37c9b657:apps/firefox-ui-demo/helper/egdesk-talk-note.mjs'], { cwd: new URL('.', import.meta.url), encoding: 'utf8' })
   assert.equal(cut(readFileSync(new URL('./egdesk-talk-note.mjs', import.meta.url), 'utf8')), cut(base))
   // the runtime's call is untouched: same line as the base
-  const line = text => text.split('\n').filter(l => /talkRequestsNote|TALK_NOTE_KEY/.test(l)).join('\n').replace('usable: this.talkFlowsUsable(), ', '')
+  const line = text => text.split('\n').filter(l => /talkRequestsNote|TALK_NOTE_KEY/.test(l)).join('\n').replace('usable: this.talkFlowsUsable(), ', '').replace("efforts: engine.id !== 'antigravity', ", '')
+    .replace("...(untoldCommand ? { [APPROVAL_RESULT_KEY]: untoldCommand.join('\\n\\n') } : {}), ", '') // 17e7bf583: a command that ran without an answer is told in the next turn; its key stands in the same line
   assert.equal(line(readFileSync(new URL('./codex-chat-runtime.mjs', import.meta.url), 'utf8')), line(execGitSyncCached(['show', '37c9b657:apps/firefox-ui-demo/helper/codex-chat-runtime.mjs'], { cwd: new URL('.', import.meta.url), encoding: 'utf8', maxBuffer: 1 << 28 })))
 })
 

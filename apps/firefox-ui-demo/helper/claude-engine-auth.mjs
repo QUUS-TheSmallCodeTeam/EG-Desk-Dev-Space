@@ -266,6 +266,8 @@ export function claudeLoginTerminalCommand(method = 'claudeai') {
   }
 }
 
+const UNANSWERED_CHECKS = 5, RETRY_MS = Object.freeze([5_000, 15_000, 30_000, 60_000])
+const unanswered = next => next.installed === null || (next.installed === true && (next.version === null || !next.auth || next.auth.status === 'unknown'))
 const NOT_CHECKED = Object.freeze({ installed: null, version: null, versionStatus: null, auth: null, checkedAt: null })
 
 /**
@@ -274,9 +276,12 @@ const NOT_CHECKED = Object.freeze({ installed: null, version: null, versionStatu
  * maxAgeMs skips a fresh enough one (automatic checks); force re-checks unless
  * one finished within minIntervalMs ('check again' button). onChange(snapshot)
  * runs only when the public part changed.
+ * A check that got no answer (the CLI was slow or did not start) is not an answer: what was last known stays, and the check is repeated soon. Closing on it
+ * would end every open one-time conversation and cut the ones answering. Only when UNANSWERED_CHECKS in a row got nothing does it say 'unknown'.
  */
 export function createClaudeEngineStatus(options = {}) {
-  const { probe = () => probeClaudeEngine(), getProfileId = () => 'claude-default', onChange = () => {}, now = Date.now, minIntervalMs = CLAUDE_STATUS_MIN_INTERVAL_MS } =
+  const { probe = () => probeClaudeEngine(), getProfileId = () => 'claude-default', onChange = () => {}, now = Date.now, minIntervalMs = CLAUDE_STATUS_MIN_INTERVAL_MS,
+    setTimer = (fn, ms) => { const timer = setTimeout(fn, ms); timer.unref?.(); return timer } } =
     options && typeof options === 'object' ? options : {}
   const safeNow = () => { try { const t = now(); return Number.isFinite(t) ? t : Date.now() } catch { return Date.now() } }
   const safeMinInterval = Number.isFinite(minIntervalMs) && minIntervalMs >= 0 && minIntervalMs <= 600_000 ? minIntervalMs : CLAUDE_STATUS_MIN_INTERVAL_MS
@@ -284,7 +289,7 @@ export function createClaudeEngineStatus(options = {}) {
   const active = () => {
     let id = null
     try { const value = getProfileId(); if (typeof value === 'string' && /^claude-[a-z0-9]{1,40}$/.test(value)) id = value } catch {}
-    if (!selection || selection.id !== id) selection = { id, current: { ...NOT_CHECKED }, running: null }
+    if (!selection || selection.id !== id) selection = { id, current: { ...NOT_CHECKED }, running: null, triedAt: null, missed: 0, retry: null }
     return selection
   }
   const snapshot = () => {
@@ -298,6 +303,15 @@ export function createClaudeEngineStatus(options = {}) {
       try { raw = await probe(entry.id) } catch { raw = null }
       const next = raw && typeof raw === 'object' && !Array.isArray(raw) ? { ...NOT_CHECKED, ...raw } : { ...NOT_CHECKED }
       if (active() !== entry) return snapshot() // including A → B → A
+      entry.triedAt = safeNow()
+      entry.retry = null // one repeat at a time: a check that has just finished takes the place of a waiting one
+      if (unanswered(next) && entry.current.installed === true && entry.current.auth?.status === 'signedIn' && entry.missed < UNANSWERED_CHECKS) {
+        const retry = entry.retry = {}
+        try { setTimer(() => { if (selection === entry && entry.retry === retry && !entry.running) void run(entry) }, RETRY_MS[Math.min(entry.missed, RETRY_MS.length - 1)]) } catch {}
+        entry.missed++
+        return snapshot()
+      }
+      entry.missed = 0
       const changed = publicPart(next) !== publicPart(entry.current)
       entry.current = { ...next, checkedAt: Number.isFinite(next.checkedAt) ? next.checkedAt : safeNow() }
       if (changed) { try { onChange(snapshot()) } catch {} }
@@ -314,7 +328,8 @@ export function createClaudeEngineStatus(options = {}) {
       if (!entry.id) return Promise.resolve(snapshot())
       if (entry.running) return entry.running
       const cur = safeNow()
-      const age = entry.current.checkedAt === null || !Number.isFinite(entry.current.checkedAt) ? Infinity : cur - entry.current.checkedAt
+      const last = entry.missed ? entry.triedAt : entry.current.checkedAt // a check without an answer counts as a try: the next automatic one waits its turn
+      const age = last === null || !Number.isFinite(last) ? Infinity : cur - last
       if (age >= 0 && age < (force ? safeMinInterval : safeMaxAge)) return Promise.resolve(snapshot())
       return run(entry)
     },

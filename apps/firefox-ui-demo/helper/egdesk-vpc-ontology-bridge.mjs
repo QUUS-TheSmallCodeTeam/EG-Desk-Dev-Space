@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { types as utilTypes } from 'node:util';
 import {
   OWNER_HOST_ID,
   VPC_ID_PATTERN,
@@ -1262,6 +1263,44 @@ function assertExistingPrivateSqlitePath(dbPath, label) {
   return canonicalPath;
 }
 
+function assertValidTargetVpcPath(dbPath, label) {
+  if (typeof dbPath !== 'string' || !dbPath || !path.isAbsolute(dbPath) || dbPath.includes('\0')) {
+    fail('INVALID_STORE_SCOPE', `${label} must be an absolute path`);
+  }
+  const resolved = path.resolve(dbPath);
+  const baseName = path.basename(resolved);
+  if (!baseName || baseName === '.' || baseName === '..') {
+    fail('INVALID_STORE_SCOPE', `${label} requires a valid filename`);
+  }
+  const parent = path.dirname(resolved);
+  if (hasSymlinkAncestorSync(parent)) {
+    fail('INVALID_STORE_SCOPE', `${label} directory must not traverse a symlink`);
+  }
+  let canonicalParent = parent;
+  let parentStat = null;
+  try {
+    parentStat = fs.lstatSync(parent);
+  } catch (err) {
+    if (err?.code !== 'ENOENT') fail('INVALID_STORE_SCOPE', `${label} directory could not be inspected`, 400, err);
+  }
+  if (parentStat) {
+    if (!parentStat.isDirectory() || parentStat.isSymbolicLink()) {
+      fail('INVALID_STORE_SCOPE', `${label} directory must be a private directory`);
+    }
+    canonicalParent = fs.realpathSync.native(parent);
+    if (!isOwnedAndPrivate(canonicalParent, parentStat, 0o077)) {
+      fail('INVALID_STORE_SCOPE', `${label} directory must be owned and private (0700)`);
+    }
+  }
+  const canonicalPath = path.join(canonicalParent, baseName);
+  for (const suffix of ['', '-wal', '-shm', '-journal']) {
+    if (!isPrivateSqliteFile(`${canonicalPath}${suffix}`, { ephemeral: true })) {
+      fail('INVALID_STORE_SCOPE', `${label} must be a private, unlinked regular file`);
+    }
+  }
+  return canonicalPath;
+}
+
 function prepareWritablePrivateSqlitePath(dbPath, label) {
   if (typeof dbPath !== 'string' || !dbPath || !path.isAbsolute(dbPath) || dbPath.includes('\0')) {
     fail('INVALID_STORE_SCOPE', `${label} must be an absolute path`);
@@ -1579,13 +1618,40 @@ function verifyDbParity(targetDb, schema, localIds, expectedRowsByTable, errorCo
   return actual.counts;
 }
 
-function deleteRowsFromDb(sourceDb, schema, localIds, expectedCounts, errorCode) {
+function deleteRowsFromDb(sourceDb, schema, localIds, expectedCounts, errorCode, options = {}) {
+  const { expectedRowsByTable = null, onCommitted = null } = options;
   const prevSecureDelete = sourceDb.prepare('PRAGMA secure_delete').get()?.secure_delete;
   sourceDb.exec('PRAGMA secure_delete=ON;');
   const deletedCounts = {};
   try {
     sourceDb.exec('BEGIN IMMEDIATE');
     try {
+      if (expectedRowsByTable) {
+        const current = readRowsForConversations(sourceDb, schema, localIds);
+        for (const tableName of schema.insertOrder) {
+          const expectedRows = expectedRowsByTable[tableName] || [];
+          const currentRows = current.rowsByTable[tableName] || [];
+          if (currentRows.length !== expectedRows.length) {
+            fail(
+              errorCode,
+              `Source DB row count changed concurrently before delete in table ${tableName}: expected ${expectedRows.length}, found ${currentRows.length}`,
+              409,
+            );
+          }
+          const cols = schema.tables.get(tableName).columns;
+          const expectedSig = canonicalRowSignatures(expectedRows, cols);
+          const currentSig = canonicalRowSignatures(currentRows, cols);
+          for (let i = 0; i < expectedSig.length; i += 1) {
+            if (expectedSig[i] !== currentSig[i]) {
+              fail(
+                errorCode,
+                `Source DB row content changed concurrently before delete in table ${tableName}`,
+                409,
+              );
+            }
+          }
+        }
+      }
       const placeholders = localIds.map(() => '?').join(',');
       for (const tableName of schema.deleteOrder) {
         const qTable = assertSafeIdent(tableName, 'table');
@@ -1603,6 +1669,7 @@ function deleteRowsFromDb(sourceDb, schema, localIds, expectedCounts, errorCode)
         }
       }
       sourceDb.exec('COMMIT');
+      if (typeof onCommitted === 'function') onCommitted();
     } catch (err) {
       try { sourceDb.exec('ROLLBACK'); } catch {}
       throw err;
@@ -1622,6 +1689,32 @@ function deleteRowsFromDb(sourceDb, schema, localIds, expectedCounts, errorCode)
   }
 }
 
+function compensateInsertedRows(targetDb, sourceDb, schema, localIds) {
+  if (!targetDb || !sourceDb || !schema || !localIds.length) return;
+  const placeholders = localIds.map(() => '?').join(',');
+  // Only remove copied rows from targetDb when sourceDb still owns every thread in localIds.
+  const sourceCount = Number(
+    sourceDb
+      .prepare(`SELECT COUNT(*) AS n FROM "threads" WHERE local_conversation_id IN (${placeholders})`)
+      .get(...localIds)?.n ?? 0,
+  );
+  if (sourceCount !== localIds.length) return;
+  targetDb.exec('BEGIN IMMEDIATE');
+  try {
+    for (const tableName of schema.deleteOrder) {
+      const qTable = assertSafeIdent(tableName, 'table');
+      targetDb
+        .prepare(`DELETE FROM ${qTable} WHERE local_conversation_id IN (${placeholders})`)
+        .run(...localIds);
+    }
+    targetDb.exec('COMMIT');
+  } catch (err) {
+    try { targetDb.exec('ROLLBACK'); } catch {}
+    throw err;
+  }
+  try { targetDb.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get(); } catch {}
+}
+
 function formatThreadForPredicate(row) {
   return {
     ...row,
@@ -1635,6 +1728,34 @@ function formatThreadForPredicate(row) {
     engineProfileId: row.engine_profile_id ?? null,
     agentProfileId: row.agent_profile_id ?? null,
   };
+}
+
+function assertSyncPredicateFunction(predicate) {
+  if (typeof predicate !== 'function') {
+    fail('INVALID_MIGRATION_OPTIONS', 'predicate function is required');
+  }
+  if (
+    utilTypes.isAsyncFunction(predicate)
+    || utilTypes.isGeneratorFunction(predicate)
+    || predicate.constructor?.name === 'AsyncGeneratorFunction'
+  ) {
+    fail('INVALID_MIGRATION_OPTIONS', 'predicate must be a synchronous function returning a boolean');
+  }
+}
+
+function evaluateMigrationPredicate(predicate, row) {
+  const verdict = predicate(formatThreadForPredicate(row));
+  if (typeof verdict !== 'boolean') {
+    if (utilTypes.isPromise(verdict)) {
+      verdict.catch(() => {});
+      fail('INVALID_MIGRATION_OPTIONS', 'predicate must be synchronous and return a boolean (got Promise)');
+    }
+    fail(
+      'INVALID_MIGRATION_OPTIONS',
+      `predicate must return an explicit boolean (got ${verdict === null ? 'null' : typeof verdict})`,
+    );
+  }
+  return verdict;
 }
 
 /**
@@ -1658,9 +1779,7 @@ export function migrateLegacyQaThreadsToVpc({
 } = {}) {
   assertPatchedSqliteRuntime();
   validateVpcId(vpcId);
-  if (typeof predicate !== 'function') {
-    fail('INVALID_MIGRATION_OPTIONS', 'predicate function is required');
-  }
+  assertSyncPredicateFunction(predicate);
 
   const canonicalOwnerPath = assertExistingPrivateSqlitePath(ownerDbPath, 'ownerDbPath');
   const resolvedVpcDbPath = vpcDbPath
@@ -1681,13 +1800,22 @@ export function migrateLegacyQaThreadsToVpc({
     const roDb = new DatabaseSync(canonicalOwnerPath, { readOnly: true });
     try {
       const schema = inspectChatSchema(roDb);
-      const allThreads = roDb
-        .prepare('SELECT * FROM "threads" ORDER BY created_at ASC, client_thread_id ASC')
-        .all();
-      const matchedThreads = allThreads.filter((row) => Boolean(predicate(formatThreadForPredicate(row))));
-      const matchedLocalIds = matchedThreads.map((row) => row.local_conversation_id);
-      const matchedClientThreadIds = matchedThreads.map((row) => row.client_thread_id);
-      const { counts: tableCounts } = readRowsForConversations(roDb, schema, matchedLocalIds);
+      roDb.exec('BEGIN');
+      let matchedThreads;
+      let matchedLocalIds;
+      let matchedClientThreadIds;
+      let tableCounts;
+      try {
+        const allThreads = roDb
+          .prepare('SELECT * FROM "threads" ORDER BY created_at ASC, client_thread_id ASC')
+          .all();
+        matchedThreads = allThreads.filter((row) => evaluateMigrationPredicate(predicate, row));
+        matchedLocalIds = matchedThreads.map((row) => row.local_conversation_id);
+        matchedClientThreadIds = matchedThreads.map((row) => row.client_thread_id);
+        ({ counts: tableCounts } = readRowsForConversations(roDb, schema, matchedLocalIds));
+      } finally {
+        try { roDb.exec('ROLLBACK'); } catch {}
+      }
       const totalRowsMatched = Object.values(tableCounts).reduce((sum, n) => sum + n, 0);
       return {
         dryRun: true,
@@ -1733,27 +1861,42 @@ export function migrateLegacyQaThreadsToVpc({
   if (!backupDir) {
     fail('BACKUP_DIR_REQUIRED', 'backupDir is required when dryRun is false');
   }
-  const backup = createVerifiedSqliteBackup(canonicalOwnerPath, backupDir);
-  const canonicalVpcDbPath = prepareWritablePrivateSqlitePath(resolvedVpcDbPath, 'vpcDbPath');
-  if (canonicalVpcDbPath === canonicalOwnerPath) {
+  const validatedVpcDbPath = assertValidTargetVpcPath(resolvedVpcDbPath, 'vpcDbPath');
+  if (validatedVpcDbPath === canonicalOwnerPath) {
     fail('INVALID_STORE_SCOPE', 'vpcDbPath must be isolated from ownerDbPath');
   }
+  const backup = createVerifiedSqliteBackup(canonicalOwnerPath, backupDir);
 
   const ownerDb = new DatabaseSync(canonicalOwnerPath);
   let vpcDb = null;
+  let schema = null;
+  let matchedLocalIds = [];
+  let vpcRowsInserted = false;
+  let ownerDeleteCommitted = false;
   try {
     ownerDb.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;');
     if (ownerDb.prepare('PRAGMA quick_check').get()?.quick_check !== 'ok') {
       fail('STORE_CORRUPT', 'Owner chat database failed quick_check before migration', 500);
     }
-    const schema = inspectChatSchema(ownerDb);
-    const allThreads = ownerDb
-      .prepare('SELECT * FROM "threads" ORDER BY created_at ASC, client_thread_id ASC')
-      .all();
-    const matchedThreads = allThreads.filter((row) => Boolean(predicate(formatThreadForPredicate(row))));
-    const matchedLocalIds = matchedThreads.map((row) => row.local_conversation_id);
-    const matchedClientThreadIds = matchedThreads.map((row) => row.client_thread_id);
-    const { rowsByTable, counts: tableCounts } = readRowsForConversations(ownerDb, schema, matchedLocalIds);
+    schema = inspectChatSchema(ownerDb);
+    ownerDb.exec('BEGIN');
+    let matchedThreads;
+    let matchedClientThreadIds;
+    let rowsByTable;
+    let tableCounts;
+    try {
+      const allThreads = ownerDb
+        .prepare('SELECT * FROM "threads" ORDER BY created_at ASC, client_thread_id ASC')
+        .all();
+      matchedThreads = allThreads.filter((row) => evaluateMigrationPredicate(predicate, row));
+      matchedLocalIds = matchedThreads.map((row) => row.local_conversation_id);
+      matchedClientThreadIds = matchedThreads.map((row) => row.client_thread_id);
+      ({ rowsByTable, counts: tableCounts } = readRowsForConversations(ownerDb, schema, matchedLocalIds));
+      ownerDb.exec('COMMIT');
+    } catch (err) {
+      try { ownerDb.exec('ROLLBACK'); } catch {}
+      throw err;
+    }
     const totalRowsMigrated = Object.values(tableCounts).reduce((sum, n) => sum + n, 0);
 
     if (matchedThreads.length === 0) {
@@ -1762,7 +1905,7 @@ export function migrateLegacyQaThreadsToVpc({
         migrated: false,
         vpcId,
         ownerDbPath: canonicalOwnerPath,
-        vpcDbPath: canonicalVpcDbPath,
+        vpcDbPath: validatedVpcDbPath,
         matchedThreadCount: 0,
         matchedThreadIds: [],
         matchedLocalConversationIds: [],
@@ -1774,6 +1917,11 @@ export function migrateLegacyQaThreadsToVpc({
       };
     }
 
+    const canonicalVpcDbPath = prepareWritablePrivateSqlitePath(validatedVpcDbPath, 'vpcDbPath');
+    if (canonicalVpcDbPath === canonicalOwnerPath) {
+      fail('INVALID_STORE_SCOPE', 'vpcDbPath must be isolated from ownerDbPath');
+    }
+
     // Open & initialize isolated VPC SQLite database.
     vpcDb = new DatabaseSync(canonicalVpcDbPath);
     vpcDb.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;');
@@ -1783,17 +1931,23 @@ export function migrateLegacyQaThreadsToVpc({
     vpcDb.exec('PRAGMA synchronous=FULL;');
     ensureTargetSchema(vpcDb, schema);
 
-    // Check for conflicting thread IDs already present in vpcDb.
-    const placeholders = matchedLocalIds.map(() => '?').join(',');
+    // Check for conflicting thread IDs (both local_conversation_id and client_thread_id) already present in vpcDb.
+    const localPlaceholders = matchedLocalIds.map(() => '?').join(',');
+    const clientPlaceholders = matchedClientThreadIds.map(() => '?').join(',');
     const conflict = vpcDb
-      .prepare(`SELECT local_conversation_id FROM "threads" WHERE local_conversation_id IN (${placeholders}) LIMIT 1`)
-      .get(...matchedLocalIds);
+      .prepare(`SELECT local_conversation_id, client_thread_id FROM "threads" WHERE local_conversation_id IN (${localPlaceholders}) OR client_thread_id IN (${clientPlaceholders}) LIMIT 1`)
+      .get(...matchedLocalIds, ...matchedClientThreadIds);
     if (conflict) {
-      fail('MIGRATION_CONFLICT', `VPC DB already contains conversation: ${conflict.local_conversation_id}`, 409);
+      fail(
+        'MIGRATION_CONFLICT',
+        `VPC DB already contains conversation: ${conflict.client_thread_id || conflict.local_conversation_id}`,
+        409,
+      );
     }
 
     // 1. Copy all matched rows atomically into vpcDb.
     insertRowsIntoDb(vpcDb, schema, rowsByTable);
+    vpcRowsInserted = true;
 
     // 2. Verify 100% row count, content, FK, and integrity parity in vpcDb BEFORE deleting from ownerDb!
     verifyDbParity(vpcDb, schema, matchedLocalIds, rowsByTable, 'MIGRATION_PARITY_FAILED');
@@ -1846,6 +2000,10 @@ export function migrateLegacyQaThreadsToVpc({
       matchedLocalIds,
       tableCounts,
       'MIGRATION_DELETE_FAILED',
+      {
+        expectedRowsByTable: rowsByTable,
+        onCommitted: () => { ownerDeleteCommitted = true; },
+      },
     );
 
     return {
@@ -1863,6 +2021,11 @@ export function migrateLegacyQaThreadsToVpc({
       backup,
       vpcSession,
     };
+  } catch (err) {
+    if (vpcRowsInserted && !ownerDeleteCommitted && vpcDb && schema) {
+      try { compensateInsertedRows(vpcDb, ownerDb, schema, matchedLocalIds); } catch {}
+    }
+    throw err;
   } finally {
     try { vpcDb?.close(); } catch {}
     try { ownerDb.close(); } catch {}
@@ -1898,6 +2061,10 @@ export function rollbackVpcMigration({
 
   let ownerDb = null;
   let vpcDb = null;
+  let vpcSchema = null;
+  let localIds = [];
+  let ownerRowsInserted = false;
+  let vpcDeleteCommitted = false;
   try {
     ownerDb = new DatabaseSync(canonicalOwnerPath);
     vpcDb = new DatabaseSync(canonicalVpcDbPath);
@@ -1910,25 +2077,54 @@ export function rollbackVpcMigration({
       fail('STORE_CORRUPT', 'VPC chat database failed quick_check before rollback', 500);
     }
 
-    const vpcSchema = inspectChatSchema(vpcDb);
-    const idPlaceholders = requestedIds.map(() => '?').join(',');
-    const foundThreads = vpcDb
-      .prepare(`SELECT * FROM "threads" WHERE client_thread_id IN (${idPlaceholders}) OR local_conversation_id IN (${idPlaceholders}) ORDER BY created_at ASC, client_thread_id ASC`)
-      .all(...requestedIds, ...requestedIds);
+    vpcSchema = inspectChatSchema(vpcDb);
+    vpcDb.exec('BEGIN');
+    let foundThreads;
+    let clientThreadIds;
+    let rowsByTable;
+    let tableCounts;
+    try {
+      const idPlaceholders = requestedIds.map(() => '?').join(',');
+      foundThreads = vpcDb
+        .prepare(`SELECT * FROM "threads" WHERE client_thread_id IN (${idPlaceholders}) OR local_conversation_id IN (${idPlaceholders}) ORDER BY created_at ASC, client_thread_id ASC`)
+        .all(...requestedIds, ...requestedIds);
 
-    // Ensure every requested threadId matched a thread in vpcDb.
-    const matchedKeys = new Set();
-    for (const row of foundThreads) {
-      matchedKeys.add(row.client_thread_id);
-      matchedKeys.add(row.local_conversation_id);
-    }
-    const missing = requestedIds.filter((id) => !matchedKeys.has(id));
-    if (missing.length > 0) {
-      fail('THREAD_NOT_FOUND_IN_VPC', `Thread(s) not found in VPC DB: ${missing.join(', ')}`, 404);
-    }
+      // Ensure every requested threadId matched a thread in vpcDb.
+      const matchedKeys = new Set();
+      for (const row of foundThreads) {
+        matchedKeys.add(row.client_thread_id);
+        matchedKeys.add(row.local_conversation_id);
+      }
+      const missing = requestedIds.filter((id) => !matchedKeys.has(id));
+      if (missing.length > 0) {
+        fail('THREAD_NOT_FOUND_IN_VPC', `Thread(s) not found in VPC DB: ${missing.join(', ')}`, 404);
+      }
 
-    const localIds = foundThreads.map((row) => row.local_conversation_id);
-    const clientThreadIds = foundThreads.map((row) => row.client_thread_id);
+      // Guard against cross-column ambiguity (e.g. row P.client_thread_id === row Q.local_conversation_id):
+      // reject any requested ID that matches >1 distinct thread unless all matched threads are explicitly
+      // named by client_thread_id (preserving full matchedThreadIds rollback).
+      const requestedIdSet = new Set(requestedIds);
+      for (const reqId of requestedIds) {
+        const matchedRows = foundThreads.filter(
+          (row) => row.client_thread_id === reqId || row.local_conversation_id === reqId,
+        );
+        if (matchedRows.length > 1 && !matchedRows.every((row) => requestedIdSet.has(row.client_thread_id))) {
+          fail(
+            'INVALID_ROLLBACK_SCOPE',
+            `Ambiguous rollback threadId matches multiple threads across client_thread_id and local_conversation_id: ${reqId}`,
+            400,
+          );
+        }
+      }
+
+      localIds = foundThreads.map((row) => row.local_conversation_id);
+      clientThreadIds = foundThreads.map((row) => row.client_thread_id);
+      ({ rowsByTable, counts: tableCounts } = readRowsForConversations(vpcDb, vpcSchema, localIds));
+      vpcDb.exec('COMMIT');
+    } catch (err) {
+      try { vpcDb.exec('ROLLBACK'); } catch {}
+      throw err;
+    }
 
     // Refuse if ownerDb already contains any of these conversations.
     const localPlaceholders = localIds.map(() => '?').join(',');
@@ -1940,7 +2136,6 @@ export function rollbackVpcMigration({
       fail('ROLLBACK_CONFLICT', `Owner DB already contains thread: ${ownerConflict.client_thread_id}`, 409);
     }
 
-    const { rowsByTable, counts: tableCounts } = readRowsForConversations(vpcDb, vpcSchema, localIds);
     const totalRowsRestored = Object.values(tableCounts).reduce((sum, n) => sum + n, 0);
 
     // Ensure ownerDb has any optional table (e.g. room_account_segments) that has rows to restore.
@@ -1948,6 +2143,7 @@ export function rollbackVpcMigration({
 
     // 1. Insert all rows back into ownerDb in parent-first order.
     insertRowsIntoDb(ownerDb, vpcSchema, rowsByTable);
+    ownerRowsInserted = true;
 
     // 2. Verify 100% row count, content, FK, and integrity parity in ownerDb!
     verifyDbParity(ownerDb, vpcSchema, localIds, rowsByTable, 'ROLLBACK_PARITY_FAILED');
@@ -1960,6 +2156,10 @@ export function rollbackVpcMigration({
       localIds,
       tableCounts,
       'ROLLBACK_CLEANUP_FAILED',
+      {
+        expectedRowsByTable: rowsByTable,
+        onCommitted: () => { vpcDeleteCommitted = true; },
+      },
     );
 
     return {
@@ -1973,6 +2173,11 @@ export function rollbackVpcMigration({
       deletedFromVpc,
       totalRowsRestored,
     };
+  } catch (err) {
+    if (ownerRowsInserted && !vpcDeleteCommitted && ownerDb && vpcDb && vpcSchema) {
+      try { compensateInsertedRows(ownerDb, vpcDb, vpcSchema, localIds); } catch {}
+    }
+    throw err;
   } finally {
     try { vpcDb?.close(); } catch {}
     try { ownerDb?.close(); } catch {}

@@ -36,11 +36,13 @@ const RAW = () => ({ name: '배송 신청', start: { url: 'https://shop.example/
     { id: 's3', op: 'click', target: { label: '쿠폰 적용' } },
     { id: 's4', op: 'click', target: { label: '주문하기' }, confirm: 'submit' },
   ] })
-function setup(script, { on = true } = {}) {
+function setup(script, { on = true, auto = false } = {}) {
   let clock = 1000
   const now = () => (clock += 10)
   let n = 0
-  const service = createProcedureService({ store: memoryStore(), journal: null, now, newId: () => `proc-${String(++n).padStart(12, '0')}` })
+  const store = memoryStore()
+  if (auto) store.procedureAuto = { get: () => null }
+  const service = createProcedureService({ store, auto: () => auto, journal: null, now, newId: () => `proc-${String(++n).padStart(12, '0')}` })
   const saved = service.save(RAW()); assert.equal(saved.ok, true)
   const client = fake(script), chat = chatStoreFake()
   let p = 0
@@ -132,6 +134,25 @@ test('undo by talk within 3 turns restores the earlier content as one more versi
   assert.deepEqual(await t.say('되돌려줘'), { status: 'none' })
   assert.equal(JSON.stringify(t.client.calls.at(-1).questions[0]).includes('undo_last_change'), false)
   assert.equal(t.service.get(t.id).steps.length, 3); assert.equal(t.service.get(t.id).revision, 2)
+})
+
+test('with auto on, a rename while the model decides prevents a stale edit and its receipt', async () => {
+  const s = setup({ '3단계 빼줘': { kind: 'remove_step', step: 3 } }, { auto: true })
+  const decide = s.client.decide
+  const before = s.service.get(s.id)
+  s.client.decide = async request => {
+    s.service.update(s.id, { ...before, name: '새 이름' })
+    return decide(request)
+  }
+  assert.deepEqual(await s.say('3단계 빼줘'), { status: 'none' })
+  const current = s.service.get(s.id)
+  assert.equal(current.name, '새 이름')
+  assert.deepEqual(current.steps, before.steps)
+  assert.deepEqual(s.talk.receipts('c1'), [])
+  s.client.decide = decide
+  assert.equal((await s.say('3단계 빼줘')).revision, 2)
+  assert.equal(s.service.get(s.id).name, '새 이름')
+  assert.equal(s.talk.receipts('c1').length, 1)
 })
 
 test('undo is refused when the procedure was changed elsewhere in between (the editor)', async () => {

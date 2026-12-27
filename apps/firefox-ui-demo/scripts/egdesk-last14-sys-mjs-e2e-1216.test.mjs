@@ -339,7 +339,6 @@ test('BF-07 EGDeskQuietSuggestRetry: throwing error getters, null/empty/Symbol d
     assert.equal(QuietRetry.quietSuggestRetryDelayMs(0, [bad]), 350);
   }
   assert.equal(QuietRetry.shouldRetrySuggestError({ status: 503 }, null), true);
-  assert.equal(QuietRetry.shouldShowSuggestErrorBanner({ status: 'error', error: 'x' }, null), true);
   assert.equal(QuietRetry.quietSuggestFailureEntry(null, null).status, 'idle');
 
   const ctrl1 = QuietRetry.createQuietSuggestRetryController({
@@ -372,7 +371,6 @@ test('BF-07 EGDeskQuietSuggestRetry: throwing error getters, null/empty/Symbol d
 test('BF-08 EGDeskContextSuggestSettings: which===229 IME guard, error secret redaction + Gate 120, path traversal/BiDi rejection, strict withNeverSuggest', async () => {
   for (const bad of ['/Users/me/../../etc/passwd', '/Users/me/../other', '/Users/me/\u202Eprivate', '/Users/me/\uD800bad']) {
     assert.deepEqual(ContextSuggest.neverSuggestEntryFromInput(bad), { error: 'invalid' }, bad);
-    assert.equal(ContextSuggest.neverSuggestEntryForSource({ kind: 'file', folderPath: bad }), null, bad);
   }
   assert.equal(ContextSuggest.pathInFolder('/Users/me/private/../public/ok.txt', '/Users/me/private'), false);
   assert.equal(ContextSuggest.pathInFolder('/Users/me/private/ok.txt', '/Users/me/private'), true);
@@ -395,8 +393,6 @@ test('BF-08 EGDeskContextSuggestSettings: which===229 IME guard, error secret re
     { neverSuggest: [{ kind: 'site', host: 'bank.example.com' }] },
   );
   assert.equal(ContextSuggest.neverSuggestLabel({ kind: 'site' }), '');
-  assert.equal(ContextSuggest.neverSuggestActionLabel({ kind: 'folder' }), '');
-  assert.equal(ContextSuggest.neverSuggestEntryForSource(null), null);
   assert.deepEqual(ContextSuggest.markSuggestSignal({ ref: 'r1', kind: 'browser' }, null), { ref: 'r1', kind: 'browser' });
 
   const fb = ContextSuggest.CONTEXT_SUGGEST_FEEDBACK_TEXT.added('site\u202E\x00\uD800');

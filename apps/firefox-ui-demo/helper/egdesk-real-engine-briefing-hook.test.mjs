@@ -1,5 +1,5 @@
 // L4 cycle 31: the briefing flow inside lane L5's real-engine check, as a hook (helper/egdesk-real-engine-briefing-hook.mjs, registered in helper/egdesk-real-engine-hooks.mjs).
-// End to end against the FAKE app-server of scripts/real-engine/fake-app-server.mjs (0.171 protocol subset, every message schema-checked): the check's own runtime, the
+// End to end against the FAKE app-server of scripts/real-engine/fake-app-server.mjs (0.180 protocol subset, every message schema-checked): the check's own runtime, the
 // production Board/Decisions handler, the fake's private fork turn as the subjective model, a scripted Decision model. No Codex binary, no network, no real key.
 import test from 'node:test'
 import assert from 'node:assert/strict'

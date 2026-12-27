@@ -69,7 +69,7 @@ export const CARD_CHROME_RAIL_MIN_HEIGHT_PX = 80;
 export const CARD_CHROME_BAR_HEIGHT_PX = 32;
 export const CARD_CHROME_QUICKBAR_HEIGHT_PX = 36;
 export const CARD_CHROME_QUICKBAR_FALLBACK_WIDTH_PX = 212;
-// 임시 이름 (Lane OVERLAYOCC): 사이드 고정 단추가 숨겨진 2단추(jointManaged 등) 빠른 작업 막대 기본 폭 추정치.
+// 임시 이름 (Lane OVERLAYOCC): 사이드 패널 단추가 숨겨진 2단추(jointManaged 등) 빠른 작업 막대 기본 폭 추정치.
 export const CARD_CHROME_QUICKBAR_COMPACT_FALLBACK_WIDTH_PX = 132;
 // 임시 이름 (Lane CHROMESMALL, P1FE-r3): 첫 표시 미실측 1프레임의 가림 영역 보수적 여유 폭(px).
 // 실측 전(quickbar.hidden true->false 또는 단추 구성 최초 전환) 1프레임에 한해 실제 폭이 기본 추정(212px/132px)을
@@ -172,8 +172,8 @@ export const CARD_CHROME_QUICKBAR_ACTIONS = Object.freeze([
   }),
   Object.freeze({
     id: 'side-dock',
-    label: '사이드 고정',
-    ariaLabel: '사이드 고정',
+    label: '사이드 패널',
+    ariaLabel: '사이드 패널에 고정',
     testid: 'card-chrome-quickbar-side-dock',
     tone: 'default',
   }),
@@ -455,6 +455,7 @@ export function computeOverlayCardScreenRect(card, viewportRect = { left: 0, top
 export function computeSelectionRingState(card, {
   activeEntityId = null,
   fullscreenCardId = null,
+  sideBySide = false,
   layerId = 'egd-canvas-layer',
 } = {}) {
   if (!card || card.isConnected === false || !card.id || card.hidden) return null;
@@ -462,7 +463,8 @@ export function computeSelectionRingState(card, {
   if (!cl?.contains?.('egd-canvas-card')) return null;
   if (cl.contains('egd-side-dock-card') || card.dataset?.sideDockPinned === 'true') return null;
   if (cl.contains('egd-card-collapsed') || cl.contains('egd-card-minimized')) return null;
-  if (cl.contains('egd-card-fullscreen') || (fullscreenCardId && card.id === fullscreenCardId)) return null;
+  // One card that fills the screen has nothing to be told from; of two side by side the chosen one is told.
+  if (!sideBySide && (cl.contains('egd-card-fullscreen') || (fullscreenCardId && card.id === fullscreenCardId))) return null;
   const parentId = card.parentElement?.id || card.parentNode?.id || '';
   if (parentId !== layerId) return null;
   if (cl.contains('egd-entity-active') || (activeEntityId && card.id === activeEntityId)) return 'active';
@@ -547,6 +549,12 @@ export function computeQuickbarPlacement(cardRect, {
   bottomSafeMargin = CARD_CHROME_BOTTOM_SAFE_MARGIN_PX,
   dockRect = null,
   topNoticeRect = null,
+  onsiteRects = [],
+  fixedRects = [],
+  reserveOnsite = false,
+  zoom = 1,
+  contentBoxes = [],
+  nameBoxes = [],
   neighborBoxes = null,
   allowHideOnNeighborCollision = false,
 } = {}) {
@@ -570,13 +578,28 @@ export function computeQuickbarPlacement(cardRect, {
       && y < box.bottom + pad
       && y + h > box.top - pad;
   };
-  const overlapsDock = (x, y) => overlapsBox(dockRect, x, y, 4);
+  // Reserve the status slot before a run so its arrival never moves a button under the pointer.
+  const statusBoxes = reserveOnsite ? [...onsiteRects, {
+    left: cardRect.left, right: Math.min(cardRect.right, cardRect.left + 300 * zoom),
+    top: cardRect.top - CARD_CHROME_BAR_HEIGHT_PX - 6 - Math.ceil(30 * zoom),
+    bottom: cardRect.top - CARD_CHROME_BAR_HEIGHT_PX - 6, width: cardRect.width, height: 30 * zoom,
+  }] : onsiteRects;
+  const avoid = [...fixedRects, ...statusBoxes];
+  const obstacles = dockRect ? [dockRect, ...avoid] : avoid;
+  const blocked = (x, y) => obstacles.some(box => overlapsBox(box, x, y));
   const hasNeighbors = Array.isArray(neighborBoxes) && neighborBoxes.length > 0;
   const overlapsNeighbor = (x, y) => {
     if (!hasNeighbors) return false;
     for (let i = 0; i < neighborBoxes.length; i += 1) {
       if (overlapsBox(neighborBoxes[i], x, y, 2)) return true;
     }
+    return false;
+  };
+  // Content is a preference, not a reason to lose the only usable controls.
+  let fallback = null;
+  const preferFree = (left, top, placement) => {
+    if (![...contentBoxes, ...nameBoxes].some(box => overlapsBox(box, left, top, 0))) return true;
+    fallback ||= { left, top, placement };
     return false;
   };
   let blockedByNeighbor = false;
@@ -593,34 +616,38 @@ export function computeQuickbarPlacement(cardRect, {
     }
     : null;
   const aboveY = Math.round(anchorTop - gap - h);
+  // A board's name shares the row above its cards: slide past it while the bar still fits over the card.
+  const name = nameBoxes.find(box => overlapsBox(box, centeredLeft, aboveY, 0));
+  const pastName = name ? clampX(Math.ceil(name.right + 8)) : centeredLeft;
+  const aboveLeft = pastName + w <= cardRect.right ? pastName : centeredLeft;
   if (aboveY >= topSafeY && aboveY + h <= safeBottom
-    && !overlapsDock(centeredLeft, aboveY)
-    && !overlapsBox(topNoticeRect, centeredLeft, aboveY, 4)) {
-    if (!overlapsNeighbor(centeredLeft, aboveY)) {
-      return { left: centeredLeft, top: aboveY, placement: 'above' };
+    && !blocked(aboveLeft, aboveY)
+    && !overlapsBox(topNoticeRect, aboveLeft, aboveY, 4)) {
+    if (!overlapsNeighbor(aboveLeft, aboveY) && preferFree(aboveLeft, aboveY, 'above')) {
+      return { left: aboveLeft, top: aboveY, placement: 'above' };
     }
     blockedByNeighbor = true;
   }
 
   const belowY = Math.round(cardRect.bottom + gap);
   if (belowY >= topSafeY && belowY + h <= safeBottom) {
-    if (!overlapsDock(centeredLeft, belowY)) {
-      if (!overlapsNeighbor(centeredLeft, belowY)) {
+    if (!blocked(centeredLeft, belowY)) {
+      if (!overlapsNeighbor(centeredLeft, belowY) && preferFree(centeredLeft, belowY, 'below')) {
         return { left: centeredLeft, top: belowY, placement: 'below' };
       }
       blockedByNeighbor = true;
     }
     if (dockRect) {
       const leftOfDock = clampX(dockRect.left - w - 8);
-      if (!overlapsDock(leftOfDock, belowY) && leftOfDock + w > visLeft) {
-        if (!overlapsNeighbor(leftOfDock, belowY)) {
+      if (!blocked(leftOfDock, belowY) && leftOfDock + w > visLeft) {
+        if (!overlapsNeighbor(leftOfDock, belowY) && preferFree(leftOfDock, belowY, 'below')) {
           return { left: leftOfDock, top: belowY, placement: 'below' };
         }
         blockedByNeighbor = true;
       }
       const rightOfDock = clampX(dockRect.right + 8);
-      if (!overlapsDock(rightOfDock, belowY) && rightOfDock < visRight) {
-        if (!overlapsNeighbor(rightOfDock, belowY)) {
+      if (!blocked(rightOfDock, belowY) && rightOfDock < visRight) {
+        if (!overlapsNeighbor(rightOfDock, belowY) && preferFree(rightOfDock, belowY, 'below')) {
           return { left: rightOfDock, top: belowY, placement: 'below' };
         }
         blockedByNeighbor = true;
@@ -628,25 +655,44 @@ export function computeQuickbarPlacement(cardRect, {
     }
   }
 
+  // A narrow window fills the row under the card with the dock and the zoom controls: sit just above them instead.
+  if (fixedRects.length && belowY >= topSafeY) {
+    const row = obstacles.filter(box => overlapsBox(box, centeredLeft, belowY));
+    const top = Math.min(...row.map(box => Math.floor(box.top - 4 - h)));
+    if (row.length && top >= Math.max(topSafeY, cardRect.bottom - 2 * h) && !blocked(centeredLeft, top) && !overlapsNeighbor(centeredLeft, top)) {
+      return { left: centeredLeft, top, placement: 'below' };
+    }
+  }
+
   let pinnedY = Math.round(Math.max(topSafeY, Math.min(safeBottom - h, topSafeY)));
   if (overlapsBox(topNoticeRect, centeredLeft, pinnedY, 4)) {
     const belowNoticeY = Math.round(Math.min(safeBottom - h, Math.ceil(topNoticeRect.bottom + 6)));
-    if (belowNoticeY >= pinnedY && !overlapsDock(centeredLeft, belowNoticeY)) {
+    if (belowNoticeY >= pinnedY && !blocked(centeredLeft, belowNoticeY)) {
       pinnedY = belowNoticeY;
     }
   }
   if (allowHideOnNeighborCollision && blockedByNeighbor
     && (overlapsNeighbor(centeredLeft, pinnedY) || overlapsBox(cardRect, centeredLeft, pinnedY, 0) || overlapsBox(activeChromeBarBox, centeredLeft, pinnedY, 0))) {
-    return null;
+    return fallback;
   }
   if (overlapsBox(activeChromeBarBox, centeredLeft, pinnedY, 0)) {
     const belowOwnBarY = Math.round(Math.min(safeBottom - h, Math.ceil(activeChromeBarBox.bottom + gap)));
-    if (belowOwnBarY >= pinnedY && !overlapsDock(centeredLeft, belowOwnBarY) && !overlapsBox(activeChromeBarBox, centeredLeft, belowOwnBarY, 0)) {
+    if (belowOwnBarY >= pinnedY && !blocked(centeredLeft, belowOwnBarY) && !overlapsBox(activeChromeBarBox, centeredLeft, belowOwnBarY, 0)) {
       pinnedY = belowOwnBarY;
     } else {
-      return null;
+      return fallback;
     }
   }
+  for (let i = 0; i < avoid.length; i += 1) {
+    const hit = avoid.find(box => overlapsBox(box, centeredLeft, pinnedY));
+    if (!hit) break;
+    pinnedY = Math.ceil(hit.bottom + 4);
+    if (pinnedY + h > safeBottom || overlapsBox(dockRect, centeredLeft, pinnedY)
+      || overlapsBox(topNoticeRect, centeredLeft, pinnedY) || overlapsBox(activeChromeBarBox, centeredLeft, pinnedY, 0)
+      || overlapsNeighbor(centeredLeft, pinnedY)) return fallback;
+  }
+  if (fallback && (overlapsNeighbor(centeredLeft, pinnedY) || overlapsBox(cardRect, centeredLeft, pinnedY, 0)
+    || !preferFree(centeredLeft, pinnedY, 'pinned-top'))) return fallback;
   return { left: centeredLeft, top: pinnedY, placement: 'pinned-top' };
 }
 
@@ -875,6 +921,7 @@ export function createCardChromeOverlaysController({
   const railSlotCache = {}; // 임시 이름 (Lane P1FE): 스크롤 레일 자리 가림 clip-path·z-index 캐시
   let dockRectCache = null; // 임시 이름 (Lane SAMEFRAME): cached dock rect for zero-read camera frames
   let topNoticeRectCache = null; // 임시 이름(승인 대기): W5-05 cached top-notice rect for zero-read camera frames
+  let fixedRectsCache = null; // the zoom and design controls: they hold still while the camera moves
   let quickbarSizeCache = null; // 임시 이름 (Lane SAMEFRAME): cached quickbar dimensions for zero-read camera frames
   // 임시 이름 (Lane OVERLAYOCC): 단추 구성(2단추/3단추)별 마지막 실측 크기 캐시 및 레이아웃별 최초 실측 후속 rAF 1회 제한
   const lastQuickbarSizeByLayout = { '2': null, '3': null };
@@ -1039,6 +1086,21 @@ export function createCardChromeOverlaysController({
     return null;
   };
 
+  // A tag or a board name rides on the canvas: measured while the camera rests, then carried along without touching layout.
+  const ridingRects = new WeakMap();
+  const readRidingRects = (nodes, vpRect, { pan, zoom }, moving) => {
+    const rects = [];
+    for (const node of nodes || []) {
+      const at = moving ? ridingRects.get(node) : null;
+      const rect = at
+        ? { left: at.x * zoom + pan.x, top: at.y * zoom + pan.y, right: at.r * zoom + pan.x, bottom: at.b * zoom + pan.y }
+        : readElementViewportRect(node, vpRect);
+      if (!rect) { ridingRects.delete(node); continue; }
+      if (!at) ridingRects.set(node, { x: (rect.left - pan.x) / zoom, y: (rect.top - pan.y) / zoom, r: (rect.right - pan.x) / zoom, b: (rect.bottom - pan.y) / zoom });
+      rects.push({ ...rect, width: rect.right - rect.left, height: rect.bottom - rect.top });
+    }
+    return rects;
+  };
   const readDockRect = (vpRect) => readElementViewportRect(doc.getElementById?.('egd-dock'), vpRect);
 
   // Phase 1 (READ-ONLY): reads viewport, card rects (reusing shared Layer 2 measurements & occluders when available),
@@ -1087,7 +1149,7 @@ export function createCardChromeOverlaysController({
     const ringItems = [];
     let activeQuickbarTarget = null;
     for (const card of directCards) {
-      const ringState = computeSelectionRingState(card, { activeEntityId, fullscreenCardId, layerId });
+      const ringState = computeSelectionRingState(card, { activeEntityId, fullscreenCardId, sideBySide: Boolean(state?.cardFullscreen?.split?.cardId), layerId });
       if (!ringState) continue;
       const screenRect = (sharedRects && sharedRects.get(card.id)) || computeOverlayCardScreenRect(card, vpRect, camera);
       if (!screenRect || !isVisibleInViewport(screenRect, vpW, vpH)) continue;
@@ -1095,7 +1157,7 @@ export function createCardChromeOverlaysController({
       const zIndex = Number.isFinite(zVal) ? zVal : 1;
       const hasChromeBar = hasBarForCard(card);
       ringItems.push({ card, ringState, screenRect, zIndex, hasChromeBar, occlusion: null });
-      if (ringState === 'active') {
+      if (ringState === 'active' && card.id !== fullscreenCardId) {
         activeQuickbarTarget = { card, screenRect, zIndex, hasChromeBar };
       }
     }
@@ -1121,6 +1183,7 @@ export function createCardChromeOverlaysController({
     // 극저배율(<= 0.35x)에서는 이웃 카드+크롬 바 전체와 겹치지 않게 피하거나 숨기고,
     // 일반/확대 배율(> 0.35x)에서는 활성 카드 아래/동층(z <= activeZ) 이웃 카드의 크롬 바를 가리지 않도록 피하거나 숨긴다(앞 카드 P1FE 가림 유지).
     const neighborBoxes = [];
+    const contentBoxes = [];
     if (activeQuickbarTarget && activeVisibleForQuickbar && directCards.length > 1) {
       const tr = activeQuickbarTarget.screenRect;
       const activeZ = activeQuickbarTarget.zIndex;
@@ -1132,6 +1195,7 @@ export function createCardChromeOverlaysController({
         if (!r || !(r.width > 0 && r.height > 0) || !isVisibleInViewport(r, vpW, vpH)) continue;
         const overlapsTarget = r.left < tr.right && r.right > tr.left && r.top < tr.bottom && r.bottom > tr.top;
         if (overlapsTarget) continue;
+        if (!extremeLowZoom && barHeightForCard(activeQuickbarTarget.card) === CARD_CHROME_BAR_HEIGHT_PX && (parseInt(other.style?.zIndex, 10) || 1) <= activeZ) contentBoxes.push(r);
         if (extremeLowZoom) {
           let left = r.left;
           let top = r.top;
@@ -1164,8 +1228,10 @@ export function createCardChromeOverlaysController({
         }
       }
     }
+    // The top-center bar holds the selected card's actions; nothing floats over the card then.
+    const quickbarHiddenByEdgeBar = doc.documentElement?.getAttribute?.('data-egd-edge-context-bar') === '1';
     const showQuickbar = Boolean(
-      activeQuickbarTarget && activeVisibleForQuickbar && quickbarLookAllowed() && !blocked && !quickbarHiddenByZoom && !quickbarHiddenByChromeBar && !activeIsFullscreen,
+      activeQuickbarTarget && activeVisibleForQuickbar && quickbarLookAllowed() && !blocked && !quickbarHiddenByZoom && !quickbarHiddenByChromeBar && !quickbarHiddenByEdgeBar && !activeIsFullscreen,
     );
     const fastCamera = Boolean(shared?.fastCamera); // 임시 이름 (Lane SAMEFRAME)
     const vpKey = `${vpRect.left}|${vpRect.top}|${vpW}|${vpH}`;
@@ -1247,6 +1313,14 @@ export function createCardChromeOverlaysController({
     const quickbarTopSafeY = clampedActiveBar
       ? Math.max(CARD_CHROME_TOPBAR_SAFE_Y_PX, Math.ceil(clampedActiveBar.bottom) + CARD_CHROME_QUICKBAR_GAP_PX)
       : CARD_CHROME_TOPBAR_SAFE_Y_PX;
+    const onsiteEnabled = showQuickbar && doc.documentElement?.classList?.contains?.('egd-agent-onsite-presence');
+    if (showQuickbar && !(fastCamera && fixedRectsCache?.vpKey === vpKey)) {
+      fixedRectsCache = { vpKey, rects: ['egd-zoom-indicator', 'egd-canvas-design-bar'].map(id => readElementViewportRect(doc.getElementById?.(id), vpRect)).filter(Boolean) };
+    }
+    const onsiteRects = onsiteEnabled
+      ? readRidingRects(layer.querySelectorAll?.(':scope > .egd-canvas-card > .egd-agent-onsite'), vpRect, camera, fastCamera) : [];
+    const nameBoxes = showQuickbar && camera.zoom > 0.35
+      ? readRidingRects(layer.querySelectorAll?.(':scope > .egd-board-region .egd-board-region-name'), vpRect, camera, fastCamera) : [];
     const quickbarPlacement = showQuickbar
       ? computeQuickbarPlacement(activeQuickbarTarget.screenRect, {
         viewportWidth: vpW,
@@ -1258,6 +1332,13 @@ export function createCardChromeOverlaysController({
         topSafeY: quickbarTopSafeY,
         dockRect,
         topNoticeRect,
+        onsiteRects,
+        fixedRects: fixedRectsCache?.rects,
+        reserveOnsite: onsiteEnabled && activeQuickbarTarget.hasChromeBar
+          && activeQuickbarTarget.card.classList?.contains?.('egd-chat-card'),
+        zoom: camera.zoom,
+        contentBoxes,
+        nameBoxes,
         neighborBoxes,
         allowHideOnNeighborCollision: Boolean(
           camera.zoom <= 0.35 || (activeQuickbarTarget.hasChromeBar && barHeightForCard(activeQuickbarTarget.card) >= 20),

@@ -279,7 +279,7 @@ test('the shared shell gives the Terminal its kind icon, a working green dot and
   const shellSource = surface.slice(start, surface.indexOf('\n  // ============ Canvas Shapes ============', start));
   assert.match(shellSource, /memo: 'note', terminal: 'terminal' \}\[kind\] \|\| 'square'/, 'the bar shows the terminal icon, not a square');
   // The green dot also opens a folded window first (the shared shell's fold).
-  assert.match(shellSource, /class: 'egd-card-dot egd-card-dot-max egd-desk-window-control',[\s\S]*?title: '카드 최대화',\s*'aria-label': '카드 최대화',\s*'aria-pressed': 'false',\s*onclick: \(ev\) => \{\s*ev\.stopPropagation\(\);\s*if \(isCollapsed\(\)\) setCollapsed\(false\);\s*toggleCardFullscreen\(root\);\s*\},/);
+  assert.match(shellSource, /class: 'egd-card-dot egd-card-dot-max egd-desk-window-control',[\s\S]*?title: '집중 보기',\s*'aria-label': '집중 보기',\s*'aria-pressed': 'false',\s*onclick: \(ev\) => \{\s*ev\.stopPropagation\(\);\s*if \(isCollapsed\(\)\) setCollapsed\(false\);\s*toggleCardFullscreen\(root\);\s*\},/);
   // UX-06: the Terminal folds through the shared shell; its yellow dot is no longer hidden.
   assert.doesNotMatch(css, /\.egd-terminal-card \.egd-card-dot-min \{ display: none; \}/, 'the Terminal shows the fold dot');
   assert.doesNotMatch(surface.slice(surface.indexOf('  function spawnDeskWindowShell('), surface.indexOf('  function spawnDeskWindowShell(') + 200), /collapsible: false/);
@@ -376,7 +376,7 @@ test('deleting a selected window goes through that window\'s own close gate', ()
   compileFunction(body, ['document', 'closeCanvasCard', 'markAgendaDirty', 'setActiveEntity'])(
     { querySelectorAll: selector => { assert.equal(selector, '.egd-entity-selected'); return [terminal, chat, shape]; } },
     card => calls.push(`close:${card.id}`), (reason, entity) => calls.push(`${reason}:${entity.id}`), value => calls.push(`active:${value}`));
-  assert.deepEqual(calls, ['gate:terminal', 'close:chat', 'cleanup:shape', 'remove:shape', 'delete-shape:shape', 'active:null'],
+  assert.deepEqual(calls, ['active:null', 'gate:terminal', 'close:chat', 'cleanup:shape', 'remove:shape', 'delete-shape:shape'],
     'a running Terminal is asked instead of being removed; windows without a gate and shapes behave as before');
 });
 
@@ -501,7 +501,24 @@ test('owned close keeps cancel, and detach closes only after a hold ACK without 
     const picker = h.zone.spawnTerminalCard({ idle: true });
     const held = picker.children.find(x => x.getAttribute('aria-label') === '유지 중인 터미널');
     assert.equal(held.children[2].children[0].textContent, 'zsh 1 · 다시 연결');
+    held.children[2].children.length = 0;
+    h.frame.contentWindow.terminalAPI.ptyId = null;
+    assert.equal(h.card._reuseEmptyTerminal(), false, 'a window that ran a session is not an empty one');
+    assert.equal(picker._reuseEmptyTerminal(), true);
+    assert.equal(held.children[2].children[0].textContent, 'zsh 1 · 다시 연결', 'the window brought back lists what is kept now');
     assert.match(surface, /cardState.type === 'terminal'\) \{[^}]+spawnTerminalCard\(\{ idle: true \}\)/);
+  } finally { h.restore(); }
+});
+
+test('an empty terminal window can be brought back only until a session is started in it', async () => {
+  const h = await terminalWindow({ options: { idle: true }, api: { ptyId: null, isConnected: () => false } });
+  try {
+    h.message({ type: 'terminal-no-session' });
+    assert.equal(h.card._reuseEmptyTerminal(), true);
+    h.message({ type: 'terminal-connecting' });
+    assert.equal(h.card._reuseEmptyTerminal(), false, 'once it is starting it is in use');
+    h.message({ type: 'terminal-exit-confirmed' });
+    assert.equal(h.card._reuseEmptyTerminal(), false, 'an ended one keeps its output');
   } finally { h.restore(); }
 });
 

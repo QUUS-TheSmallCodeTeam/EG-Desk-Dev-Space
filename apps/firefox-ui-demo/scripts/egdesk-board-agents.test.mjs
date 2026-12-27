@@ -128,7 +128,7 @@ test('flag off: the capability reaches the screen only from the bridge flag, off
   assert.match(bridge, /process\.env\.EGDESK_BOARD_AGENTS === 'on' \? \{ boardAgents: true \}/)
   assert.deepEqual(BA.BOARD_AGENTS_FLAG, 'EGDESK_BOARD_AGENTS')
   // the rail strip and the region circles are the only new UI; DM start is untouched
-  assert.match(surface, /onclick: \(\) => codexBridge\.createThread\('dm', \{ openConversation: true \}\)/)
+  assert.match(surface, /onclick: \(\) => openNewRoom\(\(\) => codexBridge\.createThread\('dm', \{ openConversation: true \}\)/)
 })
 
 test('placing an Agent uses the existing Board save path and leaves canvas edits unsaved', () => {

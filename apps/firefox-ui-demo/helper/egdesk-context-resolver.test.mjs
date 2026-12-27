@@ -239,6 +239,33 @@ test('suggest-only: resolving captures and binds nothing; only chosen, captured 
   assert.ok(h.events.some(e => e.event === 'context.bound' && e.details.resolver?.resolutionId === resolution.resolutionId))
 })
 
+test('the Agent hears what fits the screen and was not attached, by kind and reason only, and asks in words; nothing it already has, nothing excluded', async t => {
+  const h = await harness(t)
+  const note = () => { const entry = h.calls.filter(call => call.method === 'turn/start').at(-1).params.additionalContext?.egdesk_context_candidates; return entry ? JSON.parse(entry.value) : null }
+  const signals = { account: { scopes: ['profile-work'] }, explicit: [{ kind: 'file', ref: 'egd-attached' }], visible: [
+    { kind: 'browser', ref: 'egd-browser-card-1', focused: true, accountScope: 'profile-work', signedIn: true }, { kind: 'board-element', ref: 'egd-shape-2', area: 0.4 },
+    { kind: 'browser', ref: 'egd-home', area: 0.3, accountScope: 'profile-home' }, { kind: 'file', ref: 'egd-secret', area: 0.3, userExcluded: true } ] }
+  const listed = () => ({ resolutionId: h.contexts.resolve(signals).resolutionId, chosen: [] })
+  const first = await h.send({ attachments: [h.browserAttachment('egd-attached')], contextResolution: listed() })
+  assert.deepEqual(note().candidates.map(item => item.kind), ['browser', 'board-element'])
+  assert.ok(note().candidates[0].reasons.includes('focused'))
+  assert.match(note().instruction, /ask the person in one short sentence/)
+  for (const secret of ['egd-', 'profile-', 'private.example', 'Private Page Title', '/']) assert.ok(!JSON.stringify(note().candidates).includes(secret), secret)
+  const run = h.chat.runs.get(first.answerId)
+  assert.equal(run.context.captures.length, 1, 'only what was attached is read')
+  // Not said again once this conversation has it.
+  h.contexts.trackBound('email:a\x40example.com', run.conversationId, [{ sourceId: 'had', kind: 'browser', sourceRef: { viewId: 'egd-browser-card-1' } }])
+  const record = { candidates: h.contexts.resolve(signals).candidates }
+  assert.deepEqual(h.contexts.openCandidates('email:a\x40example.com', run.conversationId, record).map(item => item.kind), ['board-element'])
+  // Attached in the composer after the screen was looked at: the reasons on that list are older than the attachment, and this very send carries it.
+  const withCard = await h.send({ attachments: [h.browserAttachment('egd-browser-card-1')], contextResolution: listed() })
+  assert.equal(h.chat.runs.get(withCard.answerId).context.captures.length, 1)
+  assert.deepEqual(note().candidates.map(item => item.kind), ['board-element'], 'a card attached to this message is never called not attached')
+  // Suggestions turned off: nothing is said.
+  assert.equal((await h.send({ contextResolution: undefined })).accepted, true)
+  assert.equal(note(), null)
+})
+
 test('chosen excluded items, expired suggestions and another account are refused', async t => {
   const h = await harness(t)
   const resolution = h.contexts.resolve({ account: { scopes: ['profile-work'] }, visible: [{ kind: 'browser', ref: 'egd-home', focused: true, accountScope: 'profile-home' }] })

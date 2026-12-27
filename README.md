@@ -4,6 +4,24 @@ EG-DESK runs natively on **Firefox Shell** (`apps/firefox-ui-demo/`): Firefox pr
 
 The old Electron/Vite app under `src/` (including `src/CODEBASE_STRUCTURE.md`) is preserved strictly as a **historical legacy POC** and is no longer the active implementation path.
 
+## 2026-12-27 · Explore a device across time
+
+Open the [interactive ontology reader](./apps/firefox-ui-demo/docs/ONTOLOGY_SQLITE_STORAGE.md#development-wiki-reader) to see which virtual layers sit on a physical device. Pick a layer, move along the timeline and open its evidence. Same-name layers have separate places. The reader follows an object between observations only when a recorded relation supports the connection.
+
+**Try the comparison offline.** From the repository root, use Node.js 24.22.1 to create a standalone HTML file with sample data.
+
+```sh
+out="$(mktemp -d)"
+node apps/firefox-ui-demo/scripts/egdesk-ontology-reader-export.mjs --demo-plan "$out/plan.html"
+printf '%s\n' "$out/plan.html"
+```
+
+Open the printed file in Firefox. Choose **계획** (plan), then **포개기** (overlay). Select each virtual layer to see which one matches a measurement and which one lacks evidence. Use **Esc** to step back. The example needs no account, API key or profile.
+
+- Use `--demo` for the timeline walkthrough. On macOS, `--this-mac` creates a single observation from the model code and OS version. Choose a fresh output path each time. Keep device exports private.
+- The [development wiki](./plugins/egdesk-dev-wiki/README.md) connects repository guidance to Claude Code, Codex and Antigravity. Its local reader distinguishes a prepared message, a confirmed receipt and a later recorded action. Hook setup varies by provider.
+- The [side chat design](./apps/firefox-ui-demo/docs/design/EGDESK_SIDE_AGENT_CHAT.md) explains how an agent's conversation relates to work on the desk. For the reasoning behind earlier choices, see the [design history](./docs/references/design-synthesis/egdesk-design-history.md).
+
 ## Start Here (Documentation Entry Points)
 
 | Entry Point | Purpose |

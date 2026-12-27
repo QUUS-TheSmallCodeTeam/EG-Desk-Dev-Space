@@ -97,11 +97,9 @@ test("the suggestion's words stay in the accessible tree; the Board words are no
   assert.ok(within('REVEAL').includes(`${HIDE},`), 'the shared fade');
   // Whatever answers the pointer or the focus here changes ink only, so nothing moves.
   for (const rule of rules) if (rule.selectors.some(sel => /:hover|:focus/.test(sel))) for (const [name] of rule.declarations) assert.match(name, /^(?:color|background|border-color)$/, name);
-  // The script still builds the same head: the same words, names and order (toggle, Board words, close), before the field.
-  assert.match(js, /class: 'egd-context-suggest-close', 'aria-label': '자료 추천 닫기', title: '자료 추천 닫기'/);
-  assert.match(js, /\[el\('span', \{ class: 'egd-context-suggest-title' \}, quietTitle\)\]/);
+  // The keyboard meets the tools, then the field, then the send button.
   const footer = js.indexOf("return el('div', { class: 'egd-codex-footer' },");
-  const order = ['buildContextSuggestions(activeThread, codexBridge),', "el('div', { class: 'egd-codex-input-row' },", 'buildChatInputTray(activeThread, codexBridge),', 'input,', 'sendButton,'].map(text => js.indexOf(text, footer));
+  const order = ["el('div', { class: 'egd-codex-input-row' },", 'inputTray,', 'input,', 'sendButton,'].map(text => js.indexOf(text, footer));
   assert.ok(footer > 0 && order.every((at, i) => at > 0 && (i === 0 || at > order[i - 1])), 'the order for the keyboard is the script order, unchanged');
 });
 

@@ -118,7 +118,7 @@ test('empty Canvas hint: three equal cues point up, left and down — never righ
 });
 
 test('empty Canvas hint: with no saved Board the left cue names what the rail really offers', () => {
-  assert.equal(emptyCanvasHint({ savedBoards: 0 }).cues[1].text, '왼쪽 +에서 새 보드 만들기');
+  assert.deepEqual(emptyCanvasHint({ savedBoards: 0 }).cues.map(cue => cue.id), ['search', 'dock'], 'no cue points at a button that is not there');
   assert.equal(emptyCanvasHint({ shortcut: 'Ctrl+K' }).cues[0].text, 'Ctrl+K 검색 또는 AI에게 요청');
 });
 
@@ -182,9 +182,9 @@ function railHarness({ entries = [], projections = {}, activeProjectionId = null
     if (nodes['egd-agenda-switcher']) delete nodes['egd-agenda-switcher'];
     else nodes['egd-agenda-switcher'] = {};
   };
-  const source = ['boardRailChip', 'renderBoardRail', 'syncBoardRail', 'moveBoardRailFocus', 'syncDeskRailButton', 'deskRailButton', 'buildPresetBag']
+  const source = ['boardRailChip', 'renderBoardRail', 'syncBoardRail', 'moveBoardRailFocus', 'buildPresetBag']
     .map(declaration).join('\n');
-  const api = compileFunction(`let boardRailSignatureShown = null;\nlet deskRailListOpenAtPress = false;\n${source}\nreturn { buildPresetBag, syncBoardRail, moveBoardRailFocus };`,
+  const api = compileFunction(`let boardRailSignatureShown = null;\n${source}\nreturn { buildPresetBag, syncBoardRail, moveBoardRailFocus };`,
     ['el', 'deskIcon', 'document', 'state', 'LeftRail', 'agendaListEntries', 'switchAgenda', 'createNewAgenda', 'openFileFromUserAction', 'syncEmptyCanvasHint',
       'toggleAgendaSwitcher', 'MutationObserver'])(
     el, name => fakeNode('svg', { class: 'egd-ui-icon', data: { icon: name } }), document, state, LeftRail,
@@ -196,7 +196,7 @@ function railHarness({ entries = [], projections = {}, activeProjectionId = null
   return { ...api, bag, state, calls, document, nodes, observers, documentElement };
 }
 
-test('left rail: the fake presets are gone and the rail lists the saved Boards under Desk and 파일', () => {
+test('left rail: the fake presets are gone and the rail lists the saved Boards under 파일', () => {
   assert.doesNotMatch(surfaceSource, /const PRESETS = \[/);
   assert.doesNotMatch(surfaceSource, /새 프리셋|React 개발|리서치 모드|글쓰기/);
   const h = railHarness({
@@ -217,26 +217,22 @@ test('left rail: the fake presets are gone and the rail lists the saved Boards u
   assert.equal(chips[1].attrs.title, '회의 준비 · 항목 0개');
 });
 
-test('left rail: a Board row opens that Board through the existing open action, + starts a new Board', () => {
+test('left rail: a Board row opens that Board through the existing open action, and a new Board starts from the Board list alone', () => {
   const h = railHarness({ entries: [entry('a', '견적 검토'), entry('b', '회의 준비')] });
   h.bag.byClass('egd-bag-board')[1].click();
   assert.deepEqual(h.calls.opened, ['b']);
-  const add = h.bag.byClass('egd-bag-add');
-  assert.equal(add.length, 1);
-  assert.equal(add[0].attrs['aria-label'], '새 보드');
-  assert.equal(add[0].attrs.title, '새 보드');
-  add[0].click();
-  assert.equal(h.calls.created, 1);
+  assert.equal(h.bag.byClass('egd-bag-add').length, 0);
+  assert.equal(h.calls.created, 0);
   h.bag.byClass('egd-bag-file')[0].click();
   assert.equal(h.calls.files, 1);
 });
 
-test('left rail: with no saved Board only Desk, 파일 and + remain, and the list takes no room', () => {
+test('left rail: with no saved Board only 파일 remains, and the list takes no room', () => {
   const h = railHarness();
   assert.equal(h.bag.byClass('egd-bag-board').length, 0);
   assert.equal(h.bag.byClass('egd-bag-list')[0].hidden, true);
   assert.equal(h.bag.byClass('egd-bag-file').length, 1);
-  assert.equal(h.bag.byClass('egd-bag-add').length, 1);
+  assert.equal(h.bag.byClass('egd-bag-add').length, 0);
 });
 
 test('left rail: a sync redraws only when the rows changed and keeps the keyboard focus on the same Board', () => {
@@ -265,7 +261,7 @@ test('left rail: a sync redraws only when the rows changed and keeps the keyboar
 test('left rail: ↑/↓/Home/End move between rail items without leaving the rail', () => {
   const h = railHarness({ entries: [entry('a', '견적 검토'), entry('b', '회의 준비')] });
   const items = h.bag.all().filter(node => node.tag === 'button');
-  assert.deepEqual(items.map(node => node.attrs.class.split(' ').pop()), ['egd-bag-header', 'egd-bag-file', 'egd-bag-board', 'egd-bag-board', 'egd-bag-add']);
+  assert.deepEqual(items.map(node => node.attrs.class.split(' ').pop()), ['egd-bag-file', 'egd-bag-board', 'egd-bag-board']);
   const press = (key, target) => {
     let prevented = false;
     h.moveBoardRailFocus({ key, target, preventDefault() { prevented = true; } });
@@ -274,13 +270,11 @@ test('left rail: ↑/↓/Home/End move between rail items without leaving the ra
   fakeNode.focused = null;
   assert.equal(press('ArrowDown', items[0]), true);
   assert.equal(fakeNode.focused, items[1]);
-  assert.equal(press('ArrowDown', items[1]), true);
+  assert.equal(press('End', items[1]), true);
   assert.equal(fakeNode.focused, items[2]);
-  assert.equal(press('End', items[2]), true);
-  assert.equal(fakeNode.focused, items[4]);
-  assert.equal(press('ArrowUp', items[4]), true);
-  assert.equal(fakeNode.focused, items[3]);
-  assert.equal(press('Home', items[3]), true);
+  assert.equal(press('ArrowUp', items[2]), true);
+  assert.equal(fakeNode.focused, items[1]);
+  assert.equal(press('Home', items[1]), true);
   assert.equal(fakeNode.focused, items[0]);
   fakeNode.focused = null;
   assert.equal(press('Enter', items[1]), false, 'Enter keeps the native button activation');
@@ -292,46 +286,16 @@ test('left rail: ↑/↓/Home/End move between rail items without leaving the ra
   }
 });
 
-test('left rail: Desk is a button that opens the existing Board list and says whether the list is open', () => {
+test('left rail: the Board list has one door, the Board name in the top bar', () => {
   const h = railHarness({ entries: [entry('a', '견적 검토')] });
-  const desk = h.bag.byClass('egd-bag-header');
-  assert.equal(desk.length, 1);
-  assert.equal(desk[0].tag, 'button');
-  assert.equal(desk[0].attrs.type, 'button');
-  assert.equal(desk[0].textContent, '책상');
-  assert.equal(desk[0].attrs.title, '보드 목록');
-  assert.equal(desk[0].attrs['aria-label'], '책상 · 보드 목록');
-  assert.equal(desk[0].attrs['aria-expanded'], 'false');
-  desk[0].click();
-  assert.equal(h.calls.listToggles, 1);
-  assert.equal(desk[0].attrs['aria-expanded'], 'true');
-  desk[0].click();
-  assert.equal(h.calls.listToggles, 2, 'a keyboard press on the open list closes it');
-  assert.equal(desk[0].attrs['aria-expanded'], 'false');
-});
-
-test('left rail: a pointer press on Desk while the list is open only closes it, and the list closing elsewhere is followed', () => {
-  const h = railHarness();
-  const desk = h.bag.byClass('egd-bag-header')[0];
-  desk.click();
-  assert.equal(desk.attrs['aria-expanded'], 'true');
-  // The list closes itself on the press outside it; the click that follows must not open it again.
-  desk.listeners.pointerdown();
-  delete h.nodes['egd-agenda-switcher'];
-  desk.click();
-  assert.equal(h.calls.listToggles, 1);
-  assert.equal(desk.attrs['aria-expanded'], 'false');
-  desk.listeners.pointerdown();
-  desk.click();
-  assert.equal(h.calls.listToggles, 2, 'the next press opens it');
-  assert.equal(desk.attrs['aria-expanded'], 'true');
-  // Esc, a press elsewhere or choosing a Board removes the panel without the rail being touched.
-  assert.equal(h.observers.length, 1);
-  assert.equal(h.observers[0].target, h.documentElement);
-  assert.deepEqual(h.observers[0].options, { childList: true });
-  delete h.nodes['egd-agenda-switcher'];
-  h.observers[0].run();
-  assert.equal(desk.attrs['aria-expanded'], 'false');
+  assert.equal(h.bag.byClass('egd-bag-header').length, 0);
+  assert.equal(h.bag.byClass('egd-bag-divider').length, 0, 'nothing is left to divide');
+  assert.doesNotMatch(h.bag.textContent, /책상/);
+  h.bag.all().filter(node => node.tag === 'button').forEach(node => node.click());
+  assert.equal(h.calls.listToggles, 0);
+  const top = declaration('buildDeskRail');
+  assert.match(top, /class: 'egd-rail-switcher', title: '보드 목록', 'aria-label': '보드 목록', data: \{ testid: 'rail-board-list' \}, onclick: toggleAgendaSwitcher \}/);
+  assert.equal(surfaceSource.split("testid: 'rail-board-list'").length, 2, 'whoever gives the focus back to the list button finds the same one');
 });
 
 const rule = selector => {
@@ -409,13 +373,13 @@ test('empty Canvas hint DOM: the first View hides it, an emptied Canvas brings i
   assert.deepEqual(h.layerObservers[0].options, { childList: true });
   h.layerObservers[0].callback();
   assert.equal(h.hint.dataset.visible, 'true');
-  assert.equal(h.hint.byClass('egd-canvas-hint-cue')[1].textContent, '왼쪽 +에서 새 보드 만들기');
+  assert.deepEqual(h.hint.byClass('egd-canvas-hint-cue').map(cue => cue.dataset.cue), ['search', 'dock']);
   h.live.cards = 1;
   const reads = h.live.storeReads;
   h.layerObservers[0].callback();
   assert.equal(h.hint.dataset.visible, 'false');
   assert.equal(h.live.storeReads, reads, 'a Canvas with Views never reads the saved Boards for the hint');
-  assert.equal(h.hint.byClass('egd-canvas-hint-cue').length, 3, 'the cues stay in place while they fade out');
+  assert.equal(h.hint.byClass('egd-canvas-hint-cue').length, 2, 'the cues stay in place while they fade out');
   h.live.cards = 0; h.live.boards = 1;
   h.layerObservers[0].callback();
   assert.equal(h.hint.dataset.visible, 'false', 'an open Board region is not an empty Canvas');

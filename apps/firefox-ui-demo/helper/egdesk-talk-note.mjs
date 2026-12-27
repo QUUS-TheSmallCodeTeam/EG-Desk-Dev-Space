@@ -42,11 +42,13 @@ const on = (env, name) => env?.[name] === 'on'
 /**
  * The block for one turn, or null when no talk flow of this kind of conversation is on.
  * boardRoom: the turn belongs to a Board Thread or a Board chat (a fact the runtime already holds).
+ * efforts: the turn's engine has an answer strength the screen can change (Antigravity has none).
  * usable: the Decision model can be asked right now (mode 'on' or 'advisory' and a saved key). Default true; the runtime passes the fact.
  */
-export function talkRequestsNote({ env = process.env, boardRoom = false, usable = true } = {}) {
+export function talkRequestsNote({ env = process.env, boardRoom = false, usable = true, efforts = true } = {}) {
   // Round o (fixready): the screen applies nothing while the Decision model is off or has no saved key, so then nothing is promised to the engine (as with every flag off).
   if (usable !== true) return null
+  if (efforts !== true) env = { ...env, EGDESK_CHAT_SETTINGS_BY_TALK: 'off' } // the engine has no answer strength to choose: the screen never asks for a change there
   const lines = []
   if (!boardRoom && on(env, 'EGDESK_BOARD_MEMBERSHIP_BY_TALK')) lines.push(TALK_NOTE_MEMBERSHIP)
   if (!boardRoom && on(env, 'EGDESK_SHOW_BY_TALK')) lines.push(TALK_NOTE_SHOW)

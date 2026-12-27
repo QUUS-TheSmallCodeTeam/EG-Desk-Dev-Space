@@ -169,9 +169,11 @@ export function reviewTargetFromChange(change, currentText) {
 /**
  * What to offer for one file. A created file may be removed only while it
  * still equals the Agent's text; a deleted file cannot be restored here (that
- * needs a new-file save, which never overwrites).
+ * needs a new-file save, which never overwrites). Having no chunks is not the
+ * same as having no change: a text too large or too slow to compare has none
+ * either, and only 'empty' says the two texts are equal.
  */
-export function reviewActions(target, currentText, chunks = []) {
+export function reviewActions(target, currentText, chunks = [], chunkStatus = chunks.length ? 'ok' : 'empty') {
   if (!target || target.status === 'unavailable') return { revertChunks: false, deleteFile: false, restoreFile: false, reason: 'unavailable' }
   if (target.change === 'add') {
     const unchanged = typeof currentText === 'string' && typeof target.agentText === 'string' && currentText === target.agentText
@@ -179,7 +181,7 @@ export function reviewActions(target, currentText, chunks = []) {
   }
   if (target.change === 'delete') return { revertChunks: false, deleteFile: false, restoreFile: false, reason: 'restore-not-available' }
   if (target.status === 'drifted') return { revertChunks: false, deleteFile: false, restoreFile: false, reason: 'drifted' }
-  return { revertChunks: chunks.length > 0, deleteFile: false, restoreFile: false, reason: chunks.length ? null : 'no-changes' }
+  return { revertChunks: chunks.length > 0, deleteFile: false, restoreFile: false, reason: chunkStatus === 'empty' ? 'no-changes' : null }
 }
 
 const el = (document, tag, className, text) => {
@@ -227,7 +229,7 @@ const REASON_NOTES = Object.freeze({
   'deleted-present': '같은 경로에 파일이 다시 있습니다. 지금 파일은 Agent가 삭제한 내용과 다를 수 있어 여기서 고치지 않습니다.',
   'deleted-unknown': '이 경로를 다시 확인하지 못했습니다. 삭제한 파일은 여기서 되살리지 않습니다.',
   drifted: 'Agent가 고친 뒤 파일이 또 바뀌어 덩어리를 찾지 못했습니다.',
-  'no-changes': '되돌릴 변경이 없습니다.',
+  'no-changes': '지금 파일에서 다른 곳이 없습니다.',
 })
 
 /**
@@ -235,8 +237,11 @@ const REASON_NOTES = Object.freeze({
  * service: {resolvePath, readFile, revertReviewed, deleteCreated}
  * changes: change records (see reviewTargetFromChange); rootId: the project
  * root the paths belong to. onOpenFile({path, line}) — optional.
+ * fileCount: how many files the change named when `changes` holds fewer (null:
+ * more than these, number unknown). What this screen leaves out is said from
+ * the first paint, above every button.
  */
-export function createChangeReview({ document, service, rootId, changes = [], allowSourceMutations = false, makeOperationId, onState = () => {}, onOpenFile } = {}) {
+export function createChangeReview({ document, service, rootId, changes = [], fileCount, allowSourceMutations = false, makeOperationId, onState = () => {}, onOpenFile } = {}) {
   if (!document?.createElement) throw new TypeError('createChangeReview requires a document')
   if (!service || !['resolvePath', 'readFile'].every(name => typeof service[name] === 'function')) throw new TypeError('createChangeReview requires file-service callbacks')
   const canRevert = allowSourceMutations === true && typeof service.revertReviewed === 'function'
@@ -256,6 +261,10 @@ export function createChangeReview({ document, service, rootId, changes = [], al
   error.hidden = true
   element.append(summary)
   if (!canRevert && !canDelete) element.append(el(document, 'p', 'egdesk-change-review-read-only', '이 외부 원본을 변경하지 않고 비교만 표시합니다.'))
+  const reviewed = Math.min(changes.length, CHANGE_REVIEW_LIMITS.maxFiles)
+  const named = Number.isSafeInteger(fileCount) && fileCount > changes.length ? fileCount : changes.length
+  if (named > reviewed || fileCount === null) element.append(el(document, 'p', 'egdesk-change-review-note egdesk-change-review-missing',
+    `${fileCount === null ? '이 변경의 일부 파일은' : `이 변경의 파일 ${named}개 가운데 ${named - reviewed}개는`} 여기에 없습니다. 그 파일들은 여기서 검토할 수 없습니다.`))
   element.append(undoButton, list, status, error)
   const files = changes.slice(0, CHANGE_REVIEW_LIMITS.maxFiles).map(change => ({ change, fileId: null, text: null, sha256: null, target: null, chunks: [], chunkStatus: 'empty', actions: null, selected: new Set(), confirmDelete: false, removed: false, conflict: null, deletion: null, node: null }))
   let lastRevert = null
@@ -318,7 +327,7 @@ export function createChangeReview({ document, service, rootId, changes = [], al
       : { status: 'empty', chunks: [] }
     file.chunks = review.chunks
     file.chunkStatus = review.status
-    file.actions = reviewActions(file.target, file.text, file.chunks)
+    file.actions = reviewActions(file.target, file.text, file.chunks, file.chunkStatus)
     return true
   }
 

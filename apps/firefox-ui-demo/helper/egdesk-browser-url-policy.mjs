@@ -330,7 +330,7 @@ export function evaluateNavigationChain(urls, policy, context = {}) {
 
 // For "allow this site" in a conversation (D-B1 option 2): what a person types or a
 // page address -> the allow patterns for its whole site ('example.com' and '*.example.com'),
-// or the exact host for an IP or single-label host. Never returns the path or query.
+// or the exact host for an IP or single-label host, with its number (port) when the address has one: there another number is another program. Never returns the path or query.
 export function sitePatternsFromInput(entry, options = {}) {
   const opts = record(options) ? options : {}
   if (typeof entry !== 'string' || !entry.trim() || entry.length > NAVIGATION_POLICY_LIMITS.url) {
@@ -349,7 +349,7 @@ export function sitePatternsFromInput(entry, options = {}) {
   for (const pattern of patterns) {
     if (!normalizeHostPattern(pattern, 'allow')) return Object.freeze({ ok: false, reason: 'invalid-url' })
   }
-  return Object.freeze({ ok: true, site: site ?? host, patterns: Object.freeze(patterns) })
+  return Object.freeze({ ok: true, site: site ?? host, patterns: Object.freeze(patterns), ...(!site && parsed.url.port ? { port: parsed.url.port } : {}) })
 }
 
 // A new normalized policy with the entry's site added to the allow list (scope unchanged).

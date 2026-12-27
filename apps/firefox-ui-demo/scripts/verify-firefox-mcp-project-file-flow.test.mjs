@@ -625,8 +625,7 @@ test('D-X3 UI receipts separate saved default, request override, Cancel and nati
   const roomProject = { selectedBoardId: target.boardId, saveDisabled: false, layout, currentSource: 'board', currentStatus: 'connected',
     detailsPaint: paint(`${target.title} ${target.displayPath} 저장 전 확인`) };
   const selected = { ...base, roomProject };
-  const saved = { ...base, openerText: `실행 프로젝트 · ${target.title}`, openerDescription: `${target.title} · ${target.displayPath}`,
-    projectSourcePaint: paint('Board 상속') };
+  const saved = { ...base, openerCount: 0, roomProject: { effectiveSource: 'board', effectivePaint: paint(`보드 상속 · ${target.title}${target.displayPath}`) } };
   const cleared = { ...saved, draftRevision: 4 };
   const ui = { initial: { ...base, roomProject: { selectedBoardId: '', saveDisabled: true } },
     selectedBeforeCancel: selected, cancelled: base, selectedBeforeSave: selected, saved,
@@ -642,12 +641,13 @@ test('D-X3 UI receipts separate saved default, request override, Cancel and nati
     value => value.reopened.roomProject.detailsPaint.fragments[0].hitCount = 0,
     value => value.reopened.roomProject.layout.body.scrollWidth += 20,
     value => value.reopened.roomProject.currentSource = 'room',
-    value => value.overrideApplied.projectSourcePaint.text = 'Board 상속',
+    value => value.overrideApplied.projectSourcePaint.text = '보드 상속',
     value => value.overrideApplied.target = null,
     value => value.overrideCleared.target = target, value => value.overrideCleared.removeBox = { visible: true },
-    value => value.overrideCleared.projectSourcePaint.text = '실행 프로젝트',
-    value => value.overrideCleared.projectSourcePaint.fragments[0].clipped = true,
-    value => value.saved.openerDescription = '', value => value.reopened.draftRevision++,
+    value => value.overrideCleared.roomProject.effectivePaint.text = '지정된 실행 프로젝트가 없습니다.',
+    value => value.overrideCleared.roomProject.effectivePaint.fragments[0].clipped = true,
+    value => value.overrideCleared.roomProject.effectiveSource = 'none', value => value.reopenedClosed.openerCount = 1,
+    value => value.saved.roomProject.effectivePaint.text = `보드 상속 · ${target.title}`, value => value.reopened.draftRevision++,
     value => value.reopened.threadId = 'new-room', value => value.reopened.threadTitle = 'Substituted room',
     value => value.reopenedClosed.conversationId = 'provider-conversation',
     value => value.reopenedClosed.messageCount++, value => value.left.homeNewBox.visible = false]) {
@@ -691,11 +691,11 @@ test('room-folder UI proof requires complete preview, fixed footer, unchanged re
   const ui = { initial: base, osCancelled: { ...base, roomProject: { ...base.roomProject, saveDisabled: true } },
     preparedCancel: preview, cancelled: base, preparedSave: preview,
     saved: { ...base, roomProject: { ...base.roomProject, currentSource: 'room', currentStatus: 'connected', savedText: '방 기본값 저장됨' } },
-    roomRevealed: { ...base, target: null, projectSourcePaint: paint('방 기본'), openerDescription: workspace },
+    roomRevealed: { ...base, target: null, openerCount: 0, roomProject: { effectiveSource: 'room', effectivePaint: paint(`방 기본 · room-folder${workspace}`) } },
     requestAgain: { ...base, draftRevision: 12 },
     clearPrepared: { ...preview, draftRevision: 12, roomProject: { ...preview.roomProject, mode: 'inherit' } },
     cleared: { ...base, draftRevision: 12, roomProject: { ...base.roomProject, currentSource: 'board', currentStatus: 'connected', savedText: '방 전용 지정 해제됨' } },
-    boardRevealed: { ...base, target: null, projectSourcePaint: paint('Board 상속'), openerDescription: target.displayPath } };
+    boardRevealed: { ...base, target: null, openerCount: 0, roomProject: { effectiveSource: 'board', effectivePaint: paint(`보드 상속 · ${target.title}${target.displayPath}`) } } };
   assert.equal(roomFolderPreviewVisible(preview, workspace), true);
   assert.equal(assertRoomFolderUiEvidence(ui, expected, original, workspace), true);
   const mutations = [u => { u.saved.roomId = 'provider-conversation'; }, u => { u.saved.composerThreadId = 'other'; },
@@ -708,7 +708,7 @@ test('room-folder UI proof requires complete preview, fixed footer, unchanged re
     u => { u.saved.roomProject.savedText = ''; }, u => { u.saved.roomProject.currentSource = 'board'; },
     u => { u.clearPrepared.roomProject.mode = 'folder'; }, u => { u.cleared.roomProject.currentSource = 'room'; },
     u => { u.cleared.roomProject.savedText = ''; }, u => { u.roomRevealed.target = target; },
-    u => { u.boardRevealed.projectSourcePaint.text = '없음'; }, u => { u.boardRevealed.openerDescription = ''; }];
+    u => { u.boardRevealed.roomProject.effectivePaint.text = '없음'; }, u => { u.boardRevealed.roomProject.effectiveSource = 'room'; }];
   for (const corrupt of mutations) {
     // JSON avoids aliasing shared unit samples, like separately collected UI observations.
     const changed = JSON.parse(JSON.stringify(ui)); corrupt(changed);

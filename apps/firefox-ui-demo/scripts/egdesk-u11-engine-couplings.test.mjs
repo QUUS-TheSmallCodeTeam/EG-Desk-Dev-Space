@@ -27,7 +27,7 @@ function world({ rooms }) {
   const epochScope = ChatState.createChatEpochScope()
   const effects = { reconnect: 0, resets: [] }
   const definitions = between('    const resetThreadConversations = () => {', '    const fetchJson = async') + '\n' + between('    const update = (patch) => {', '    const findThreadIndexById')
-  const sandbox = { ChatState, state, protocol, userInputDrafts: new Map(), document: { getElementById: () => null }, console,
+  const sandbox = { ChatState, state, protocol, userInputDrafts: new Map(), userInputSaid: new Map(), document: { getElementById: () => null }, console,
     epochScope: { ...epochScope, reset: (scope, profile) => { effects.resets.push([scope, profile ?? null]); epochScope.reset(scope, profile) } },
     clearBrowserToolTransport() {}, resumedNativeBindings: new Set(), refreshing: new Map(), chatBindingNonce: () => 'fresh-binding',
     normalizeThreads() {}, emit() {}, scheduleReconnect: () => { effects.reconnect++ }, forgetContextSuggestions() {}, closeAnswerBriefing() {}, forkingThreads: new Set() }

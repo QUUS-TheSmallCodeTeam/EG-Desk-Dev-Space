@@ -18,12 +18,12 @@ export const CHAT_FIRST_COMPOSER_ROOT_ATTR = 'data-egd-chat-first-composer';
 // Single frozen constant holding all new user-facing copy for W13.
 export const CHAT_FIRST_COMPOSER_COPY = Object.freeze({
   toggleLabel: '＋',
-  toggleOpenAria: '첨부 · 실행 프로젝트 도구 열기',
-  toggleCloseAria: '첨부 · 실행 프로젝트 도구 접기',
-  toggleActiveAria: '첨부 · 실행 프로젝트 도구로 이동',
+  toggleOpenAria: '자료 첨부 열기',
+  toggleCloseAria: '자료 첨부 접기',
+  toggleActiveAria: '자료 첨부로 이동',
   toggleP7Aria: '확인 필요한 첨부 · 실행 프로젝트 도구로 이동',
-  toggleOpenTitle: '첨부 · 실행 프로젝트 (Alt+.)',
-  toggleCloseTitle: '첨부 · 실행 프로젝트 접기 (Alt+.)',
+  toggleOpenTitle: '자료 첨부 (Alt+.)',
+  toggleCloseTitle: '자료 첨부 접기 (Alt+.)',
   toggleP7Title: '확인 필요한 상태가 있어 도구가 열려 있습니다',
   controlsGroupAria: '첨부 및 실행 프로젝트 도구',
   speechHintAria: '말로 이어서 할 수 있는 보조 안내',

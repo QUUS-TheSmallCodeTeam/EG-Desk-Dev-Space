@@ -1186,13 +1186,13 @@ test('3.6 approval unifies reject copy, supports optional .egd-widget-approval-r
   assert.equal(cancelBtn.textContent, '✕ 반려됨');
   assert.ok(rendered.element.querySelector('[data-testid="wgt-approval-consequence"]').textContent.includes('수신자 명단 재검토 필요'));
 
-  // Default approval without rejectMode preserves '실행 취소됨' backward compatibility
+  // Default approval without rejectMode says '취소됨', the word its own button uses
   const legacyRendered = VisualWidgets.renderVisualWidget(doc, {
     widgetType: 'approval',
     headline: '기본 취소 호환성',
   });
   legacyRendered.element.querySelector('[data-testid="wgt-approval-cancel"]').click();
-  assert.equal(legacyRendered.element.querySelector('[data-testid="wgt-approval-status"]').textContent, '실행 취소됨');
+  assert.equal(legacyRendered.element.querySelector('[data-testid="wgt-approval-status"]').textContent, '취소됨');
   assert.equal(legacyRendered.element.querySelector('[data-testid="wgt-approval-cancel"]').textContent, '✕ 취소됨');
 });
 

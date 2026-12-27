@@ -122,6 +122,15 @@ test('adapter rejects malformed readback, receipt, exit, timeout, and missing bi
   );
 });
 
+test('adapter offers creation only when its tool is really there to run', async (t) => {
+  const executable = await fakeExecutable(t, FAKE_RECEIPT);
+  assert.equal(createEGDeskNativeCreateOnlyAdapter({ executable }).capability, 'descriptor-relative-create-only');
+  await fs.chmod(executable, 0o600);
+  assert.equal(createEGDeskNativeCreateOnlyAdapter({ executable }).capability, 'unavailable');
+  await fs.rm(executable);
+  assert.equal(createEGDeskNativeCreateOnlyAdapter({ executable }).capability, 'unavailable');
+});
+
 test('adapter reports a partial new file without attempting pathname cleanup', async (t) => {
   const executable = await fakeExecutable(t, `
 process.stdin.resume();

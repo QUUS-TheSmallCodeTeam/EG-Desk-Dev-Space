@@ -221,7 +221,7 @@ function screen(w, { capabilities = ['send', 'stream'] } = {}) {
       const codexBridge = new Proxy(mounted.bridge, { get: (target, key) => key === 'sendMessage'
         ? (...args) => { const pending = Reflect.apply(target.sendMessage, target, args); sent.push(pending); return pending } : Reflect.get(target, key) })
       const ctx = { el: (tag, props = {}, ...children) => ({ tag, props, children, disabled: Boolean(props.disabled), title: props.title || '' }), deskIcon: () => null,
-        ChatState, codexBridge, codex: state.codex, activeThread: thread(), input, blockedSend, choice: { reset() {}, sync() {} },
+        ChatState, codexBridge, codex: state.codex, activeThread: thread(), input, blockedSend, resizeComposer() {}, choice: { reset() {}, sync() {} },
         compositionInProgress: false, boardInputState: null, boardPreview: null, boardDestination: null, boardCompositionEnded: 0, manualOwner: undefined,
         chatRoomProjectSendBlock: () => null, CHAT_REQUEST_PROJECT_INVALID: 'invalid project', Date }
       const out = vm.runInNewContext([
@@ -257,8 +257,8 @@ test('held answer + early question: only completed bubbles are ever drawn, the r
 
   // Busy with no open question: today's rule. The button is disabled and Enter explains instead of sending.
   let c = ui.composer(); c.type('추가로 하나 더요')
-  assert.equal(c.sendButton.disabled, true); assert.equal(c.sendButton.title, '요청을 보내는 중입니다.')
-  assert.equal(c.key({}).prevented, true); assert.equal(c.blockedSend.textContent, '요청을 보내는 중입니다.'); assert.equal(c.sent.length, 0)
+  assert.equal(c.sendButton.disabled, true); assert.equal(c.sendButton.title, '답이 끝난 뒤 보낼 수 있습니다.')
+  assert.equal(c.key({}).prevented, true); assert.equal(c.blockedSend.textContent, '답이 끝난 뒤 보낼 수 있습니다.'); assert.equal(c.sent.length, 0)
   assert.equal(await ui.mounted.bridge.sendMessage(), undefined, 'the bridge method refuses too')
   assert.equal(ui.posts.length, 0)
   c.type('')
@@ -474,8 +474,8 @@ test('an unanswered question closes when the final answer is being prepared (flo
 function drawRow(message) {
   const drawn = []
   const el = (tag, props = {}, ...children) => ({ tag, props, children: children.filter(child => child != null) })
-  const out = vm.runInNewContext(`(function (message) {\n${section('            const systemNotice = ChatState.systemNoticeMessageView(message);', '            const previous = activeThread.messages[index - 1] || null;')}\n return 'agent-bubble' })`,
-    { ChatState, el, messages: { appendChild: node => drawn.push(node) }, formatMessageTime: () => '오후 3:00' })(message)
+  const out = vm.runInNewContext(`(function (message) {\n${section('              const systemNotice = ChatState.systemNoticeMessageView(message);', '              const previousDelta = ')}\n return 'agent-bubble' })`,
+    { ChatState, el, targetEl: { appendChild: node => drawn.push(node) }, formatMessageTime: () => '오후 3:00' })(message)
   return out === 'agent-bubble' ? out : drawn[0]
 }
 
@@ -556,7 +556,7 @@ test('audience rule: with someone else in the conversation no question is posted
   assert.deepEqual(ui.bubbles().map(([role, , text]) => [role, text]), [['user', PROMPT]], 'nothing is posted into a conversation with an outsider')
   assert.equal(ui.state.codex.replyOpen, false); assert.equal(ui.frames.some(frame => frame.event === 'reply.opened'), false)
   const c = ui.composer(); c.type(REPLY)
-  assert.equal(c.sendButton.disabled, true); assert.equal(c.sendButton.title, '요청을 보내는 중입니다.')
+  assert.equal(c.sendButton.disabled, true); assert.equal(c.sendButton.title, '답이 끝난 뒤 보낼 수 있습니다.')
   const refused = await w.http('POST', '/chat/send', { clientThreadId: DM, conversationId: first.conversationId, profileId: A, profileEnabled: true, replyDestination: 'direct', message: REPLY, requestId: 'req-x', inRunReplyTo: first.runId })
   assert.deepEqual([refused.status, refused.data.code], [409, 'INRUN_REPLY_UNAVAILABLE'])
   assert.equal(w.steers.length, 0); assert.deepEqual(w.stored(), [['user', PROMPT]])

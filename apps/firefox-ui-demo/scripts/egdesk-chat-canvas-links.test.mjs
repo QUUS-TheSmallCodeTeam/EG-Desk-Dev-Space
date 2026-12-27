@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  WORK_SCREEN_LABEL, chatReturnOrigin, chatReturnPlan, runWorkScreen, suggestionHighlight,
+  WORK_SCREEN_LABEL, chatReturnOrigin, chatReturnPlan, runWorkScreen,
   workScreenFollowStart, workScreenFollowStep, workScreenFollowToggle,
 } from '../overlay/resources/EGDeskChatCanvasLinks.sys.mjs';
 
@@ -155,8 +155,9 @@ test('[현재 작업 화면] is drawn only for a busy run with an open Card and 
   // Wiring: under each run head in the activity record and under each working bubble; guarded where those blocks run alone.
   const panel = declaration('renderCodexActivityPanel') || '';
   assert.match(panel, /rows\.push\(el\('h4', \{ data: runData \}, codexRunLabel\(run\)\)\);\n(?:\s*\/\/[^\n]*\n)*\s*const workScreen = typeof codexRunWorkScreenButton === 'function' \? codexRunWorkScreenButton\(run\) : null;\n\s*if \(workScreen\) rows\.push\(workScreen\);/);
-  assert.match(surfaceSource, /workScreen: typeof codexRunWorkScreenButton === 'function' \? codexRunWorkScreenButton\(workingRun, \{ testid: 'chat-agent-work-screen' \}\) : null,/);
-  assert.match(surfaceSource, /workScreen: typeof codexRunWorkScreenButton === 'function' \? codexRunWorkScreenButton\(runsByKey\.get\(displayKey\(row\)\), \{ busy: true, testid: 'chat-agent-work-screen' \}\) : null,/);
+  assert.match(surfaceSource, /workScreen: typeof codexRunWorkScreenButton === 'function' \? codexRunWorkScreenButton\(runObj, isCurrent \? \{ testid: 'chat-agent-work-screen' \} : \{ busy: true, testid: 'chat-agent-work-screen' \}\) : null,/);
+  assert.match(surfaceSource, /appendWorkingRow\(targetEl, working, workingRun\);/);
+  assert.match(surfaceSource, /appendWorkingRow\(targetEl, row, runsByKey\.get\(rk\)\);/);
   const row = compileFunction(`${declaration('codexMessageAvatarFace')}\n${declaration('codexAgentWorkingRow')}\nreturn codexAgentWorkingRow;`, ['document', 'el', 'ChatState'])(
     doc, el, { profileAvatarView: () => ({ kind: 'initial', text: 'C', tone: 0 }) });
   const withScreen = row({ state: 'working', text: 'Agent 작업 중' }, { runId: 'run-1', name: 'Codex', workScreen: button });
@@ -313,7 +314,7 @@ test('따라보기 in the activity record: one press starts it, the Agent\'s nex
   assert.deepEqual([api.follow().on, intervals.size], [false, 0]);
 
   const panel = declaration('renderCodexActivityPanel') || '';
-  assert.match(panel, /const followToggle = typeof codexWorkScreenFollowToggle === 'function' \? codexWorkScreenFollowToggle\(thread\) : null;\n\s*panel\.replaceChildren\(el\('header', \{\}, el\('strong', \{\}, '활동 기록'\), followToggle, el\('button', \{/);
+  assert.match(panel, /const followToggle = typeof codexWorkScreenFollowToggle === 'function' \? codexWorkScreenFollowToggle\(thread\) : null;\n\s*panel\.replaceChildren\(el\('header', \{\}, el\('strong', \{\}, '활동 기록'\), followToggle, askAgain \? el\('button', \{/);
   assert.match(declaration('goToRunWorkScreen'), /if \(activate\) focusCanvasCard\(card\);/, 'following never takes the selection or the keyboard');
   assert.match(surfaceCss, /^#egd-codex-activity-panel button\.egd-codex-follow-toggle\[aria-pressed="true"\] \{[^}]*var\(--egd-primary\)[^}]*\}/m);
   assert.match(surfaceCss, /^#egd-codex-activity-panel button\.egd-codex-follow-toggle:focus-visible \{ outline: var\(--egd-focus-outline\);/m);
@@ -438,93 +439,4 @@ test('the way back stays until used, closed or the Chat is back, and returns to 
   assert.match(rule, /bottom: 70px;/, 'above the Dock');
   assert.match(surfaceCss, /^#egd-chat-return \.egd-chat-return-close:focus-visible \{ outline: var\(--egd-focus-outline\);/m);
   for (const [, body] of surfaceCss.matchAll(/^#egd-chat-return[^{]*\{([^}]+)\}/gm)) assert.doesNotMatch(body, /#[0-9a-f]{3,8}\b|rgba?\(/i, 'tokens only');
-});
-
-// ---- 추천 자료 위치 강조 (B77) ----
-
-test('suggestionHighlight: the Card to outline follows the hovered or focused row and never outlives it', () => {
-  const none = { ref: null };
-  assert.deepEqual(suggestionHighlight(none, { type: 'enter', ref: 'card-a' }), { ref: 'card-a' });
-  assert.deepEqual(suggestionHighlight({ ref: 'card-a' }, { type: 'enter', ref: 'card-b' }), { ref: 'card-b' });
-  assert.deepEqual(suggestionHighlight({ ref: 'card-a' }, { type: 'leave', ref: 'card-a' }), none);
-  assert.deepEqual(suggestionHighlight({ ref: 'card-b' }, { type: 'leave', ref: 'card-a' }), { ref: 'card-b' }, 'leaving an older row keeps the newer one');
-  assert.deepEqual(suggestionHighlight({ ref: 'card-a' }, { type: 'clear' }), none);
-  assert.deepEqual(suggestionHighlight({ ref: 'card-a' }, { type: 'enter', ref: '' }), none);
-  assert.deepEqual(suggestionHighlight(undefined, { type: 'enter', ref: 7 }), none);
-  assert.deepEqual(suggestionHighlight({ ref: 'card-a' }, null), { ref: 'card-a' });
-});
-
-test('a recommended material row outlines its Card while hovered or keyboard-focused, and nothing else changes', () => {
-  // Minimal nodes: class list, closest/matches/contains by hand.
-  const classes = () => { const set = new Set(); return { add: name => set.add(name), remove: name => set.delete(name), contains: name => set.has(name), set }; };
-  const card = (id, selector = '.egd-canvas-card, .egd-canvas-shape') => ({ id, isConnected: true, classList: classes(), matches: query => query === selector });
-  const cardsById = { 'card-a': card('card-a'), 'card-b': card('card-b'), 'egd-hud': card('egd-hud', '#egd-hud') };
-  const doc = { activeElement: null, getElementById: id => cardsById[id] || null, listeners: {}, addEventListener(type, fn, capture) { this.listeners[type] = [fn, capture]; } };
-  const makeRow = ref => {
-    const row = { dataset: { ref }, isConnected: true, hovered: false, parts: new Set() };
-    row.closest = query => query === '.egd-context-suggest-row' ? row : null;
-    row.contains = node => node === row || row.parts.has(node);
-    row.matches = query => query === ':hover' ? row.hovered : false;
-    row.part = (focusVisible = false) => { const part = { closest: row.closest, matches: query => query === ':focus-visible' ? focusVisible : false }; row.parts.add(part); return part; };
-    return row;
-  };
-  const outside = { closest: () => null, matches: () => false };
-  const block = surfaceSource.slice(surfaceSource.indexOf('  const contextSuggestOutline = { ref: null, row: null };'),
-    surfaceSource.indexOf("  for (const type of ['mouseover', 'mouseout', 'focusin', 'focusout']) document.addEventListener(type, contextSuggestOutlineEvent, true);"));
-  assert.ok(block.includes('function contextSuggestOutlineEvent(ev)'));
-  const { contextSuggestOutlineEvent: fire, contextSuggestOutline: held } = compileFunction(`${block}\nreturn { contextSuggestOutlineEvent, contextSuggestOutline };`,
-    ['document', 'ChatCanvasLinks'])(doc, { suggestionHighlight });
-  const outlined = () => Object.values(cardsById).filter(item => item.classList.contains('egd-entity-suggested')).map(item => item.id);
-
-  const rowA = makeRow('card-a'), rowB = makeRow('card-b');
-  fire({ type: 'mouseover', target: rowA.part() });
-  assert.deepEqual(outlined(), ['card-a']);
-  fire({ type: 'mouseout', target: rowA.part(), relatedTarget: rowA.part() });
-  assert.deepEqual(outlined(), ['card-a'], 'moving inside the row keeps it');
-  fire({ type: 'mouseover', target: rowB.part() });
-  assert.deepEqual(outlined(), ['card-b'], 'one Card at a time');
-  fire({ type: 'mouseout', target: rowB.part(), relatedTarget: outside });
-  assert.deepEqual([outlined(), held.ref, held.row], [[], null, null], 'only while the pointer is on the row');
-
-  // Keyboard focus outlines; a click's focus alone does not.
-  fire({ type: 'focusin', target: rowA.part(false) });
-  assert.deepEqual(outlined(), []);
-  const focusedA = rowA.part(true);
-  fire({ type: 'focusin', target: focusedA });
-  assert.deepEqual(outlined(), ['card-a']);
-  // The pointer visits another row and leaves: the keyboard's row takes the outline back.
-  doc.activeElement = focusedA;
-  fire({ type: 'mouseover', target: rowB.part() });
-  fire({ type: 'mouseout', target: rowB.part(), relatedTarget: outside });
-  assert.deepEqual(outlined(), ['card-a']);
-  fire({ type: 'focusout', target: focusedA, relatedTarget: outside });
-  assert.deepEqual(outlined(), []);
-  doc.activeElement = null;
-  // Focus leaving a row the pointer still rests on keeps the outline.
-  fire({ type: 'mouseover', target: rowB.part() });
-  rowB.hovered = true;
-  fire({ type: 'focusout', target: rowB.part(), relatedTarget: outside });
-  assert.deepEqual(outlined(), ['card-b']);
-  rowB.hovered = false;
-
-  // The Chat redrew and the row is gone: the next move anywhere else drops the outline.
-  rowB.isConnected = false;
-  fire({ type: 'mouseover', target: outside });
-  assert.deepEqual([outlined(), held.ref], [[], null]);
-  // A row whose Card is closed, or whose ref is not a Canvas object, outlines nothing.
-  fire({ type: 'mouseover', target: makeRow('card-gone').part() });
-  fire({ type: 'mouseover', target: makeRow('egd-hud').part() });
-  assert.deepEqual([outlined(), held.ref], [[], null]);
-  fire({ type: 'mouseover', target: outside });
-  assert.deepEqual(outlined(), []);
-
-  // Wiring and style: document-level listeners (rows are redrawn), no camera call, tokens only.
-  assert.doesNotMatch(block, /setCanvasPanTarget|setCanvasViewportTarget|focusCanvasCard|revealOpenCanvasCard|setActiveEntity/, 'the camera and selection stay as they are');
-  assert.match(surfaceSource, /  for \(const type of \['mouseover', 'mouseout', 'focusin', 'focusout'\]\) document\.addEventListener\(type, contextSuggestOutlineEvent, true\);/);
-  assert.match(declaration('buildContextSuggestions'), /class: `egd-context-suggest-row egd-context-suggest-row-\$\{row\.mode\}`,[^]*?data: \{ testid: 'chat-context-candidate', ref: row\.ref, mode: row\.mode \}/,
-    'each row names its Card by ref');
-  const rule = surfaceCss.match(/^\.egd-canvas-card\.egd-entity-suggested,\n\.egd-canvas-shape\.egd-entity-suggested \{([^}]+)\}/m)?.[1] || '';
-  assert.match(rule, /outline: calc\(2px \/ var\(--egd-camera-zoom, 1\)\) dashed var\(--egd-card-selection\);/);
-  assert.match(rule, /outline-offset: calc\(3px \/ var\(--egd-camera-zoom, 1\)\);/);
-  assert.doesNotMatch(rule, /#[0-9a-f]{3,8}\b|rgba?\(/i, 'tokens only');
 });

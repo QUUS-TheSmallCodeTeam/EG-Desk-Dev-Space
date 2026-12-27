@@ -4,6 +4,7 @@
 // network or Firefox.
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { compileFunction } from 'node:vm'
 import * as InputContext from '../overlay/resources/EGDeskInputContext.sys.mjs'
 import * as ChatComposer from '../overlay/resources/EGDeskChatComposer.sys.mjs'
@@ -79,12 +80,12 @@ test('sendScopePreview lists what is sent (removable) and changed earlier source
   assert.ok(throwing.items.every(item => item.action === null), 'a failing screen check offers no action')
 })
 
-test('renderSendScope draws the preview, keeps its open state and routes remove/add to the host', () => {
+test('renderSendScope draws the preview, keeps its open state; the line of a changed source attaches it again, what is attached goes by its chip', () => {
   const index = InputContext.sourceChangeIndex(response, 'conv-1')
   const model = InputContext.sendScopePreview({ inputSources: [{ id: 'a1', kind: 'browser', label: '<b>x</b>', sourceRef: { viewId: 'egd-browser-1' } }],
     changeIndex: index, canAttach: () => true, labelFor: () => 'report.md' })
   const calls = []
-  const node = ChatComposer.renderSendScope({ document, model, open: true, onRemove: item => calls.push(['remove', item.sourceId]), onAdd: item => calls.push(['add', item.viewId]), onToggle: open => calls.push(['toggle', open]) })
+  const node = ChatComposer.renderSendScope({ document, model, open: true, onAdd: item => calls.push(['add', item.viewId]), onToggle: open => calls.push(['toggle', open]) })
   assert.equal(node.getAttribute('data-testid'), 'chat-send-scope')
   assert.equal(node.open, true)
   assert.equal(node.getAttribute('data-count'), '1')
@@ -92,13 +93,14 @@ test('renderSendScope draws the preview, keeps its open state and routes remove/
   assert.deepEqual(rows.map(row => row.getAttribute('data-origin')), ['attached', 'changed', 'changed'])
   assert.equal(rows[0].byTestid('chat-send-scope-changed')[0].textContent, '바뀜')
   assert.match(rows[0].textContent, /<b>x<\/b>/, 'labels stay text')
-  rows[0].byTestid('chat-send-scope-remove')[0].fire('click')
+  assert.equal(rows[0].byTestid('chat-send-scope-add').length, 0)
+  assert.match(rows[1].byTestid('chat-send-scope-add')[0].textContent, /report\.md.*바뀜/, 'one line, no second button beside it')
   rows[1].byTestid('chat-send-scope-add')[0].fire('click')
   node.open = false; node.fire('toggle')
-  assert.deepEqual(calls, [['remove', 'a1'], ['add', 'egd-file-card-2'], ['toggle', false]])
+  assert.deepEqual(calls, [['add', 'egd-file-card-2'], ['toggle', false]])
   assert.equal(ChatComposer.renderSendScope({ document, model: null }), null)
   const noHandlers = ChatComposer.renderSendScope({ document, model })
-  assert.equal(noHandlers.byTestid('chat-send-scope-remove').length, 0)
+  assert.equal(noHandlers.byTestid('chat-send-scope-add').length, 0)
 })
 
 test('production tray: \'바뀜\' chip on a changed attachment and a preview whose actions use the existing attach/remove paths', () => {
@@ -137,7 +139,8 @@ return { buildChatInputTray };`, Object.keys(deps))(...Object.values(deps))
   const scope = tray.byTestid('chat-send-scope')[0]
   assert.ok(scope, 'the preview is in the tray')
   assert.equal(scope.open, undefined, 'closed until opened')
-  scope.byTestid('chat-send-scope-remove')[0].fire('click')
+  assert.equal(tray.byTestid('chat-attachment-remove').length, 1, 'one place takes an attachment off: its chip')
+  tray.byTestid('chat-attachment-remove')[0].fire('click')
   const add = scope.byTestid('chat-send-scope-add')
   assert.equal(add.length, 1, 'only the changed card still on screen can be attached again')
   add[0].fire('click')
@@ -187,4 +190,11 @@ test('CTX-04 refresh wiring: the bridge cache uses the plan, keeps one trailing 
   const forget = source.match(/    function forgetContextSuggestions\(\) \{\n([\s\S]*?)\n    \}\n/)?.[1] || '';
   assert.match(forget, /for \(const timer of contextSourceTrailing\.values\(\)\) window\.clearTimeout\(timer\);\n      contextSourceTrailing\.clear\(\);/,
     'an account or bridge change drops pending reads');
+});
+
+test('CTX-04 the opened list has room under the attachments, after the 52px row rule', () => {
+  const css = readFileSync(new URL('../overlay/CSS/eg-desk-surface.uc.css', import.meta.url), 'utf8');
+  const row = css.lastIndexOf('  max-height: 52px;');
+  const open = css.search(/> \.egd-chat-input-tray:has\(> \.egd-chat-send-scope\[open\]\) \{ max-height: 140px; \}/);
+  assert.ok(row > 0 && open > row, 'the opened list is taller than the closed row');
 });

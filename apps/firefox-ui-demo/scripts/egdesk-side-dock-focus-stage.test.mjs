@@ -660,15 +660,14 @@ test('EGDeskSideDock actionable empty state (#egd-side-dock-empty) opens, trigge
   assert.equal(dock.tabCount(), 1);
   assert.equal(emptyBox.hidden, true);
 
-  // Unpinning returns to closed state; re-opening empty & closing via collapseBtn hides cleanly
+  // Unpinning returns to closed state; re-opening empty & closing with the same switch hides cleanly
   dock.unpinCard(card);
   assert.equal(dock.tabCount(), 0);
   assert.equal(dock.isVisible(), false);
   dock.toggleCollapsed();
   assert.equal(dock.isEmptyOpen(), true);
   assert.equal(dock.isVisible(), true);
-  const collapseBtn = doc.getElementById('egd-side-dock').querySelector('[data-testid="side-dock-collapse"]');
-  collapseBtn.dispatch('click');
+  dock.toggleCollapsed();
   assert.equal(dock.isEmptyOpen(), false);
   assert.equal(dock.isVisible(), false);
   assert.equal(dock.reservedWidth(), 0);
@@ -713,6 +712,7 @@ test('Phase 8: EGDeskSideDock left/right toggle updates root classes, CSS insets
   assert.ok(flipBtn, 'flip-side button must exist in Side-Dock header');
   flipBtn.dispatch('click');
   assert.equal(dock.getSide(), 'left');
+  assert.equal(flipBtn.textContent.trim(), '오른쪽으로 옮기기', 'the button says where the panel goes next');
   assert.deepEqual(dock.reservedInsets(), { left: 420, right: 0 });
   assert.equal(doc.documentElement.classList.contains('egd-side-dock-left'), true);
   assert.equal(doc.getElementById('egd-side-dock').dataset.side, 'left');
@@ -1095,13 +1095,16 @@ test('Phase 11 Studio Craft: unified #egd-focus-capsule clears child inline righ
   assert.equal(switcher.menuEl.style.right, 'calc(18px + 420px)');
   assert.equal(split.menuEl.style.right, 'calc(18px + 420px)');
 
-  // Calm Side-Dock header: all 3 action buttons are icon-only (zero text clutter)
+  // Side-Dock header: opening and closing is the top bar's button and its shortcut, so there is no second one here.
   const dock = SideDock.createSideDock({ window: { innerWidth: 1440, addEventListener() {}, removeEventListener() {} }, document: doc, el });
   dock.openEmpty();
   const unpin = doc.getElementById('egd-side-dock').querySelector('[data-testid="side-dock-unpin"]');
   const flip = doc.getElementById('egd-side-dock').querySelector('[data-testid="side-dock-flip-side"]');
-  const collapse = doc.getElementById('egd-side-dock').querySelector('[data-testid="side-dock-collapse"]');
-  assert.ok(unpin && flip && collapse);
+  assert.ok(unpin && flip);
+  assert.equal(doc.getElementById('egd-side-dock').querySelector('[data-testid="side-dock-collapse"]'), null);
+  assert.equal(flip.textContent.trim(), '왼쪽으로 옮기기', 'its picture was the one of the button above it');
+  assert.equal(flip.getAttribute('aria-label'), '왼쪽으로 옮기기', 'what is read out is what is seen');
+  assert.equal(flip.getAttribute('title'), '사이드 패널을 왼쪽으로 옮깁니다');
   assert.equal(unpin.textContent.trim(), '', 'unpin action stays icon-only with tooltip/aria-label');
   assert.ok(unpin.getAttribute('aria-label'));
 
@@ -1235,6 +1238,8 @@ test('Phase 14: Cmd+K rail search displays real Browser/File/Memo titles (still 
 
   const all = compiledSearch.buildRailSearchCardResults('');
   assert.deepEqual(all.map(r => r.title), ['The Internet', 'example.com/docs', 'app.js', '메모 · Sprint 14 체크리스트']);
+
+  assert.deepEqual(compiledSearch.buildRailSearchCardResults('상세').map(r => r.key), ['card:egd-memo-1'], 'a memo is found by any of its lines');
 
   // Searching Korean kind name "브라우저" still matches both Browser cards even with real page titles!
   const browsers = compiledSearch.buildRailSearchCardResults('브라우저');
@@ -2201,7 +2206,7 @@ test('Wave 3-B: EGDeskSideDock KakaoTalk-style vertical stack mode (max 3 panes,
   assert.equal(layoutToggle.dataset.layoutMode, 'stack');
   assert.equal(panel.dataset.layout, 'stack');
   assert.equal(stackSummary.hidden, false, 'stack summary shows in stack mode');
-  assert.equal(stackSummary.textContent, '사이드 스택 · 3');
+  assert.equal(stackSummary.textContent, '사이드 패널 · 3');
   assert.equal(stackSummary.dataset.count, '3');
   assert.equal(stackSummary.dataset.visibleCount, '3');
   assert.equal(stackSummary.getAttribute('role'), null);
@@ -2228,7 +2233,7 @@ test('Wave 3-B: EGDeskSideDock KakaoTalk-style vertical stack mode (max 3 panes,
   // Pinning a 4th card caps visible stack at 3 while showing an actionable overflow indicator
   dock.pinCard(ontoCard, { label: '기억 지도', kind: 'ontology' });
   assert.equal(dock.tabCount(), 4);
-  assert.equal(stackSummary.textContent, '사이드 스택 · 3/4 (+1 숨김)');
+  assert.equal(stackSummary.textContent, '사이드 패널 · 3/4 (+1 숨김)');
   assert.equal(stackSummary.dataset.count, '4');
   assert.equal(stackSummary.dataset.visibleCount, '3');
   assert.equal(stackSummary.dataset.overflowCount, '1');
@@ -2245,7 +2250,7 @@ test('Wave 3-B: EGDeskSideDock KakaoTalk-style vertical stack mode (max 3 panes,
   assert.equal(stackSummary.hidden, true);
   dock.setLayoutMode('stack', { persist: true });
   assert.equal(dock.getLayoutMode(), 'stack');
-  assert.equal(stackSummary.textContent, '사이드 스택 · 3/4 (+1 숨김)');
+  assert.equal(stackSummary.textContent, '사이드 패널 · 3/4 (+1 숨김)');
 
   // Selecting the 1st tab brings chatCard back into the 3-slot stack window
   dock.selectTab('egd-stack-chat');
@@ -2579,4 +2584,120 @@ test('Night W12 UX: KakaoTalk Stack header deduplication (Ontology prefix strip 
   assert.equal(panel.querySelectorAll('.egd-side-dock-tab-label')[2].textContent, 'release-plan.md');
 
   dock.dispose();
+});
+
+test('⌘K finds a card behind a tab, in a folded side panel or in a folded frame, and choosing it brings it out', () => {
+  const extractFn = (name) => {
+    const start = surfaceSource.indexOf(`  function ${name}(`);
+    return surfaceSource.slice(start, surfaceSource.indexOf('\n  }\n', start) + 5);
+  };
+  const { doc, canvas, el } = miniDOM();
+  const memo = (id, title) => {
+    const card = el('div', { id, class: 'egd-canvas-card egd-memo-card' }, el('strong', { class: 'egd-memo-title' }, title));
+    canvas.appendChild(card);
+    return card;
+  };
+  const [behind, front, framed, gone] = [memo('m-1', '견적'), memo('m-2', '일정'), memo('m-3', '계약'), memo('m-4', '숨음')];
+  const dock = SideDock.createSideDock({ document: doc, el, window: { innerWidth: 1440, innerHeight: 900, addEventListener() {}, removeEventListener() {} },
+    readPref: () => ({ width: 420, collapsed: false }), writePref: () => {} });
+  dock.pinCard(behind); dock.pinCard(front); dock.setCollapsed(true);
+  assert.equal(behind.hidden, true);
+  framed.hidden = true; framed.dataset.egdEntityFrameHidden = 'true';
+  gone.hidden = true; // hidden by something search cannot undo
+  const calls = [];
+  const state = { activeEntityId: null, boards: { projections: {} }, codex: {}, entityFrames: {
+    getFrameForCard: id => (id === 'm-3' ? { frameId: 'f-1', collapsed: true } : null),
+    toggleCollapse: (id, folded) => { calls.push(`${id}:${folded}`); framed.hidden = folded; if (!folded) delete framed.dataset.egdEntityFrameHidden; },
+  } };
+  doc.querySelectorAll = sel => doc.documentElement.querySelectorAll(sel);
+  const search = new Function('document', 'state', 'sideDockInstance', 'SurfaceState', 'railSearchMatches', 'cardLabelForViewportRail', 'cardSubtitleForRailSearch',
+    'pinCardToSideDock', 'syncSideDockTriggers', 'focusCanvasCard', 'isCardFullscreen', 'moveCameraToMinimapNode',
+    `${extractFn('transitionFocusForTargetCard')}\n${extractFn('buildRailSearchCardResults')}\nreturn buildRailSearchCardResults;`)(
+    doc, state, dock, { railSearchSectionLabel: () => '열린 카드' }, (q, fields) => fields.some(f => String(f || '').includes(q)),
+    card => card.querySelector('.egd-memo-title').textContent, () => '메모', card => calls.push(`pin:${card.id}:${card.hidden}`), () => {},
+    card => calls.push(`focus:${card.id}:${card.hidden}`), () => false, card => calls.push(`camera:${card.id}`));
+
+  const [row, ...rest] = search('견적');
+  assert.equal(row?.key, 'card:m-1');
+  assert.equal(rest.length, 0);
+  row.execute();
+  assert.equal(dock.isCollapsed(), false);
+  assert.equal(behind.hidden, false);
+  assert.deepEqual(calls, [], 'a card in the side panel moves neither the camera nor the Desk');
+
+  search('계약')[0].execute();
+  assert.deepEqual(calls, ['f-1:false', 'focus:m-3:false', 'camera:m-3']);
+  assert.deepEqual(search('숨음'), []);
+
+  // The pin on the row brings the card out of the folded frame as choosing it does: the side panel never opens empty.
+  calls.length = 0; framed.hidden = true; framed.dataset.egdEntityFrameHidden = 'true';
+  search('계약')[0]._pinAction();
+  assert.deepEqual(calls, ['f-1:false', 'pin:m-3:false']);
+  dock.dispose();
+});
+
+test('⌘K finds a memo in a saved Board that is closed, and choosing it opens the Board at that memo', () => {
+  const start = surfaceSource.indexOf('  function buildRailSearchSavedMemoResults(');
+  const source = surfaceSource.slice(start, surfaceSource.indexOf('\n  }\n', start) + 5);
+  const card = (id, text, type = 'memo') => ({ id, type, runtimeState: { id: `note-${id}`, text } });
+  const board = (title, ...cards) => ({ agenda: { title }, cards });
+  const store = { agendas: { closed: board('견적', card('m-1', '# 바다산업\n설치비 확인'), card('w-1', '설치비', 'widget')),
+    trash: board('버림', card('m-2', '설치비')), opened: board('열림', card('m-3', '설치비')), copy: board('사본', card('m-4', '설치비')) }, meta: {} };
+  const state = { boards: { projections: { p: { boardId: 'opened', members: [] } } } };
+  const calls = [];
+  const views = { 'view-1': { id: 'view-1' } };
+  const search = new Function('state', 'coerceAgendaStore', 'BoardLifecycle', 'SurfaceState', 'railSearchQuery', 'railSearchMatches', 'document',
+    'switchAgenda', 'focusCanvasCard', 'moveCameraToMinimapNode', `${source}\nreturn buildRailSearchSavedMemoResults;`)(
+    state, () => store, { isBoardTrashed: meta => meta === store.agendas.trash }, { railSearchSectionLabel: () => '저장한 보드' },
+    q => q.trim(), (q, fields) => fields.some(field => field.includes(q)),
+    { querySelectorAll: () => [{ _memoRecord: { id: 'note-m-4' } }], getElementById: id => views[id] || null },
+    id => { calls.push(`open:${id}`); state.boards.projections.q = { boardId: id, members: [{ sourceId: 'm-1', viewId: 'view-1' }] }; },
+    view => calls.push(`focus:${view.id}`), view => calls.push(`camera:${view.id}`));
+  store.meta.trash = store.agendas.trash;
+  const rows = search('설치비');
+  assert.deepEqual(rows.map(row => [row.title, row.subtitle, row.type]), [['바다산업', '견적 · 메모 카드', 'history']]);
+  rows[0].execute();
+  assert.deepEqual(calls, ['open:closed', 'focus:view-1', 'camera:view-1']);
+  assert.match(surfaceSource, /\.\.\.buildRailSearchHistoryResults\(q\),\n +\.\.\.\(typeof buildRailSearchSavedMemoResults/);
+});
+
+test('a chart in a closed Board is found by its title, and one already on the Desk is not listed twice', () => {
+  const start = surfaceSource.indexOf('  function buildRailSearchSavedMemoResults(');
+  const source = surfaceSource.slice(start, surfaceSource.indexOf('\n  }\n', start) + 5);
+  const chart = (id, title, record = 'chart-1') => ({ id, type: 'widget', runtimeState: { id: record, widgetType: 'chart', title } });
+  const file = { id: 'f-1', type: 'file', runtimeState: { version: 1, root: { name: '견적 폴더' }, fileId: 'file-1' } };
+  const store = { agendas: { a: { agenda: { title: '하늘' }, cards: [chart('c-1', '월별 견적'), file] },
+    b: { agenda: { title: '바다' }, cards: [chart('c-2', '분기 견적')] } }, meta: {} };
+  const state = { boards: { projections: {} } }, calls = [];
+  const search = new Function('state', 'coerceAgendaStore', 'BoardLifecycle', 'SurfaceState', 'VisualWidgets', 'railSearchQuery', 'railSearchMatches', 'document',
+    'switchAgenda', 'focusCanvasCard', 'moveCameraToMinimapNode', `${source}\nreturn buildRailSearchSavedMemoResults;`)(
+    state, () => store, { isBoardTrashed: () => false }, { railSearchSectionLabel: () => '저장한 보드' }, { VISUAL_WIDGET_LABELS: { chart: '차트' } },
+    q => q.trim(), (q, fields) => fields.some(field => field.includes(q)),
+    { querySelectorAll: selector => (selector === '.egd-widget-card' ? [{ _widgetRecord: { id: 'chart-1', title: '분기 견적' } }] : []), getElementById: id => ({ id }) },
+    id => { calls.push(`open:${id}`); state.boards.projections.q = { boardId: id, members: [{ sourceId: 'c-1', viewId: 'view-1' }] }; },
+    view => calls.push(`focus:${view.id}`), view => calls.push(`camera:${view.id}`));
+  const rows = search('견적');
+  assert.deepEqual(rows.map(row => [row.title, row.subtitle]), [['월별 견적', '하늘 · 차트 위젯 카드']], 'same record id, other title: still another chart');
+  rows[0].execute();
+  assert.deepEqual(calls, ['open:a', 'focus:view-1', 'camera:view-1']);
+});
+
+test('folding a frame leaves its card in the side panel in sight, and taking the card out opens the frame', () => {
+  const between = (from, to) => { const start = surfaceSource.indexOf(from); return surfaceSource.slice(start, surfaceSource.indexOf(to, start)); };
+  const card = id => ({ id, hidden: false, isConnected: true, dataset: {} });
+  const cards = { panel: card('panel'), tab: { ...card('tab'), hidden: true }, desk: card('desk') };
+  const pinned = new Set(['panel', 'tab']), folds = [], focused = [];
+  const state = { entityFrames: { getFrameForCard: () => ({ frameId: 'f', collapsed: true }), toggleCollapse: (...call) => folds.push(call) } };
+  const callbacks = new Function('document', 'state', 'sideDockInstance', 'focusCanvasCard', 'revealOpenCanvasCard', 'markAgendaDirty',
+    `return { ${between('      onCardVisibilityChange: (cardId, collapsed) => {', '      onLayoutOrVisibilityChange: () => {')}
+      ${between('      onUnpinCard: (card, { focus }) => {', '      onLayoutChange: (info = {}) => {')} };`)(
+    { getElementById: id => cards[id] }, state, { isPinned: item => pinned.has(item.id) }, item => focused.push(item.id), () => {}, () => {});
+  for (const id of Object.keys(cards)) callbacks.onCardVisibilityChange(id, true);
+  assert.deepEqual(Object.values(cards).map(item => [item.hidden, item.dataset.egdEntityFrameHidden]), [[false, undefined], [true, undefined], [true, 'true']]);
+  for (const id of Object.keys(cards)) callbacks.onCardVisibilityChange(id, false);
+  assert.deepEqual(Object.values(cards).map(item => item.hidden), [false, true, false], 'a tab behind another stays behind it');
+  callbacks.onUnpinCard(cards.panel, { focus: false });
+  assert.deepEqual(folds, [], 'an undo puts it back as it was');
+  callbacks.onUnpinCard(cards.panel, { focus: true });
+  assert.deepEqual([folds, focused], [[['f', false]], ['panel']]);
 });

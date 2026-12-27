@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// c22: writes scripts/real-engine/protocol-0171.json, the part of the Codex app-server JSON schema (0.171.0-alpha.13, generated with
+// c22: writes scripts/real-engine/protocol-0180.json, the part of the Codex app-server JSON schema (0.180.0, generated with
 // `codex app-server generate-json-schema --experimental`; Main generated it) that the fake app-server and the real-engine check use:
 // the notifications and server requests the fake sends, the results it returns, and the client requests the check makes.
 // This reads a schema folder; it runs nothing and starts no Codex. Usage: node extract-protocol-subset.mjs --schema <dir> [--out <file>]
@@ -7,7 +7,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-export const PROTOCOL_VERSION = '0.171.0-alpha.13'
+export const PROTOCOL_VERSION = '0.180.0'
 // [kind, wire method, file relative to the schema folder, branch file for the union (ServerNotification / ServerRequest / ClientRequest) or null]
 export const WANTED = Object.freeze([
   ['notification', 'turn/started', 'ServerNotification.json'], ['notification', 'turn/completed', 'ServerNotification.json'],
@@ -60,7 +60,7 @@ export function extractProtocolSubset(schemaDir) {
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const arg = name => { const i = process.argv.indexOf(name); return i > 0 ? process.argv[i + 1] : null }
-  const schemaDir = arg('--schema'), out = arg('--out') ?? path.join(path.dirname(fileURLToPath(import.meta.url)), 'protocol-0171.json')
+  const schemaDir = arg('--schema'), out = arg('--out') ?? path.join(path.dirname(fileURLToPath(import.meta.url)), 'protocol-0180.json')
   if (!schemaDir) { console.error('usage: extract-protocol-subset.mjs --schema <dir> [--out <file>]'); process.exit(2) }
   const subset = extractProtocolSubset(path.resolve(schemaDir))
   fs.writeFileSync(out, `${JSON.stringify(subset)}\n`)

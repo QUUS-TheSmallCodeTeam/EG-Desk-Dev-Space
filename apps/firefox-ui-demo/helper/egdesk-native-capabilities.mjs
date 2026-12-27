@@ -20,7 +20,9 @@ export const NATIVE_SCHEMA_VERSION = '0.160.1'
 // thread proofs held; read-only + offline refused writes inside and outside the
 // folder and the network, with working write and network controls).
 // The alpha.13.2 probe fixture and upstream omission semantics are recorded in docs/decision-loop/reports/round-q/q-engine.md.
-const CONTEXT_CONTRACT_VERSIONS = new Set(['0.157.1', '0.160.1', '0.162.1', '0.163.0-alpha.10.2', '0.171.0-alpha.13', '0.171.0-alpha.13.2', '0.174.0-alpha.17'])
+// 0.179.0-alpha.5.1 (the ChatGPT app's) and 0.180.0 (2026-12-24): their generated specs pass the same checks (fixtures native-schema-0.179.0-alpha.5.1
+// and native-schema-0.180.0). Only the specs were compared: no message was sent to a real engine, and isolation was not measured, so they are not in the QA list.
+const CONTEXT_CONTRACT_VERSIONS = new Set(['0.157.1', '0.160.1', '0.162.1', '0.163.0-alpha.10.2', '0.171.0-alpha.13', '0.171.0-alpha.13.2', '0.174.0-alpha.17', '0.179.0-alpha.5.1', '0.180.0'])
 // Generated schema shape alone does not verify effective isolation for QA.
 // 0.174.0-alpha.17 (2026-12-06): effective isolation measured on the installed
 // binary in an isolated temp CODEX_HOME (scripts/real-engine/codex-qa-isolation-check.mjs:
@@ -46,6 +48,16 @@ export const CODEX_CHAT_VERSION_POLICY = Object.freeze({
   verified: Object.freeze(['0.157.1', '0.160.1', '0.162.1', '0.163.0-alpha.10.2', '0.171.0-alpha.13', '0.171.0-alpha.13.2']),
   minimum: '0.157.0',
 })
+
+// EGDESK_CODEX_TOOLS_BY_SPEC=on (default off; whether to turn it on is the owner's to say): a Codex that updated itself keeps EG-Desk's tools without waiting for its
+// version to be written into the list above. Its own generated spec then decides alone, so it must pass everything the spec check reads (context, the read-only
+// shapes, and no field EG-Desk does not send). It says nothing about isolation: bounded execution (a web card on Codex) keeps its measured list.
+export const CODEX_TOOLS_BY_SPEC_FLAG = 'EGDESK_CODEX_TOOLS_BY_SPEC'
+const opensBySpec = (version, env) => env?.[CODEX_TOOLS_BY_SPEC_FLAG] === 'on' && !CONTEXT_CONTRACT_VERSIONS.has(version) && engineVersionStatus(version, CODEX_CHAT_VERSION_POLICY) === 'untested'
+const readsSpec = (version, env) => CONTEXT_CONTRACT_VERSIONS.has(version) || opensBySpec(version, env)
+// Whether the check came to an end. A version that was not read, or a spec that was to be read and was not, says nothing about this Codex.
+const checkUnfinished = (version, env, proof, fingerprint) => !version || readsSpec(version, env) && (!proof || proof.contextContract === true && !/^[a-f0-9]{64}$/.test(fingerprint || ''))
+const contextOpen = (version, env, proof) => proof?.contextContract === true && (CONTEXT_CONTRACT_VERSIONS.has(version) || opensBySpec(version, env) && proof.qaContract === true && proof.asksNothingNew === true)
 
 const SEMVER = /^(\d{1,9})\.(\d{1,9})\.(\d{1,9})(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z.-]+)?$/
 
@@ -118,6 +130,30 @@ export function buildCodexAppServerLaunch({ env = process.env, listen, codexHome
   if (env.EGDESK_COMPACT_BY_EGDESK === 'on') args.push('-c', `model_auto_compact_token_limit=${NATIVE_COMPACT_TOKENS}`)
   args.push('--listen', listen)
   return { args, configuredModel: model, configuredEffort: effort, hasOverrides: hasModel || hasEffort, disableMemories, envOverrides: codexHome ? { CODEX_HOME: codexHome } : {} }
+}
+
+// The shared app-server listens on a port, so unlike one on stdio it does not notice that the bridge that started it is gone
+// (kill -9, a crash): it kept the port and every engine of the next bridge ended with "Address already in use".
+// /bin/sh starts one small watcher and then becomes the engine itself (exec), so its PID, signals, output and exit code are the
+// engine's own. The watcher holds the reading end of a pipe only the bridge can write to. When it closes, the watcher ends the
+// engine, and only while that is still its own parent. It is told the engine's PID: an engine that ended at once has already left
+// it to PID 1, which must never be taken for the engine. Codex takes the first SIGTERM as "finish the running turns first" and
+// the next one as "end now", so it is sent again until the engine is gone.
+const ENGINE_WATCH = `PATH=/usr/bin:/bin
+[ "$1" -gt 1 ] || exit 0
+while read -r line; do :; done
+n=0
+while [ "$n" -lt 15 ]; do
+  now="$(ps -o ppid= -p "$$")" || exit 0
+  [ "$((now))" -eq "$1" ] || exit 0
+  kill -TERM "$1" || exit 0
+  n=$((n + 1)); sleep 1
+done`
+const ENGINE_EXEC = 'exec 3<&0 </dev/null; /bin/sh -c "$1" egdesk-engine-watch "$$" <&3 >/dev/null 2>&1 & shift; exec "$@" 3<&-'
+/** How the bridge starts the shared app-server: { command, args, stdin }. stdin stays open and unused; its closing is the signal. */
+export function engineEndingWithBridge(executable, args, { platform = process.platform } = {}) {
+  if (platform === 'win32') return { command: executable, args, stdin: 'ignore' }
+  return { command: '/bin/sh', args: ['-c', ENGINE_EXEC, 'egdesk-engine', ENGINE_WATCH, executable, ...args], stdin: 'pipe' }
 }
 
 export async function verifyCodexMemoryFeatureDisabled(request) {
@@ -198,7 +234,7 @@ export function inspectNativeCapabilities({ executable, env = process.env, cwd =
   const result = run(executable, ['--version'], { env, cwd, encoding: 'utf8', timeout: 5000, maxBuffer: 4096, stdio: ['ignore', 'pipe', 'pipe'] })
   const version = result.status === 0 ? String(result.stdout || '').trim().match(/^codex-cli (\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)$/)?.[1] || null : null
   let proof = null, binaryFingerprint = null
-  if (CONTEXT_CONTRACT_VERSIONS.has(version)) {
+  if (readsSpec(version, env)) {
     try {
       proof = probe({ executable, env, cwd, run })
       if (proof?.contextContract && /^[a-f0-9]{64}$/.test(proof.schemaFingerprint || '')) binaryFingerprint = fingerprint(executable)
@@ -221,7 +257,7 @@ export function inspectNativeCapabilities({ executable, env = process.env, cwd =
   } catch { steerFingerprint = null }
   const steerContract = /^[a-f0-9]{64}$/.test(steerFingerprint || '') && /^[a-f0-9]{64}$/.test(steerBinary || '')
     ? createHash('sha256').update(`steer\0${version}\0${steerBinary}\0${steerFingerprint}`).digest('hex') : null
-  const contextContract = CONTEXT_CONTRACT_VERSIONS.has(version) && proof?.contextContract === true && /^[a-f0-9]{64}$/.test(binaryFingerprint || '')
+  const contextContract = contextOpen(version, env, proof) && /^[a-f0-9]{64}$/.test(binaryFingerprint || '')
   const qaContract = contextContract && QA_POLICY_CONTRACT_VERSIONS.has(version) && proof.qaContract === true
   const contractFingerprint = contextContract ? createHash('sha256').update(`${version}\0${binaryFingerprint}\0${proof.schemaFingerprint}`).digest('hex') : null
   return {
@@ -242,6 +278,7 @@ export function inspectNativeCapabilities({ executable, env = process.env, cwd =
     binaryFingerprint: contextContract ? binaryFingerprint : null,
     schemaFingerprint: contextContract ? proof.schemaFingerprint : null,
     contractFingerprint,
+    ...(checkUnfinished(version, env, proof, binaryFingerprint) ? { unfinished: true } : {}),
   }
 }
 
@@ -249,7 +286,7 @@ export function inspectNativeCapabilities({ executable, env = process.env, cwd =
  * What one Codex binary can do, as the generated schema of THAT binary says (L1 c22): dynamicTools (the Context contract), ephemeral (thread/start's
  * `ephemeral`, part of the same contract), turnSteer (the verified peer-input contract of turn/steer) and threadDelete. Each binary is probed on its
  * own (a profile's app-server may run another build than the shared one) and remembered by path, size and modification time, so a replaced binary is
- * probed again. A probe that fails is not remembered. Nothing here is inherited from another binary.
+ * probed again. A probe that fails or did not finish (`unfinished`) is not remembered. Nothing here is inherited from another binary.
  */
 export function capabilitiesOf(native) {
   if (!native || typeof native !== 'object') return null
@@ -260,18 +297,23 @@ export function capabilitiesOf(native) {
     boardPeerContract: typeof native.boardPeerContract === 'string' ? native.boardPeerContract : null,
     steer: typeof native.steerContract === 'string' && native.steerContract.length > 0, steerContract: typeof native.steerContract === 'string' ? native.steerContract : null,
     executable: native.executable ?? null,
+    ...(native.unfinished === true ? { unfinished: true } : {}),
   })
+}
+/** Which file a path is now: a replaced Codex is another file at the same path. null when it cannot be read. */
+export function executableStamp(executable, stat = statSync) {
+  try { const s = stat(executable); return `${executable}\0${s.size}\0${Math.round(s.mtimeMs)}` } catch { return null }
 }
 export function createNativeCapabilityCache({ inspect = inspectNativeCapabilities, stat = statSync, env = process.env, cwd = process.cwd() } = {}) {
   const seen = new Map()
   return function forExecutable(executable) {
     if (typeof executable !== 'string' || !executable) return null
-    let key = null
-    try { const s = stat(executable); key = `${executable}\0${s.size}\0${Math.round(s.mtimeMs)}` } catch { return null }
+    const key = executableStamp(executable, stat)
+    if (!key) return null
     if (seen.has(key)) return seen.get(key)
     let caps = null
     try { caps = capabilitiesOf(inspect({ executable, env, cwd })) } catch { caps = null }
-    if (caps) { seen.set(key, caps); while (seen.size > 16) seen.delete(seen.keys().next().value) }
+    if (caps && !caps.unfinished) { seen.set(key, caps); while (seen.size > 16) seen.delete(seen.keys().next().value) }
     return caps
   }
 }
@@ -374,7 +416,7 @@ export async function inspectNativeCapabilitiesAsync({ executable, env = process
   const version = result?.status === 0 ? String(result.stdout || '').trim().match(/^codex-cli (\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)$/)?.[1] || null : null
   const runFingerprint = () => (signal ? fingerprint(executable, { signal }) : fingerprint(executable))
   let proof = null, binaryFingerprint = null
-  if (CONTEXT_CONTRACT_VERSIONS.has(version)) {
+  if (readsSpec(version, env)) {
     try {
       proof = await probe({ executable, env, cwd, run, ...(signal ? { signal } : {}) })
       if (signal?.aborted) return failClosedCapabilities(executable)
@@ -413,7 +455,7 @@ export async function inspectNativeCapabilitiesAsync({ executable, env = process
   if (signal?.aborted) return failClosedCapabilities(executable)
   const steerContract = /^[a-f0-9]{64}$/.test(steerFingerprint || '') && /^[a-f0-9]{64}$/.test(steerBinary || '')
     ? createHash('sha256').update(`steer\0${version}\0${steerBinary}\0${steerFingerprint}`).digest('hex') : null
-  const contextContract = CONTEXT_CONTRACT_VERSIONS.has(version) && proof?.contextContract === true && /^[a-f0-9]{64}$/.test(binaryFingerprint || '')
+  const contextContract = contextOpen(version, env, proof) && /^[a-f0-9]{64}$/.test(binaryFingerprint || '')
   const qaContract = contextContract && QA_POLICY_CONTRACT_VERSIONS.has(version) && proof.qaContract === true
   const contractFingerprint = contextContract ? createHash('sha256').update(`${version}\0${binaryFingerprint}\0${proof.schemaFingerprint}`).digest('hex') : null
   return {
@@ -429,6 +471,35 @@ export async function inspectNativeCapabilitiesAsync({ executable, env = process
     binaryFingerprint: contextContract ? binaryFingerprint : null,
     schemaFingerprint: contextContract ? proof.schemaFingerprint : null,
     contractFingerprint,
+    ...(checkUnfinished(version, env, proof, binaryFingerprint) ? { unfinished: true } : {}),
   }
 }
 // EGDESK_PERF_ASYNC_STARTUP_PROBE-END
+
+const RECHECK_MS = Object.freeze([5000, 30000, 300000])
+let endsAtExit = false
+/**
+ * Asks again, beside the work, about a Codex whose check did not finish (a busy Mac), for as long as the same process of the same file runs: a file
+ * replaced meanwhile is another Codex than the running one. `found` gets the finished answer; `still` is called each time it did not finish again.
+ */
+export function recheckUnfinishedCapabilities(capabilities, { inspect = inspectNativeCapabilitiesAsync, stamp = executableStamp, current = () => true, found, still = () => {},
+  delays = RECHECK_MS, setTimer = setTimeout } = {}) {
+  const executable = capabilities?.executable, file = capabilities?.unfinished === true ? stamp(executable) : null
+  if (!file) return
+  // A question still open when EG-Desk ends goes with it (its process and its folder). Where every check finished, the way out is as it was.
+  if (!endsAtExit) { endsAtExit = true; process.once('exit', () => { try { cleanupActiveAsyncProbesSync() } catch {} }) }
+  const same = () => current() && stamp(executable) === file
+  const ask = turn => {
+    const timer = setTimer(async () => {
+      if (!same()) return
+      let next = null
+      try { next = await inspect({ executable }) } catch { /* asked again below */ }
+      if (!same()) return
+      if (next && next.unfinished !== true) { found(next); return }
+      still()
+      ask(turn + 1)
+    }, delays[Math.min(turn, delays.length - 1)])
+    timer?.unref?.()
+  }
+  ask(0)
+}

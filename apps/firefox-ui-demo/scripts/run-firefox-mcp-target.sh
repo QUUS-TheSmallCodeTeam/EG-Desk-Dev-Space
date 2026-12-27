@@ -63,9 +63,11 @@ trap cleanup_tmp_files EXIT
 # Validate before the writer, overlay copy, or startup-cache cleanup can touch
 # any profile. The writer repeats this check for direct invocations.
 PROFILE="$(node "$SCRIPT_DIR/validate-firefox-profile.mjs" "$PROFILE")"
-# Refuse an old, unbound or differently bound existing bridge before any
-# profile/overlay write. This is read-only and never stops another process.
-node "$REPO_ROOT/helper/egdesk-ontology-http.mjs" --check-existing-bridge "$PROFILE" > /dev/null
+# Refuse an unbound or differently bound existing bridge before any
+# profile/overlay write. An older bridge of this same folder and profile is
+# ended the ordinary way (SIGTERM) only when no work runs in it and no window
+# is on it; otherwise it is refused with the reason and nothing is stopped.
+EGDESK_REPLACE_IDLE_BRIDGE=1 node "$REPO_ROOT/helper/egdesk-ontology-http.mjs" --check-existing-bridge "$PROFILE" > /dev/null
 # Bind the validated profile and preserve its existing ontology graph before
 # installing overlay resources. Failure stops before that graph can be copied over.
 node "$REPO_ROOT/helper/egdesk-ontology-http.mjs" --prepare-profile "$PROFILE"
@@ -113,6 +115,11 @@ else
   rm -f -- "$BUILD_MARKER" 2>/dev/null || true
   echo "[warn] bridge build hash unavailable; stale-bridge detection is off for this launch" >&2
 fi
+
+# What the window needs to start this same bridge when it is opened from its
+# icon, or when the bridge is gone. Without it the window only says so.
+node "$REPO_ROOT/helper/egdesk-bridge-build.mjs" --start-record "$PROFILE" 2>/dev/null \
+  || echo "[warn] bridge start record unavailable; a window opened without this launcher cannot start the bridge" >&2
 
 USERCHROME_TMP="$(mktemp "$PROFILE/chrome/.userChrome.XXXXXX")"
 if {

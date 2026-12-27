@@ -1,7 +1,7 @@
 // Read-only, on-demand presentation of one chat item's retained changes.
 // No approval decisions, filesystem reads/writes, rollback, or chat storage.
 import { DIFF_VIEW_LIMITS, diffViewFromRunChanges, fileDiffsFromUnifiedDiff, renderDiffView } from './EGDeskDiffView.sys.mjs'
-import { renderApprovalChanges } from './EGDeskChangeReview.mjs'
+import { CHANGE_REVIEW_LIMITS, renderApprovalChanges } from './EGDeskChangeReview.mjs'
 
 const NOTES = Object.freeze({
   idle: '이 항목에 보존된 변경 내용만 불러옵니다.',
@@ -14,11 +14,16 @@ const NOTES = Object.freeze({
   stale: '대화 또는 실행 상태가 바뀌었습니다. 해당 항목을 다시 열어 확인하세요.',
   readonly: '보존된 변경 기록 · 읽기 전용. 일부 내용이 가려질 수 있으며 현재 파일이나 적용 완료를 확인한 결과는 아닙니다.',
   'open-failed': '파일 위치를 확인해 열지 못했습니다.',
-  'review-hint': '적용된 변경을 File 창에서 다시 읽어 덩어리별로 되돌릴 수 있습니다.',
+  'review-hint': 'File 창에서 지금 파일을 다시 읽어 변경을 견주어 봅니다. 여기서는 파일을 바꾸지 않으니, 되돌리려면 대화에서 되돌려 달라고 말해 주세요.',
   'review-opening': '이 실행의 연결을 다시 확인하고 현재 파일을 여는 중입니다.',
-  'review-opened': '별도 File 창에서 현재 파일을 다시 읽어 덩어리별 되돌리기를 열었습니다. 위 기록은 당시 내용입니다.',
+  'review-opened': '별도 File 창에서 지금 파일을 다시 읽어 변경 검토를 열었습니다. 위 기록은 당시 내용입니다.',
   'review-unavailable': '현재 파일을 열지 못했습니다. 보존된 기록은 유지됩니다. 실행의 현재 연결을 확인해 주세요.',
 })
+
+// fileCount null: the change named more files than arrived, but not how many.
+const omittedText = (fileCount, shown) => `${NOTES.omitted}${fileCount > shown ? ` 파일 ${fileCount}개 가운데 ${fileCount - shown}개는 여기에 없습니다.` : ''}`
+const reviewMissingText = (fileCount, reviewed) => fileCount !== null && fileCount <= reviewed ? null
+  : `${fileCount === null ? '일부 파일은' : `파일 ${fileCount}개 가운데 ${fileCount - reviewed}개는`} File 창의 변경 검토에 나오지 않습니다. 그 파일들은 거기서 검토할 수 없습니다.`
 
 const PROTO_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
 const CONTROL_BIDI_RE = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/
@@ -106,8 +111,10 @@ function selectedItem(packet, target) {
   const item = { itemId: target.itemId, status: source.status, truncated: source.truncated === true || rawFiles.length > files.length, files }
   const model = diffViewFromRunChanges({ retained: true, items: [item], turn: null }).items[0]
   const displayedFiles = model.files.map((file, index) => retainedFileModel(file, files[index]))
-  const incomplete = item.truncated || files.some(file => file.omitted) || model.files.some(file => file.truncated)
-  return { state: incomplete ? 'omitted' : 'ready', item, files: displayedFiles }
+  const named = Number.isSafeInteger(source.fileCount) && source.fileCount >= rawFiles.length ? source.fileCount : rawFiles.length
+  const fileCount = source.truncated === true && named === rawFiles.length ? null : named
+  const incomplete = item.truncated || named > files.length || files.some(file => file.omitted) || model.files.some(file => file.truncated)
+  return { state: incomplete ? 'omitted' : 'ready', item, files: displayedFiles, fileCount }
 }
 
 /**
@@ -136,8 +143,10 @@ function selectedItem(packet, target) {
  * like EGDeskChatRunResult's. renderActivity(target, {applied}) says the host
  * saw the change item complete; a retained item marked completed counts too.
  * The card then offers one button that hands the ORIGINAL IDs and the
- * retained change rows to onReviewApplied({target, changes, readOrigin,
- * isCurrent}). The host must re-verify the run origin through readOrigin,
+ * retained change rows to onReviewApplied({target, changes, fileCount,
+ * readOrigin, isCurrent}); fileCount is how many files the change named (null
+ * when more than arrived, number unknown), and the card says before the press
+ * how many of them that review leaves out. The host must re-verify the run origin through readOrigin,
  * re-read every file and own every revert (D-X1); this module still never
  * reads or writes a file, and the retained rows are display evidence only.
  */
@@ -201,9 +210,9 @@ export function createChatChangeReview(options = {}) {
     // Stage 2 entry: the host receives the retained rows and the original IDs
     // and does the verified re-read and revert elsewhere (File Card). Fenced
     // by the same card ownership as file opening; nothing is cached here.
-    const appliedReviewActions = (sequence, rows) => {
+    const appliedReviewActions = (sequence, rows, fileCount) => {
       const box = el('div', 'egdesk-chat-change-review-actions')
-      const button = el('button', 'egdesk-chat-change-review-open', '적용된 변경 검토 · 되돌리기')
+      const button = el('button', 'egdesk-chat-change-review-open', '적용된 변경 검토')
       button.type = 'button'
       const hint = el('p', 'egdesk-chat-change-note egdesk-chat-change-review-note', NOTES['review-hint'])
       const changes = Object.freeze(rows.map(row => Object.freeze({ path: row.path, kind: row.kind ?? 'update', movePath: typeof row.movePath === 'string' ? row.movePath : null, diff: row.diff, omitted: null })))
@@ -222,11 +231,13 @@ export function createChatChangeReview(options = {}) {
           }
         }
         try {
-          const opened = await onReviewApplied({ target, changes, readOrigin, isCurrent: stillCurrent })
+          const opened = await onReviewApplied({ target, changes, fileCount, readOrigin, isCurrent: stillCurrent })
           if (current(sequence)) hint.textContent = NOTES[opened?.status === 'opened' ? 'review-opened' : 'review-unavailable']
         } catch { if (current(sequence)) hint.textContent = NOTES['review-unavailable'] }
         finally { opening = false; if (current(sequence)) button.disabled = false }
       })
+      const missing = reviewMissingText(fileCount, Math.min(changes.length, CHANGE_REVIEW_LIMITS.maxFiles))
+      if (missing) box.append(el('p', 'egdesk-chat-change-note egdesk-chat-change-review-missing', missing))
       box.append(button, hint)
       return box
     }
@@ -251,7 +262,7 @@ export function createChatChangeReview(options = {}) {
         const selected = selectedItem(packet, target)
         if (!selected.item) { showState(selected.state); return }
         content.replaceChildren(note('readonly'))
-        if (selected.state === 'omitted') content.append(note('omitted'))
+        if (selected.state === 'omitted') content.append(el('p', 'egdesk-chat-change-note', omittedText(selected.fileCount, selected.files.length)))
         if (kind === 'approval') {
           // Deliberately no onDecision: the existing approvalRequestFor /
           // replyPending path remains the sole owner of every decision.
@@ -271,7 +282,7 @@ export function createChatChangeReview(options = {}) {
           // to review and a declined/failed item changed nothing.
           const reviewable = reviewHooks && (applied || selected.item.status === 'completed') && !['failed', 'declined'].includes(selected.item.status)
             ? selected.item.files.filter(file => file.omitted == null && typeof file.diff === 'string' && file.path) : []
-          if (reviewable.length) content.append(appliedReviewActions(sequence, reviewable))
+          if (reviewable.length) content.append(appliedReviewActions(sequence, reviewable, selected.fileCount))
         }
         node.setAttribute('data-state', selected.state)
       } catch {

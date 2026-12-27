@@ -7,7 +7,7 @@
 // engines[] rows with profiles[].auth from claude-engine-auth (SUB-08), the
 // bridge connection notice (RT-05) and the chat protocol runs (SUB-02). A
 // value the bridge did not report reads '확인 안 됨', never a guess.
-import { ANTIGRAVITY_UI_TEXT, BRIDGE_PROGRAM_NAME, COMMON_STATUS_COPY, LOGIN_CREDENTIAL_PRIVACY_NOTE, isRunBusy, runsForThread, requestBelongsToThread, usageRingView } from './EGDeskChatState.sys.mjs';
+import { ANTIGRAVITY_UI_TEXT, BRIDGE_PROGRAM_NAME, COMMON_STATUS_COPY, LOGIN_CREDENTIAL_PRIVACY_NOTE, isRunBusy, runsForThread, requestBelongsToThread, usageRingView, withoutBrowserEnglish } from './EGDeskChatState.sys.mjs';
 export { ANTIGRAVITY_UI_TEXT };
 
 const EMAIL = /^[^\s@]+@[^\s@]+$/;
@@ -182,7 +182,7 @@ export function accountActionOutcome(action, auth, { error = null, loginStarted 
   if (!ACCOUNT_ACTIONS.includes(action)) return null;
   const failure = sanitizeAccountText(safeRead(() => error, ''));
   if (failure) {
-    return { action, phase: 'error', text: `${action === 'switch' ? '계정을 바꾸지' : '로그아웃하지'} 못했습니다: ${failure}` };
+    return { action, phase: 'error', text: `${action === 'switch' ? '계정을 바꾸지' : '로그아웃하지'} 못했습니다: ${withoutBrowserEnglish(failure) || '연결 프로그램 오류'}` };
   }
   if (auth?.isLoggedIn !== false) {
     return { action, phase: 'unknown', text: '로그아웃 결과를 확인하지 못했습니다. 상태 새로고침으로 다시 확인해 주세요.' };
@@ -593,7 +593,7 @@ const ENGINE_PROFILE_ERROR_TEXT = Object.freeze({
 export function engineProfileErrorText(error) {
   const code = text(safeRead(() => error?.code, ''));
   return (Object.hasOwn(ENGINE_PROFILE_ERROR_TEXT, code) ? ENGINE_PROFILE_ERROR_TEXT[code] : null)
-    || `계정 설정을 바꾸지 못했습니다: ${sanitizeAccountText(safeRead(() => error?.message, '')) || '연결 프로그램 오류'}`;
+    || `계정 설정을 바꾸지 못했습니다: ${withoutBrowserEnglish(sanitizeAccountText(safeRead(() => error?.message, ''))) || '연결 프로그램 오류'}`;
 }
 
 
@@ -620,17 +620,29 @@ export const DECISION_PROVIDER_UI_TEXT = Object.freeze({
   keyRowWithDot: (name, saved, fromFile) => `${name} 키 · ${saved ? (fromFile ? '저장됨 (키 파일)' : '저장됨') : '없음'}`,
   deleteKey: name => `${name} 키 삭제`,
   targetLabel: '저장할 키',
-  placeholder: Object.freeze({ gemini: 'AIza…', openai: 'sk-proj-…' }),
+  placeholder: Object.freeze({ gemini: 'AIza… 또는 AQ.…', openai: 'sk-proj-…' }),
   inputLabel: name => `${name} API 키`,
   fileInUse: '키 파일의 키를 쓰고 있어 덮어쓰지 않았습니다.',
   keyInvalid: 'API 키 형식이 아닙니다.',
+  // A key that is plainly another company's (the bridge looks at its first letters only and sends nothing): whose it looks like, where it was not sent, which field takes it.
+  keyLooksLike: name => `${name} 키로 보입니다.`,
+  keyLooksOther: 'OpenAI나 Gemini의 키가 아닌 것으로 보입니다.',
+  keyNotSent: name => `${name}에 보내지 않았습니다.`,
+  keyGoesAbove: labels => `위의 ${labels} 칸에 넣어 주세요.`,
+  keyGoesBelow: name => `아래 ${name} 키 칸에 넣어 주세요.`,
+  keyGoesPicked: name => `위에서 ${name}를 고른 뒤 다시 넣어 주세요.`,
+  keyFieldTakes: name => `이 칸에는 ${name} 키를 넣어 주세요.`,
   verifyNote: name => `확인 후 저장을 누르면 키 확인을 위해 ${name}에 요청을 보냅니다.`,
   deleted: name => `${name} 키를 삭제했습니다.`,
   // L133: the panel and the choice panel name the main provider (OpenAI keeps its old words exactly). destinations: how the screen calls where a request goes.
   destinations: Object.freeze({ gemini: 'Gemini', openai: 'OpenAI Decisions' }),
+  destinationUnknown: '결정 모델', // while the company is not known yet
   sectionTitle: dest => `결정 모델 · ${dest}`,
   modeOffNote: dest => `자동 선별에 ${dest}를 사용하지 않습니다.`,
   modeSendNote: name => `지원되는 요청에서 메시지와 후보 설명을 ${name}에 보낼 수 있습니다. API 비용이 들 수 있으며, `,
+  modeNoMainKeyFallback: (main, other) => `${main} 키는 없지만 대체가 켜져 있어 지금은 ${other}로 요청할 수 있습니다.`,
+  modeNoOpenAiKeyVisualGemini: 'OpenAI 키가 없어 자동 선별은 요청하지 않지만, 저장된 Gemini 키로 화면 점검은 Gemini에 요청할 수 있습니다.',
+  modeNoMainKeyIdle: main => `${main} 키가 없어 지금은 요청하지 않습니다.`,
   settingsOpenFailed: dest => `설정의 계정 화면에서 ${dest}를 열 수 없습니다. 설정에서 직접 확인해 주세요. 대화에는 API 키를 입력하지 마세요.`,
   unreachable: dest => `${dest}에 연결하지 못했습니다. 네트워크를 확인한 뒤 다시 시도할 수 있습니다.`,
   destinationLine: dest => `수신처: ${dest} · 저장한 API 키 사용. 사용량에 따라 API 비용이 청구됩니다. 위 질문과 보기만 보내며, 대화 기록이나 자료는 보내지 않습니다.`,
@@ -644,6 +656,7 @@ export const DECISION_FEEDBACK_TEXT = Object.freeze({
   profileRemoved: name => (text(name) ? `'${text(name)}' 계정을 삭제했습니다.` : '계정을 삭제했습니다.'),
 });
 
+const DECISION_SECTION_NAME = DECISION_PROVIDER_UI_TEXT.destinationUnknown; // the title while the company is not known yet
 export const DECISION_SECTION_TITLE = DECISION_PROVIDER_UI_TEXT.sectionTitle(DECISION_PROVIDER_UI_TEXT.destinations.openai);
 export const DECISION_MODES = Object.freeze([
   Object.freeze({ value: 'off', label: '끔', note: DECISION_PROVIDER_UI_TEXT.modeOffNote(DECISION_PROVIDER_UI_TEXT.destinations.openai) }),
@@ -664,6 +677,28 @@ export const DECISION_FAILURE_COPY = Object.freeze({
   model_unavailable: '이 키로 결정 모델을 쓸 수 없습니다. 설정과 OpenAI 계정의 모델 접근 권한을 확인해 주세요.',
   bad_response: '결정 모델의 답이 보기와 맞지 않아 추천으로 쓰지 않았습니다.',
 });
+
+// The one place that says which company a Decisions request goes to. Every screen that names the company asks here, so a sentence never names a company that is not asked.
+// The addresses and the first words of the model names are the bridge's (DECISION_PROVIDERS in helper/egdesk-decision-client.mjs; a test keeps the two together).
+const DECISION_COMPANIES = Object.freeze({
+  openai: Object.freeze({ endpoint: 'https://api.openai.com/v1/decisions', model: /^gpt-/ }),
+  gemini: Object.freeze({ endpoint: 'https://generativelanguage.googleapis.com/v1beta/decisions', model: /^gemini-/ }),
+});
+/**
+ * decisionProviderOf(status) → { provider, name, destination, endpoint, model } or null when the company is not known.
+ * status: GET /decision/status, or any object with the same `model` word. Nothing is guessed: no model, an unknown one, or a named main provider that does not fit the model gives null.
+ */
+export function decisionProviderOf(status) {
+  const model = object(status) && typeof status.model === 'string' ? status.model : '';
+  const provider = Object.keys(DECISION_COMPANIES).find(word => DECISION_COMPANIES[word].model.test(model));
+  if (!provider || (object(status.providers) && status.providers.main?.provider !== provider)) return null;
+  return { provider, name: DECISION_PROVIDER_UI_TEXT.names[provider], destination: DECISION_PROVIDER_UI_TEXT.destinations[provider], endpoint: DECISION_COMPANIES[provider].endpoint, model };
+}
+/** The DECISION_FAILURE_COPY sentence for a closed reason, with the name of the company that was asked (null for an unknown reason). */
+export function decisionFailureText(reason, provider = null) {
+  if (typeof reason !== 'string' || !Object.hasOwn(DECISION_FAILURE_COPY, reason)) return null;
+  return provider === 'gemini' ? DECISION_FAILURE_COPY[reason].replaceAll('OpenAI Decisions', DECISION_PROVIDER_UI_TEXT.destinations.gemini).replaceAll('OpenAI', DECISION_PROVIDER_UI_TEXT.names.gemini) : DECISION_FAILURE_COPY[reason];
+}
 const DECISION_VERIFICATION_TEXT = Object.freeze({
   verified: '확인됨',
   no_credit: '크레딧 없음 · 키는 저장했습니다. 크레딧이 생기면 바로 쓸 수 있습니다.',
@@ -739,7 +774,7 @@ export const DECISION_GEMINI_TIER_TEXT = Object.freeze({
     gemini_paid: 'Gemini 유료 키',
     gemini_free: 'Gemini 무료 키',
   }),
-  placeholder: 'AIza…',
+  placeholder: 'AIza… 또는 AQ.…',
   saveButton: '확인 후 저장',
   changeButton: '키 변경',
   savingButton: '확인하는 중…',
@@ -850,17 +885,37 @@ export function decisionSettingsView(status, { connected = false, now = Date.now
   const geminiTier = known ? decisionGeminiTierView(status.geminiTier) : null;
   const providers = known ? decisionProviderView(status.providers, { now, geminiTier }) : null;
   // L133 (flag on only: `providers` exists): title and mode notes name the main provider; the OpenAI credit note does not apply to a Gemini key
-  const T = DECISION_PROVIDER_UI_TEXT, mainWord = providers ? providers.main : null, gemini = mainWord === 'gemini';
-  const modeChoices = !providers ? DECISION_MODES : DECISION_MODES.map(choice => {
+  // Without the block the model still tells the company: Gemini gets the same words, OpenAI keeps the old ones, and before the status is read no company is named.
+  const T = DECISION_PROVIDER_UI_TEXT, mainWord = providers ? providers.main : decisionProviderOf(known ? status : null)?.provider === 'gemini' ? 'gemini' : null, gemini = mainWord === 'gemini';
+  const modeChoices = !mainWord ? DECISION_MODES : DECISION_MODES.map(choice => {
     if (choice.value === 'off') return { ...choice, note: T.modeOffNote(T.destinations[mainWord]) };
     return { ...choice, note: choice.note.replace(/^지원되는 요청에서 메시지와 후보 설명을 OpenAI에 보낼 수 있습니다\. API 비용이 들 수 있으며, /, T.modeSendNote(T.names[mainWord])) };
   });
+  const mainKeyName = mainWord ? T.names[mainWord] : T.names.openai;
+  const otherWord = gemini ? 'openai' : 'gemini';
+  const otherName = T.names[otherWord];
+  const fallbackState = providers && object(status.providers?.fallback) ? status.providers.fallback.state : 'off';
+  const fallbackUsable = providers !== null && (fallbackState === 'ready' || fallbackState === 'active');
+  const usableGeminiKey = geminiTier ? geminiTier.slots.some(slot => slot.active && slot.saved) : providers?.rows.some(row => row.provider === 'gemini' && row.saved) === true;
+  const otherSaved = otherWord === 'gemini' ? usableGeminiKey : providers?.rows.some(row => row.provider === 'openai' && row.saved) === true;
+  const budgetExhausted = budget?.cap != null && budget.inputTokens + (Number.isSafeInteger(budget.estimatedInputTokens) ? budget.estimatedInputTokens : 0) >= budget.cap;
+  const modeSuffix = !mode || mode === 'off' ? ''
+    : !configured ? (
+      fallbackUsable
+        ? (budgetExhausted ? ' 이번 달 설정한 한도에 도달해 새 선별 요청을 보내지 않습니다.' : ` ${T.modeNoMainKeyFallback(mainKeyName, otherName)}`)
+        : (!gemini && usableGeminiKey && mode === 'on'
+          ? (budgetExhausted ? ' 이번 달 설정한 한도에 도달해 새 선별 요청을 보내지 않습니다.' : ` ${T.modeNoOpenAiKeyVisualGemini}`)
+          : (otherSaved ? ` ${T.modeNoMainKeyIdle(mainKeyName)}` : ' 저장된 키가 없어 지금은 요청하지 않습니다.'))
+    )
+      : budgetExhausted ? ' 이번 달 설정한 한도에 도달해 새 선별 요청을 보내지 않습니다.' : '';
   return {
-    ...(providers ? { providers, title: T.sectionTitle(T.destinations[mainWord]) } : {}),
+    ...(providers ? { providers } : {}),
+    ...(mainWord ? { title: T.sectionTitle(T.destinations[mainWord]) } : !known ? { title: DECISION_SECTION_NAME } : {}),
+    // The words of the one key field when the provider block does not give them (null: the OpenAI words of the screen).
+    ...(!known ? { keyField: { placeholder: '', label: 'API 키' } } : gemini && !providers ? { keyField: { placeholder: T.placeholder.gemini, label: T.inputLabel(T.names.gemini) } } : {}),
     ...(geminiTier ? { geminiTier } : {}),
     scopeNote: '일반 대화나 보드에서 일부 자동 선별에 쓰는 별도 API입니다. 이 설정과 관계없이 자료를 직접 고르거나 로컬 기록을 볼 수 있습니다.',
-    invocationNote: '저장된 모드와 키는 실행 기록이 아닙니다. 실제 선별 기록이 있으면 해당 실행의 활동 기록에서 볼 수 있습니다.',
-    keyActionNote: '확인 후 저장을 누르면 키 확인을 위해 OpenAI에 요청을 보냅니다.',
+    keyActionNote: known ? T.verifyNote(T.names[gemini ? 'gemini' : 'openai']) : null,
     status: !known ? 'unknown' : configured ? 'configured' : 'empty',
     keyLine: !known ? `확인할 수 없음 · ${BRIDGE_PROGRAM_NAME}이 준비되면 다시 확인합니다.`
       : configured ? `저장된 키 ${hint || ''}`.trim() : '저장된 키 없음',
@@ -871,15 +926,13 @@ export function decisionSettingsView(status, { connected = false, now = Date.now
     // Without a key only '끔' applies; the choice is kept for when one is saved.
     modeEnabled: known && status.mode !== null && status.mode !== undefined,
     modes: modeChoices.map(choice => ({ ...choice, selected: choice.value === mode })),
-    modeNote: !mode ? '저장된 모드를 확인할 수 없습니다.' : modeChoices.find(choice => choice.value === mode).note
-      + (mode !== 'off' && !configured ? ' 저장된 키가 없어 지금은 요청하지 않습니다.'
-        : mode !== 'off' && budget?.cap != null && budget.inputTokens + (Number.isSafeInteger(budget.estimatedInputTokens) ? budget.estimatedInputTokens : 0) >= budget.cap ? ' 이번 달 설정한 한도에 도달해 새 선별 요청을 보내지 않습니다.' : ''),
+    modeNote: !mode ? '저장된 모드를 확인할 수 없습니다.' : modeChoices.find(choice => choice.value === mode).note + modeSuffix,
     budgetLine: budget ? (() => {
       const estTokens = Number.isSafeInteger(budget.estimatedInputTokens) && budget.estimatedInputTokens > 0 ? budget.estimatedInputTokens : 0;
       const unmetered = Number.isSafeInteger(budget.unmeteredRequests) && budget.unmeteredRequests >= 0 ? budget.unmeteredRequests : 0;
       return `이번 달 집계된 입력 ${budget.inputTokens.toLocaleString('en-US')} 토큰${estTokens > 0 ? ` + 응답 없이 보낸 요청 ${unmetered}건 추정 ${estTokens.toLocaleString('en-US')}` : ''}${Number.isSafeInteger(budget.cap) ? ` / 상한 ${budget.cap.toLocaleString('en-US')}` : ''}`;
     })() : null,
-    creditNote: gemini ? null : DECISION_CREDIT_NOTE,
+    creditNote: gemini || !known ? null : DECISION_CREDIT_NOTE,
   };
 }
 
@@ -893,12 +946,25 @@ function geminiTierSlotHint(result, provider) {
   return typeof raw === 'string' && raw.startsWith('…') && raw.length <= 8 ? raw : null;
 }
 
+// The sentence for a key refused before sending. view: decisionSettingsView of the same screen (which fields it shows); without one only this field is spoken of.
+const KEY_COMPANY_CODES = Object.freeze({ DECISION_KEY_IS_GEMINI: 'gemini', DECISION_KEY_IS_OPENAI: 'openai', DECISION_KEY_IS_OTHER: 'other' });
+function keyElsewhereText(company, provider, view) {
+  const T = DECISION_PROVIDER_UI_TEXT, own = provider === 'gemini' || isGeminiTierProvider(provider) ? 'gemini' : 'openai';
+  const slots = company === 'gemini' && view?.geminiTier ? view.geminiTier.slots.filter(slot => slot.canSave).map((slot, at) => (at ? slot.label.replace(/^Gemini /, '') : slot.label)) : [];
+  const row = view?.providers?.rows.some(item => item.provider === company && item.canSave) === true;
+  const where = slots.length ? T.keyGoesAbove(slots.join('나 '))
+    : row && view.geminiTier && company === 'openai' ? T.keyGoesBelow(T.names.openai)
+      : row && !view.geminiTier ? T.keyGoesPicked(T.names[company])
+        : T.keyFieldTakes(T.names[own]);
+  return [company === 'other' ? T.keyLooksOther : T.keyLooksLike(T.names[company]), T.keyNotSent(T.names[own]), where].join(' ');
+}
+
 /**
  * decisionCredentialOutcome({ result?, error? }) → { phase: 'done'|'error', text }
  * result: the 200 answer of POST /decision/credential; error: a failed request
  * ({ status, code, verification }).
  */
-export function decisionCredentialOutcome({ result = null, error = null, provider = null } = {}) {
+export function decisionCredentialOutcome({ result = null, error = null, provider = null, view = null } = {}) {
   if (result && !error) {
     const verification = typeof result.verification === 'string' ? result.verification : 'verified';
     // A key alone does nothing while the mode is 끔: say so next to the switch the person has to use.
@@ -919,6 +985,7 @@ export function decisionCredentialOutcome({ result = null, error = null, provide
     return { phase: 'error', verification, text: `${decisionVerificationText(verification, provider)} · 키를 저장하지 않았습니다.` };
   }
   if (error?.code === 'DECISION_KEY_FILE_IN_USE') return { phase: 'error', verification: null, text: DECISION_PROVIDER_UI_TEXT.fileInUse };
+  if (typeof error?.code === 'string' && Object.hasOwn(KEY_COMPANY_CODES, error.code)) return { phase: 'error', verification: null, text: keyElsewhereText(KEY_COMPANY_CODES[error.code], provider, view) };
   if (error?.code === 'DECISION_KEY_INVALID' && provider) return { phase: 'error', verification: null, text: DECISION_PROVIDER_UI_TEXT.keyInvalid };
   if (error?.code === 'DECISION_KEY_INVALID') return { phase: 'error', verification: null, text: 'API 키 형식이 아닙니다. sk-로 시작하는 키를 붙여 넣어 주세요.' };
   if (error?.code === 'DECISION_STORE_UNAVAILABLE' || error?.code === 'DECISION_STORE_FAILED') return { phase: 'error', verification: null, text: '이 컴퓨터에서 키를 저장하지 못했습니다.' };
@@ -1070,15 +1137,13 @@ export const LOCAL_QUOTA_SETTINGS_LIMITS = Object.freeze({
   maxNameLength: 40,
   minRemainingPct: 0,
   maxRemainingPct: 100,
-  defaultRemainingPct: 75,
   minResetHours: 1,
   maxResetHours: 720,
-  defaultResetHours: 24,
 });
 
 export const LOCAL_QUOTA_SETTINGS_COPY = Object.freeze({
   sectionTitle: '할당량 초기화 일정',
-  description: '초기화 전 남은 구독 사용량을 적어두면 자원 현황과 기억 시간축에 함께 반영됩니다. 유료 크레딧은 자동 보호됩니다.',
+  description: '초기화 전 남은 구독 사용량을 적어두면 자원 현황과 기억 시간축에 함께 반영됩니다.',
   nameLabel: '서비스 이름',
   namePlaceholder: '예: Claude 주간',
   remainingPctLabel: '남은 비율(%)',
@@ -1367,10 +1432,9 @@ export function buildLocalQuotaSettingsSection(el, {
   const resolvedView = object(view) ? view : localQuotaSettingsView();
   const state = object(formState) ? formState : {};
   const nameVal = typeof state.name === 'string' ? state.name : '';
-  const rawPctVal = safeStr(state.remainingPct);
-  const rawHoursVal = safeStr(state.resetHours);
-  const pctVal = rawPctVal !== '' ? rawPctVal : String(L.defaultRemainingPct);
-  const hoursVal = rawHoursVal !== '' ? rawHoursVal : String(L.defaultResetHours);
+  // Nobody has measured these for the reader: an empty box stays empty, so a number that was never typed is never saved.
+  const pctVal = safeStr(state.remainingPct);
+  const hoursVal = safeStr(state.resetHours);
   const fb = resolvedView.feedback;
   const feedbackId = 'egd-settings-local-quota-feedback';
   const formDisabled = !resolvedView.canMutate || resolvedView.status === 'offline';

@@ -418,7 +418,7 @@ export const DESK_MCP_TOOLS = Object.freeze([
   }),
   Object.freeze({
     name: 'desk_resource_posture',
-    description: '현재 호스트 부하(macOS vm_stat 활성 메모리), 소멸성 AI 구독 쿼터 잔여율, 유료 API 크레딧 보호 상태를 읽기 전용으로 조회합니다.',
+    description: '현재 호스트 부하(macOS vm_stat 활성 메모리), AI 구독 쿼터와 유료 크레딧의 잔여율·초기화 시각을 읽기 전용으로 조회합니다.',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
@@ -439,6 +439,7 @@ export const DESK_MCP_TOOLS = Object.freeze([
         topographySummary: { type: 'object', description: '보드 배치 지형 요약(선택)' },
         layoutPhotoSummary: { type: 'string', description: '레이아웃 스냅샷 요약 또는 이미지 데이터 URL(선택)' },
         runDecisionAudit: { type: 'boolean', description: 'Layer B Decision Model 검수 실행 여부(기본 true)' },
+        strictAlignment: { type: 'boolean', description: 'true이면 줄이 조금 어긋난 카드도 결함으로 셉니다' },
       },
     },
   }),

@@ -2,11 +2,13 @@ import { createEGDeskFileService, FileSurfaceError } from './egdesk-file-service
 import { openEGDeskManagedDraftStore } from './egdesk-managed-drafts.mjs'
 import { openEGDeskProjectStore, projectReconnectState, suggestProjectScripts, PROJECT_LIMITS } from './egdesk-project-store.mjs'
 import { sameProjectFolder } from './egdesk-project-identity.mjs'
+import { isProtectedFilePath } from './egdesk-protected-path.mjs'
 import { guardBridgeRequest, sendJson } from './codex-bridge-http.mjs'
-import { publicText } from './codex-chat-values.mjs'
+import { publicText, verifyLocalFile } from './codex-chat-values.mjs'
 import { extractErrorText } from './egdesk-error-text.mjs'
-import { randomBytes, randomUUID } from 'node:crypto'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import * as fs from 'node:fs/promises'
+import { constants as fsConstants } from 'node:fs'
 import path from 'node:path'
 
 // git/* and search/contents are read-only. They take the opaque rootId or a
@@ -19,6 +21,7 @@ export const EGDESK_FILE_ENDPOINTS = Object.freeze({
   beginPicker: '/v1/files/picker/begin',
   completePicker: '/v1/files/picker/complete',
   registerRoot: '/v1/files/roots',
+  releaseRoot: '/v1/files/roots/release',
   listDirectory: '/v1/files/list',
   search: '/v1/files/search',
   searchContents: '/v1/files/search/contents',
@@ -46,16 +49,23 @@ export const EGDESK_FILE_ENDPOINTS = Object.freeze({
   detachProject: '/v1/files/projects/detach',
   setProjectScripts: '/v1/files/projects/scripts',
   suggestProjectScripts: '/v1/files/projects/script-suggestions',
+  // Projects given to an Agent: only with agentProjects (below), else unknown.
+  entrustProject: '/v1/files/projects/entrust',
+  withdrawProject: '/v1/files/projects/withdraw',
+  renameProject: '/v1/files/projects/rename',
+  listAgentProjects: '/v1/files/projects/agent',
+  listProjects: '/v1/files/projects/list',
+  bindAgentProjectRoom: '/v1/files/projects/bind-room',
 })
 const OPERATIONS = new Map(Object.entries(EGDESK_FILE_ENDPOINTS).map(([name, route]) => [route, name]))
 const FIELDS = Object.freeze({
-  openPickerChannel: [], beginPicker: ['purpose'], completePicker: ['requestId', 'absolutePath', 'cancelled'],
-  registerRoot: ['selectionId'], listDirectory: ['directoryId', 'limit', 'cursor'],
-  search: ['rootId', 'query', 'limit', 'maxVisits', 'maxDepth', 'includeIgnored'], readFile: ['fileId'],
+  openPickerChannel: [], beginPicker: ['purpose'], completePicker: ['requestId', 'absolutePath', 'cancelled', 'clientThreadId', 'attachmentId'],
+  registerRoot: ['selectionId'], releaseRoot: ['rootId'], listDirectory: ['directoryId', 'limit', 'cursor', 'handles'],
+  search: ['rootId', 'query', 'limit', 'maxVisits', 'maxDepth', 'includeIgnored'], readFile: ['fileId', 'unlessStamp'],
   searchContents: ['rootId', 'query', 'limit', 'caseSensitive'],
   gitStatus: ['rootId'], gitChanges: ['rootId', 'scope'], gitFileDiff: ['changeId'],
-  createDraft: ['fileId'], readDraft: ['draftId'],
-  updateDraft: ['draftId', 'expectedHead', 'text', 'operationId'],
+  createDraft: ['fileId', 'replaces', 'expectedHead', 'operationId'], readDraft: ['draftId'],
+  updateDraft: ['draftId', 'expectedHead', 'text', 'operationId', 'openedAs'],
   saveDraft: ['draftId', 'expectedHead', 'bufferRevision', 'operationId'],
   diffDraft: ['draftId'], sourceStatus: ['draftId'],
   reconnectDraft: ['draftId', 'expectedHead', 'fileId', 'operationId'],
@@ -72,7 +82,16 @@ const FIELDS = Object.freeze({
   detachProject: ['boardId'],
   setProjectScripts: ['projectId', 'scripts'],
   suggestProjectScripts: ['projectId'],
+  entrustProject: ['agentId', 'projectId', 'selectionId', 'title'], withdrawProject: ['agentId', 'projectId'], renameProject: ['projectId', 'title'],
+  listAgentProjects: ['agentId'], listProjects: [], bindAgentProjectRoom: ['agentId', 'projectId', 'roomId'],
 })
+// Flag EGDESK_AGENT_PROJECTS (default off). The list of conversations by Agent is where projects are given, so without that one there is nothing to give them in.
+export const agentProjectsOn = (env = process.env) => env.EGDESK_AGENT_CHAT_LIST === 'on' && env.EGDESK_AGENT_PROJECTS === 'on'
+// Flag EGDESK_AGENT_MULTI_SEARCH (provisional name, default off): the same words to several projects at once, and the search through all talk with an Agent. Only with the two flags above: both work on the projects given there.
+export const agentMultiSearchOn = (env = process.env) => agentProjectsOn(env) && env.EGDESK_AGENT_MULTI_SEARCH === 'on'
+// One place for a conversation on the right (docs/design/EGDESK_SIDE_AGENT_CHAT.md, 5). The screen only; default off, and off without the two switches before it.
+export const agentSidePlaceOn = (env = process.env) => agentProjectsOn(env) && env.EGDESK_AGENT_SIDE_PLACE === 'on'
+const AGENT_PROJECT_OPERATIONS = new Set(['entrustProject', 'withdrawProject', 'renameProject', 'listAgentProjects', 'listProjects', 'bindAgentProjectRoom'])
 const PROJECT_OPERATIONS = new Set(['attachProject', 'openProject', 'inheritRoomProject', 'readRoomProjectDefault', 'saveRoomProjectDefault', 'detachProject', 'setProjectScripts', 'suggestProjectScripts'])
 const TEXT_OPERATIONS = new Set(['updateDraft', 'revertReviewed'])
 const SMALL_BODY_BYTES = 64 * 1024
@@ -90,12 +109,38 @@ function normalizePickerDirectoryPath(raw) {
   return stripped || '/'
 }
 
+// What a picked chat file is, read here and not taken from the caller: the
+// regular file itself (never a link to one, nor a file with a second name,
+// which may be a protected one kept elsewhere), its dev/ino and its bytes. A
+// file over the capture limit has no hash; the capture refuses it by its size.
+// This tells which file was named over the picker channel. It cannot tell that
+// a person named it: any local program that opens that channel can do the same.
+const PICKED_FILE_MS = 60 * 60_000
+const PICKED_FILE_HASH_BYTES = 32 * 1024 * 1024
+async function pickedFileIdentity(raw) {
+  const canonical = await verifyLocalFile(raw)
+  if (!canonical) return null
+  try { return (await fs.lstat(raw)).isFile() ? await contentIdentity(canonical, { oneName: true }) : null } catch { return null }
+}
+// oneName: a file with a second name is none. null: it cannot be opened.
+async function contentIdentity(canonical, { oneName = false } = {}) {
+  let handle
+  try {
+    handle = await fs.open(canonical, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW || 0) | (fsConstants.O_NONBLOCK || 0))
+    const info = await handle.stat({ bigint: true })
+    if (!info.isFile() || (oneName && info.nlink > 1n)) return null
+    const sha256 = info.size > BigInt(PICKED_FILE_HASH_BYTES) ? null : createHash('sha256').update(await handle.readFile()).digest('hex')
+    return Object.freeze({ path: canonical, dev: String(info.dev), ino: String(info.ino), sha256 })
+  } catch { return null }
+  finally { await handle?.close().catch(() => {}) }
+}
+
 function responseError(cause) {
   const code = typeof cause?.code === 'string' && cause.code ? cause.code : 'FILE_SERVICE_ERROR'
   const explicitStatus = Number.isInteger(cause?.httpStatus) && cause.httpStatus >= 400 && cause.httpStatus <= 599 ? cause.httpStatus : null
-  const conflicts = new Set(['DRAFT_CONFLICT', 'BUFFER_CONFLICT', 'TARGET_EXISTS', 'ROOT_CHANGED', 'RESOURCE_CHANGED', 'DRAFT_EXISTS', 'SOURCE_RECONNECT_CONFLICT', 'SOURCE_CHANGED', 'SOURCE_RECONNECT_REQUIRED', 'ORIGINAL_HARD_LINKED', 'PROJECT_RECONNECT_REQUIRED'])
+  const conflicts = new Set(['DRAFT_CONFLICT', 'BUFFER_CONFLICT', 'TARGET_EXISTS', 'ROOT_CHANGED', 'RESOURCE_CHANGED', 'DRAFT_EXISTS', 'SOURCE_RECONNECT_CONFLICT', 'SOURCE_CHANGED', 'SOURCE_RECONNECT_REQUIRED', 'ORIGINAL_HARD_LINKED', 'PROJECT_RECONNECT_REQUIRED', 'PROJECT_WITHDRAWN', 'ROOM_PROJECT_CONFLICT'])
   const missing = new Set(['UNKNOWN_ROOT', 'UNKNOWN_RESOURCE', 'UNKNOWN_DRAFT', 'UNKNOWN_CHANGE', 'RESOURCE_UNAVAILABLE', 'ROOT_UNAVAILABLE', 'UNKNOWN_PROJECT'])
-  const unavailable = new Set(['SAVE_AS_UNAVAILABLE', 'SOURCE_MUTATION_UNAVAILABLE'])
+  const unavailable = new Set(['SAVE_AS_UNAVAILABLE', 'SOURCE_MUTATION_UNAVAILABLE', 'DISK_NOT_ANSWERING'])
   const large = new Set(['FILE_TOO_LARGE', 'DIRECTORY_TOO_LARGE', 'BODY_TOO_LARGE'])
   const saveFailures = new Set(['SAVE_AS_INCOMPLETE', 'SAVE_AS_UNCERTAIN', 'SAVE_AS_FAILED', 'SAVE_UNCERTAIN', 'SAVE_FAILED'])
   const gitFailures = { GIT_UNAVAILABLE: 503, GIT_TIMEOUT: 504, GIT_FAILED: 500 }
@@ -137,7 +182,7 @@ function checkedBody(operation, body) {
   const allowed = new Set(FIELDS[operation])
   for (const key of Object.keys(body)) if (!allowed.has(key)) throw error('UNEXPECTED_FIELD', `Field is not allowed: ${key}`)
   if (Buffer.byteLength(JSON.stringify(body)) > (TEXT_OPERATIONS.has(operation) ? TEXT_BODY_BYTES : SMALL_BODY_BYTES)) throw error('BODY_TOO_LARGE', 'File request exceeds its bounded size limit', 413)
-  for (const key of ['requestId', 'selectionId', 'rootId', 'directoryId', 'fileId', 'draftId', 'expectedHead', 'operationId', 'changeId', 'boardId', 'roomId', 'projectId', 'expectedSha256', 'expectedSourceHash']) {
+  for (const key of ['requestId', 'selectionId', 'rootId', 'directoryId', 'fileId', 'draftId', 'expectedHead', 'operationId', 'changeId', 'boardId', 'roomId', 'agentId', 'projectId', 'expectedSha256', 'expectedSourceHash', 'clientThreadId', 'attachmentId']) {
     if (Object.hasOwn(body, key) && (typeof body[key] !== 'string' || !body[key] || body[key].length > 512 || body[key].includes('\0'))) throw error('INVALID_ID', `Invalid ${key}`)
   }
   if (Object.hasOwn(body, 'path') && (typeof body.path !== 'string' || !body.path || body.path.length > 4096 || body.path.includes('\0'))) throw error('INVALID_PATH', 'Invalid path')
@@ -166,8 +211,12 @@ function checkedBody(operation, body) {
  * projectDirectory (default: draftDirectory); projectStoreForOwner(owner)
  * may supply the store instead. resolveProjectWorkspace() is the backend-only
  * hook the bridge uses for an Agent's working folder (wired by bundle 2-E).
+ * agentProjects: true adds the routes that write down which projects an Agent
+ * was given. They answer with names and places, never with a root handle, and
+ * resolveProjectWorkspace does not read them. onAgentProjectWithdrawn({agentId,
+ * projectId}) is told once a project was taken back (backend only).
  */
-export function createEGDeskFileHttpAdapter({ draftDirectory, projectDirectory, localOwnerScope = 'egdesk-local', resolveRootSelection, createOnlyAdapter, storeForOwner, projectStoreForOwner, port = 39218, now = Date.now, onRootRegistered = null, gitReview } = {}) {
+export function createEGDeskFileHttpAdapter({ draftDirectory, projectDirectory, localOwnerScope = 'egdesk-local', resolveRootSelection, createOnlyAdapter, storeForOwner, projectStoreForOwner, port = 39218, now = Date.now, onRootRegistered = null, onRootReleased = null, gitReview, agentProjects = false, onAgentProjectWithdrawn = null, diskPatienceMs, multimodalDocs = false } = {}) {
   const localOwner = scopedOwner(localOwnerScope)
   const boundOwner = requested => {
     if (requested != null && requested !== localOwner) throw error('OWNER_SCOPE_MISMATCH', 'File operations belong to the configured local EG-Desk owner', 403)
@@ -177,9 +226,10 @@ export function createEGDeskFileHttpAdapter({ draftDirectory, projectDirectory, 
   const pickerRequests = new Map()
   const pickerSelections = new Map()
   const pickerChannels = new Map()
+  const pickedFiles = new Map()
   let closed = false
   const prunePickers = () => {
-    for (const map of [pickerRequests, pickerSelections, pickerChannels]) for (const [id, grant] of map) if (grant.expiresAt <= now()) map.delete(id)
+    for (const map of [pickerRequests, pickerSelections, pickerChannels, pickedFiles]) for (const [id, grant] of map) if (grant.expiresAt <= now()) map.delete(id)
   }
   const requireNativeTransport = request => {
     if (!request || !guardBridgeRequest(request, port) || Object.hasOwn(request.headers || {}, 'origin') || Object.hasOwn(request.headers || {}, 'sec-fetch-site')) throw error('NATIVE_PICKER_CHANNEL_REQUIRED', 'Native picker handoff requires the privileged local channel', 403)
@@ -197,7 +247,7 @@ export function createEGDeskFileHttpAdapter({ draftDirectory, projectDirectory, 
     if (!owners.has(ownerScope)) {
       const pending = (async () => {
         const store = storeForOwner ? await storeForOwner(ownerScope) : await openEGDeskManagedDraftStore({ directory: draftDirectory, ownerScope })
-        return { store, service: createEGDeskFileService({ draftStore: store, createOnlyAdapter, onRootRegistered, ...(gitReview ? { gitReview } : {}) }) }
+        return { store, service: createEGDeskFileService({ draftStore: store, createOnlyAdapter, onRootRegistered, onRootReleased, ...(gitReview ? { gitReview } : {}), ...(diskPatienceMs ? { diskPatienceMs } : {}), ...(multimodalDocs === true ? { multimodalDocs: true } : {}) }) }
       })()
       owners.set(ownerScope, pending)
       pending.catch(() => { if (owners.get(ownerScope) === pending) owners.delete(ownerScope) })
@@ -212,7 +262,7 @@ export function createEGDeskFileHttpAdapter({ draftDirectory, projectDirectory, 
       const directory = projectDirectory || draftDirectory
       if (!projectStoreForOwner && !directory) throw error('PROJECTS_UNAVAILABLE', 'Project folders are not configured', 503)
       const pending = (async () => {
-        const store = projectStoreForOwner ? await projectStoreForOwner(ownerScope) : await openEGDeskProjectStore({ directory, ownerScope, now })
+        const store = projectStoreForOwner ? await projectStoreForOwner(ownerScope) : await openEGDeskProjectStore({ directory, ownerScope, now, ...(agentProjects === true ? { agentProjects: true } : {}) })
         return { store, roots: new Map() }
       })()
       projectStores.set(ownerScope, pending)
@@ -245,8 +295,9 @@ export function createEGDeskFileHttpAdapter({ draftDirectory, projectDirectory, 
     const cached = projects.roots.get(project.id)
     if (cached) {
       const described = await service.describeRoot(cached.rootId).catch(() => null)
-      if (described && sameFolder(described, project)) return { status: 'connected', root: cached }
+      if (described && sameFolder(described, project)) { service.connectRoot(cached.rootId); return { status: 'connected', root: cached } }
       projects.roots.delete(project.id)
+      service.releaseRoot(cached.rootId)
     }
     const stat = await fs.lstat(project.workspaceRoot, { bigint: true }).catch(() => null)
     const state = projectReconnectState(project, stat)
@@ -254,8 +305,23 @@ export function createEGDeskFileHttpAdapter({ draftDirectory, projectDirectory, 
     const root = await service.registerRoot(project.workspaceRoot).catch(() => null)
     const described = root ? await service.describeRoot(root.rootId).catch(() => null) : null
     if (!described || !sameFolder(described, project)) return { status: 'reconnect-required', reason: 'identity-changed' }
-    projects.roots.set(project.id, root)
+    setProjectRoot(service, projects, project, root)
     return { status: 'connected', root }
+  }
+
+  // A Board or room gave its folder up, or took another: what no project names any more is let go.
+  function setProjectRoot(service, projects, project, root) {
+    const before = projects.roots.get(project.id)
+    projects.roots.set(project.id, root)
+    if (before && before.rootId !== root.rootId) service.releaseRoot(before.rootId)
+  }
+  // A project that is only written down as an Agent's holds no folder open.
+  const unplaced = (store, projectId) => store.placed?.(projectId) === false
+  function releaseUnusedRoots(service, projects) {
+    for (const [projectId, root] of [...projects.roots]) if (!projects.store.get(projectId) || unplaced(projects.store, projectId)) {
+      projects.roots.delete(projectId)
+      service.releaseRoot(root.rootId)
+    }
   }
 
   const projectView = (project, source, connection) => ({
@@ -290,6 +356,100 @@ export function createEGDeskFileHttpAdapter({ draftDirectory, projectDirectory, 
       source: selected.source, status: connection?.status ?? 'none', ...(connection?.reason ? { reason: connection.reason } : {}) }
   }
 
+  // What the screen shows of a project an Agent has. Its folder is looked at by
+  // the rule of connectProject but not connected: no handle is made or answered.
+  async function agentProjectView(service, { projectId, title, workspaceRoot, identity, entrustedAt }) {
+    const row = { projectId, title, entrustedAt }
+    if (workspaceRoot == null) return { ...row, status: 'no-folder' }
+    const state = await service.writtenFolderState({ workspaceRoot, identity }).catch(cause => { if (cause?.code !== 'DISK_NOT_ANSWERING') throw cause; return null })
+    return { ...row, name: path.basename(workspaceRoot), displayPath: workspaceRoot,
+      ...(state === 'connected' ? { status: state } : state ? { status: 'reconnect-required', reason: state } : { status: 'unknown', reason: 'disk-not-answering' }) }
+  }
+
+  // Attach an Agent's entrusted project folder to one room after verifying
+  // folder state (writtenFolderState + registerRoot + dev/ino + TOCTOU check).
+  // Name-only projects stay out of the projects/bindings tables (no-folder).
+  async function bindAgentProjectRoomImpl({ owner, agentId, projectId, roomId }) {
+    if (agentId == null || projectId == null || roomId == null) throw error('INVALID_PROJECT_REQUEST', 'agentId, projectId and roomId are required')
+    const { service } = await entryForOwner(owner)
+    const projects = await projectsForOwner(owner)
+    const { store } = projects
+    const row = store.agentProject({ agentId, projectId })
+    if (row.status === 'withdrawn') throw error('PROJECT_WITHDRAWN', 'This project was withdrawn from this Agent', 409)
+    if (row.status !== 'entrusted') throw error('UNKNOWN_PROJECT', 'This Agent does not have that project', 404)
+    const existingRoom = store.forRoom(roomId)
+    if (!row.hasFolder) {
+      if (existingRoom) throw error('ROOM_PROJECT_CONFLICT', 'This room is already attached to a project folder', 409)
+      return { roomId, agentId, projectId: row.projectId, title: row.title, status: 'no-folder' }
+    }
+    if (existingRoom && existingRoom.id !== row.projectId &&
+        !sameFolder({ absolutePath: existingRoom.workspaceRoot, identity: existingRoom.identity }, row)) {
+      throw error('ROOM_PROJECT_CONFLICT', 'This room is already attached to another project folder', 409)
+    }
+    const state = await service.writtenFolderState({ workspaceRoot: row.workspaceRoot, identity: row.identity })
+    if (state !== 'connected') {
+      throw Object.assign(new FileSurfaceError('PROJECT_RECONNECT_REQUIRED', 'Pick the entrusted project folder again before opening this room', { reason: state }), { httpStatus: 409 })
+    }
+    const root = await service.registerRoot(row.workspaceRoot).catch(cause => {
+      if (cause?.code === 'DISK_NOT_ANSWERING') throw cause
+      throw Object.assign(new FileSurfaceError('PROJECT_RECONNECT_REQUIRED', 'Entrusted project folder is unavailable', { reason: 'missing' }), { httpStatus: 409 })
+    })
+    const described = await service.describeRoot(root.rootId).catch(() => null)
+    if (!described || !sameFolder(described, row)) {
+      service.releaseRoot(root.rootId)
+      throw Object.assign(new FileSurfaceError('PROJECT_RECONNECT_REQUIRED', 'Entrusted project folder identity changed', { reason: 'identity-changed' }), { httpStatus: 409 })
+    }
+    const latest = store.agentProject({ agentId, projectId })
+    if (latest.status === 'withdrawn') {
+      service.releaseRoot(root.rootId)
+      throw error('PROJECT_WITHDRAWN', 'This project was withdrawn from this Agent', 409)
+    }
+    if (latest.status !== 'entrusted' || !latest.hasFolder || !sameFolder(described, latest)) {
+      service.releaseRoot(root.rootId)
+      throw error('PROJECT_WORKSPACE_CHANGED', 'Entrusted project changed during verification; try again', 409)
+    }
+    const latestRoom = store.forRoom(roomId)
+    if (latestRoom && latestRoom.id !== latest.projectId &&
+        !sameFolder({ absolutePath: latestRoom.workspaceRoot, identity: latestRoom.identity }, latest)) {
+      service.releaseRoot(root.rootId)
+      throw error('ROOM_PROJECT_CONFLICT', 'This room is already attached to another project folder', 409)
+    }
+    const project = store.attachToRoom({ roomId, workspaceRoot: described.absolutePath, identity: described.identity, title: latest.title })
+    setProjectRoot(service, projects, project, root)
+    releaseUnusedRoots(service, projects)
+    return {
+      roomId, agentId, projectId: project.id, title: project.title, status: 'connected',
+      project: projectView(project, 'room', { status: 'connected', root }),
+    }
+  }
+
+  async function agentProjectOperation(operation, body, { owner, request, context }) {
+    const { service } = await entryForOwner(owner)
+    const { store } = await projectsForOwner(owner)
+    const { agentId, projectId, title, roomId } = body
+    if (operation === 'bindAgentProjectRoom') return bindAgentProjectRoomImpl({ owner, agentId, projectId, roomId })
+    if (operation === 'entrustProject') {
+      if (agentId == null) throw error('INVALID_PROJECT_REQUEST', 'An agentId is required')
+      let folder = null
+      if (Object.hasOwn(body, 'selectionId')) {
+        const selected = await consumeSelection(body.selectionId, owner, request, context)
+        if (selected == null) return { cancelled: true }
+        const described = await service.describeFolder(selected)
+        folder = { workspaceRoot: described.absolutePath, identity: described.identity }
+      }
+      return agentProjectView(service, store.entrust({ agentId, projectId, title, folder }))
+    }
+    if (operation === 'withdrawProject') {
+      const withdrawn = store.withdraw({ agentId, projectId })
+      try { onAgentProjectWithdrawn?.({ agentId, projectId }) } catch { /* the project is taken back either way */ }
+      return { agentId, projectId, withdrawn }
+    }
+    if (operation === 'renameProject') return store.rename({ projectId, title })
+    if (operation === 'listAgentProjects') return { agentId, projects: await Promise.all(store.forAgent(agentId).map(row => agentProjectView(service, row))) }
+    // listProjects: names for the whole list at once, without a look at any disk.
+    return { projects: store.everyProject().map(({ workspaceRoot, ...project }) => ({ ...project, ...(workspaceRoot == null ? {} : { name: path.basename(workspaceRoot), displayPath: workspaceRoot }) })) }
+  }
+
   async function projectOperation(operation, body, { owner, request, context }) {
     const { service } = await entryForOwner(owner)
     const projects = await projectsForOwner(owner)
@@ -304,6 +464,7 @@ export function createEGDeskFileHttpAdapter({ draftDirectory, projectDirectory, 
       const described = await service.describeRoot(body.expectedRootId)
       if (!sameFolder(described, project)) throw error('PROJECT_RECONNECT_REQUIRED', 'The selected folder identity changed', 409)
       store.saveRoomInheritance({ roomId: body.roomId, boardId: body.boardId, expectedProject: project })
+      releaseUnusedRoots(service, projects)
       return roomDefaultView(body.roomId, service, projects)
     }
     if (operation === 'attachProject') {
@@ -316,7 +477,8 @@ export function createEGDeskFileHttpAdapter({ draftDirectory, projectDirectory, 
       const project = body.roomId != null
         ? await store.attachToRoom({ roomId: body.roomId, boardId: body.boardId ?? null, ...folder })
         : await store.attachToBoard({ boardId: body.boardId, ...folder })
-      projects.roots.set(project.id, root)
+      setProjectRoot(service, projects, project, root)
+      releaseUnusedRoots(service, projects)
       return projectView(project, body.roomId != null ? 'room' : 'board', { status: 'connected', root })
     }
     if (operation === 'openProject') {
@@ -340,8 +502,17 @@ export function createEGDeskFileHttpAdapter({ draftDirectory, projectDirectory, 
         // replacement root. It may inspect only the exact already-live root.
         const cached = projects.roots.get(project.id)
         if (!cached || cached.rootId !== body.expectedRootId) throw error('PROJECT_WORKSPACE_CHANGED', 'Board root is no longer connected', 409)
-        const described = await service.describeRoot(cached.rootId).catch(() => null)
-        if (!described || !sameFolder(described, project)) throw error('PROJECT_WORKSPACE_CHANGED', 'Board root changed', 409)
+        // Asked again at every look at a File card: never one more read while an
+        // earlier one waits, and a disk that is silent has not changed the folder.
+        let reason = 'identity-changed'
+        const described = await service.describeRoot(cached.rootId, { inTurn: true }).catch(cause => {
+          if (cause?.code === 'DISK_NOT_ANSWERING') throw cause
+          if (cause?.code === 'ROOT_UNAVAILABLE') reason = 'missing'
+          return null
+        })
+        if (!described || !sameFolder(described, project)) {
+          throw Object.assign(new FileSurfaceError('PROJECT_WORKSPACE_CHANGED', 'Board root changed', { reason }), { httpStatus: 409 })
+        }
         connection = { status: 'connected', root: cached }
       } else connection = await connectProject(service, projects, project)
       // A Board/room may be rebound while filesystem verification yields.
@@ -354,15 +525,18 @@ export function createEGDeskFileHttpAdapter({ draftDirectory, projectDirectory, 
       }
       return { project: projectView(project, source, connection), source }
     }
-    if (operation === 'inheritRoomProject') return { roomId: body.roomId, inherited: true, removed: await store.inheritRoom({ roomId: body.roomId }) }
-    if (operation === 'detachProject') return { boardId: body.boardId, removed: await store.detachBoard({ boardId: body.boardId }) }
+    if (operation === 'inheritRoomProject' || operation === 'detachProject') {
+      const removed = operation === 'detachProject' ? await store.detachBoard({ boardId: body.boardId }) : await store.inheritRoom({ roomId: body.roomId })
+      releaseUnusedRoots(service, projects)
+      return operation === 'detachProject' ? { boardId: body.boardId, removed } : { roomId: body.roomId, inherited: true, removed }
+    }
     if (operation === 'setProjectScripts') {
       const project = await store.setScripts({ projectId: body.projectId, scripts: body.scripts })
       return { projectId: project.id, scripts: project.scripts }
     }
     // suggestProjectScripts: package.json at the project folder, shown only.
     const project = await store.get(body.projectId)
-    if (!project) throw error('UNKNOWN_PROJECT', 'Project is not attached', 404)
+    if (!project || store.placed?.(body.projectId) === false) throw error('UNKNOWN_PROJECT', 'Project is not attached', 404)
     const connection = await connectProject(service, projects, project)
     if (connection.status !== 'connected') throw error('PROJECT_RECONNECT_REQUIRED', 'Pick the project folder again', 409)
     let suggestions = []
@@ -370,7 +544,7 @@ export function createEGDeskFileHttpAdapter({ draftDirectory, projectDirectory, 
       const found = await service.resolvePath({ rootId: connection.root.rootId, path: 'package.json' })
       const read = found.kind === 'file' ? await service.readFile({ fileId: found.id }) : null
       if (read?.kind === 'text' && read.size <= PROJECT_LIMITS.maxPackageJsonBytes) suggestions = suggestProjectScripts(read.text)
-    } catch (cause) { if (!['RESOURCE_UNAVAILABLE', 'FILE_TOO_LARGE'].includes(cause?.code)) throw cause }
+    } catch (cause) { if (!['RESOURCE_UNAVAILABLE', 'EACCES', 'EPERM', 'FILE_TOO_LARGE'].includes(cause?.code)) throw cause }
     return { projectId: project.id, suggestions }
   }
 
@@ -380,7 +554,7 @@ export function createEGDeskFileHttpAdapter({ draftDirectory, projectDirectory, 
       const owner = boundOwner(ownerScope)
       if (closed) throw error('ADAPTER_CLOSED', 'File adapter is closed', 503)
       const operation = OPERATIONS.get(pathname)
-      if (!operation) throw error('NOT_FOUND', 'Unknown file operation', 404)
+      if (!operation || agentProjects !== true && AGENT_PROJECT_OPERATIONS.has(operation)) throw error('NOT_FOUND', 'Unknown file operation', 404)
       if (method !== 'POST') throw error('METHOD_NOT_ALLOWED', 'File operations require POST', 405)
       checkedBody(operation, body)
       prunePickers()
@@ -396,7 +570,7 @@ export function createEGDeskFileHttpAdapter({ draftDirectory, projectDirectory, 
         const channel = requirePickerChannel(request, owner)
         if (operation === 'beginPicker') {
           const purpose = body.purpose === undefined ? 'folder' : body.purpose
-          if (!['folder', 'save-as-directory'].includes(purpose)) throw error('INVALID_PICKER_PURPOSE', 'Unsupported native picker purpose')
+          if (!['folder', 'save-as-directory', 'chat-file'].includes(purpose)) throw error('INVALID_PICKER_PURPOSE', 'Unsupported native picker purpose')
           if (pickerRequests.size + pickerSelections.size >= 64) throw error('PICKER_LIMIT', 'Too many pending native selections', 429)
           const requestId = randomUUID()
           const expiresAt = now() + 120_000
@@ -407,18 +581,35 @@ export function createEGDeskFileHttpAdapter({ draftDirectory, projectDirectory, 
         if (!grant || grant.owner !== owner || grant.channel !== channel) throw error('PICKER_GRANT_EXPIRED', 'Native picker request is expired or already consumed', 409)
         pickerRequests.delete(body.requestId)
         if (body.cancelled === true) return { status: 200, body: { ok: true, result: { cancelled: true } } }
+        if (grant.purpose === 'chat-file') {
+          // One picked file for one attachment of one conversation. It is kept
+          // apart from folder selections, so it can never register a root.
+          if (!body.clientThreadId || !body.attachmentId) throw error('INVALID_ID', 'A picked chat file needs its conversation and attachment')
+          const identity = await pickedFileIdentity(body.absolutePath)
+          if (!identity) throw error('INVALID_PICKER_PATH', 'Native picker must return one regular file')
+          if (closed) throw error('ADAPTER_CLOSED', 'File adapter is closed', 503)
+          while (pickedFiles.size >= 64) pickedFiles.delete(pickedFiles.keys().next().value)
+          const selectionId = randomUUID(), expiresAt = now() + PICKED_FILE_MS
+          pickedFiles.set(selectionId, { owner, clientThreadId: body.clientThreadId, attachmentId: body.attachmentId, expiresAt, identity })
+          return { status: 200, body: { ok: true, result: { selectionId, expiresAt } } }
+        }
         const cleanPath = normalizePickerDirectoryPath(body.absolutePath)
         if (!cleanPath) throw error('INVALID_PICKER_PATH', 'Native picker must return an absolute directory path')
         const selectionId = randomUUID()
         pickerSelections.set(selectionId, { ...grant, absolutePath: cleanPath })
         return { status: 200, body: { ok: true, result: { selectionId, expiresAt: grant.expiresAt } } }
       }
+      if (AGENT_PROJECT_OPERATIONS.has(operation)) return { status: 200, body: { ok: true, result: await agentProjectOperation(operation, body, { owner, request, context }) } }
       if (PROJECT_OPERATIONS.has(operation)) return { status: 200, body: { ok: true, result: await projectOperation(operation, body, { owner, request, context }) } }
       const { service } = await entryForOwner(owner)
       let result
       if (operation === 'registerRoot') {
         const selectedPath = await consumeSelection(body.selectionId, owner, request, context)
         result = selectedPath == null ? { cancelled: true } : await service.registerRoot(selectedPath)
+      } else if (operation === 'releaseRoot') {
+        const projects = await projectStores.get(owner)
+        const kept = [...(projects?.roots.values() ?? [])].some(root => root.rootId === body.rootId)
+        result = { released: service.releaseRoot(body.rootId, { left: true, kept }) }
       } else result = await service[operation](body)
       return { status: 200, body: { ok: true, result } }
     } catch (cause) { return responseError(cause) }
@@ -463,6 +654,17 @@ export function createEGDeskFileHttpAdapter({ draftDirectory, projectDirectory, 
     const source = await service.resolveCaptureSource(captureRef)
     assertActive()
     return source
+  }
+
+  // Backend-only: what was picked for exactly this attachment, or null. The
+  // same bytes may be captured again (a send that failed), nothing else may.
+  // A room it was lent to for one capture (inspectFileProjectAccess below) counts as the room it was picked in.
+  function resolvePickedFile({ ownerScope, selectionId, clientThreadId, attachmentId, path: canonical } = {}) {
+    if (closed || ownerScope !== localOwner || typeof selectionId !== 'string') return null
+    prunePickers()
+    const grant = pickedFiles.get(selectionId)
+    if (!grant || grant.owner !== localOwner || (grant.clientThreadId !== clientThreadId && !grant.lent?.has(clientThreadId)) || grant.attachmentId !== attachmentId || grant.identity.path !== canonical) return null
+    return grant.identity
   }
 
   // Backend-only (2-E wires it into the Agent's working folder and allowed
@@ -565,7 +767,7 @@ export function createEGDeskFileHttpAdapter({ draftDirectory, projectDirectory, 
           selected.identity?.dev === p.fsIdentity?.dev && selected.identity?.ino === p.fsIdentity?.ino
       } catch { return false }
     }
-    const candidates = projects.store.list().filter(project => project.workspaceRoot === p.startCwd)
+    const candidates = projects.store.list().filter(project => project.workspaceRoot === p.startCwd && projects.store.placed?.(project.id) !== false)
     let changed = false
     for (const project of candidates) {
       if (project.identity.dev !== p.fsIdentity?.dev || project.identity.ino !== p.fsIdentity?.ino) { changed = true; continue }
@@ -578,7 +780,8 @@ export function createEGDeskFileHttpAdapter({ draftDirectory, projectDirectory, 
       const validId = value => typeof value === 'string' && value.trim() && value.length <= 300 && !value.includes('\0')
       if (!validId(publicRoot.rootId) || !validId(publicRoot.directoryId) || typeof publicRoot.displayPath !== 'string' ||
           !path.isAbsolute(publicRoot.displayPath) || publicRoot.displayPath.length > 4096 || publicRoot.displayPath.includes('\0')) continue
-      const described = await service.describeRoot(publicRoot.rootId).catch(() => null)
+      // A File card asks this at every look, and a person who opens a file of the run too.
+      const described = await service.describeRoot(publicRoot.rootId, { inTurn: true, patient: true }).catch(() => null)
       assertActive()
       if (!described || !sameFolder(described, project)) { changed = true; continue }
       // Check authorization again after the filesystem await. A detached or
@@ -600,9 +803,157 @@ export function createEGDeskFileHttpAdapter({ draftDirectory, projectDirectory, 
     owners.clear()
     for (const result of await Promise.allSettled(projectStores.values())) if (result.status === 'fulfilled') await result.value.store.close?.()
     projectStores.clear()
-    pickerRequests.clear(); pickerSelections.clear(); pickerChannels.clear()
+    pickerRequests.clear(); pickerSelections.clear(); pickerChannels.clear(); pickedFiles.clear()
   }
-  return { dispatch, handle, registerAuthorizedRoot, resolveCaptureSource, resolveProjectWorkspace, resolveRunProjectOrigin, close, endpoints: EGDESK_FILE_ENDPOINTS }
+
+  // Backend-only (only with agentProjects: true): fast store lookup of an Agent's project
+  // state (entrusted / withdrawn / unknown, and whether it has a folder) without touching disk.
+  async function inspectAgentProject({ ownerScope, agentId, projectId } = {}) {
+    if (agentProjects !== true) return null
+    const owner = boundOwner(ownerScope)
+    const { store } = await projectsForOwner(owner)
+    return store.agentProject({ agentId, projectId })
+  }
+
+  // Backend-only (only with agentProjects: true): opens the project records once, then answers at once, so that a check right before sending can ask again.
+  // null: Agents have no projects here; it throws when the records cannot be opened just now.
+  // holders: the Agents that have the project of this folder now, if the folder there still is the one that was given (a look at the disk, so a promise).
+  // projectIn: the project this Agent has, or had, that this folder is in; one taken back is told too. state: entrusted, withdrawn or unknown.
+  async function openAgentProjectReader({ ownerScope } = {}) {
+    if (agentProjects !== true) return null
+    const owner = boundOwner(ownerScope)
+    const { service } = await entryForOwner(owner)
+    const { store } = await projectsForOwner(owner)
+    return Object.freeze({
+      async holders(folder) {
+        const given = store.everyProject().filter(project => project.workspaceRoot != null && project.workspaceRoot === folder)
+          .flatMap(({ projectId, agents }) => agents.map(({ agentId }) => store.agentProject({ agentId, projectId })))
+        const found = []
+        for (const row of given) if (row.status === 'entrusted' && row.workspaceRoot === folder && await service.writtenFolderState(row).catch(() => null) === 'connected') found.push({ agentId: row.agentId, projectId: row.projectId })
+        return found
+      },
+      projectIn(agentId, folder) {
+        const has = rows => rows.some(row => row.agentId === agentId)
+        return store.everyProject().filter(({ workspaceRoot, agents, withdrawn }) => workspaceRoot != null && (has(agents) || has(withdrawn)) && (folder === workspaceRoot || folder.startsWith(`${workspaceRoot}${path.sep}`)))
+          .sort((a, b) => b.workspaceRoot.length - a.workspaceRoot.length || has(b.agents) - has(a.agents))[0]?.projectId ?? null
+      },
+      state: (agentId, projectId) => store.agentProject({ agentId, projectId }),
+      // The same words as inspectFileProjectAccess, for a project that is known by its ID: entrusted, withdrawn, held (another Agent's) or open. Here too a
+      // project nobody has any more leaves it to the folder around it.
+      access(agentId, projectId) {
+        const every = store.everyProject(), named = every.find(project => project.projectId === projectId)
+        const say = projects => {
+          const mine = projects.map(project => store.agentProject({ agentId, projectId: project.projectId }).status)
+          return ['entrusted', 'withdrawn'].find(status => mine.includes(status)) ?? (projects.some(({ agents }) => agents.length) ? 'held' : null)
+        }
+        let found = named ? say([named]) : null
+        for (let folder = named?.workspaceRoot ?? null; !found && folder; folder = path.dirname(folder) === folder ? null : path.dirname(folder)) found = say(every.filter(({ workspaceRoot }) => workspaceRoot === folder))
+        return found ?? 'open'
+      },
+    })
+  }
+
+  // Backend-only: one file of a message that goes to several Agents. Which file it is and whose project it is in are read here and never taken from the
+  // caller: from the working copy's own record (captureRef), or from the file named over the picker channel for this room and attachment (a path inside
+  // `roots`, the folders this app may read anyway, needs no picking). Flag EGDESK_MULTIMODAL_DOCS: who names a pick is held to that very pick there too, and to
+  // the file itself and no link to it, as in a capture (ImmutableContextStore.capture).
+  // access(agentId): entrusted, withdrawn, held (the project is another Agent's) or open. The records are read anew at every call and it answers at once, so
+  // that a check right before sending can ask again. The nearest project folder above the file counts; it is known by its place, or by dev/ino if it was moved.
+  // One that nobody has any more, and that was not taken back from this Agent, says nothing: the next folder above decides.
+  // lend(room): the picked file may be captured for a member's own conversation until the returned function is called. read(): the bytes, or a refusal.
+  // unchanged(sha256): are these the bytes the file had when it was looked at here? (A working copy is held to its own head and revision instead.)
+  // document: of a document open in a File Card, whose bytes are its words already: { format, truncated }.
+  async function inspectFileProjectAccess({ ownerScope, clientThreadId, attachmentId, path: requested, pickedFileId, captureRef, roots = [] } = {}) {
+    const owner = boundOwner(ownerScope)
+    const refuseProtected = (...names) => { if (names.some(name => name && isProtectedFilePath(name))) throw error('SOURCE_UNAVAILABLE', 'This file is protected and is never shown to an Agent', 403) }
+    let name, place = null, grant = null, identity = null, document = null, read, unchanged = () => true
+    if (captureRef !== undefined) {
+      const { service } = await entryForOwner(owner)
+      const source = await service.resolveCaptureSource(captureRef)
+      name = source.name
+      document = source.document ?? null
+      // The place is not known after a restart, until its folder is open again.
+      const folder = source.location ? await service.describeRoot(source.location.rootId).then(root => root.absolutePath, () => null) : null
+      if (folder !== null) place = path.join(folder, source.location.relativePath)
+      refuseProtected(name, source.location?.relativePath, place)
+      read = async () => source.bytes
+    } else {
+      place = await verifyLocalFile(requested)
+      if (!place) throw error('SOURCE_UNAVAILABLE', 'Selected local file is protected, missing or cannot be opened', 403)
+      refuseProtected(requested, place)
+      const named = multimodalDocs === true && pickedFileId !== undefined
+      if (!named || await fs.lstat(requested).then(info => info.isFile(), () => false)) identity = resolvePickedFile({ ownerScope: owner, selectionId: pickedFileId, clientThreadId, attachmentId, path: place })
+      if (identity) grant = pickedFiles.get(pickedFileId)
+      else {
+        const open = named ? [] : await Promise.all(roots.map(root => fs.realpath(root).catch(() => null)))
+        if (!open.some(root => root !== null && place.startsWith(`${root}${path.sep}`))) throw error('SOURCE_OUTSIDE_ROOT', 'Pick this file in this conversation again', 403)
+        identity = await contentIdentity(place)
+        if (!identity) throw error('SOURCE_UNAVAILABLE', 'Selected local file cannot be opened', 403)
+      }
+      name = path.basename(place)
+      unchanged = sha256 => identity.sha256 !== null && sha256 === identity.sha256
+      read = async () => {
+        const handle = await fs.open(place, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW || 0) | (fsConstants.O_NONBLOCK || 0))
+        try {
+          const info = await handle.stat({ bigint: true })
+          if (!info.isFile() || String(info.dev) !== identity.dev || String(info.ino) !== identity.ino || (grant && info.nlink > 1n)) throw error('SOURCE_CHANGED', 'The file was replaced; pick it again', 409)
+          if (info.size > BigInt(PICKED_FILE_HASH_BYTES)) throw error('FILE_TOO_LARGE', 'This file is too large to be read here', 413)
+          const bytes = await handle.readFile()
+          if (!unchanged(createHash('sha256').update(bytes).digest('hex'))) throw error('SOURCE_CHANGED', 'The file was changed; pick it again', 409)
+          return bytes
+        } finally { await handle.close() }
+      }
+    }
+    // The folders above it, nearest first, as they are now: a slow disk is waited for here and never in access().
+    const above = []
+    for (let folder = place && path.dirname(place); folder; folder = path.dirname(folder) === folder ? null : path.dirname(folder)) {
+      const info = await fs.lstat(folder, { bigint: true }).catch(() => null)
+      above.push({ folder, dev: info && String(info.dev), ino: info && String(info.ino) })
+    }
+    const store = agentProjects === true ? (await projectsForOwner(owner)).store : null
+    const isAt = (at, row) => row?.workspaceRoot === at.folder || Boolean(at.ino && row?.identity?.ino === at.ino && row.identity.dev === at.dev)
+    function access(agentId) {
+      if (!store) return 'open'
+      const projects = store.everyProject().map(({ projectId, workspaceRoot, agents, withdrawn }) => {
+        const rowOf = row => store.agentProject({ agentId: row.agentId, projectId })
+        return { own: store.agentProject({ agentId, projectId }), folders: [{ workspaceRoot }, store.get(projectId)], holders: agents.map(rowOf), former: withdrawn.map(rowOf) }
+      })
+      if (place === null) return projects.every(({ own, holders }) => own.status === 'entrusted' || (own.status === 'unknown' && !holders.length)) ? 'open' : 'held'
+      for (const at of above) {
+        const there = rows => rows.some(row => isAt(at, row))
+        const here = projects.filter(({ folders, holders, former }) => there([...folders, ...holders, ...former]))
+        if (here.some(({ own }) => own.status === 'entrusted' && own.identity?.dev === at.dev && own.identity?.ino === at.ino)) return 'entrusted'
+        if (here.some(({ own }) => own.status === 'withdrawn')) return 'withdrawn'
+        if (here.some(({ folders, holders }) => holders.length && there([...folders, ...holders]))) return 'held'
+      }
+      return 'open'
+    }
+    function lend(room) {
+      if (!grant) return () => {}
+      grant.lent ??= new Map()
+      grant.lent.set(room, (grant.lent.get(room) ?? 0) + 1)
+      return () => { const left = grant.lent.get(room) - 1; if (left > 0) grant.lent.set(room, left); else grant.lent.delete(room) }
+    }
+    return Object.freeze({ name, access, lend, read, unchanged, ...(document ? { document } : {}) })
+  }
+
+  async function bindAgentProjectRoom({ ownerScope, agentId, projectId, roomId } = {}) {
+    if (agentProjects !== true) throw error('NOT_FOUND', 'Unknown file operation', 404)
+    const owner = boundOwner(ownerScope)
+    return bindAgentProjectRoomImpl({ owner, agentId, projectId, roomId })
+  }
+
+  async function unbindAgentProjectRoom({ ownerScope, roomId } = {}) {
+    if (agentProjects !== true) return false
+    const owner = boundOwner(ownerScope)
+    const { service } = await entryForOwner(owner)
+    const projects = await projectsForOwner(owner)
+    const removed = projects.store.inheritRoom({ roomId })
+    releaseUnusedRoots(service, projects)
+    return removed
+  }
+
+  return { dispatch, handle, registerAuthorizedRoot, resolveCaptureSource, resolvePickedFile, resolveProjectWorkspace, resolveRunProjectOrigin, inspectAgentProject, openAgentProjectReader, inspectFileProjectAccess, bindAgentProjectRoom, unbindAgentProjectRoom, close, endpoints: EGDESK_FILE_ENDPOINTS }
 }
 
 export async function handleEGDeskFiles(req, res, { adapter, ...context } = {}) {

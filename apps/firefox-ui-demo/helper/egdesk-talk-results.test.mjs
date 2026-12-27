@@ -186,8 +186,15 @@ test('wiring (static): the bridge reads the flag, gives the reader only while it
   const mine = /talkResults|TALK_RESULTS|EGDESK_TALK_RESULTS_TO_ENGINE/
   const cur = range(readFileSync(path.join(appDir, 'helper/codex-chat-runtime.mjs'), 'utf8')), was = range(base('helper/codex-chat-runtime.mjs'))
   const added = ', ...(talkResults ? { [TALK_RESULTS_KEY]: talkResults } : {})'
+  const otherProjectLines = new Set([
+    "    // Design §4.3 (flag EGDESK_AGENT_PROJECTS): spoken-only lines from this Agent's other project rooms since the last message here. Off: nothing is read or added.",
+    '    const otherProjectTalk = bounded ? null : this.recentOtherProjectTalk(context, body)',
+    '      ...(otherProjectTalk ? { [AGENT_OTHER_PROJECT_TALK_KEY]: otherProjectTalk } : {}),',
+  ])
   assert.equal(cur.filter(l => l.includes(added)).length, 1)
-  assert.deepEqual(cur.map(l => l.replace(added, '').replace('usable: this.talkFlowsUsable(), ', '')).filter(l => !mine.test(l)), was, 'outside the added lines the range is the base')
+  for (const expectedLine of otherProjectLines) assert.equal(cur.filter(l => l === expectedLine).length, 1, expectedLine)
+  assert.deepEqual(cur.map(l => l.replace(added, '').replace('usable: this.talkFlowsUsable(), ', '').replace("efforts: engine.id !== 'antigravity', ", '')
+    .replace("...(untoldCommand ? { [APPROVAL_RESULT_KEY]: untoldCommand.join('\\n\\n') } : {}), ", '')).filter(l => !mine.test(l) && !otherProjectLines.has(l)), was, 'outside the added lines the range is the base') // 17e7bf583: a command that ran without an answer is told in the next turn; its key stands in the same line; 2f9f41039: EGDESK_AGENT_PROJECTS spoken-only other-project continuity lines
   assert.equal(was.some(l => mine.test(l)), false)
   const runtime = readFileSync(path.join(appDir, 'helper/codex-chat-runtime.mjs'), 'utf8')
   assert.match(runtime, /if \(!bounded && !context\.stateless && this\.talkResults\) \{/, 'nothing is read or awaited without a reader')

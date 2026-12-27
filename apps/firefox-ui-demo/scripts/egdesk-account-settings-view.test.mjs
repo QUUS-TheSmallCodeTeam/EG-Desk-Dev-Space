@@ -329,7 +329,7 @@ test('decision model section: unknown offline, key hint only, Korean verificatio
   assert.equal(empty.canSave, true);
   assert.equal(empty.canDelete, false);
   assert.match(empty.scopeNote, /직접 고르거나 로컬 기록/);
-  assert.match(empty.invocationNote, /실행 기록이 아닙니다/);
+  assert.equal(Object.values(empty).some(value => /실행 기록/.test(String(value))), false, 'choosing a mode is not mistaken for a run record, so nothing says so');
   assert.match(empty.keyActionNote, /키 확인을 위해 OpenAI에 요청/);
   assert.match(empty.modeNote, /OpenAI Decisions를 사용하지 않습니다/);
   assert.match(View.decisionSettingsView({ configured: true, mode: 'on', budget: { inputTokens: 10, cap: 10 } }, { connected: true }).modeNote, /한도에 도달/);
@@ -954,7 +954,7 @@ test('Settings Tab 1 local quota reset windows: countdown, validation, payload c
   // Exact plain Korean description + D1 합니다체 + zero em-dash + zero dev jargon
   assert.equal(
     View.LOCAL_QUOTA_SETTINGS_COPY.description,
-    '초기화 전 남은 구독 사용량을 적어두면 자원 현황과 기억 시간축에 함께 반영됩니다. 유료 크레딧은 자동 보호됩니다.',
+    '초기화 전 남은 구독 사용량을 적어두면 자원 현황과 기억 시간축에 함께 반영됩니다.',
   );
   const collectCopy = obj => Object.values(obj).flatMap(v => typeof v === 'string' ? [v] : typeof v === 'function' ? [v('Claude 주간')] : (v && typeof v === 'object' ? collectCopy(v) : []));
   const allCopy = collectCopy(View.LOCAL_QUOTA_SETTINGS_COPY).join('\n');
@@ -1079,8 +1079,21 @@ test('Settings Tab 1 local quota section: live GET render, POST add, DELETE remo
   const hoursInput = nodes.find(n => n.data.testid === 'settings-local-quota-hours');
   assert.equal(nameInput.props.placeholder, '예: Claude 주간');
   assert.equal(nameInput.props.maxlength, '40');
-  assert.equal(pctInput.value, '75');
-  assert.equal(hoursInput.value, '24');
+  assert.equal(pctInput.value, '', 'nobody measured this: it starts empty');
+  assert.equal(hoursInput.value, '', 'nobody measured this: it starts empty');
+
+  // A name alone is not enough: the two unknown numbers stop the save one at a time and are never filled in.
+  await api.submitLocalQuota({ name: 'Antigravity 일간', remainingPct: '', resetHours: '' });
+  assert.equal(requests.length, 1, 'no POST without the remaining share');
+  const quotaNode = testid => walk(rendered).find(n => n.data.testid === testid);
+  assert.equal(textOf(quotaNode('settings-local-quota-feedback')), View.LOCAL_QUOTA_SETTINGS_COPY.errors.invalidPct);
+  assert.equal(focused.at(-1), 'settings-local-quota-pct');
+  assert.deepEqual(['name', 'pct', 'hours'].map(key => quotaNode(`settings-local-quota-${key}`).value), ['Antigravity 일간', '', ''], 'the boxes stay empty after the refusal');
+  await api.submitLocalQuota({ name: 'Antigravity 일간', remainingPct: '65', resetHours: '' });
+  assert.equal(requests.length, 1, 'no POST without the hours');
+  assert.equal(textOf(quotaNode('settings-local-quota-feedback')), View.LOCAL_QUOTA_SETTINGS_COPY.errors.invalidHours);
+  assert.equal(focused.at(-1), 'settings-local-quota-hours');
+  assert.deepEqual(['pct', 'hours'].map(key => quotaNode(`settings-local-quota-${key}`).value), ['65', ''], 'what was typed stays, what was not stays empty');
   nameInput.props.oninput({ target: { value: 'Antigravity 일간' } });
   pctInput.props.oninput({ target: { value: '65' } });
   hoursInput.props.oninput({ target: { value: '6' } });
@@ -1102,6 +1115,7 @@ test('Settings Tab 1 local quota section: live GET render, POST add, DELETE remo
   assert.match(textOf(rows[0]), /Antigravity 일간/);
   assert.match(textOf(rows[0]), /65% 남음/);
   assert.match(textOf(rows[0]), /6시간 후 초기화/);
+  assert.deepEqual(['name', 'pct', 'hours'].map(key => quotaNode(`settings-local-quota-${key}`).value), ['', '', ''], 'the numbers just saved are not carried to the next service');
 
   // 4. 1-click [삭제] sends DELETE /v1/resource-utilization/quotas/:id, removes row, and notifies gadget/ontology
   const deleteBtn = nodes.find(n => n.data.testid === 'settings-local-quota-delete' && n.data.quotaId === 'claude-weekly');

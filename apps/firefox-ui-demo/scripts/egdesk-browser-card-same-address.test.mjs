@@ -63,7 +63,7 @@ function geckoBrowser(localName) {
   return { browser, loads, calls, pageMovesTo }
 }
 
-function browserCard({ startUrl = DDG, homeUrl = DDG, localName = 'browser' } = {}) {
+function browserCard({ startUrl = DDG, homeUrl = DDG, localName = 'browser', signin = false } = {}) {
   const gecko = geckoBrowser(localName)
   gecko.browser.setAttribute('src', startUrl) // spawnBrowserCard: the Card's first address
   const browserState = { uri: startUrl, title: '', loading: false, canGoBack: false, canGoForward: false,
@@ -74,7 +74,7 @@ function browserCard({ startUrl = DDG, homeUrl = DDG, localName = 'browser' } = 
     'window', 'normalizeBrowserNavigationUri', 'browserSecurityKind', 'browserDisplayHost', 'browserVisibleAddress',
     'bindCardSourceRef', 'sourceForBrowser', 'setBrowserLoading', 'markAgendaDirty', 'syncBrowserChrome',
     'getBrowserStateSnapshot', 'reportBrowserLocation', 'readArrivedBrowserUri', 'readBrowserTitle',
-    'browserIdentity', 'browserIdentityUsable', 'browserIdentityModule', 'boardNotice',
+    'browserIdentity', 'browserIdentityUsable', 'browserIdentityModule', 'boardNotice', 'signinGuardOn',
     `let agentNavigationGuard = null;\n${historySource}\n${syncSource}\n${navigationSource}\n` +
     'return { navigate: navigateBrowser, home: () => navigateBrowser(browserState.homeUrl), back: goBrowserBack, ' +
     'forward: goBrowserForward, sync: () => syncBrowserStateFromBrowser({ markDirtyOnLocationChange: true }), loadBrowserUri }')(
@@ -87,7 +87,7 @@ function browserCard({ startUrl = DDG, homeUrl = DDG, localName = 'browser' } = 
     () => {}, () => gecko.browser.currentURI.spec, () => '',
     { userContextId: CONTAINER }, () => true,
     () => ({ browserUserContextId: browser => browser.browsingContext.originAttributes.userContextId }),
-    message => notices.push(message))
+    message => notices.push(message), () => signin)
   return { ...gecko, browserState, controls, notices, urlInput }
 }
 
@@ -206,8 +206,83 @@ test('every explicit move reaches this load; Card creation and the sign-in Card 
   const enter = between("    urlInput.addEventListener('keydown', (ev) => {", "    urlInput.addEventListener('focus', () => {")
   assert.match(enter, /navigateBrowser\(url\);/)
   const moves = between('    const navigateBrowser = (rawUrl, navOptions = {}) => {', '    const reloadBrowser = () => {')
-  assert.equal(moves.split('loadBrowserUri(url);').length - 1, 3, 'address, back and forward')
+  assert.equal(moves.split('loadBrowserUri(url);').length - 1, 1, 'address')
+  assert.equal(moves.split('travelBrowserHistory(url, ').length - 1, 2, 'back and forward: the kept page, else this load')
   assert.equal(source.split("removeAttribute('src')").length - 1, 1, 'only loadBrowserUri clears src')
   assert.match(source, /if \(!options\.deferInitialLoad\) xulBrowser\.setAttribute\('src', normalizedUrl\);/)
   assert.match(source, /existing\._xulBrowser\?\.setAttribute\('src', url\);/)
+})
+
+test('back and forward return to the page this <browser> still holds, not to a new load of its address', () => {
+  const card = browserCard({ startUrl: DDG })
+  const next = `${RESULTS}&s=10`
+  const kept = [DDG, RESULTS, next]
+  let index = 2, requested = -1
+  const jumps = []
+  card.browser.browsingContext.sessionHistory = {
+    get index() { return index }, get requestedIndex() { return requested }, get count() { return kept.length },
+    getEntryAtIndex: at => ({ URI: { spec: kept[at] } }),
+  }
+  card.browser.gotoIndex = at => { jumps.push(at); requested = at }
+  const arrive = () => { index = requested; requested = -1; card.pageMovesTo(kept[index]); card.controls.sync() }
+  for (const url of kept.slice(1)) { card.pageMovesTo(url); card.controls.sync() }
+  const before = card.loads.length
+
+  card.controls.back()
+  arrive()
+  agree(card, RESULTS, 'back')
+  card.controls.forward()
+  arrive()
+  agree(card, next, 'forward')
+  // Pressed twice before the first page arrives: two steps, not the same one again.
+  card.controls.back()
+  card.controls.back()
+  arrive()
+  agree(card, DDG, 'back twice')
+  assert.deepEqual(jumps, [1, 2, 1, 0])
+  assert.equal(card.loads.length, before, 'nothing was loaded anew: the reading place and typed text are kept')
+  assert.equal(card.browserState.historyIndex, 0)
+  assert.equal(card.browserState.history.length, 3)
+
+  // What the <browser> holds one step away is another page: the Card's own address is loaded, as before.
+  kept[1] = 'https://elsewhere.example/'
+  card.controls.forward()
+  assert.deepEqual(card.loads.slice(before).map(load => load.url), [RESULTS])
+  assert.equal(jumps.length, 4)
+})
+
+test('back leaves a page that was reached through another address instead of coming to it again', () => {
+  const typed = 'http://naver.example/', landed = 'https://www.naver.example/'
+  const open = ({ signin = false } = {}) => {
+    const card = browserCard({ startUrl: DDG, signin })
+    const kept = [DDG]
+    const history = { index: 0, requestedIndex: -1, get count() { return kept.length }, getEntryAtIndex: at => ({ URI: { spec: kept[at] } }) }
+    card.browser.browsingContext.sessionHistory = history
+    card.browser.gotoIndex = at => { history.index = at; card.pageMovesTo(kept[at]); card.controls.sync() }
+    const arrive = url => { kept.splice(history.index + 1); history.index = kept.push(url) - 1; card.pageMovesTo(url); card.controls.sync() }
+    return { card, history, arrive }
+  }
+  const { card, arrive } = open()
+  card.controls.navigate(typed)
+  arrive(landed)
+  assert.deepEqual(card.browserState.history, [DDG, landed], 'the address that only sent the person on is not a step')
+  card.controls.back()
+  agree(card, DDG, 'one press leaves')
+  assert.equal(card.browserState.canGoBack, false)
+  card.controls.forward()
+  agree(card, landed, 'forward')
+
+  // A frame inside moved (the same address twice) and a page the Card may not open: one step past both.
+  arrive(landed)
+  arrive('https://www.naver.example/next')
+  assert.deepEqual(card.browserState.history, [DDG, landed, 'https://www.naver.example/next'])
+  card.controls.back()
+  card.controls.back()
+  agree(card, DDG, 'two presses')
+
+  // A card that signs in keeps its own list: its addresses are taken out of it.
+  const kept = open({ signin: true })
+  kept.card.controls.navigate(typed)
+  kept.arrive(landed)
+  assert.deepEqual(kept.card.browserState.history, [DDG, typed, landed])
 })

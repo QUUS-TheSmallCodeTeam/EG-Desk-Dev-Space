@@ -472,9 +472,9 @@ export function assertRoomFolderUiEvidence(ui, expected, original, workspace) {
   assert.equal(ui.clearPrepared.roomProject.saveDisabled, false);
   assert.equal(ui.cleared.roomProject.currentSource, 'board'); assert.equal(ui.cleared.roomProject.currentStatus, 'connected');
   assert.ok(ui.cleared.roomProject.savedText.includes('지정 해제됨'));
-  for (const [key, source, location] of [['roomRevealed', '방 기본', workspace], ['boardRevealed', 'Board 상속', expected.displayPath]]) {
-    const sample = ui[key]; assert.equal(sample.target, null);
-    assert.ok(textFragmentsVisible(sample.projectSourcePaint, source)); assert.ok(sample.openerDescription.includes(location));
+  for (const [key, source, location] of [['roomRevealed', 'room', workspace], ['boardRevealed', 'board', expected.displayPath]]) {
+    assert.equal(ui[key].target, null);
+    assert.ok(roomDefaultShown(ui[key], source, location), `${key}: the run project panel names the default and its full path`);
   }
   return true;
 }
@@ -483,6 +483,16 @@ export function roomProjectDetailsVisible(room, expected) {
   const paint = room?.detailsPaint;
   return room?.selectedBoardId === expected.boardId && room.saveDisabled === false &&
     typeof paint?.text === 'string' && paint.text.includes(expected.title) && paint.text.includes(expected.displayPath) &&
+    textFragmentsVisible(paint, paint.text);
+}
+
+// The composer has no line for a project the Board or the room decides. The room's '···' menu opens the panel that names it.
+export const ROOM_MENU = '.egd-codex-conversation-menu-trigger';
+const ROOM_DEFAULT_LABELS = Object.freeze({ board: '보드 상속', room: '방 기본' });
+export function roomDefaultShown(sample, source, displayPath, title = '') {
+  const paint = sample?.roomProject?.effectivePaint;
+  return sample?.openerCount === 0 && sample.roomProject.effectiveSource === source &&
+    typeof paint?.text === 'string' && paint.text.includes(`${ROOM_DEFAULT_LABELS[source]} · ${title}`) && paint.text.includes(displayPath) &&
     textFragmentsVisible(paint, paint.text);
 }
 
@@ -514,9 +524,7 @@ export function assertRoomDefaultUiEvidence(ui, expected, original) {
   for (const key of ['saved', 'overrideCleared', 'reopenedClosed']) {
     const sample = ui[key];
     assert.equal(sample.target, null); assert.equal(sample.removeBox, null);
-    assert.ok(sourceVisible(sample, 'Board 상속'), 'clearing a request override must reveal the saved Board default, not none');
-    assert.ok(sample.openerText.includes(expected.title));
-    assert.ok(sample.openerDescription.includes(expected.displayPath));
+    assert.ok(roomDefaultShown(sample, 'board', expected.displayPath, expected.title), 'clearing a request override must reveal the saved Board default, not none');
   }
   assert.ok(ui.overrideCleared.draftRevision > ui.overrideApplied.draftRevision);
   assert.equal(ui.reopened.draftRevision, ui.overrideCleared.draftRevision);
@@ -1449,7 +1457,8 @@ export async function runProjectFileFlow({ harness, result, check }, { profile, 
       }
     };
     const openPanel = async () => {
-      await click(testid('chat-project-open'), 'open actual Chat request-project selector');
+      await click(ROOM_MENU, 'open the room menu that holds the run project');
+      await click(testid('chat-thread-project'), 'open actual Chat request-project selector');
       const opened = await waitChat(value => !!value.panel && value.panel.threadId === value.threadId, 'project-panel-open');
       (chatProof.panelEntries ||= []).push(opened);
       check('project panel first entry exposes only request Apply/Cancel outside its scroll body',
@@ -1529,7 +1538,7 @@ export async function runProjectFileFlow({ harness, result, check }, { profile, 
     }
     const beforeNewRoom = await state(), newRoomStartedAt = Date.now();
     const newRoomAction = await click('.egd-codex-thread-home-new', 'create empty Chat through native new-room button');
-    chatProof.initial = await waitChat(value => value.openerCount === 1 && value.composerBox?.visible && value.composerThreadId === value.threadId);
+    chatProof.initial = await waitChat(value => value.openerCount === 0 && value.composerBox?.visible && value.composerThreadId === value.threadId);
     chatProof.roomReadWindows.push({ entry: 'new-room', startedAt: newRoomStartedAt, action: newRoomAction,
       observedAt: Date.now(), ui: chatProof.initial, beforeSequence: lastFileSequence(beforeNewRoom) });
     check('active Board is not inherited as Chat request authority', chatProof.initial.target === null &&
@@ -1597,6 +1606,10 @@ export async function runProjectFileFlow({ harness, result, check }, { profile, 
         await waitRoom('close-project-panel', value => !value.panel);
       }
     };
+    const readRoomDefault = async (phase, source, displayPath, title) => {
+      await openPanel();
+      return waitRoom(phase, value => value.target === null && !value.removeBox && roomDefaultShown(value, source, displayPath, title));
+    };
     const openRoomEditor = async () => {
       if (!(await observeProjectUi(harness)).chat.panel) await openPanel();
       const ready = await waitRoom('room-default-opener', value => value.roomProject.openBox?.visible);
@@ -1648,18 +1661,16 @@ export async function runProjectFileFlow({ harness, result, check }, { profile, 
     roomProof.ui.savedInPanel = await waitRoom('saved-default-current-label', value => value.roomProject.currentText.includes(expected.title) &&
       value.roomProject.currentSource === 'board' && value.roomProject.currentStatus === 'connected');
     await closeProjectPanel();
-    roomProof.ui.saved = await waitRoom('saved-default-chip', value => value.target === null &&
-      value.projectSourcePaint?.text.replace(/\s/g, '') === 'Board상속' && value.openerText.includes(expected.title));
+    roomProof.ui.saved = await readRoomDefault('saved-default-named', 'board', expected.displayPath, expected.title);
     await captureSupplement('chat-room-project-saved-1280x800', roomProof.ui.saved);
 
-    await openPanel();
     await chooseBoard();
     await click(testid('chat-project-apply'), 'apply request override above the saved room default');
     roomProof.ui.overrideApplied = await waitRoom('request-override-over-default', value => !value.panel &&
       value.target?.projectId === expected.projectId && value.projectSourcePaint?.text.replace(/\s/g, '') === '이번요청');
     await click(testid('chat-project-remove'), 'clear only the request override and reveal saved default');
-    roomProof.ui.overrideCleared = await waitRoom('default-revealed-after-remove', value => value.target === null && !value.removeBox &&
-      value.projectSourcePaint?.text.replace(/\s/g, '') === 'Board상속' && value.openerText.includes(expected.title));
+    roomProof.ui.overrideCleared = await readRoomDefault('default-revealed-after-remove', 'board', expected.displayPath, expected.title);
+    await closeProjectPanel();
     roomProof.overrideCleared = await state();
     roomProof.beforeReopenSequence = Math.max(0, ...roomProof.overrideCleared.fileRequests.map(row => row.sequence));
     await click('.egd-codex-conversation-back', 'leave the original room through native Back');
@@ -1679,8 +1690,8 @@ export async function runProjectFileFlow({ harness, result, check }, { profile, 
     await click(testid('chat-room-project-cancel'), 'close reopened default without saving again');
     await waitRoom('close-reopened-default', value => !value.roomProject.editorBox?.visible);
     await closeProjectPanel();
-    roomProof.ui.reopenedClosed = await waitRoom('reopened-default-chip', value => value.target === null &&
-      value.projectSourcePaint?.text.replace(/\s/g, '') === 'Board상속');
+    roomProof.ui.reopenedClosed = await readRoomDefault('reopened-default-named', 'board', expected.displayPath, expected.title);
+    await closeProjectPanel();
     roomProof.reopened = await state();
     check('D-X3 native Cancel/Save/override-clear/reopen stays bound to the original room and leaves the request draft intact',
       assertRoomDefaultUiEvidence(roomProof.ui, roomExpected, original));
@@ -1759,8 +1770,8 @@ export async function runProjectFileFlow({ harness, result, check }, { profile, 
     await captureSupplement('chat-room-folder-saved-request-still-effective-1280x800', folderProof.ui.saved);
     await closeProjectPanel();
     await click(testid('chat-project-remove'), 'remove only request override to reveal the saved room folder');
-    folderProof.ui.roomRevealed = await waitRoom('room-folder-effective', value => value.target === null &&
-      value.projectSourcePaint?.text === '방 기본' && value.openerDescription.includes(folderPath));
+    folderProof.ui.roomRevealed = await readRoomDefault('room-folder-effective', 'room', folderPath);
+    await closeProjectPanel();
     folderProof.ui.requestAgain = await applyRequestAgain();
     await openRoomEditor();
     await roomControl('chat-room-project-inherit', 'inheritBox', 'choose return to existing Board inheritance without detaching it');
@@ -1774,8 +1785,8 @@ export async function runProjectFileFlow({ harness, result, check }, { profile, 
     folderProof.cleared = await state();
     await closeProjectPanel();
     await click(testid('chat-project-remove'), 'reveal preserved Board inheritance after room override removal');
-    folderProof.ui.boardRevealed = await waitRoom('inherited-Board-effective', value => value.target === null &&
-      value.projectSourcePaint?.text === 'Board 상속' && value.openerDescription.includes(expected.displayPath));
+    folderProof.ui.boardRevealed = await readRoomDefault('inherited-Board-effective', 'board', expected.displayPath, expected.title);
+    await closeProjectPanel();
     check('native room folder Cancel/Save/clear preserve original room, request draft and full preview',
       assertRoomFolderUiEvidence(folderProof.ui, roomExpected, original, folderPath));
     folderProof.expectations = assertRoomFolderStoreEvidence(folderProof, roomExpected);

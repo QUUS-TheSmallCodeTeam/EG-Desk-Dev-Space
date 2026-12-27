@@ -915,6 +915,10 @@ test('run changes and command output are read from bridge memory without an acco
     [`/chat/run-changes?conversationId=${'x'.repeat(301)}&runId=r`, 400, 'INVALID_RUN_OUTPUT_QUERY'],
     [`/chat/run-changes?conversationId=nope&runId=nope`, 404, 'RUN_NOT_FOUND'],
     [`/chat/command-output?${ids}&itemId=cmd-9`, 404, 'COMMAND_OUTPUT_UNAVAILABLE'],
+    [`/chat/session-allows?${ids}`, 400, 'INVALID_RUN_OUTPUT_QUERY'],
+    [`/chat/session-allows?${ids}&approvalId=none`, 409, 'STALE_APPROVAL'],
+    [`/chat/approval-text?${ids}`, 400, 'INVALID_RUN_OUTPUT_QUERY'],
+    [`/chat/approval-text?${ids}&approvalId=none`, 409, 'STALE_APPROVAL'],
   ]) {
     const res = await get(target)
     assert.deepEqual([res.status, res.body.code], [status, code], target)
@@ -951,6 +955,22 @@ test('2-R routes: Board send, message sharing and sub-Agent hand-back reach thei
   const res = response()
   await bare(request(JSON.stringify({ clientThreadId: 'room-1', message: 'hi' }), {}, '/chat/board/send'), res, new URL('http://localhost/chat/board/send'))
   assert.deepEqual([res.status, res.body.code, res.body.accepted], [501, 'CHAT_ACTION_UNAVAILABLE', false])
+})
+
+test('a Board message stopped for its attachments answers with their names; every other error answer keeps its fields', async () => {
+  const names = [{ label: '계약.docx', code: 'SOURCE_OUTSIDE_ROOT' }]
+  const refuse = async extra => {
+    const res = response(), url = '/chat/board/send', chat = { sendBoard: async () => { throw Object.assign(new Error('The Board message was stopped'), { httpStatus: 403, code: 'SOURCE_OUTSIDE_ROOT', requestId: 'b-1' }, extra) } }
+    await createChatHttpHandler(chat, async () => {})(request(JSON.stringify({ clientThreadId: 'room-1', message: 'hi' }), {}, url), res, new URL(`http://localhost${url}`))
+    return [res.status, res.body]
+  }
+  const plain = { accepted: false, conversationId: '', requestId: 'b-1', code: 'SOURCE_OUTSIDE_ROOT', error: 'The Board message was stopped' }
+  assert.deepEqual(await refuse({}), [403, plain])
+  for (const deniedAttachments of ['계약.docx', null, [], [null], [undefined, 7, '계약.docx', {}, { label: '계약.docx' }, { label: null, code: 'SOURCE_OUTSIDE_ROOT' }]]) assert.deepEqual(await refuse({ deniedAttachments }), [403, plain])
+  assert.deepEqual(await refuse({ deniedAttachments: [null, ...names, {}] }), [403, { ...plain, deniedAttachments: names }])
+  for (const [httpStatus, status] of [[500, 500], [503, 503], [undefined, 500], [200, 500]]) assert.deepEqual(await refuse({ httpStatus, deniedAttachments: names }), [status, plain], 'a fault of EG-Desk itself is no refusal of a source')
+  // Only the name and the reason go out, whatever else the row holds.
+  assert.deepEqual(await refuse({ deniedAttachments: [{ label: '계약.docx', code: 'SOURCE_OUTSIDE_ROOT', path: '/private/folder/계약.docx' }] }), [403, { ...plain, deniedAttachments: names }])
 })
 
 test('CHAT-01: POST /chat/rooms/agent reaches setRoomAgent without an engine account check; a room never sent answers 404; a bridge without it answers 501', async () => {

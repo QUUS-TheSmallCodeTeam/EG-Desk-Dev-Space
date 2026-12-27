@@ -70,8 +70,8 @@ const SAFETY_GATE_KINDS = new Set([
   'confirm',
 ]);
 
-const PLAN_ENUM_STRIP_RE = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]/g;
-const normEnum = value => (typeof value === 'string' ? value.replace(PLAN_ENUM_STRIP_RE, '').trim().toLowerCase() : '');
+const PLAN_ENUM_STRIP_RE = /[\u0000-\u001f\u007f-\u009f\u034f\u115f\u1160\u180e\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\u3164\ufeff\uffa0\p{Cf}]/gu;
+const normEnum = value => (typeof value === 'string' ? value.normalize('NFKC').replace(PLAN_ENUM_STRIP_RE, '').trim().toLowerCase() : '');
 const safeShaInput = input => {
   if (input === null || input === undefined || typeof input === 'symbol') return '';
   if (typeof input === 'string') return input;
@@ -181,100 +181,172 @@ export function sha256Hex(input) {
 }
 
 export function planSingleApprovalEnabled(source = null) {
-  if (!source || typeof source !== 'object') return false;
-  if (source.capabilities && typeof source.capabilities === 'object') {
-    return Object.hasOwn(source.capabilities, PLAN_SINGLE_APPROVAL_CAPABILITY)
-      && source.capabilities[PLAN_SINGLE_APPROVAL_CAPABILITY] === true;
+  try {
+    if (!source || typeof source !== 'object') return false;
+    if (Object.hasOwn(source, 'capabilities')) {
+      const caps = source.capabilities;
+      if (caps && typeof caps === 'object') {
+        return Object.hasOwn(caps, PLAN_SINGLE_APPROVAL_CAPABILITY)
+          && caps[PLAN_SINGLE_APPROVAL_CAPABILITY] === true;
+      }
+    }
+    if (Object.hasOwn(source, 'env')) {
+      const env = source.env;
+      if (env && typeof env === 'object') {
+        return Object.hasOwn(env, PLAN_SINGLE_APPROVAL_FLAG)
+          && env[PLAN_SINGLE_APPROVAL_FLAG] === 'on';
+      }
+    }
+    return Object.hasOwn(source, PLAN_SINGLE_APPROVAL_CAPABILITY)
+      && source[PLAN_SINGLE_APPROVAL_CAPABILITY] === true;
+  } catch {
+    return false;
   }
-  if (source.env && typeof source.env === 'object') {
-    return Object.hasOwn(source.env, PLAN_SINGLE_APPROVAL_FLAG)
-      && source.env[PLAN_SINGLE_APPROVAL_FLAG] === 'on';
-  }
-  return Object.hasOwn(source, PLAN_SINGLE_APPROVAL_CAPABILITY)
-    && source[PLAN_SINGLE_APPROVAL_CAPABILITY] === true;
 }
 
 export function planVersionOf(plan) {
-  if (!plan || typeof plan !== 'object') return null;
-  if (typeof plan.version === 'string' && plan.version.length > 0) return plan.version;
-  if (Number.isSafeInteger(plan.version)) return String(plan.version);
-  if (typeof plan.rev === 'string' && plan.rev.length > 0) return plan.rev;
-  if (Number.isSafeInteger(plan.rev)) return String(plan.rev);
-  return null;
+  try {
+    if (!plan || typeof plan !== 'object' || Array.isArray(plan)) return null;
+    const rawVersion = plan.version;
+    if (typeof rawVersion === 'string' && rawVersion.length > 0) return rawVersion;
+    if (Number.isSafeInteger(rawVersion)) return String(rawVersion);
+    const rawRev = plan.rev;
+    if (typeof rawRev === 'string' && rawRev.length > 0) return rawRev;
+    if (Number.isSafeInteger(rawRev)) return String(rawRev);
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function readStr(obj, key) {
+  const value = obj[key];
+  return typeof value === 'string' ? value : null;
+}
+
+function readSafeInt(obj, key) {
+  const value = obj[key];
+  return Number.isSafeInteger(value) ? value : null;
+}
+
+function mapDenseArray(arr, fn) {
+  const len = arr.length;
+  const out = [];
+  for (let i = 0; i < len; i += 1) {
+    if (!Object.hasOwn(arr, i)) throw new Error('sparse_array');
+    out.push(fn(arr[i]));
+  }
+  return out;
 }
 
 function canonicalGateResponse(response) {
   if (!response || typeof response !== 'object' || Array.isArray(response)) return null;
+  const rawOptions = response.options;
   return {
-    kind: typeof response.kind === 'string' ? response.kind : null,
-    maxLength: Number.isSafeInteger(response.maxLength) ? response.maxLength : null,
-    options: Array.isArray(response.options)
-      ? response.options.map(option => (option && typeof option === 'object' ? {
-          id: typeof option.id === 'string' ? option.id : null,
-          label: typeof option.label === 'string' ? option.label : null,
+    kind: readStr(response, 'kind'),
+    maxLength: readSafeInt(response, 'maxLength'),
+    options: Array.isArray(rawOptions)
+      ? mapDenseArray(rawOptions, option => (option && typeof option === 'object' ? {
+          id: readStr(option, 'id'),
+          label: readStr(option, 'label'),
         } : null)).filter(Boolean)
       : [],
   };
 }
 
-function readSafetyFieldsOnce(obj, depth = 0) {
+const MAX_SAFETY_DEPTH = 8;
+
+function readSafetyFieldsOnce(obj, depth = 0, seen = null) {
   if (!obj || typeof obj !== 'object') return null;
-  const nested = depth < 2 && obj.safety && typeof obj.safety === 'object' && !Array.isArray(obj.safety)
-    ? readSafetyFieldsOnce(obj.safety, depth + 1)
-    : null;
+  const visited = seen || new Set();
+  visited.add(obj);
+  const rawNested = obj.safety;
+  let nested = null;
+  if (Array.isArray(rawNested)) {
+    throw new Error('invalid_safety');
+  }
+  if (rawNested && typeof rawNested === 'object' && !visited.has(rawNested)) {
+    if (depth >= MAX_SAFETY_DEPTH) {
+      throw new Error('safety_depth');
+    }
+    nested = readSafetyFieldsOnce(rawNested, depth + 1, visited);
+  }
   const base = {
-    prohibited: obj.prohibited === true || nested?.prohibited === true,
-    forbidden: obj.forbidden === true || nested?.forbidden === true,
-    p4Blocked: obj.p4Blocked === true || nested?.p4Blocked === true,
-    permissionDenied: obj.permissionDenied === true || nested?.permissionDenied === true,
-    authRequired: obj.authRequired === true || nested?.authRequired === true,
-    signedOut: obj.signedOut === true || nested?.signedOut === true,
-    authorityDenied: obj.authorityDenied === true || nested?.authorityDenied === true,
-    destructive: obj.destructive === true || nested?.destructive === true,
-    irreversible: obj.irreversible === true || nested?.irreversible === true,
-    externalSend: obj.externalSend === true || nested?.externalSend === true,
-    payment: obj.payment === true || nested?.payment === true,
-    highRisk: obj.highRisk === true || nested?.highRisk === true,
-    requiresExplicitConfirm: obj.requiresExplicitConfirm === true || nested?.requiresExplicitConfirm === true,
-    requireConfirm: obj.requireConfirm === true || nested?.requireConfirm === true,
-    approvalRequired: obj.approvalRequired === true || nested?.approvalRequired === true,
-    risk: typeof obj.risk === 'string' ? obj.risk : (nested?.risk ?? null),
-    riskLevel: typeof obj.riskLevel === 'string' ? obj.riskLevel : (nested?.riskLevel ?? null),
-    effect: typeof obj.effect === 'string' ? obj.effect : (nested?.effect ?? null),
-    actionClass: typeof obj.actionClass === 'string' ? obj.actionClass : (nested?.actionClass ?? null),
-    consequence: typeof obj.consequence === 'string' ? obj.consequence : (nested?.consequence ?? null),
-    policy: typeof obj.policy === 'string' ? obj.policy : (nested?.policy ?? null),
-    prohibitionPolicy: typeof obj.prohibitionPolicy === 'string' ? obj.prohibitionPolicy : (nested?.prohibitionPolicy ?? null),
-    permission: typeof obj.permission === 'string' ? obj.permission : (nested?.permission ?? null),
-    blockedBy: typeof obj.blockedBy === 'string' ? obj.blockedBy : (nested?.blockedBy ?? null),
+    prohibited: obj.prohibited === true,
+    forbidden: obj.forbidden === true,
+    p4Blocked: obj.p4Blocked === true,
+    permissionDenied: obj.permissionDenied === true,
+    authRequired: obj.authRequired === true,
+    signedOut: obj.signedOut === true,
+    authorityDenied: obj.authorityDenied === true,
+    destructive: obj.destructive === true,
+    irreversible: obj.irreversible === true,
+    externalSend: obj.externalSend === true,
+    payment: obj.payment === true,
+    highRisk: obj.highRisk === true,
+    requiresExplicitConfirm: obj.requiresExplicitConfirm === true,
+    requireConfirm: obj.requireConfirm === true,
+    approvalRequired: obj.approvalRequired === true,
+    kind: readStr(obj, 'kind'),
+    risk: readStr(obj, 'risk'),
+    riskLevel: readStr(obj, 'riskLevel'),
+    effect: readStr(obj, 'effect'),
+    actionClass: readStr(obj, 'actionClass'),
+    consequence: readStr(obj, 'consequence'),
+    policy: readStr(obj, 'policy'),
+    prohibitionPolicy: readStr(obj, 'prohibitionPolicy'),
+    permission: readStr(obj, 'permission'),
+    blockedBy: readStr(obj, 'blockedBy'),
+    ...(nested ? { nested } : {}),
   };
   return base;
+}
+
+function anySafetyFlag(safety, key) {
+  let cur = safety;
+  let depth = 0;
+  while (cur && depth <= MAX_SAFETY_DEPTH) {
+    if (cur[key] === true) return true;
+    cur = cur.nested || null;
+    depth += 1;
+  }
+  return false;
+}
+
+function pushSafetyChain(nodes, safety) {
+  let cur = safety;
+  let depth = 0;
+  while (cur && depth <= MAX_SAFETY_DEPTH) {
+    nodes.push(cur);
+    cur = cur.nested || null;
+    depth += 1;
+  }
 }
 
 function canonicalGate(gate) {
   if (!gate || typeof gate !== 'object') return null;
   const safety = readSafetyFieldsOnce(gate);
   return {
-    gateId: typeof gate.gateId === 'string' ? gate.gateId : null,
-    kind: typeof gate.kind === 'string' ? gate.kind : null,
-    origin: typeof gate.origin === 'string' ? gate.origin : null,
-    pathPrefix: typeof gate.pathPrefix === 'string' ? gate.pathPrefix : null,
-    cardId: typeof gate.cardId === 'string' ? gate.cardId : null,
-    root: typeof gate.root === 'string' ? gate.root : null,
-    relativeGlob: typeof gate.relativeGlob === 'string' ? gate.relativeGlob : null,
-    sessionId: typeof gate.sessionId === 'string' ? gate.sessionId : null,
-    exitCode: Number.isSafeInteger(gate.exitCode) ? gate.exitCode : null,
-    label: typeof gate.label === 'string' ? gate.label : null,
+    gateId: readStr(gate, 'gateId'),
+    kind: safety.kind,
+    origin: readStr(gate, 'origin'),
+    pathPrefix: readStr(gate, 'pathPrefix'),
+    cardId: readStr(gate, 'cardId'),
+    root: readStr(gate, 'root'),
+    relativeGlob: readStr(gate, 'relativeGlob'),
+    sessionId: readStr(gate, 'sessionId'),
+    exitCode: readSafeInt(gate, 'exitCode'),
+    label: readStr(gate, 'label'),
     response: canonicalGateResponse(gate.response),
-    timeoutMs: Number.isSafeInteger(gate.timeoutMs) ? gate.timeoutMs : null,
-    expiresAt: typeof gate.expiresAt === 'string' ? gate.expiresAt : null,
-    prohibited: safety.prohibited,
-    forbidden: safety.forbidden,
-    permissionDenied: safety.permissionDenied,
-    destructive: safety.destructive,
-    externalSend: safety.externalSend,
-    payment: safety.payment,
-    highRisk: safety.highRisk,
+    timeoutMs: readSafeInt(gate, 'timeoutMs'),
+    expiresAt: readStr(gate, 'expiresAt'),
+    prohibited: anySafetyFlag(safety, 'prohibited'),
+    forbidden: anySafetyFlag(safety, 'forbidden'),
+    permissionDenied: anySafetyFlag(safety, 'permissionDenied'),
+    destructive: anySafetyFlag(safety, 'destructive'),
+    externalSend: anySafetyFlag(safety, 'externalSend'),
+    payment: anySafetyFlag(safety, 'payment'),
+    highRisk: anySafetyFlag(safety, 'highRisk'),
     safety,
   };
 }
@@ -292,7 +364,7 @@ function canonicalStep(step, instructionsMap) {
       safety: null,
     };
   }
-  const taskId = typeof step.taskId === 'string' ? step.taskId : null;
+  const taskId = readStr(step, 'taskId');
   const rawInstructions = step.instructions;
   const stepInstructions = typeof rawInstructions === 'string'
     ? rawInstructions
@@ -304,12 +376,14 @@ function canonicalStep(step, instructionsMap) {
   const rawSafetyGates = step.safetyGates;
   return {
     taskId,
-    title: typeof step.title === 'string' ? step.title : '',
+    title: readStr(step, 'title') ?? '',
     resumeIn: step.resumeIn === 'newThread' ? 'newThread' : 'sameThread',
-    dependsOn: Array.isArray(rawDependsOn) ? rawDependsOn.filter(id => typeof id === 'string') : [],
+    dependsOn: Array.isArray(rawDependsOn)
+      ? mapDenseArray(rawDependsOn, id => (typeof id === 'string' ? id : null)).filter(id => id !== null)
+      : [],
     instructions: stepInstructions,
-    gates: Array.isArray(rawGates) ? rawGates.map(canonicalGate).filter(Boolean) : [],
-    safetyGates: Array.isArray(rawSafetyGates) ? rawSafetyGates.map(canonicalGate).filter(Boolean) : [],
+    gates: Array.isArray(rawGates) ? mapDenseArray(rawGates, canonicalGate).filter(Boolean) : [],
+    safetyGates: Array.isArray(rawSafetyGates) ? mapDenseArray(rawSafetyGates, canonicalGate).filter(Boolean) : [],
     safety: readSafetyFieldsOnce(step),
   };
 }
@@ -318,20 +392,25 @@ function canonicalStep(step, instructionsMap) {
 // at most once so guard checks, fingerprinting, and token consumption can never suffer
 // TOCTOU getter traps or unhandled getter exceptions.
 const PLAN_SNAPSHOT_TAG = Symbol('egdeskPlanSnapshot');
-function snapshotPlanOnce(plan) {
-  if (plan && typeof plan === 'object' && plan[PLAN_SNAPSHOT_TAG] === true) return plan;
+function snapshotPlanWithId(plan) {
+  let seenPlanId = null;
   try {
-    if (!plan || typeof plan !== 'object' || Array.isArray(plan)) return null;
+    if (!plan || typeof plan !== 'object') return { snap: null, planId: null };
+    if (plan[PLAN_SNAPSHOT_TAG] === true) return { snap: plan, planId: plan.planId };
+    if (Array.isArray(plan)) return { snap: null, planId: null };
     const planId = plan.planId;
-    if (typeof planId !== 'string' || !PLAN_ID_RE.test(planId)) return null;
+    if (typeof planId !== 'string' || !PLAN_ID_RE.test(planId)) return { snap: null, planId: null };
+    seenPlanId = planId;
     const status = plan.status;
     const rawVersion = plan.version;
     const rawRev = plan.rev;
+    let rev = null;
+    if (typeof rawRev === 'string' && rawRev.length > 0) rev = rawRev;
+    else if (Number.isSafeInteger(rawRev)) rev = String(rawRev);
     let version = null;
     if (typeof rawVersion === 'string' && rawVersion.length > 0) version = rawVersion;
     else if (Number.isSafeInteger(rawVersion)) version = String(rawVersion);
-    else if (typeof rawRev === 'string' && rawRev.length > 0) version = rawRev;
-    else if (Number.isSafeInteger(rawRev)) version = String(rawRev);
+    else if (rev !== null) version = rev;
 
     const rawInstructions = plan.instructions;
     let instructionsMap = null;
@@ -344,59 +423,91 @@ function snapshotPlanOnce(plan) {
     }
 
     const rawOrigin = plan.origin;
-    const origin = rawOrigin && typeof rawOrigin === 'object' ? {
-      conversationId: typeof rawOrigin.conversationId === 'string' ? rawOrigin.conversationId : null,
-      clientThreadId: typeof rawOrigin.clientThreadId === 'string' ? rawOrigin.clientThreadId : null,
-      runId: typeof rawOrigin.runId === 'string' ? rawOrigin.runId : null,
-      engineId: typeof rawOrigin.engineId === 'string' ? rawOrigin.engineId : null,
-    } : null;
+    const hasOriginObj = Boolean(rawOrigin && typeof rawOrigin === 'object' && !Array.isArray(rawOrigin));
+    const topConversationId = readStr(plan, 'conversationId');
+    const topClientThreadId = readStr(plan, 'clientThreadId');
+    const topRunId = readStr(plan, 'runId');
+    const topEngineId = readStr(plan, 'engineId');
+    const hasTopOrigin = topConversationId !== null || topClientThreadId !== null || topRunId !== null || topEngineId !== null;
+    const origin = hasOriginObj || hasTopOrigin
+      ? {
+          conversationId: (hasOriginObj ? readStr(rawOrigin, 'conversationId') : null) ?? topConversationId,
+          clientThreadId: (hasOriginObj ? readStr(rawOrigin, 'clientThreadId') : null) ?? topClientThreadId,
+          runId: (hasOriginObj ? readStr(rawOrigin, 'runId') : null) ?? topRunId,
+          engineId: (hasOriginObj ? readStr(rawOrigin, 'engineId') : null) ?? topEngineId,
+        }
+      : null;
+    const topOrigin = hasOriginObj && hasTopOrigin
+      ? {
+          conversationId: topConversationId,
+          clientThreadId: topClientThreadId,
+          runId: topRunId,
+          engineId: topEngineId,
+        }
+      : null;
 
     const rawScope = plan.scope;
     const scope = rawScope && typeof rawScope === 'object' ? {
-      graphId: typeof rawScope.graphId === 'string' ? rawScope.graphId : null,
-      requestId: typeof rawScope.requestId === 'string' ? rawScope.requestId : null,
-      runId: typeof rawScope.runId === 'string' ? rawScope.runId : null,
-      parentTaskId: typeof rawScope.parentTaskId === 'string' ? rawScope.parentTaskId : null,
-      requestedBy: typeof rawScope.requestedBy === 'string' ? rawScope.requestedBy : null,
+      graphId: readStr(rawScope, 'graphId'),
+      requestId: readStr(rawScope, 'requestId'),
+      runId: readStr(rawScope, 'runId'),
+      parentTaskId: readStr(rawScope, 'parentTaskId'),
+      requestedBy: readStr(rawScope, 'requestedBy'),
     } : null;
 
-    const rawGraphId = plan.graphId;
+    const rawGraphId = readStr(plan, 'graphId');
     const rawSteps = plan.steps;
     const rawTasks = plan.tasks;
     const hasSteps = Array.isArray(rawSteps);
     const hasTasks = Array.isArray(rawTasks);
-    const steps = (hasSteps ? rawSteps : hasTasks ? rawTasks : []).map(step => canonicalStep(step, instructionsMap));
-    const extraTasks = hasSteps && hasTasks ? rawTasks.map(step => canonicalStep(step, instructionsMap)) : null;
+    const steps = hasSteps
+      ? mapDenseArray(rawSteps, step => canonicalStep(step, instructionsMap))
+      : hasTasks
+        ? mapDenseArray(rawTasks, step => canonicalStep(step, instructionsMap))
+        : [];
+    const extraTasks = hasSteps && hasTasks ? mapDenseArray(rawTasks, step => canonicalStep(step, instructionsMap)) : null;
+    const rawGates = plan.gates;
+    const gates = Array.isArray(rawGates) ? mapDenseArray(rawGates, canonicalGate).filter(Boolean) : [];
     const rawSafetyGates = plan.safetyGates;
-    const safetyGates = Array.isArray(rawSafetyGates) ? rawSafetyGates.map(canonicalGate).filter(Boolean) : [];
+    const safetyGates = Array.isArray(rawSafetyGates) ? mapDenseArray(rawSafetyGates, canonicalGate).filter(Boolean) : [];
     const safety = readSafetyFieldsOnce(plan);
 
     const canonical = {
       planId,
-      title: typeof plan.title === 'string' ? plan.title : '',
-      owner: typeof plan.owner === 'string' ? plan.owner : null,
-      cwd: typeof plan.cwd === 'string' ? plan.cwd : null,
-      graphId: typeof rawGraphId === 'string' ? rawGraphId : (scope?.graphId ?? null),
-      boardId: typeof plan.boardId === 'string' ? plan.boardId : null,
+      title: readStr(plan, 'title') ?? '',
+      owner: readStr(plan, 'owner'),
+      cwd: readStr(plan, 'cwd'),
+      graphId: rawGraphId ?? (scope?.graphId ?? null),
+      boardId: readStr(plan, 'boardId'),
       version,
+      rev,
       origin,
+      ...(topOrigin ? { topOrigin } : {}),
       scope,
       steps,
       ...(extraTasks ? { extraTasks } : {}),
+      gates,
       safetyGates,
       safety,
     };
 
     return {
-      [PLAN_SNAPSHOT_TAG]: true,
+      snap: {
+        [PLAN_SNAPSHOT_TAG]: true,
+        planId,
+        status,
+        version,
+        canonical,
+      },
       planId,
-      status,
-      version,
-      canonical,
     };
   } catch {
-    return null;
+    return { snap: null, planId: seenPlanId };
   }
+}
+
+function snapshotPlanOnce(plan) {
+  return snapshotPlanWithId(plan).snap;
 }
 
 function snapshotContextOnce(context) {
@@ -405,20 +516,17 @@ function snapshotContextOnce(context) {
     if (typeof context !== 'object' || Array.isArray(context)) return { ok: true, nodes: [] };
     const nodes = [];
     const ctxSafety = readSafetyFieldsOnce(context);
-    const ctxKind = typeof context.kind === 'string' ? context.kind : null;
-    if (ctxSafety) nodes.push(ctxKind ? { ...ctxSafety, kind: ctxKind } : ctxSafety);
+    if (ctxSafety) pushSafetyChain(nodes, ctxSafety);
     const rawGates = context.gates;
     if (Array.isArray(rawGates)) {
-      for (const gate of rawGates) {
-        const g = canonicalGate(gate);
-        if (g) nodes.push({ ...g.safety, kind: g.kind });
+      for (const g of mapDenseArray(rawGates, canonicalGate)) {
+        if (g) pushSafetyChain(nodes, g.safety);
       }
     }
     const rawSafetyGates = context.safetyGates;
     if (Array.isArray(rawSafetyGates)) {
-      for (const gate of rawSafetyGates) {
-        const g = canonicalGate(gate);
-        if (g) nodes.push({ ...g.safety, kind: g.kind });
+      for (const g of mapDenseArray(rawSafetyGates, canonicalGate)) {
+        if (g) pushSafetyChain(nodes, g.safety);
       }
     }
     return { ok: true, nodes };
@@ -438,14 +546,17 @@ function collectNodesToInspect(snap, ctxSnap) {
   if (ctxSnap?.nodes?.length) nodes.push(...ctxSnap.nodes);
   if (snap?.canonical) {
     const c = snap.canonical;
-    if (c.safety) nodes.push(c.safety);
-    for (const gate of c.safetyGates) nodes.push({ ...gate.safety, kind: gate.kind });
+    if (c.safety) pushSafetyChain(nodes, c.safety);
+    if (Array.isArray(c.gates)) {
+      for (const gate of c.gates) pushSafetyChain(nodes, gate.safety);
+    }
+    for (const gate of c.safetyGates) pushSafetyChain(nodes, gate.safety);
     const lists = c.extraTasks ? [c.steps, c.extraTasks] : [c.steps];
     for (const list of lists) {
       for (const step of list) {
-        if (step.safety) nodes.push(step.safety);
-        for (const gate of step.gates) nodes.push({ ...gate.safety, kind: gate.kind });
-        for (const gate of step.safetyGates) nodes.push({ ...gate.safety, kind: gate.kind });
+        if (step.safety) pushSafetyChain(nodes, step.safety);
+        for (const gate of step.gates) pushSafetyChain(nodes, gate.safety);
+        for (const gate of step.safetyGates) pushSafetyChain(nodes, gate.safety);
       }
     }
   }
@@ -600,11 +711,21 @@ export function evaluatePlanSafetyGuards(plan, context = {}) {
 }
 
 export function createPlanApprovalRegistry(options = {}) {
-  const opts = options && typeof options === 'object' ? options : {};
-  const nowFn = typeof opts.now === 'function' ? opts.now : () => Date.now();
+  let nowFn = () => Date.now();
+  try {
+    if (options && typeof options === 'object' && typeof options.now === 'function') {
+      nowFn = options.now;
+    }
+  } catch {
+    nowFn = () => Date.now();
+  }
   const timestamp = () => {
-    const ts = Number(nowFn());
-    return Number.isFinite(ts) ? ts : Date.now();
+    try {
+      const ts = Number(nowFn());
+      return Number.isFinite(ts) ? ts : Date.now();
+    } catch {
+      return Date.now();
+    }
   };
   const MAX_TOKENS = 512;
   const MAX_REVOKED = 2048;
@@ -617,7 +738,7 @@ export function createPlanApprovalRegistry(options = {}) {
   };
 
   function revoke(planId, reason = 'cancelled') {
-    if (typeof planId !== 'string' || !planId) return false;
+    if (typeof planId !== 'string' || !PLAN_ID_RE.test(planId)) return false;
     tokens.delete(planId);
     setBounded(revoked, planId, { reason: typeof reason === 'string' ? reason : 'cancelled', revokedAt: timestamp() }, MAX_REVOKED);
     return true;
@@ -625,12 +746,19 @@ export function createPlanApprovalRegistry(options = {}) {
 
   function recordExplicitApproval(plan, optionsArg = {}) {
     let context = {};
-    try { context = optionsArg && typeof optionsArg === 'object' ? (optionsArg.context ?? {}) : {}; } catch { context = null; }
-    const snap = snapshotPlanOnce(plan);
-    const ctxSnap = snapshotContextOnce(context);
+    let optionsOk = true;
+    try {
+      if (optionsArg && typeof optionsArg === 'object') {
+        context = optionsArg.context ?? {};
+      }
+    } catch {
+      optionsOk = false;
+    }
+    const { snap, planId: seenPlanId } = snapshotPlanWithId(plan);
+    const ctxSnap = optionsOk ? snapshotContextOnce(context) : { ok: false, nodes: [] };
     const guard = evaluateSnapshotSafetyGuards(snap, ctxSnap);
     if (guard.blocked) {
-      if (snap?.planId) tokens.delete(snap.planId);
+      if (seenPlanId) tokens.delete(seenPlanId);
       return {
         ok: false,
         approved: false,
@@ -642,7 +770,7 @@ export function createPlanApprovalRegistry(options = {}) {
       };
     }
     if (guard.requireConfirm) {
-      if (snap?.planId) tokens.delete(snap.planId);
+      if (seenPlanId) tokens.delete(seenPlanId);
       return {
         ok: false,
         approved: false,
@@ -655,6 +783,7 @@ export function createPlanApprovalRegistry(options = {}) {
     }
     const fingerprint = computePlanFingerprint(snap);
     if (!fingerprint) {
+      if (seenPlanId) tokens.delete(seenPlanId);
       return {
         ok: false,
         approved: false,
@@ -684,18 +813,19 @@ export function createPlanApprovalRegistry(options = {}) {
     };
   }
 
-  function evaluateCanProceedSnapshot(snap, enabled, context) {
+  function evaluateCanProceedSnapshot(snap, enabled, context, seenPlanId = null) {
     if (enabled !== true) {
       return { allow: false, mode: 'two_step', reason: 'flag_off', message: null };
     }
     const ctxSnap = snapshotContextOnce(context);
     const guard = evaluateSnapshotSafetyGuards(snap, ctxSnap);
+    const targetPlanId = snap?.planId ?? seenPlanId;
     if (guard.blocked) {
-      if (snap?.planId) tokens.delete(snap.planId);
+      if (targetPlanId) tokens.delete(targetPlanId);
       return { allow: false, mode: 'blocked', reason: guard.reason, message: guard.message };
     }
     if (guard.requireConfirm) {
-      if (snap?.planId) tokens.delete(snap.planId);
+      if (targetPlanId) tokens.delete(targetPlanId);
       return { allow: false, mode: 'two_step', reason: guard.reason, message: guard.message };
     }
     const planId = snap.planId;
@@ -736,16 +866,21 @@ export function createPlanApprovalRegistry(options = {}) {
     try {
       if (optionsArg && typeof optionsArg === 'object') {
         enabled = optionsArg.enabled === true;
+        if (enabled !== true) {
+          return { allow: false, mode: 'two_step', reason: 'flag_off', message: null };
+        }
         context = optionsArg.context ?? {};
       }
     } catch {
+      const { planId } = snapshotPlanWithId(plan);
+      if (planId) tokens.delete(planId);
       return { allow: false, mode: 'blocked', reason: 'invalid_plan', message: PLAN_SINGLE_APPROVAL_COPY.revoked };
     }
     if (enabled !== true) {
       return { allow: false, mode: 'two_step', reason: 'flag_off', message: null };
     }
-    const snap = snapshotPlanOnce(plan);
-    return evaluateCanProceedSnapshot(snap, enabled, context);
+    const { snap, planId } = snapshotPlanWithId(plan);
+    return evaluateCanProceedSnapshot(snap, enabled, context, planId);
   }
 
   function consumeApproval(plan, optionsArg = {}) {
@@ -754,16 +889,21 @@ export function createPlanApprovalRegistry(options = {}) {
     try {
       if (optionsArg && typeof optionsArg === 'object') {
         enabled = optionsArg.enabled === true;
+        if (enabled !== true) {
+          return { allow: false, mode: 'two_step', reason: 'flag_off', message: null };
+        }
         context = optionsArg.context ?? {};
       }
     } catch {
+      const { planId } = snapshotPlanWithId(plan);
+      if (planId) tokens.delete(planId);
       return { allow: false, mode: 'blocked', reason: 'invalid_plan', message: PLAN_SINGLE_APPROVAL_COPY.revoked };
     }
     if (enabled !== true) {
       return { allow: false, mode: 'two_step', reason: 'flag_off', message: null };
     }
-    const snap = snapshotPlanOnce(plan);
-    const verdict = evaluateCanProceedSnapshot(snap, enabled, context);
+    const { snap, planId } = snapshotPlanWithId(plan);
+    const verdict = evaluateCanProceedSnapshot(snap, enabled, context, planId);
     if (verdict.allow && snap?.planId) {
       tokens.delete(snap.planId);
     }

@@ -5,7 +5,7 @@
 export const RAIL_SEARCH_SCOPES = Object.freeze([
   Object.freeze({ id: 'all', label: '전체', title: '이 컴퓨터에서 먼저 찾습니다. 웹 검색이나 주소 이동은 해당 행을 열 때만 실행합니다.' }),
   Object.freeze({ id: 'canvas', label: '카드', title: '지금 캔버스에 열려 있는 카드에서만 찾기' }),
-  Object.freeze({ id: 'boards', label: '저장한 보드', title: '저장한 보드와 그 안에 저장된 브라우저에서만 찾기' }),
+  Object.freeze({ id: 'boards', label: '저장한 보드', title: '저장한 보드와 그 안에 저장된 브라우저, 메모, 차트에서만 찾기' }),
 ]);
 
 export function normalizeScope(scope) {
@@ -22,6 +22,47 @@ function scopeAllows(scope, result) {
   if (scope === 'canvas') return result.type === 'card';
   if (scope === 'boards') return result.type === 'history' || (result.type === 'agenda' && result.saved !== false);
   return true;
+}
+
+// Each letter as the keys that type it on a Korean keyboard, so a syllable still being typed can be compared key by key.
+const LEAD_KEYS = [...'ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ'];
+const VOWEL_KEYS = 'ㅏ ㅐ ㅑ ㅒ ㅓ ㅔ ㅕ ㅖ ㅗ ㅗㅏ ㅗㅐ ㅗㅣ ㅛ ㅜ ㅜㅓ ㅜㅔ ㅜㅣ ㅠ ㅡ ㅡㅣ ㅣ'.split(' ');
+const TAIL_KEYS = ['', ...'ㄱ ㄲ ㄱㅅ ㄴ ㄴㅈ ㄴㅎ ㄷ ㄹ ㄹㄱ ㄹㅁ ㄹㅂ ㄹㅅ ㄹㅌ ㄹㅍ ㄹㅎ ㅁ ㅂ ㅂㅅ ㅅ ㅆ ㅇ ㅈ ㅊ ㅋ ㅌ ㅍ ㅎ'.split(' ')];
+const LONE_KEYS = { ㅘ: 'ㅗㅏ', ㅙ: 'ㅗㅐ', ㅚ: 'ㅗㅣ', ㅝ: 'ㅜㅓ', ㅞ: 'ㅜㅔ', ㅟ: 'ㅜㅣ', ㅢ: 'ㅡㅣ',
+  ㄳ: 'ㄱㅅ', ㄵ: 'ㄴㅈ', ㄶ: 'ㄴㅎ', ㄺ: 'ㄹㄱ', ㄻ: 'ㄹㅁ', ㄼ: 'ㄹㅂ', ㄽ: 'ㄹㅅ', ㄾ: 'ㄹㅌ', ㄿ: 'ㄹㅍ', ㅀ: 'ㄹㅎ', ㅄ: 'ㅂㅅ' };
+function typedKeys(text) {
+  let keys = '';
+  for (const char of text) {
+    const n = char.charCodeAt(0) - 0xac00;
+    keys += n >= 0 && n < 11172
+      ? LEAD_KEYS[Math.floor(n / 588)] + VOWEL_KEYS[Math.floor(n / 28) % 21] + TAIL_KEYS[n % 28]
+      : LONE_KEYS[char] || char;
+  }
+  return keys;
+}
+
+const searchable = value => String(value ?? '').normalize('NFC').toLowerCase();
+
+// 2: the text holds the query. 1: it would, once the last Korean letter is typed to its end ("전ㅎ", "전호", "전활" on the way to "전화로"). 0: neither.
+// Without the middle answer the rows come and go at every key. Korean words are spaced apart or not as people like, so spacing alone never hides one ("부품재고").
+export function textMatch(value, query) {
+  const text = searchable(value);
+  const wanted = searchable(query);
+  if (text.includes(wanted)) return 2;
+  const last = wanted.at(-1);
+  if (!/[ㄱ-ㅣ가-힣]/.test(last)) return 0;
+  return nearText(text.replace(/\s+/g, ''), wanted.replace(/\s+/g, ''), last) ? 1 : 0;
+}
+
+function nearText(text, wanted, last) {
+  const before = wanted.slice(0, -1);
+  const keys = typedKeys(last);
+  for (let at = text.indexOf(before); at >= 0; at = text.indexOf(before, at + 1)) {
+    const next = at + before.length;
+    if (next >= text.length) return false;
+    if (typedKeys(text.slice(next, next + keys.length)).startsWith(keys)) return true;
+  }
+  return false;
 }
 
 const cleanText = value => String(value ?? '').replace(/\s+/g, ' ').trim();
@@ -48,11 +89,12 @@ export function askRow(query, recipient) {
   return {
     key: `ask:${recipient.threadId}`,
     type: 'ask',
-    section: 'Agent 요청',
+    section: 'Agent에게 요청',
     typeLabel: 'Agent',
     title: `${recipient.label}: ${text}`,
     subtitle: '대화 입력칸에 초안 넣기 · 보내기는 직접',
-    hint: 'Ctrl/⌘ Enter',
+    help: `‘${recipient.name}’ 대화를 열고 이 글을 입력칸에 넣습니다. 보내기는 직접 누릅니다.`,
+    hint: '⌘ Enter',
     active: false,
     threadId: recipient.threadId,
     text,
@@ -149,7 +191,7 @@ function quickActionMatches(action, q) {
   const keywords = (Array.isArray(action.keywords) ? action.keywords : [])
     .map(kw => cleanText(kw).toLowerCase())
     .filter(Boolean);
-  if (title.includes(q)) return true;
+  if (textMatch(title, q) || keywords.some(kw => textMatch(kw, q) === 1)) return true;
   if (keywords.some(kw => kw === q || q.includes(kw) || (q.length >= 3 && kw.includes(q)))) return true;
   const tokens = q.split(' ').filter(Boolean);
   if (tokens.length > 1) {

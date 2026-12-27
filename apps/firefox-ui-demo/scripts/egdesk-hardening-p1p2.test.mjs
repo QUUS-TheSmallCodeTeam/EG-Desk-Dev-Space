@@ -678,11 +678,11 @@ test('P1 #4: Visual Brief onOpenFile passes { path, line } to async openBoardPro
   assert.equal(spawnCalls.length, 0);
   assert.equal(notices.length, 0);
 
-  // Case B: async { status: 'unavailable' } without line -> passes { path, line: 1 }, triggers spawnFileCard fallback
+  // Case B: async { status: 'unavailable' } without line -> passes { path } alone (nobody asked for a line), triggers spawnFileCard fallback
   nextResult = async () => ({ status: 'unavailable' });
   assert.equal(env.onOpenFile('src/missing.js', {}), true);
   await new Promise(r => setImmediate(r));
-  assert.deepEqual({ ...openCalls[1] }, { path: 'src/missing.js', line: 1 });
+  assert.deepEqual({ ...openCalls[1] }, { path: 'src/missing.js' });
   assert.deepEqual(spawnCalls.map(c => ({ ...c })), [{ path: 'src/missing.js' }]);
 
   // Case C: rejected Promise -> caught cleanly (no unhandledRejection), triggers fallback

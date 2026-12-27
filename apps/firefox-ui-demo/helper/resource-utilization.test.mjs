@@ -503,6 +503,27 @@ test('Korean 1-line explanation contains zero dev jargon and zero em-dashes acro
   }
 })
 
+test('no sentence claims that work was stopped or slowed, because nothing here stops or slows it', () => {
+  const said = [
+    { cpuPct: 97 }, { diskFreeGb: 2 }, { diskFreeGb: 6, cpuPct: 60 }, { cpuPct: 70 }, { onAcPower: false, batteryPct: 25 },
+    { userForegroundActive: true }, { userForegroundActive: true, cpuPct: 97 },
+  ].map(over => {
+    const telemetry = idleTelemetry(over)
+    const evaluation = evaluateResourceUtilization({ telemetry, nowMs: NOW_MS })
+    return [evaluation.explanation, JSON.stringify(buildResourceUtilizationBrief({ evaluation, telemetry, nowMs: NOW_MS }))]
+  }).flat()
+  for (const quota of [{ usedRatio: 0.95, isPaidCredit: true }, { usedRatio: 0.98 }]) {
+    said.push(evaluateResourceUtilization({ telemetry: idleTelemetry(), quotas: [{ engineId: 'a', label: 'A', ...quota }], nowMs: NOW_MS }).explanation)
+    assert.match(said.at(-1), /남은 사용량이 줄어들고 있습니다\.$/)
+  }
+  for (const text of said) assert.doesNotMatch(text, /멈추|멈춥|멈춰|멈춤|낮추|낮춰|줄여 진행|아끼|꼭 필요한 범위|빠르게/)
+  // An idle machine with someone at it is not a machine under load.
+  const idle = evaluateResourceUtilization({ telemetry: idleTelemetry({ cpuPct: 0, memUsedRatio: 0.7, userForegroundActive: true }), nowMs: NOW_MS })
+  assert.equal(idle.shouldPauseBackground, true)
+  assert.doesNotMatch(idle.explanation, /부담/)
+  assert.deepEqual(idle.suggestedBacklogActions, [])
+})
+
 test('buildOntologyResourceNodes reads remainingPercent only for display, never as policy evidence', () => {
   const project = (...quotas) => buildOntologyResourceNodes({ nowMs: NOW_MS, quotas })
   const graph = { nodes: [], edges: [] }
@@ -782,7 +803,8 @@ test('R4-01: buildResourceUtilizationBrief emits schema-valid spatial-canvas bri
   const timeline = checked.brief.blocks.find(b => b.type === 'timeline')
   assert.ok(timeline && timeline.items.length === 2)
   assert.ok(timeline.items.some(i => i.badge === '주기 초기화'))
-  assert.ok(timeline.items.some(i => i.title.includes('비소멸 유료 크레딧 보호됨')))
+  assert.ok(timeline.items.some(i => i.time === '만료 없음'))
+  assert.doesNotMatch(JSON.stringify(checked.brief), /보호/, 'nothing holds paid credit back, so the brief does not say so')
 
   const checklist = checked.brief.blocks.find(b => b.type === 'checklist')
   const callout = checked.brief.blocks.find(b => b.type === 'callout')
@@ -858,10 +880,11 @@ test('R4-02: buildResourceUtilizationBrief emits calm callout (no checklist) und
   const paidCallout = paidChecked.brief.blocks.find(b => b.type === 'callout')
   assert.ok(paidCallout && paidCallout.body.includes('필요하지 않습니다'))
   const paidMetrics = paidChecked.brief.blocks.find(b => b.type === 'metrics')
-  assert.equal(paidMetrics.items[2].label, '유료 크레딧 보호')
-  assert.equal(paidMetrics.items[2].value, '보호됨')
+  assert.equal(paidMetrics.items[2].label, '할당량 잔여율')
+  assert.match(paidMetrics.items[2].value, /^\d+%$/)
   const paidTimeline = paidChecked.brief.blocks.find(b => b.type === 'timeline')
-  assert.ok(paidTimeline.items[0].title.includes('비소멸 유료 크레딧 보호됨'))
+  assert.equal(paidTimeline.items[0].time, '만료 없음')
+  assert.doesNotMatch(JSON.stringify(paidChecked.brief), /보호/)
   assertNoOverlappingSpatialNodes(projectBriefToSpatialPlan(paidChecked.brief))
 
   // Case B: High CPU load veto -> calm warning callout, zero checklist

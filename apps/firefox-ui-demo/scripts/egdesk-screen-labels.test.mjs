@@ -56,7 +56,23 @@ test('Board name tag: one scale rule at every zoom, no 0.8 threshold; the base i
 
 test('the camera script reads the new scale only through the module and keeps the base on the off path', () => {
   assert.match(js, /const boardLabel = \(typeof screenLabelsBoardScale === 'function' && screenLabelsBoardScale\(state\.zoom\)\) \|\| SurfaceState\.boardRegionLabelScale\(state\.zoom\);/);
-  assert.match(js, /function screenLabelsBoardScale\(zoom\) \{\n    const mod = screenLabelsMod\(\);\n    return mod\?\.screenLabelsActive\?\.\(document\.documentElement\) \? mod\.fixedBoardLabelScale\(zoom\) : null;/);
+  // The function is run, with a module that answers values of its own: what comes back can only have come from there.
+  // Where names are part of the desk (data-egd-world-fixed-canvas) a name has one size at every zoom and the module is not asked.
+  const from = js.indexOf('  function screenLabelsBoardScale(zoom) {');
+  assert.ok(from > 0);
+  const source = js.slice(from, js.indexOf('\n  }\n', from) + 4);
+  const ask = ({ fixed = null, active = true, module = true }) => {
+    const asked = [], rootEl = { getAttribute: name => (name === 'data-egd-world-fixed-canvas' ? fixed : null) };
+    const mod = { screenLabelsActive: at => { asked.push(at === rootEl); return active; }, fixedBoardLabelScale: zoom => ({ far: true, scale: `module ${zoom}` }) };
+    const value = new Function('document', 'screenLabelsMod', `${source}; return screenLabelsBoardScale;`)({ documentElement: rootEl }, () => (module ? mod : null))(0.4);
+    return { value, asked };
+  };
+  for (const fixed of [null, '0']) {
+    assert.deepEqual(ask({ fixed }), { value: { far: true, scale: 'module 0.4' }, asked: [true] }, 'on: the scale of the module, asked with the window root');
+    assert.deepEqual(ask({ fixed, active: false }), { value: null, asked: [true] }, 'off: nothing, so the base scale stays');
+    assert.equal(ask({ fixed, module: false }).value, null, 'no module: the base scale stays');
+  }
+  assert.deepEqual(ask({ fixed: '1' }), { value: { far: false, scale: 1 }, asked: [] }, 'names on the desk: one size');
   assert.match(js, /screenLabelsMod\(\)\?\.watchChromeLayerAttr\?\.\(document, \(\) => \{ apply\(\); syncViewportAgendaRail\(\); \}\);/);
 });
 
@@ -64,8 +80,15 @@ test('the Board row functions are the base commit\'s (the lane wrote no line ins
   const baseJs = gitFile('overlay/JS/eg-desk-surface.uc.js');
   if (!baseJs) return t.skip('base commit not in this checkout');
   const fn = (src, name) => { const from = src.indexOf(`\n  function ${name}(`); assert.ok(from > 0, name); return src.slice(from, src.indexOf('\n  }\n', from)); };
+  // syncBoardRegionMarks has one line more, and that line is not of this lane: the faces of the Agents entrusted with the project of the Board (EGDESK_AGENT_PROJECTS, default off), which draws nothing while it is off.
+  const ENTRUSTED = "    if (typeof syncBoardRegionEntrusted === 'function') syncBoardRegionEntrusted(region, projection); // EGDESK_AGENT_PROJECTS: nothing while it is off\n";
   for (const name of ['refreshBoardRegion', 'syncBoardRegionMarks', 'renderBoardRegionTopics', 'syncBoardRegionAgents', 'buildBoardRegionProjectChip', 'syncBoardRegionProject']) {
-    assert.equal(fn(js, name), fn(baseJs, name), name);
+    let actual = fn(js, name);
+    if (name === 'syncBoardRegionMarks') {
+      assert.equal(actual.split(ENTRUSTED).length, 2, 'one line for the entrusted');
+      actual = actual.replace(ENTRUSTED, '');
+    }
+    assert.equal(actual, fn(baseJs, name), name);
   }
 });
 
@@ -208,7 +231,11 @@ test('Focus view gadget: the base syncViewportAgendaRail keeps its two moves and
   const minus = fn(js, 'syncViewportAgendaRail').replace(/\n    \/\/ Lane P1F-c[^\n]*\n    const gadgetInHud[^\n]*\n    if \(gadgetInHud\) \{\n      \/\/ held by the HUD host[^\n]*\n    \} else if \(gadget && focusedBrowserToolbar\) \{/, '\n    if (gadget && focusedBrowserToolbar) {')
     // Lane P7CHROME-A (f9272a55) connection line: with its sub-bar layer on, the focused Browser toolbar can sit in the shell slot, so the lookup falls back to it. Only this exact line maps back to the base line.
     .replace("\n      ? (fullscreenCard.querySelector('.egd-desk-window-toolbar') || fullscreenCard._deskWindowShell?.slots?.toolbar || null) : null;\n", "\n      ? fullscreenCard.querySelector('.egd-desk-window-toolbar') : null;\n");
-  assert.equal(minus, fn(baseJs, 'syncViewportAgendaRail'), 'outside the connection lines the function is the base');
+  // The '책상' heading over the left rail is gone, and with it the one line that dimmed it. Only this exact line is missing.
+  const MUTED = "    document.querySelector('#egd-preset-bag .egd-bag-header')?.classList.toggle('egd-bag-header-muted', focusedFile);\n";
+  const baseFn = fn(baseJs, 'syncViewportAgendaRail');
+  assert.equal(baseFn.split(MUTED).length, 2);
+  assert.equal(minus, baseFn.replace(MUTED, ''), 'outside the connection lines the function is the base');
 });
 
 test('the HUD gadget CSS: no zoom correction, no canvas rule, hidden attribute honoured', () => {

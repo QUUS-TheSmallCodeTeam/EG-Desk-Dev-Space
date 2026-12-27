@@ -2,7 +2,7 @@
 
 **Status**: Living source-of-truth index
 **Implementation path**: `apps/firefox-ui-demo/`
-**Last updated**: 2026-11-19
+**Last updated**: 2026-12-26 (Source Documents 및 오른쪽 Agent 대화 정본 참조 동기화; 아래 2026-09/11 날짜별 구현 현황 절은 역사 기록으로 보존)
 
 This document tracks product decisions and development backlog items that came from active design/development discussion. It is not a marketing whitepaper. The public-facing whitepaper is [Production v8](../../docs/production/EG-DESK%20백서%20-%20Production_v8_한글.md), while this file keeps the current product/runtime direction and todo surface aligned.
 
@@ -12,7 +12,7 @@ example `state.agenda`, `data-agenda-id`, search result type `agenda`) still say
 `Board 검색...`, `Board를 전환할까요?`) and the former English status words are
 Korean. Checked backlog items describe the underlying behavior.
 
-## 구현 현황 — 2026-09-27
+## 구현 현황 - 2026-09-27
 
 검증은 2026-09-26(KST)에 시작해 9월 27일까지 이어졌다. 로컬 브랜치
 `codex/local-product-foundation`의 체크포인트는 `217482b`이다.
@@ -81,6 +81,7 @@ Core principles:
 
 | Area | Current source |
 |---|---|
+| Firefox Shell documentation hub (active specs & archive map) | [`apps/firefox-ui-demo/docs/README.md`](../../apps/firefox-ui-demo/docs/README.md) |
 | Public-facing whitepaper | [Production v8](../../docs/production/EG-DESK%20백서%20-%20Production_v8_한글.md) |
 | Vision gap ledger (2026-10-24 code audit, current state per item) | [`EGDESK_VISION_GAP_LEDGER.md`](./EGDESK_VISION_GAP_LEDGER.md) |
 | Interaction and orchestration contract | `ideas/confirmed/EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md` |
@@ -96,7 +97,7 @@ Core principles:
 | Chat agent profiles | `ideas/confirmed/CHAT_AGENT_PROFILE_RUNTIME.md` |
 | Browser agent observation runtime | `apps/firefox-ui-demo/docs/BROWSER_AGENT_OBSERVATION_RUNTIME.md` |
 | Human-in-the-loop workflow await | `apps/firefox-ui-demo/docs/HUMAN_IN_LOOP_WORKFLOW_AWAIT_MODEL.md` |
-| Historical browser-agent protocol (Electron-era; superseded by ADR-007 and the Firefox runtime sources above) | `ideas/confirmed/AGENT_BROWSER_PROTOCOL_INTEGRATION.md` |
+| Historical browser-agent protocol (Electron-era) | Phase 0 아카이브/통합 완료(Git 이력 보존) -> 현행 정본 [`apps/firefox-ui-demo/docs/README.md`](../../apps/firefox-ui-demo/docs/README.md) 및 `apps/firefox-ui-demo/docs/BROWSER_AGENT_OBSERVATION_RUNTIME.md` 참조 |
 
 ## Decided Product Concepts
 
@@ -158,7 +159,7 @@ durable product object.
 
 Agent를 식별하는 질문은 ‘어느 창인가?’가 아니라 **‘누구의 경험으로 이어지는가?’**다. 성격·설정과 그 Agent에게 귀속된 이력이 연속성을 만든다. 프로필은 설정의 한 버전이고 활동 기록은 한 실행에서 일어난 일이다. 둘 중 어느 것도 그 자체로 인격체가 아니다. 같은 설정을 복사한 새 Agent가 원래 Agent의 약속이나 비공개 기억을 이어받지는 않는다.
 
-1. **인격과 기억:** Agent는 이번 일에서 재사용할 수 있는 자신의 경험을 찾는다. 같은 Agent라는 이유로 다른 방의 원문이 열리지는 않는다.
+1. **인격과 기억:** Agent는 이번 일에서 재사용할 수 있는 자신의 경험을 찾는다. 같은 Agent라는 이유로 다른 방의 원문이 열리지는 않는다(스위치 ON 기준 오른쪽 Agent 대화·프로젝트 맡기기 설계 정본은 [오른쪽에서 Agent에게 말 걸기](../../apps/firefox-ui-demo/docs/design/EGDESK_SIDE_AGENT_CHAT.md)를 따르며, 오른쪽 통합 대화와 보드 대화 원문 경계를 구분한다).
 2. **몸과 환경:** 현재 Desk에서 허용된 화면·도구, 대화 장소와 듣는 사람을 먼저 정한다. 사이드바나 카드의 위치는 수신자도 권한도 아니다.
 3. **판단:** 그 환경에서 무엇을 알고 무엇이 필요한지 판단한다. 내부 판단이나 작업 메모는 대화 발언이 아니다.
 4. **행동:** 화면을 읽거나 변경할 때에는 그 대상에 실제로 위임된 권한을 쓴다. 결과는 해당 실행의 기록에 연결한다.
@@ -319,7 +320,7 @@ Viewport HUD should reflect the Board or maximized card currently in view. When 
 Organization use extends the existing one Desk/Canvas with multiple Boards;
 departments or locations do not by themselves introduce new Desks, workspaces,
 or Canvases. The [organization delivery sequence](./EGDESK_VISION_GAP_LEDGER.md#org-delivery-priority)
-is the single proposed ordering for these increments; P0–P2 below group backlog work and
+is the single proposed ordering for these increments; P0-P2 below group backlog work and
 do not replace that sequence. The [organization use](./EGDESK_PRODUCT_INTERACTION_TRACE_ATLAS.md#atlas-org-use)
 and [execution contract](./EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md#tech-org-execution)
 describe the corresponding behavior and safeguards. These items describe

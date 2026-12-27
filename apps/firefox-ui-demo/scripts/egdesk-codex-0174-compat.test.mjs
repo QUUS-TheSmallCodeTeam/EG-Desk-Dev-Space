@@ -521,12 +521,12 @@ test('(c) H1+M1 SUB-13 fallback: signed-in codex omits contextCapabilities on mi
   const prepared = await runtime.prepare(plainBody, authority);
   assert.equal(prepared, null, 'ordinary Codex chat succeeds under schemaMatch===false when contextCapabilities is omitted');
 
-  // Contrast: sending contextCapabilities when schemaReady===false triggers NATIVE_SCHEMA_MISMATCH.
-  const blockedBody = ChatState.buildChatRequest(SUB13_NEW_THREAD, 'hello', 'req-blocked-1', {
-    engineId: 'codex',
-    contextSnapshotIds: [],
-    contextCapabilities: { read: true, reader: true, publishBriefing: true },
-  });
+  // The screen may not know yet that the tools are closed: what it adds to every message does not stop plain words either.
+  const added = { engineId: 'codex', contextSnapshotIds: [], contextCapabilities: { read: true, reader: true, publishBriefing: true } };
+  assert.equal(await runtime.prepare(ChatState.buildChatRequest(SUB13_NEW_THREAD, 'hello', 'req-plain-2', added), authority), null);
+
+  // Contrast: picked material when schemaReady===false triggers NATIVE_SCHEMA_MISMATCH.
+  const blockedBody = ChatState.buildChatRequest(SUB13_NEW_THREAD, 'hello', 'req-blocked-1', { ...added, contextSnapshotIds: ['picked'] });
   await assert.rejects(
     () => runtime.prepare(blockedBody, authority),
     err => err?.code === 'NATIVE_SCHEMA_MISMATCH',

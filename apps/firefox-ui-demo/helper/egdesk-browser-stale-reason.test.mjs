@@ -165,3 +165,37 @@ test('a missing observation without a hold stays unavailable and does not latch 
   assert.equal((await callTool(w, 'egdesk_browser_observe', { cardId: 'card' })).status, 'observed')
   w.transports.at(-1).finish(); await w.settled(sent)
 })
+
+const OVER = word => `The person's permission to operate this Browser Card is over [${word}]; only the person can allow it again from the Card`
+test('the person\'s permission ended: its own code and reason in the words the Card uses, never a page to look at again', async () => {
+  const { operateOverOf } = await import('./egdesk-browser-tool-runtime.mjs')
+  const { classifyPublicToolError } = await import('./codex-tool-errors.mjs')
+  assert.deepEqual(['idle', 'site-changed', 'revoked', 'made-up'].map(word => operateOverOf({ status: 'rejected', error: OVER(word) })), ['idle', 'site-changed', 'revoked', null])
+  assert.equal(operateOverOf({ status: 'rejected', error: `page says: ${OVER('idle')}` }), null)
+  assert.ok(surfaceSource.includes(OVER('${authorized.over}')), 'the Card says these very words')
+  const said = endedBy => classifyPublicToolError({ code: 'BROWSER_INTERACTION_NOT_GRANTED', endedBy }, { browser: true }).message
+  assert.match(said('idle'), /30 minutes/)
+  assert.match(said('site-changed'), /another site/)
+  for (const by of ['idle', 'site-changed', 'revoked', undefined, 'made-up', 'constructor']) assert.match(said(by), /^[A-Z][^{}]*: say so, stop operating it, and do not retry\./, String(by))
+})
+
+test('the person\'s permission ended under a run: the operation is refused with that reason, the Card can still be read, and a press lets the same run go on', async t => {
+  const w = world(t, { hold: true })
+  const sent = await w.browserSend('상품 검색에 우산 넣어줘'); await w.drain()
+  const send = w.pw.transport.sendToUi
+  let over = 'idle'
+  w.pw.transport.sendToUi = async request => (over && request.kind === 'act'
+    ? { requestId: request.requestId, status: 'rejected', error: OVER(over), dispatchPhase: 'not-dispatched', timing: {} } : send(request))
+  const read = () => callTool(w, 'egdesk_card_read', { mode: 'structure' })
+  await read()
+  const out = await callTool(w, 'egdesk_card_type', { ref: 'q', text: '우산' })
+  assert.deepEqual([out.status, out.code], ['refused', 'BROWSER_INTERACTION_NOT_GRANTED'])
+  assert.match(out.forYouOnly, /not used for 30 minutes: say so, stop operating it, and do not retry/)
+  assert.equal(out.next, undefined, 'nothing asks it to look again and try')
+  assert.equal(w.pw.state.acts.length, 0)
+  assert.notEqual((await read()).status, 'refused')
+  over = null
+  await callTool(w, 'egdesk_card_type', { ref: 'q', text: '우산' })
+  assert.equal(w.pw.state.acts.length, 1)
+  await w.drain(); w.transports.at(-1).finish(); await w.settled(sent)
+})

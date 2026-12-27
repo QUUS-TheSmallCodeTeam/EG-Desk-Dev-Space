@@ -1,0 +1,55 @@
+{
+ "$schema": "http://json-schema.org/draft-07/schema#",
+ "properties": {
+  "connectorId": {
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "cursor": {
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "detail": {
+   "anyOf": [
+    {
+     "$ref": "#/definitions/McpServerStatusDetail"
+    },
+    {
+     "type": "null"
+    }
+   ]
+  },
+  "environmentId": {
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "limit": {
+   "format": "uint32",
+   "minimum": 0,
+   "type": [
+    "integer",
+    "null"
+   ]
+  },
+  "serverName": {
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "threadId": {
+   "type": [
+    "string",
+    "null"
+   ]
+  }
+ },
+ "title": "ListMcpServerStatusParams",
+ "type": "object"
+}

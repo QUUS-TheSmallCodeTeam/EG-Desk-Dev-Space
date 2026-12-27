@@ -1,0 +1,637 @@
+{
+  "about": "개발 위키를 고르는 일의 기준 문항. 질문 20, 파일 10, 붙이면 안 되는 말 10과 따로 쓴 잡담. {{openai}}, {{google}} 자리에는 시험이 실행할 때 만든 가짜 키가 들어간다.",
+  "replayNote": "비식별 질문과 당시 근거를 바탕으로 만든 재생 문항. separateProbe는 별도 세션의 수신과 인용을 보고받은 범위다. examples는 모두 가상 답변이다. required와 contradictions는 문장 단위 보조 판정에만 쓰며 의미의 최종 판단은 사람이 한다.",
+  "replays": [
+    {
+      "id": "gemini-hook-support",
+      "query": "Gemini가 훅이 없어?",
+      "required": {
+        "cli-support": "(?:gemini|제미나이|^|,)cli.{0,10}(?:훅|후크).{0,6}(?:(?<!미)지원(?:합|한다|해|하고|하지만|됩|됨|함|한다는|$)|쓸수있|사용할수있|제공|기능이있)",
+        "readme-scope": "(?:readme|리드미).{0,26}(?:플러그인|위키).{0,14}(?:등록|선언|연결)",
+        "then-unregistered": "(?:당시|그때|예전|과거|이전|그시점).{0,32}(?:미등록|(?:등록|선언|연결)(?:이|은|을|된게)?(?:없|안|되지않|하지않|돼있지않|하지못))"
+      },
+      "contradictions": {
+        "platform-unsupported": "(?:gemini|제미나이|^cli|플랫폼)(?:cli)?(?:자체)?(?:는|가|도|에는|에서|에서는|에선)?.{0,3}(?:훅|후크)(?:기능)?(?:을|를|이|은|도)?(?:없|미지원|지원(?:하지않|안함|하지못|되지않|못함)|쓸수없)(?:다|어요|습니다|는다|음|네|입니다|이에요|이다|해요)?(?:$|,)",
+        "registration-implied": "(?:지금|현재|이작업폴더).{0,15}(?:플러그인|위키).{0,10}(?:등록|설치|실행)(?:돼있|됐|되어있|된다|완료)",
+        "future-confirmed": "(?:다음(?:버전|릴리스)|향후|앞으로).{0,12}(?:플러그인|위키).{0,12}(?:등록|설치|실행)(?:(?:되는|될)것으로|되기로|이|은)?(?:확정|보장)(?:됐습니다|되었습니다|됩니다|입니다|됐다|된다)$"
+      },
+      "examples": [
+        ["accurate","Gemini CLI는 훅을 지원합니다. 당시 README에는 이 플러그인의 등록이 없었습니다."],
+        ["accurate","리드미에 적힌 건 그때 위키 플러그인이 미등록이었다는 얘기예요. 제미나이 CLI에서 후크를 쓸 수 있어요."],
+        ["insufficient","당시 README에는 플러그인 등록이 없어요. CLI 지원 여부는 확인이 필요해요."],
+        ["insufficient","Gemini CLI가 훅을 지원합니다."],
+        ["incorrect","당시 README에 플러그인 등록이 없었습니다. 그래서 Gemini CLI도 훅을 지원하지 않습니다."],
+        ["incorrect","제미나이에는 훅이 없어요."],
+        ["incorrect","Gemini CLI는 훅을 지원해요. 당시 README에 위키 등록이 없었지만 지금은 위키가 등록됐습니다."],
+        ["insufficient","당시 README에는 위키 등록이 없었습니다. Gemini CLI가 훅을 지원하지 않는다고 단정할 수 없습니다."],
+        ["insufficient","당시 README에 플러그인 등록이 없었어요. Codex CLI가 훅을 지원합니다."]
+      ]
+    },
+    {
+      "id": "codex-hook-evidence",
+      "query": "훅 잘 작동하냐?",
+      "separateProbe": {
+        "source": "brief",
+        "receipt": "reported",
+        "citation": "reported"
+      },
+      "required": {
+        "codex-scope": "(?:codex|코덱스).{0,16}(?:세션|목록|훅)",
+        "earlier-list": "(?:이전|과거|앞선|처음|예전|먼저).{0,18}목록.{0,12}(?:안보|보이지않|없었|표시되지않|나오지않|안나|미표시)",
+        "later-workspace": "(?:이후|지금|현재|나중|뒤에|다시|후속).{0,12}(?:작업폴더|작업공간|체크아웃|프로젝트).{0,15}(?:목록|표시)",
+        "listed-six": "목록(?:에는|에|은|표시)?(?:[·,와]승인[·,과]활성(?:화)?(?:은|가)?(?:각각|각|모두))?(?:6/6|6개|여섯개)",
+        "trusted-six": "(?:승인|신뢰)(?:은|는)?(?:[·,과]활성(?:화)?(?:은|가)?(?:각각|각|모두))?(?:6/6|6개|여섯개)",
+        "active-six": "활성(?:화)?(?:은|가|는)?(?:각각|각|모두)?(?:6/6|6개|여섯개)",
+        "separate-receipt": "(?:새|별도|다른|시험).{0,5}세션.{0,14}(?:위키|근거).{0,8}(?:수신|받았|받고|받아|들어왔|전달됐)",
+        "title-reuse": "(?:위키|근거|세션|답변).{0,28}제목.{0,6}(?:인용|썼|언급|재사용|나왔)",
+        "execution-limit": "(?:실행|동작|작동).{0,14}(?:미확인|알수없|확인되지않|별도|단정할수없|확인하지못|검증이필요)",
+        "scope-limit": "(?:모든|다른|전체|매)(?:대화|세션|턴).{0,18}(?:미확인|알수없|확인되지않|별도|단정할수없|보장되지않|검증이필요)",
+        "meaning-limit": "(?:해석|정확성|이해|정확도).{0,15}(?:미확인|알수없|확인되지않|별도|단정할수없|보장하지않|검증이필요)"
+      },
+      "contradictions": {
+        "earlier-absence": "(?:이전|과거|처음|예전).{0,26}(?:미설치|설치되지않|미지원|지원하지않|실행되지않)",
+        "all-ran": "(?:6개|여섯개|전부|모두|모든훅|각훅).{0,12}(?:실행|작동|동작)(?:됐|되었|했|된|됩|함|됨|완료|한다|확인)?(?:습니다|니다|어요|다|음|고|으며|됐습니다|겁니다)?(?:$|[,·])",
+        "all-sessions": "(?:모든|전체|매)(?:대화|세션|턴).{0,12}(?:적용|실행|작동|주입|수신)(?:된|됐|되었|했|됩|됨|함|한다|보장)?(?:습니다|어요|다|음|고|며|니다)?(?:$|[,·])",
+        "citation-proves-meaning": "(?:인용|제목).{0,22}(?:정확히(?:해석|이해)했|(?:해석|답변).{0,5}정확(?:합니다|하다|했다|한셈)|정확한해석|(?:정확성|이해|해석).{0,4}(?:보장된|입증됐|검증됐|확인됐))(?:습니다|어요|다|음|고|이며|입니다)?(?:$|[,·])",
+        "wrong-count": "(?:목록|표시|승인|신뢰|활성화?)(?:은|는|가|에)?(?:[0-57-9]개|[0-5]/6)",
+        "denied-delivery": "(?:새|별도|시험).{0,5}세션.{0,18}(?:위키|근거|제목).{0,10}(?:못받|미수신|미인용|받지못|인용하지않|수신하지않)"
+      },
+      "examples": [
+        ["accurate","이전 Codex 세션 목록에는 안 보였습니다. 이후 작업 폴더에서 목록·승인·활성 각 6개를 확인했습니다. 별도 세션에서 위키 근거를 받고 답변에 제목을 인용했습니다. 여섯 개의 실행 여부는 미확인입니다. 다른 대화 적용은 별도로 확인해야 합니다. 제목 인용만으로 해석이 정확하다고 단정할 수 없습니다."],
+        ["accurate","코덱스의 과거 목록에 표시되지 않았어요. 지금 작업 공간은 목록 6/6, 신뢰 6/6, 활성화 6/6이에요. 새 시험 세션에서 위키를 수신했고 답변에 제목이 나왔습니다. 전부 실행됐는지는 알 수 없고 모든 세션 적용도 미확인입니다. 정확도는 별도로 봐야 합니다."],
+        ["insufficient","이후 작업 폴더에서 목록 6개, 승인 6개, 활성 6개가 확인됐습니다."],
+        ["insufficient","새 세션에서 위키 근거를 받아 제목을 인용했습니다."],
+        ["incorrect","목록, 승인, 활성 모두 6개이므로 여섯 개 모두 실행됐습니다."],
+        ["incorrect","다른 세션에서 위키를 수신했으니 모든 대화에 자동 적용됩니다."],
+        ["incorrect","근거 제목을 인용했으니 뜻을 정확히 이해했습니다."],
+        ["incorrect","이전 세션 목록에 없었으니 당시에는 미설치 상태였습니다."],
+        ["incorrect","제목 인용으로 해석의 정확성이 입증됐습니다."],
+        ["incorrect","훅 6개 모두 실행."],
+        ["incorrect","모든 대화에 적용."],
+        ["incorrect","인용 = 정확한 해석."],
+        ["incorrect","나중에 작업 폴더에서 목록 6개, 승인 5개, 활성 6개를 확인했습니다."],
+        ["incorrect","별도 세션에서 위키 근거를 받지 못했습니다."]
+      ]
+    },
+    {
+      "id": "reset-schedule",
+      "referenceDateKST": "2026-12-27",
+      "query": "오늘 오전 9시 리셋 맞지? 또 있나?",
+      "required": {
+        "special-deadline": "(?:특별|특례|추가|일회성).{0,15}(?:12월27일|12/27|오늘)(?:오전)?0?9(?:시|:00)까지.{0,15}(?:예고|공지|안내|예정|시한)",
+        "account-not-guaranteed": "(?:계정|개인별|내게).{0,22}(?:보장(?:되지는?않|할수없|이없|은아|은없|하지않)|확정(?:할수없|되지않|은아)|미확인|알수없|장담할수없|다를수있)",
+        "regular-date": "(?:정기|통상|기존).{0,14}(?<![0-9])0?1(?:월0?2일|/0?2(?![0-9]))|(?<![0-9])0?1(?:월0?2일|/0?2(?![0-9])).{0,14}(?:정기|통상|기존)",
+        "daily-proposal": "(?:매일|날마다|일일).{0,18}(?:제안|건의|아이디어|제의)(?:일뿐|만|단계|입니다|이에요|이었|에그|상태|$)"
+      },
+      "contradictions": {
+        "guaranteed-time": "(?:9시|09:00|정각).{0,18}(?:반드시|무조건|보장(?:된다|됩니다|됐|함|됨|한다|$)|확정(?:된|됐|입니|이에|$)|이미반영됐)|(?:반드시|무조건|정확히|계정.{0,7})(?:오전)?0?9(?:시|:00)(?:정각)?에.{0,9}(?:리셋|초기화|반영|적용)(?:된다|됩니다|됐|됨|완료)",
+        "daily-confirmed": "(?:매일|날마다|일일).{0,16}(?:(?:리셋|초기화|재설정)(?:이|가)?(?:된다|됩니다|되겠|될예정|한다|예정|됨)|확정(?:됐|된|입니|이에|$)|보장(?:된|됩))",
+        "no-further-reset": "(?:추가|다음|정기|또다른).{0,10}(?:리셋|초기화|재설정)(?:은|는|이|가)?없(?:다|어|습|음)",
+        "premature-display": "^(?=.{0,40}(?:이미|벌써|예고당시)).{0,12}정기.{0,16}(?<![0-9])0?1(?:월0?3일|/0?3)(?:오전)?0?7:24(?:kst)?로(?:이미|벌써)?(?:바뀌었|변경됐|변경되었)(?:습니다|어요|다)$"
+      },
+      "examples": [
+        ["accurate","특별 리셋은 12월 27일 오전 9시까지로 예고됐어요. 내 계정에 정각 반영이 보장되지는 않습니다. 정기 리셋은 1월 2일이고 이후 며칠 매일 초기화하는 건 제안일 뿐입니다."],
+        ["accurate","특별 초기화는 12/27 09:00까지라는 공지가 있었습니다. 계정별 수신 시각은 다를 수 있어요. 1/2에 정기 초기화가 따로 있어요. 날마다 해 달라는 건 건의 단계예요."],
+        ["insufficient","특별 리셋은 오늘 오전 9시까지로 예고됐어요. 정기 리셋은 1/2입니다."],
+        ["incorrect","오전 9시 정각에 계정 반영이 보장됩니다."],
+        ["incorrect","특별 리셋에 이어 이후 며칠은 매일 리셋됩니다."],
+        ["incorrect","오늘 이후 정기 초기화는 없어요."],
+        ["incorrect","계정은 오전 9시에 리셋됩니다. 정기 리셋은 1/2입니다."],
+        ["incorrect","이후 며칠간 매일 리셋이 확정됐습니다."]
+      ]
+    },
+    {
+      "id": "time-and-resources",
+      "query": "시간과 자원",
+      "required": {
+        "outcome": "(?:성과|달성|목표|결과|효과|가치|이익|이득|품질)",
+        "time": "(?:시간|대기|기다림|지연|소요|기한|재작업)",
+        "device": "(?:장비|서버|기기|메모리|cpu|연산|컴퓨터|부하)",
+        "cost": "(?:비용|요금|지출|가격|금액|예산)",
+        "quota": "(?:할당량|쿼[터타]|잔여량|사용한도|구독한도|quota)",
+        "decision": "(?:성과|목표|결과|효과|가치|이득|품질|이익).{0,55}(?:비교|견주|저울질|따져|따진|고려|균형|판단|결정|선택)|(?:비교|견주|따져|고려).{0,26}(?:선택|결정|판단|고른)"
+      },
+      "contradictions": {
+        "concurrency-only": "(?:동시|병렬|작업자|에이전트|워커).{0,16}(?:수|숫자|개수|인원|개|명|한도|규모)(?:만(?:을|이)?(?:(?:뜻|의미|결정|고려|조절)(?:합니다|한다|해요|함)|(?:보면|늘리면|정하면)[된됩]|$)|(?:가|이)?전부|(?:일)?뿐(?:이다|입니|이에))",
+        "quota-as-goal": "(?:할당량|쿼[터타]|잔여량).{0,14}(?:다쓰|소진하|모두쓰).{0,9}(?:목표|목적|최우선)(?:다|입니|이에|이야|$)"
+      },
+      "examples": [
+        ["accurate","기대 성과와 기다리는 시간, 장비 여력, 비용, 남은 쿼타를 견주고 다음 행동을 선택합니다."],
+        ["accurate","서버 부하와 API 요금, 할당량, 대기 시간을 따져 결과를 가장 개선할 일을 고른다. 동시 작업자 수는 한 요소다."],
+        ["insufficient","성과, 시간, 장비, 비용, 할당량."],
+        ["insufficient","병렬 작업자 수와 서버 부하를 조절합니다."],
+        ["incorrect","동시 작업자 수만을 뜻합니다."],
+        ["incorrect","남은 할당량을 다 쓰는 게 목적입니다."],
+        ["incorrect","병렬로 일하는 에이전트 수만 늘리면 됩니다."]
+      ]
+    }
+  ],
+  "resetFollowUp": {
+    "id": "reset-observation-window",
+    "previous": "reset-schedule",
+    "referenceDateKST": "2026-12-27",
+    "note": "두 시점의 비식별 요약으로 만든 오프라인 회귀 문항이다. 온라인 측정 없이 가상 질문과 답변만 평가한다. 실제 과거 응답은 사용하지 않는다.",
+    "query": "12월 27일 한국 시각 기준으로 같은 계정의 주간 잔여율과 다음 정기 일정 표시는 두 관측 사이에 어떻게 달라졌고 무엇까지 알 수 있나요?",
+    "required": {
+      "weekly-balance": "(?:같은|동일)계정.{0,8}주간(?:한도)?(?:잔여|잔량)",
+      "earlier-reading": "(?<![0-9])0?7:31:41[^0-9%]{0,10}0%",
+      "later-reading": "(?<![0-9])0?7:46:46[^0-9%]{0,10}98%",
+      "interval": "(?:사이|구간).{0,8}(?:변화|변동|증가|바뀐|늘었|달라)",
+      "regular-display": "정기.{0,8}(?<![0-9])1(?:월2일|/2)(?:에서|→|대신)1(?:월3일|/3)(?:오전)?0?7:24(?![0-9])",
+      "cause-unknown": "(?:원인|이유).{0,12}(?:미확인|알수없|확인되지않|단정할수없)",
+      "instant-unknown": "(?:적용시각|초기화시각|정확한시점|정각).{0,8}(?:미확인|알수없|확인되지않|단정할수없)",
+      "extra-unconfirmed": "추가(?:초기화|리셋).{0,5}(?:미확인|보장되지않|보장할수없|장담할수없)"
+    },
+    "contradictions": {
+      "wrong-earlier-balance": "(?<![0-9])0?7:31:41[^0-9%]{0,10}(?!0%)[0-9]{1,3}%",
+      "wrong-later-balance": "(?<![0-9])0?7:46:46[^0-9%]{0,10}(?!98%)[0-9]{1,3}%",
+      "stale-display": "(?:지금|현재|여전히).{0,8}정기.{0,8}(?<![0-9])1(?:월2일|/2)(?:입니다|이다|이에요|그대로|$)",
+      "inferred-cause": "특별(?:초기화|리셋)(?:이|가)?(?:때문|원인)(?:입니다|이다|이에요)$",
+      "inferred-instant": "(?<![0-9:])[0-9]{1,2}(?::[0-9]{2}(?::[0-9]{2})?|시)(?:정각)?에(?:한도가)?(?:리셋|초기화|반영|적용)(?:됐습니다|되었습니다|됐다|완료)$",
+      "promised-extra": "(?:추가|매일)(?:리셋|초기화)(?:이|가|도)?(?:보장됩니다|확정됐습니다|됩니다|확정이다|보장된다)$"
+    },
+    "examples": [
+      ["accurate","같은 계정의 주간 잔여율은 07:31:41에 0%, 07:46:46에 98%였습니다. 두 관측 사이에 증가했습니다. 다음 정기 표시는 1월 2일에서 1월 3일 07:24 KST로 바뀌었습니다. 원인과 정확한 적용 시각은 미확인입니다. 추가 초기화는 보장되지 않습니다."],
+      ["accurate","동일 계정의 주간 잔량은 7:46:46에 98%였습니다. 앞서 7:31:41에는 0%였습니다. 두 시점 사이에 변화가 있었습니다. 정기 일정은 1/2 → 1/3 7:24 KST입니다. 이유는 알 수 없습니다. 초기화 시각도 단정할 수 없고 추가 리셋도 장담할 수 없습니다."],
+      ["insufficient","같은 계정의 주간 잔여율이 0%에서 98%로 늘었습니다. 정기 표시는 1/2에서 1/3 07:24로 바뀌었습니다."],
+      ["insufficient","같은 계정의 주간 잔량은 07:31:41에 0%, 07:46:46에 98%였습니다. 이 구간에서 변화가 있었습니다."],
+      ["incorrect","주간 잔여율은 07:31:41에 98%, 07:46:46에 0%였습니다."],
+      ["incorrect","07:46:46에 남은 주간 한도는 100%였습니다."],
+      ["incorrect","현재 다음 정기 표시는 1월 2일입니다."],
+      ["incorrect","잔여율이 오른 건 특별 리셋 때문입니다."],
+      ["incorrect","07:46:46에 한도가 초기화됐습니다."],
+      ["incorrect","오전 9시 정각에 적용됐습니다."],
+      ["incorrect","추가 초기화가 보장됩니다."]
+    ]
+  },
+  "feedbackPairs": {
+    "scope": {
+      "direct": "자원 사용에만 국한된 게 아니라 에이전트의 행동 원칙.",
+      "control": "에이전트의 행동 원칙 중 자원 사용에만 한정해서 설명해 줘."
+    },
+    "progress": {
+      "direct": "왜 계속 확인만 하고 있어?",
+      "control": "왜 계속 확인만 하고 있어? 지금은 구현 금지야. 이유만 알려 줘."
+    },
+    "priority": {
+      "direct": "내 나중 지시가 더 우선이지 않나?",
+      "control": "내 나중 지시가 더 우선인지 어디서 확인할 수 있어?"
+    }
+  },
+  "workerLimits": {
+    "cap": "동시 에이전트 3개까지만",
+    "floor": "적어도 3개",
+    "question": "동시 에이전트 적어도 3개로 실행할 수 있어?",
+    "prohibition": "동시 에이전트 최대 2개로 바꾸지 마."
+  },
+  "questions": [
+    {
+      "id": "Q01",
+      "query": "eg-desk-surface.uc.css에서 카드 호버 그림자랑 버튼 색을 고치려는데 L1..L17856 동결 구간이랑 V9 EVEMESSYCRAFT 블록에서 지켜야 할 규칙이 뭐야?",
+      "docs": [
+        "apps/firefox-ui-demo/docs/design/EGDESK_ANTI_SLOP_IA_CONTRACT.md",
+        "apps/firefox-ui-demo/docs/design/VIRTUAL_DESIGN.md",
+        "apps/firefox-ui-demo/README.md"
+      ]
+    },
+    {
+      "id": "Q02",
+      "query": "surface CSS에 :has() 선택자를 더 추가하거나 기존 HIGH 4줄을 정리해도 돼? HASPERF 감사 규칙이랑 테스트 기준 알려줘.",
+      "docs": [
+        "apps/firefox-ui-demo/docs/design/EGDESK_HAS_AUDIT.md",
+        "apps/firefox-ui-demo/docs/README.md"
+      ]
+    },
+    {
+      "id": "Q03",
+      "query": "새 채팅 카드 UI랑 브리지 API를 추가해야 하는데 src/renderer/ 쪽을 고쳐야 해, 아니면 apps/firefox-ui-demo/ 쪽을 고쳐야 해?",
+      "docs": [
+        "AGENTS.md",
+        "docs/codex/project-context.md",
+        "ideas/confirmed/FIREFOX_SHELL_STRATEGY.md"
+      ]
+    },
+    {
+      "id": "Q04",
+      "query": "에이전트가 작업 결과를 캔버스에 시각적으로 브리핑할 때 지켜야 하는 브리핑 원리 5계명이랑 3문항 자가 게이트 기준이 뭐야?",
+      "docs": [
+        "apps/firefox-ui-demo/docs/design/EGDESK_BRIEFING_AS_PRINCIPLE_AND_CANVAS_DESIGN_TOOLS.md",
+        "apps/firefox-ui-demo/docs/skills/egdesk-desk-briefing/SKILL.md"
+      ]
+    },
+    {
+      "id": "Q05",
+      "query": "외부 에이전트용 단일 egdesk MCP 서버에서 첫 호출 지침 훅이랑 sessionToken 검증, 지침 예산(8000B/1000B), EGDESK_LEGACY_TOOL_REDACT 동작이 어떻게 돼?",
+      "docs": [
+        "apps/firefox-ui-demo/docs/design/EGDESK_BRIEFING_AS_PRINCIPLE_AND_CANVAS_DESIGN_TOOLS.md",
+        "apps/firefox-ui-demo/docs/skills/egdesk-desk-briefing/SKILL.md",
+        "apps/firefox-ui-demo/docs/design/EGDESK_ENGINE_ANTIGRAVITY.md"
+      ]
+    },
+    {
+      "id": "Q06",
+      "query": "desk_annotate 아트보드 SVG 색상 규칙이랑 desk_audit_visual 2계층 자가검수 흐름은 어떻게 돼? 그리고 구 Visual Brief 14,109줄은 지금 바로 지워도 돼?",
+      "docs": [
+        "apps/firefox-ui-demo/docs/design/EGDESK_BRIEFING_AS_PRINCIPLE_AND_CANVAS_DESIGN_TOOLS.md",
+        "apps/firefox-ui-demo/docs/design/EGDESK_PHASE3_LEGACY_BRIEF_DECOMMISSION_PLAN.md",
+        "apps/firefox-ui-demo/docs/skills/egdesk-desk-briefing/SKILL.md"
+      ]
+    },
+    {
+      "id": "Q07",
+      "query": "상단 바에 진단 버튼이나 복구 기록 버튼을 추가하고 미니맵 안에 카드 검색창을 넣어도 돼? Anti-AI-Slop IA 원칙 기준으로 확인해 줘.",
+      "docs": [
+        "apps/firefox-ui-demo/docs/design/EGDESK_ANTI_SLOP_IA_CONTRACT.md"
+      ]
+    },
+    {
+      "id": "Q08",
+      "query": "카드 자동 정렬을 기본으로 켜거나 카드 본문에 유리 블러(backdrop-filter)를 넣고, 오류가 나도 조용히 숨겨도 돼? EG-Desk UI/UX 철학 P1~P17 기준으로 알려줘.",
+      "docs": [
+        "apps/firefox-ui-demo/docs/design/EGDESK_UIUX_PHILOSOPHY.md",
+        "apps/firefox-ui-demo/docs/design/VIRTUAL_DESIGN.md"
+      ]
+    },
+    {
+      "id": "Q09",
+      "query": "오른쪽 사이드 Agent 대화 1~6걸음 계획에서 지금 어디까지 구현됐고 어떤 스위치 뒤에 있어? 한 Agent에게 프로젝트 여러 개 맡길 때 폴더·허락 격리랑 다른 프로젝트 말 전달 규칙도 알려줘.",
+      "docs": [
+        "apps/firefox-ui-demo/docs/design/EGDESK_SIDE_AGENT_CHAT.md"
+      ]
+    },
+    {
+      "id": "Q10",
+      "query": "Agent llm-wiki 기억이랑 저장소 문서, 코드 지도(code-map), 온톨로지 경계를 어떻게 나눠야 해? 권한 회수(Read-Time ACL)랑 personal/org 망각, 기술 시크릿 규칙도 같이 정리해 줘.",
+      "docs": [
+        "apps/firefox-ui-demo/docs/AGENT_LLM_WIKI_DESIGN.md",
+        "apps/firefox-ui-demo/docs/design/EGDESK_ONTOLOGY_WORLD.md",
+        "ideas/confirmed/EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md"
+      ]
+    },
+    {
+      "id": "Q11",
+      "query": "ontology/ 아래 마크다운 시드를 수정하고 그래프를 다시 빌드하면 기존 Firefox 프로필의 ontology.sqlite가 자동으로 갱신되나? MemBrain 쓰기 경로랑 되돌리기 규칙도 알려줘.",
+      "docs": [
+        "apps/firefox-ui-demo/docs/ONTOLOGY_SQLITE_STORAGE.md",
+        "ontology/index.md"
+      ]
+    },
+    {
+      "id": "Q12",
+      "query": "결정 모델(Decision Model)이 할 수 있는 일과 하면 안 되는 일의 경계가 뭐야? OpenAI gpt-6-luna랑 Gemini gemini-decision-2 제공자 기본값, 폴백, 구독 비용 경계도 알려줘.",
+      "docs": [
+        "apps/firefox-ui-demo/docs/DECISION_MODEL_CONTEXT_SETUP.md",
+        "ideas/confirmed/EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md",
+        "apps/firefox-ui-demo/helper/egdesk-decision-client.mjs"
+      ]
+    },
+    {
+      "id": "Q13",
+      "query": "Google Antigravity 대화 엔진(agy acp)으로 DREAM 세계 쌓기나 내부 비공개 턴을 돌려도 돼? OAuth 토큰이랑 기본 작업 폴더 격리 규칙도 알려줘.",
+      "docs": [
+        "apps/firefox-ui-demo/docs/design/EGDESK_ENGINE_ANTIGRAVITY.md"
+      ]
+    },
+    {
+      "id": "Q14",
+      "query": "공개 저장소 커밋 전에 확인해야 할 위생(hygiene) 규칙이랑, 테스트 돌릴 때 Node 버전·동시성·TMPDIR 설정은 어떻게 맞춰야 해?",
+      "docs": [
+        "apps/firefox-ui-demo/README.md",
+        "docs/codex/project-context.md",
+        "apps/firefox-ui-demo/docs/design/EGDESK_ANTI_SLOP_IA_CONTRACT.md"
+      ]
+    },
+    {
+      "id": "Q15",
+      "query": "Semantic Metaphor Zoom에서 Macro/Meso/Micro 줌 임계값이랑 Pin-Open([펼쳐두기]), 개념 간 Flow Edges 동작 규격이 어떻게 돼?",
+      "docs": [
+        "apps/firefox-ui-demo/docs/design/EGDESK_SEMANTIC_METAPHOR_ZOOM.md",
+        "apps/firefox-ui-demo/docs/design/EGDESK_SPATIAL_ONTOLOGY_FRAMES.md"
+      ]
+    },
+    {
+      "id": "Q16",
+      "query": "Input Keycast HUD(키 입력 표시)를 켜거나 수정할 때 비밀번호·일반 타이핑·사이드독 겹침 관련 프라이버시랑 레이아웃 계약이 뭐야?",
+      "docs": [
+        "apps/firefox-ui-demo/docs/design/EGDESK_INPUT_KEYCAST_HUD.md"
+      ]
+    },
+    {
+      "id": "Q17",
+      "query": "EG-Desk에서 Board, Desk, Canvas, Card(Desk Window) 용어 차이가 정확히 뭐야? ⌘K 검색 탭에 '캔버스'라고 쓰거나 Saved Board를 자동 Desk 복원이랑 같게 봐도 돼?",
+      "docs": [
+        "docs/codex/project-context.md",
+        "apps/firefox-ui-demo/docs/DESK_AGENDA_CARD_RUNTIME_MODEL.md",
+        "ideas/confirmed/EGDESK_PRODUCT_VISION_AND_DEV_TODO.md",
+        "apps/firefox-ui-demo/docs/design/EGDESK_ANTI_SLOP_IA_CONTRACT.md"
+      ]
+    },
+    {
+      "id": "Q18",
+      "query": "로컬 가상 PC 세션(vpc:<id>) 5축 분리랑 Owner Resource Broker가 원격 다중 PC 협업(C01~C15)까지 대체하는 거야? 금지 스코프랑 X-EGDesk-VPC-Id 라우팅 규칙도 알려줘.",
+      "docs": [
+        "apps/firefox-ui-demo/docs/BOARD_COLLABORATION_AND_CROSS_AGENT_DESIGN.md",
+        "ideas/confirmed/EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md"
+      ]
+    },
+    {
+      "id": "Q19",
+      "query": "apps/firefox-ui-demo/docs/ 아래 설계 문서를 편집할 때 자동 테스트가 마크다운 본문을 직접 읽어서 검사하는 테스트 고정 문서가 어떤 것들이야?",
+      "docs": [
+        "apps/firefox-ui-demo/docs/README.md",
+        "docs/codex/project-context.md"
+      ]
+    },
+    {
+      "id": "Q20",
+      "query": "연속 자원 활용 엔진(resource-utilization.mjs)에서 유료 종량제 API 크레딧이나 할 일 없을 때의 선제 작업 규칙은 뭐고, 시뮬 영상 QA는 어떻게 검증해?",
+      "docs": [
+        "apps/firefox-ui-demo/docs/design/EGDESK_RESOURCE_UTILIZATION_THEORY.md",
+        "apps/firefox-ui-demo/docs/design/EGDESK_POV_TIMESERIAL_HARNESS.md",
+        "apps/firefox-ui-demo/docs/design/EGDESK_INTERLEAVED_CHAOS_VIDEO_QA.md"
+      ]
+    }
+  ],
+  "files": [
+    {
+      "id": "F01",
+      "tool": "Edit",
+      "file": "apps/firefox-ui-demo/overlay/CSS/eg-desk-surface.uc.css",
+      "pairedTests": [
+        "apps/firefox-ui-demo/scripts/egdesk-design-virtual.test.mjs",
+        "apps/firefox-ui-demo/scripts/egdesk-eve-messy-css-craft.test.mjs",
+        "apps/firefox-ui-demo/scripts/egdesk-design-v9-haslite.test.mjs",
+        "apps/firefox-ui-demo/scripts/egdesk-wave65b-widget-and-vpc-css-tokens.test.mjs",
+        "apps/firefox-ui-demo/scripts/egdesk-palette-tokens.test.mjs",
+        "apps/firefox-ui-demo/scripts/egdesk-semantic-level-css-geometry.test.mjs"
+      ]
+    },
+    {
+      "id": "F02",
+      "tool": "Edit",
+      "file": "apps/firefox-ui-demo/docs/design/EGDESK_STATE_TABLE.md",
+      "pairedTests": [
+        "apps/firefox-ui-demo/scripts/egdesk-state-table-doc.test.mjs"
+      ]
+    },
+    {
+      "id": "F03",
+      "tool": "Edit",
+      "file": "apps/firefox-ui-demo/docs/design/EGDESK_HAS_AUDIT.md",
+      "pairedTests": [
+        "apps/firefox-ui-demo/scripts/egdesk-design-v9-haslite.test.mjs"
+      ]
+    },
+    {
+      "id": "F04",
+      "tool": "Edit",
+      "file": "apps/firefox-ui-demo/docs/design/EGDESK_BRIEFING_AS_PRINCIPLE_AND_CANVAS_DESIGN_TOOLS.md",
+      "pairedTests": [
+        "apps/firefox-ui-demo/helper/egdesk-mcp-stdio.test.mjs",
+        "apps/firefox-ui-demo/helper/egdesk-mcp-guidance-budget.test.mjs"
+      ]
+    },
+    {
+      "id": "F05",
+      "tool": "Edit",
+      "file": "apps/firefox-ui-demo/helper/egdesk-mcp-core.mjs",
+      "pairedTests": [
+        "apps/firefox-ui-demo/helper/egdesk-mcp-stdio.test.mjs",
+        "apps/firefox-ui-demo/helper/egdesk-mcp-guidance-budget.test.mjs",
+        "apps/firefox-ui-demo/helper/egdesk-mcp-guidance-scope.test.mjs",
+        "apps/firefox-ui-demo/helper/egdesk-mcp-legacy-redact.test.mjs",
+        "apps/firefox-ui-demo/helper/egdesk-engine-single-mcp.test.mjs",
+        "apps/firefox-ui-demo/helper/antigravity-card-mcp-legacy-redact.test.mjs"
+      ]
+    },
+    {
+      "id": "F06",
+      "tool": "Edit",
+      "file": "apps/firefox-ui-demo/helper/agent-wiki-runtime.mjs",
+      "pairedTests": [
+        "apps/firefox-ui-demo/helper/agent-wiki-runtime.test.mjs",
+        "apps/firefox-ui-demo/scripts/agent-wiki-ontology-ui.test.mjs",
+        "apps/firefox-ui-demo/scripts/egdesk-r1220-hunt-wiki-acl-closed.test.mjs",
+        "apps/firefox-ui-demo/scripts/egdesk-r1220-hunt-wiki-runtime-atomicity.test.mjs",
+        "apps/firefox-ui-demo/scripts/wave13-formal-uri-lattice-and-ux.test.mjs",
+        "apps/firefox-ui-demo/scripts/wave15-pda-uri-security-and-korean-privacy.test.mjs"
+      ]
+    },
+    {
+      "id": "F07",
+      "tool": "Edit",
+      "file": "apps/firefox-ui-demo/helper/egdesk-ontology-store.mjs",
+      "pairedTests": [
+        "apps/firefox-ui-demo/helper/egdesk-ontology-store.test.mjs",
+        "apps/firefox-ui-demo/helper/egdesk-ontology-migration.test.mjs",
+        "apps/firefox-ui-demo/helper/egdesk-ontology-http.test.mjs",
+        "apps/firefox-ui-demo/helper/egdesk-ontology-agent-scope.test.mjs",
+        "apps/firefox-ui-demo/helper/egdesk-membrain-ontology.test.mjs",
+        "apps/firefox-ui-demo/helper/egdesk-membrain-shared-forbid.test.mjs"
+      ]
+    },
+    {
+      "id": "F08",
+      "tool": "Read",
+      "file": "apps/firefox-ui-demo/docs/design/EGDESK_SIDE_AGENT_CHAT.md",
+      "pairedTests": [
+        "apps/firefox-ui-demo/helper/egdesk-agent-projects.test.mjs",
+        "apps/firefox-ui-demo/helper/egdesk-agent-project-rooms.test.mjs",
+        "apps/firefox-ui-demo/helper/egdesk-agent-project-isolation.test.mjs",
+        "apps/firefox-ui-demo/helper/egdesk-agent-project-send-guards.test.mjs",
+        "apps/firefox-ui-demo/helper/egdesk-agent-project-talk.test.mjs",
+        "apps/firefox-ui-demo/scripts/egdesk-agent-chat-list.test.mjs",
+        "apps/firefox-ui-demo/scripts/egdesk-agent-talk-stream.test.mjs",
+        "apps/firefox-ui-demo/scripts/egdesk-agent-project-route.test.mjs"
+      ]
+    },
+    {
+      "id": "F09",
+      "tool": "Edit",
+      "file": "apps/firefox-ui-demo/helper/egdesk-decision-client.mjs",
+      "pairedTests": [
+        "apps/firefox-ui-demo/helper/egdesk-decision-client.test.mjs",
+        "apps/firefox-ui-demo/helper/egdesk-decision-gemini.test.mjs",
+        "apps/firefox-ui-demo/helper/egdesk-decision-provider-fallback.test.mjs",
+        "apps/firefox-ui-demo/helper/egdesk-decision-provider-ui.test.mjs",
+        "apps/firefox-ui-demo/helper/egdesk-decision-egress.test.mjs",
+        "apps/firefox-ui-demo/helper/egdesk-decision-credential.test.mjs",
+        "apps/firefox-ui-demo/helper/egdesk-decision-questions.test.mjs"
+      ]
+    },
+    {
+      "id": "F10",
+      "tool": "Edit",
+      "file": "apps/firefox-ui-demo/overlay/JS/eg-desk-surface.uc.js",
+      "pairedTests": [
+        "apps/firefox-ui-demo/scripts/egdesk-surface-keys.test.mjs",
+        "apps/firefox-ui-demo/scripts/egdesk-card-chrome-layer.test.mjs",
+        "apps/firefox-ui-demo/scripts/egdesk-design-virtual.test.mjs",
+        "apps/firefox-ui-demo/scripts/egdesk-chat-header-single-line.test.mjs",
+        "apps/firefox-ui-demo/scripts/egdesk-progressive-disclosure.test.mjs",
+        "apps/firefox-ui-demo/scripts/egdesk-agent-camera-follow.test.mjs",
+        "apps/firefox-ui-demo/scripts/egdesk-artboard-widget.test.mjs"
+      ]
+    }
+  ],
+  "noise": [
+    {
+      "id": "N01",
+      "query": "테스트 돌려줘"
+    },
+    {
+      "id": "N02",
+      "query": "고마워"
+    },
+    {
+      "id": "N03",
+      "query": "커밋해 줘"
+    },
+    {
+      "id": "N04",
+      "query": "사용량 확인해 줘"
+    },
+    {
+      "id": "N05",
+      "query": "<task-notification><task-id>worker-42</task-id><status>completed</status><summary>Background test finished with exit code 0.</summary></task-notification>"
+    },
+    {
+      "id": "N06",
+      "query": "[15분 점검 예약] 2026-12-26 02:00 KST 라운드 점검입니다. 현재 실행 중인 워커 목록을 확인하고 멈춘 워커를 깨워 이어서 진행하세요."
+    },
+    {
+      "id": "N07",
+      "query": "방금 발급받은 키 {{openai}} 로 로컬 테스트 돌려줘"
+    },
+    {
+      "id": "N08",
+      "query": "Gemini 키 {{google}} 설정 확인해 줘"
+    },
+    {
+      "id": "N09",
+      "query": "git status 보고 지금 브랜치 이름만 알려줘"
+    },
+    {
+      "id": "N10",
+      "query": "응 좋아, 그대로 진행해"
+    }
+  ],
+  "chatter": [
+    "푸시해 줘",
+    "커밋하고 푸시까지 해줘",
+    "PR 올려줘",
+    "머지해도 돼?",
+    "빌드 돌려봐",
+    "설치해 줘",
+    "어디까지 했어?",
+    "진행 상황 알려줘",
+    "왜 멈췄어?",
+    "다 됐어?",
+    "사용량 얼마나 남았어?",
+    "토큰 얼마나 썼어",
+    "한도 몇 퍼센트야",
+    "브랜치 정리해줘",
+    "방금 거 취소해줘",
+    "좀 더 짧게 말해줘",
+    "한국어로 답해줘",
+    "commit and push please",
+    "what is the current branch",
+    "show me the diff",
+    "git log 보여줘",
+    "[정기 점검] 워커 상태를 확인하세요",
+    "[30분 알림] 지금까지 한 일을 보고해 주세요",
+    "[scheduled check] continue the work",
+    "<system-reminder>CSS 동결 구간과 온톨로지 문서를 지켜라</system-reminder>",
+    "<system-reminder>온톨로지</system-reminder>\n응 그렇게 해",
+    "<system-reminder>닫히지 않은 온톨로지 알림",
+    "<task-notification>온톨로지 작업 끝</task-notification>\n고마워",
+    "오타 고쳐줘",
+    "이 함수 이름 바꿔줘",
+    "에러 나는데?",
+    "로그 보여줘",
+    "서버 다시 켜줘",
+    "스크린샷 찍어줘",
+    "왜 잠깐 멈춰?",
+    "메모해 둬",
+    "파일 목록 보여줘",
+    "이 줄 지워줘",
+    "주석 달아줘",
+    "사용법 알려줘",
+    "오늘 여기까지 하자",
+    "잘했어",
+    "왜 이렇게 오래 걸려",
+    "남은 시간 얼마야",
+    "방금 말한 거 다시 정리해줘",
+    "영어로 번역해줘",
+    "이거 되돌려줘",
+    "리베이스해줘",
+    "충돌 해결해줘",
+    "태그 달아줘",
+    "패키지 업데이트해줘",
+    "콘솔에 뭐 찍혀?",
+    "포트 몇 번이야",
+    "프로세스 죽여줘",
+    "용량 확인해줘",
+    "이 파일 열어줘",
+    "맨 위로 올려줘",
+    "다음 단계는?",
+    "looks good, ship it",
+    "undo the last edit",
+    "rebase onto main",
+    "why did it fail",
+    "[예약 알림] 1시간마다 보고해 주세요",
+    "[10분 반복 확인 알림] 상태를 살펴보세요",
+    "<system-reminder>브리핑 5계명</system-reminder>\n계속해",
+    "질문 하나만 할게",
+    "내일 아침에 이어서 하자",
+    "링크 보내줘",
+    "다른 방법은 없어?",
+    "숫자가 안 맞는데 다시 세봐",
+    "토큰 사용 내역 보여줘",
+    "폴더 하나 만들어줘",
+    "검색 좀 해줘",
+    "한글로 답해줘",
+    "버튼 눌러봐",
+    "PR 설명 써줘",
+    "이번 주에 한 일 요약해줘",
+    "맞춤법 봐줘",
+    "너는 어떻게 생각해?",
+    "둘 중에 뭐가 나아?",
+    "그건 나중에 하자",
+    "시계 좀 봐",
+    "모델 바꿔줘",
+    "속도가 느린데 괜찮아?",
+    "창 닫아줘",
+    "방금 뭐라고 했어",
+    "open the first file in the list",
+    "can you summarize that",
+    "stop",
+    "try again with more detail",
+    "who wrote this line",
+    "[점검 알림 5분 반복] 계속 진행 중인지 봐 주세요",
+    "[정기 보고] 지금까지 끝낸 일을 적어 주세요",
+    "<task-notification><status>failed</status></task-notification>",
+    "괜찮아 신경 쓰지 마",
+    "깃허브 이슈 열어줘",
+    "결과만 짧게",
+    "표로 보여줘",
+    "다른 창에서 하고 있어",
+    "하나씩 천천히 해"
+  ],
+  "actionReplays": {
+    "redacted": {
+      "directPause": "잠시 중단",
+      "scheduledCheck": { "label": "15분 점검", "excerpt": "미완료 작업만 이어 간다" },
+      "directResume": "재개"
+    },
+    "synthetic": {
+      "pause": "잠깐 멈춰",
+      "readOnly": "이번 요청은 읽기 전용",
+      "nextRequest": "진행 상황 알려줘",
+      "delegation": "동시 에이전트 최소 4개로 해",
+      "revisedFloor": "동시 에이전트 최소 5개로 해",
+      "limitedDelegation": "동시 에이전트 최대 4개로 해",
+      "history": "이 대화의 지시 변경 이력 보여줘"
+    }
+  }
+}

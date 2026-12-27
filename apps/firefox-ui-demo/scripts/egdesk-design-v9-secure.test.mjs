@@ -151,7 +151,12 @@ test('look off: nothing outside the block changed (stylesheet before the block, 
     assert.equal(count(cb), inBlock.reduce((n, r) => n + count(r.selectors.join(',')), 0), 'in CHROMEBROWSER the two names appear in those selectors only');
     return src.slice(0, a) + src.slice(b + CHROMEBROWSER_END.length);
   };
-  assert.deepEqual(named(withoutChromeBrowser(css.slice(0, begin) + css.slice(end + END.length))), named(baseCss), 'rules that name the words or the lock are the base ones');
+  // The one rule that takes the picture before the address away: only while the same warning stands beside the title.
+  const ONCE = ':root.egd-design-virtual:is([data-egd-edge-context-bar="1"], :not([data-egd-card-chrome-layer="1"])) .egd-browser-card[data-browser-loading="false"]:not(.egd-side-dock-card) .egd-card-security[title="보안되지 않음"]';
+  const now = named(withoutChromeBrowser(css.slice(0, begin) + css.slice(end + END.length))).map(text => JSON.parse(text));
+  const once = now.filter(rule => rule.selectors.includes(ONCE));
+  assert.deepEqual(once.map(rule => [rule.selectors, rule.declarations, rule.media]), [[[ONCE], [['display', 'none']], []]], 'the picture leaves only where the title row carries the warning, words and accessible name included');
+  assert.deepEqual(now.filter(rule => !once.includes(rule)).map(rule => JSON.stringify(rule)), named(baseCss), 'every other rule that names the words or the lock is the base one');
   // R3-M4 negative controls: the same exception fails once a CHROMEBROWSER rule that names the lock hides it.
   const cbAt = css.indexOf(CHROMEBROWSER_BEGIN), lockAt = css.indexOf('.egd-card-security {', cbAt), cbEnd = css.indexOf(CHROMEBROWSER_END); // 임시 이름
   assert.ok(cbAt > 0 && lockAt > cbAt && lockAt < cbEnd, 'the CHROMEBROWSER block has a rule on the lock to put a hiding declaration into');
@@ -161,10 +166,23 @@ test('look off: nothing outside the block changed (stylesheet before the block, 
   }
   const chrome = src => { const s = src.replace(/\r\n/g, '\n'), a = s.indexOf('const syncBrowserChrome = () => {'), b = s.indexOf('securityIcon.title = isStartPage', a); return a < 0 || b < 0 ? null : s.slice(a, s.indexOf('\n', b)); };
   assert.ok(chrome(js), 'syncBrowserChrome is present');
-  assert.equal(chrome(js), chrome(baseFile('overlay/JS/eg-desk-surface.uc.js')), 'the code that writes the words and the lock is the base code');
+  // Named exceptions, round 20261223 (web card): on Firefox's own page about a failed load the lock no longer claims a connection. One line of the
+  // card and one function of the view model, each spelled out here; every other character is still the base.
+  const lockLine = ['securityIcon.replaceChildren(browserSecurityGlyph(browserState.uri, browserState.security));', 'securityIcon.replaceChildren(browserSecurityGlyph(browserState.uri));'];
+  assert.equal(js.split(lockLine[0]).length, 2, 'the lock is drawn in one place');
+  assert.equal(chrome(js.replace(...lockLine)), chrome(baseFile('overlay/JS/eg-desk-surface.uc.js')), 'the code that writes the words and the lock is the base code');
   assert.equal(BROWSER_LOADING_LABEL, '불러오는 중…');
   const curChrome = readFileSync(path.join(appDir, 'overlay/resources/EGDeskBrowserChrome.sys.mjs'), 'utf8')
     .replace("import { COMMON_STATUS_COPY } from './EGDeskChatState.sys.mjs';\n\nexport const BROWSER_LOADING_LABEL = COMMON_STATUS_COPY.loading;", "export const BROWSER_LOADING_LABEL = '불러오는 중';")
-    .replace("  local: '이 컴퓨터',", "  local: '이 PC',");
-  assert.equal(curChrome, baseFile('overlay/resources/EGDeskBrowserChrome.sys.mjs'), 'the view model differs from base only in D5-6 BROWSER_LOADING_LABEL and D2-7 local label');
+    .replace("  local: '이 컴퓨터',", "  local: '이 PC',")
+    .replace(`/**
+ * 'secure' | 'insecure' | 'local' | 'internal' | 'site' for an address. documentUrl: what the window shows, when known.
+ * Firefox's own page about a failed load or a certificate it does not trust keeps the address: no connection was made to speak of.
+ */
+export function browserSecurityKind(url, documentUrl = '') {
+  if (/^about:(?:neterror|certerror|httpsonlyerror|blocked)(?:[?#]|$)/i.test(String(documentUrl || ''))) return 'site';
+`, `/** 'secure' | 'insecure' | 'local' | 'internal' | 'site' for an address. */
+export function browserSecurityKind(url) {
+`);
+  assert.equal(curChrome, baseFile('overlay/resources/EGDeskBrowserChrome.sys.mjs'), 'the view model differs from base only in D5-6 BROWSER_LOADING_LABEL, D2-7 local label and the failed-load page');
 });

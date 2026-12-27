@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import {
   FLOW_NODE_KIND_LABELS,
   SPATIAL_BRIEF_DEFAULTS,
+  computeEdgePathAround,
   computeSpatialEdgePath,
   createSpatialBriefController,
   projectBriefToSpatialPlan,
@@ -1405,7 +1406,7 @@ test('Spatial alive edges: refreshCardEdges updates dashed <path d> and .egd-bri
   ctrl.collapse('brief-alive-edges');
 });
 
-test('UX polish #2: localized Korean flowNodeKind badges preserve data-flow-kind and header card count uses "N개 카드"', () => {
+test('UX polish #2: localized Korean flowNodeKind badges preserve data-flow-kind and the header does not count the cards right below it', () => {
   const { doc, worldLayer, edgeLayer } = createStrictSpatialDom();
   const ctrl = createSpatialBriefController({ doc, worldLayer, edgeLayer });
 
@@ -1415,7 +1416,7 @@ test('UX polish #2: localized Korean flowNodeKind badges preserve data-flow-kind
     decision: '분기',
     store: '저장',
     agent: '에이전트',
-    end: '완료',
+    end: '',
   });
 
   const brief = {
@@ -1449,7 +1450,7 @@ test('UX polish #2: localized Korean flowNodeKind badges preserve data-flow-kind
   ctrl.expand(brief, { originX: 100, originY: 100 });
 
   const stepPill = worldLayer.querySelector('[data-testid="spatial-brief-step-pill"]');
-  assert.equal(stepPill.textContent, '1단계 · 6개 카드');
+  assert.equal(stepPill.textContent, '1단계');
 
   const pills = worldLayer.querySelectorAll('.egd-brief-spatial-pill');
   const mapped = pills.map(p => [p.getAttribute('data-flow-kind'), p.textContent]);
@@ -1459,13 +1460,12 @@ test('UX polish #2: localized Korean flowNodeKind badges preserve data-flow-kind
     ['decision', '분기'],
     ['store', '저장'],
     ['agent', '에이전트'],
-    ['end', '완료'],
-  ]);
+  ], 'the last box carries no badge: it is not a state');
 
-  // Brief without steps also formats as "N개 카드"
+  // Without steps the header has nothing to say here
   ctrl.collapse('brief-ux-flow-ko');
   ctrl.expand({ id: 'brief-no-steps', title: '단일 카드', blocks: [{ id: 'h1', type: 'hero', headline: '요약' }] });
-  assert.equal(worldLayer.querySelector('[data-testid="spatial-brief-step-pill"]').textContent, '1개 카드');
+  assert.equal(worldLayer.querySelector('[data-testid="spatial-brief-step-pill"]'), null);
   ctrl.collapse('brief-no-steps');
 });
 
@@ -2872,7 +2872,7 @@ test('Spatial Brief matrix checklist renders full comparison table with headers,
   assert.ok(matrixNode.width >= 460, `matrix node width scales for columns (got ${matrixNode.width})`);
 
   const nodeEl = worldLayer.querySelectorAll('.egd-brief-spatial-node').find(el => el.dataset.blockId === 'mm1');
-  assert.equal(nodeEl.querySelector('.egd-brief-spatial-node-badge').textContent, '비교표');
+  assert.equal(nodeEl.querySelector('.egd-brief-spatial-node-header').children[0].dataset.testid, 'spatial-node-title', 'the title stands first, with no kind of block before it');
 
   const table = nodeEl.querySelector('[data-testid="spatial-brief-matrix"]');
   assert.ok(table, 'renders structured spatial comparison table');
@@ -3023,4 +3023,105 @@ test('Flow 34 P2 polish: cancelled approval receipt uses action-specific everyda
   const consequence = worldLayer.querySelector('[data-testid="brief-approval-consequence"]');
   assert.equal(consequence.textContent, '발송을 취소했습니다. 메일은 전송되지 않았습니다.');
   ctrl.dispose();
+});
+
+const strangersOnLine = (plan, edge) => {
+  const bez = parseCubicBezierD(edge.d);
+  const strangers = plan.nodes.filter(node => node.nodeId !== edge.fromNodeId && node.nodeId !== edge.toNodeId);
+  return strangers.filter(node => Array.from({ length: 63 }, (_, i) => evalCubicBezier(bez, (i + 1) / 64)).some(pt => pointStrictlyInsideRect(pt, node, 0))).map(node => node.title);
+};
+const steps = (...labels) => labels.map((label, i) => ({ id: `s${i + 1}`, label }));
+const links = (...pairs) => pairs.map(([from, to]) => ({ from: `s${from}`, to: `s${to}` }));
+
+test('No line of a spread brief runs behind a block it has nothing to do with, and only the ones that did have moved', () => {
+  const plan = projectBriefToSpatialPlan({
+    id: 'lines', title: '견적 두 건 비교',
+    blocks: [
+      { id: 'top', type: 'hero', headline: '바다산업이 130만 원 낮고 1주 빠릅니다', lead: '설치까지 들어 있습니다.' },
+      { id: 'way', type: 'flow', title: '순서', nodes: steps('견적 비교', '금액 확인', '누구로 할까', '발주서 보내기'), edges: links([1, 2], [2, 3], [3, 4], [2, 4]) },
+      { id: 'todo', type: 'checklist', title: '확인할 것', items: [{ id: 'one', label: '설치비 포함인지 전화' }] },
+      { id: 'until', type: 'callout', title: '유효기간', body: '12월 31일까지입니다.' },
+    ],
+  }, {});
+  const named = (from, to) => plan.edges.find(edge => plan.nodeById.get(edge.fromNodeId).title === from && plan.nodeById.get(edge.toNodeId).title === to);
+  assert.ok(plan.edges.length >= 7);
+  for (const edge of plan.edges) assert.deepEqual(strangersOnLine(plan, edge), [], `${edge.fromNodeId} > ${edge.toNodeId}`);
+
+  // Down between the rows, to the first block of the next one; and under the step it passes over.
+  const wrapped = named('발주서 보내기', '확인할 것');
+  assert.deepEqual([wrapped.from.side, wrapped.to.side], ['bottom', 'top']);
+  const passing = named('금액 확인', '발주서 보내기');
+  assert.deepEqual([passing.from.side, passing.to.side], ['bottom', 'bottom']);
+  for (const edge of plan.edges) {
+    if (edge === wrapped || edge === passing) continue;
+    assert.equal(edge.d, computeSpatialEdgePath(plan.nodeById.get(edge.fromNodeId), plan.nodeById.get(edge.toNodeId), edge.kind).d);
+  }
+});
+
+test('A block put down on the line between two others moves that line, and taken away gives it back', () => {
+  const { doc, worldLayer, edgeLayer } = createStrictSpatialDom();
+  const ctrl = createSpatialBriefController({ doc, worldLayer, edgeLayer });
+  const { plan, svgEl } = ctrl.expand({
+    id: 'moving', title: '두 단계',
+    blocks: [
+      { id: 'way', type: 'flow', title: '순서', nodes: steps('요청', '답'), edges: links([1, 2]) },
+      { id: 'until', type: 'callout', title: '유효기간', body: '12월 31일까지입니다.' },
+    ],
+  }, { originX: 120, originY: 120 });
+  const edge = plan.edges.find(one => one.kind === 'flow');
+  const [ask, answer, note] = plan.nodes;
+  const noteEl = worldLayer.querySelectorAll('.egd-brief-spatial-node').find(node => node.dataset.nodeId === note.nodeId);
+  const drawn = () => svgEl.querySelectorAll('.egd-brief-spatial-edge-path').map(line => line.getAttribute('d')).includes(edge.d);
+  const drag = (dx, dy) => { noteEl.dispatch('pointerdown', { button: 0, clientX: 0, clientY: 0 }); doc.dispatch('pointermove', { clientX: dx, clientY: dy }); doc.dispatch('pointerup', { clientX: dx, clientY: dy }); };
+  const straight = edge.d;
+  const [dx, dy] = [ask.x + ask.width + 32 - note.x - note.width / 2, ask.y + ask.height / 2 + 20 - note.y - note.height];
+  drag(dx, dy);
+  assert.deepEqual([edge.from.side, edge.to.side], ['bottom', 'bottom']);
+  assert.deepEqual(strangersOnLine(plan, edge), []);
+  assert.ok(drawn());
+  drag(-dx, -dy);
+  assert.equal(edge.d, straight);
+  assert.ok(drawn());
+  assert.equal(answer.y, ask.y);
+  ctrl.dispose?.();
+});
+
+test('While a block is dragged past a line between two others, that line turns only when it has to and is seen going there', () => {
+  const run = (attrs = {}) => {
+    const { doc, worldLayer, edgeLayer } = createStrictSpatialDom();
+    doc.documentElement ||= {};
+    doc.documentElement.getAttribute = name => attrs[name] ?? null;
+    const ctrl = createSpatialBriefController({ doc, worldLayer, edgeLayer });
+    const { plan, svgEl } = ctrl.expand({
+      id: 'steady', title: '두 단계',
+      blocks: [
+        { id: 'way', type: 'flow', title: '순서', nodes: steps('요청', '답'), edges: links([1, 2]) },
+        { id: 'until', type: 'callout', title: '유효기간', body: '12월 31일까지입니다.' },
+      ],
+    }, { originX: 120, originY: 120 });
+    const edge = plan.edges.find(one => one.kind === 'flow'), [ask, , note] = plan.nodes, swings = [];
+    const line = svgEl.querySelectorAll('.egd-brief-spatial-edge-path').find(path => path.getAttribute('d') === edge.d);
+    line.animate = (frames, timing) => { swings.push([frames[0].d, timing.duration]); return { playState: 'finished', cancel() {} }; };
+    const noteEl = worldLayer.querySelectorAll('.egd-brief-spatial-node').find(node => node.dataset.nodeId === note.nodeId);
+    const x = ask.x + ask.width + 32 - note.x - note.width / 2, y = ask.y + ask.height / 2 - note.y - note.height;
+    noteEl.dispatch('pointerdown', { button: 0, clientX: 0, clientY: 0 });
+    doc.dispatch('pointermove', { clientX: x, clientY: y - 40 });
+    swings.length = 0;
+    const seen = [edge.d], turns = [];
+    // The hand trembles by a few px right where the line would turn.
+    for (const dy of Array.from({ length: 80 }, (_, i) => i).flatMap(i => [i, i + 6, i])) {
+      doc.dispatch('pointermove', { clientX: x, clientY: y - 40 + dy });
+      if (edge.d !== seen.at(-1)) { turns.push([seen.at(-1), edge.d]); seen.push(edge.d); }
+    }
+    doc.dispatch('pointerup', { clientX: x, clientY: y + 39 });
+    const rest = computeEdgePathAround(ask, plan.nodes[1], edge.kind, plan.nodes).d;
+    ctrl.dispose?.();
+    return { turns, swings, edge, rest };
+  };
+  const { turns, swings, edge, rest } = run();
+  assert.ok(turns.length <= 2, `it turned ${turns.length} times`);
+  assert.ok(turns.length > 0);
+  assert.deepEqual(swings.slice(0, turns.length), turns.map(([was]) => [`path("${was}")`, 190]));
+  assert.equal(edge.d, rest, 'let go, it lies as on a brief opened like this');
+  assert.equal(run({ 'data-egd-motion': 'reduce' }).swings.length, 0);
 });

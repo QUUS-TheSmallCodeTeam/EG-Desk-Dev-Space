@@ -110,9 +110,10 @@ export function createOwnToolsWiring({ env = process.env, dataDir, spawn, getCha
   if (!ownToolsEnabled(env)) return null
   if (typeof spawn !== 'function' || typeof getChat !== 'function') throw new TypeError('own tools need spawn and getChat')
   const selection = egdeskCodexSelectionFromEnv(env)
-  const ledger = createGateHookBroker({ mode: () => 'on', home, assess: executorAssess(args => getChat().gateHookAssess(args), { home }) })
+  const ledger = createGateHookBroker({ mode: () => 'on', home, assess: executorAssess(args => getChat().gateHookAssess(args), { home }),
+    onHeld: fact => getChat()?.noteHeldAsk?.(fact) })
   const runner = createCommandRunner({ spawn, env, killGroup })
-  const workspaceOf = run => getChat().runFolder(run)
+  const workspaceOf = run => getChat().runFolder(run), lastProjectOf = run => getChat().lastProject(run)
   const outputFor = run => ({ append: (itemId, text) => getChat().runOutputs.appendCommandOutput(run.answerId, itemId, text),
     complete: itemId => getChat().runOutputs.completeCommand(run.answerId, itemId) })
   // the auxiliary predicate on a command's output tail: only with the person's Decision mode on (or advisory) and a saved key, and only
@@ -123,9 +124,9 @@ export function createOwnToolsWiring({ env = process.env, dataDir, spawn, getCha
     if (chat.decisionEgressFor?.(run)?.allows?.('command_output') !== true) return null
     return setup.client.decide({ ...request, timeoutMs: 1500 })
   }
-  const executor = createCommandExecutorProvider({ mode: () => 'on', ledger, workspaceOf, runner, outputFor, ask, gitStatus,
+  const executor = createCommandExecutorProvider({ mode: () => 'on', ledger, workspaceOf, lastProjectOf, runner, outputFor, ask, gitStatus,
     onConditions: (run, record) => getChat().noteOwnCommand(run, record) })
-  const files = createFileToolsProvider({ mode: () => 'on', ledger, workspaceOf, inspect, onEdit: (run, fact) => getChat().noteOwnEdit(run, fact) })
+  const files = createFileToolsProvider({ mode: () => 'on', ledger, workspaceOf, lastProjectOf, inspect, onEdit: (run, fact) => getChat().noteOwnEdit(run, fact) })
   const wiring = {
     ledger, executor, files, toolProviders: [executor, files],
     // c22: EGDESK_OWN_TOOLS_ENVIRONMENTS=none (developer flag, default unset) also starts the thread with environments: [] ("disables environment access" in the

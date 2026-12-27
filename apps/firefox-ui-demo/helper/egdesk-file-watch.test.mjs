@@ -96,6 +96,27 @@ test('folders, root handles, pending paths and event rate are all capped; refusa
   assert.equal(watcher.snapshot().watchedRoots, 0)
 })
 
+test('what was seen but not yet told is told when the watcher closes, a folder fails or an old handle goes', async () => {
+  const fs = fakeFs(), bus = createWorkflowEventBus(), events = collect(bus)
+  const watcher = createConnectedRootWatcher({ bus, owner: OWNER, maxRootIdsPerFolder: 2, watch: fs.watch, setTimer: fs.setTimer, clearTimer: fs.clearTimer })
+  const told = async () => { await bus.flush(); return events.splice(0).map(event => `${event.rootId}:${event.relativePath}`) }
+  for (const [rootId, absolutePath] of [['a1', '/data/a'], ['a2', '/data/a'], ['b1', '/data/b'], ['c1', '/data/c']]) assert.equal(watcher.watchRoot({ rootId, absolutePath }), true)
+  const [a, b, c] = fs.watchers
+  a.listener('change', 'one.txt')
+  watcher.watchRoot({ rootId: 'a3', absolutePath: '/data/a' })
+  assert.deepEqual((await told()).slice(0, 2), ['a1:one.txt', 'a2:one.txt'], 'the oldest handle hears it before it goes')
+  b.listener('change', 'two.txt'); b.handlers.error()
+  assert.deepEqual(await told(), ['b1:two.txt']); assert.equal(b.closed, true)
+  a.listener('change', 'three.txt'); c.listener('rename', 'four.txt')
+  watcher.close()
+  assert.deepEqual(await told(), ['a2:three.txt', 'a3:three.txt', 'c1:four.txt'])
+  assert.ok(a.closed && c.closed)
+  // Nothing is told twice, and nothing after it closed.
+  fs.runTimers(); a.listener('change', 'late.txt'); watcher.close()
+  assert.equal(watcher.watchRoot({ rootId: 'd1', absolutePath: '/data/d' }), false)
+  assert.deepEqual(await told(), [])
+})
+
 test('a real connected folder reports a new file through fs.watch and stops after close', async t => {
   const folder = await realpath(await mkdtemp(path.join(os.tmpdir(), 'egdesk-watch-')))
   const bus = createWorkflowEventBus()

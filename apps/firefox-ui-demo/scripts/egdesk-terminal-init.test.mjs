@@ -224,7 +224,7 @@ async function uiFixture({ search = '', platform = 'win32', transport = 'conpty'
   const requests = [], messages = [], frames = [], intervals = new Map(), windowListeners = new Map(), warnings = [];
   let intervalId = 0, term, observer;
   class FakeTerminal {
-    constructor() { term = this; this.cols = 80; this.rows = 24; this.options = {}; this.focusCalls = 0; this.output = []; this.buffer = { active: { length: 0, getLine() {} } }; }
+    constructor(options) { term = this; this.initialTheme = options.theme; this.cols = 80; this.rows = 24; this.options = {}; this.focusCalls = 0; this.output = []; this.buffer = { active: { length: 0, getLine() {} } }; }
     open(container) { container.textarea = new Element('textarea'); }
     loadAddon() {}
     attachCustomKeyEventHandler(fn) { this.keyHandler = fn; }
@@ -303,6 +303,7 @@ test('POSIX uses the backend default and degraded pipe mode is labeled explicitl
   assert.deepEqual(h.requests.find(item => item.route === '/terminal/spawn').body, { shellId: 'default', cols: 80, rows: 24 });
   assert.equal(h.api.isConnected(), true);
   assert.equal(h.elements['terminal-operation-status'].textContent, '대화형 입력과 창 크기 변경을 지원하지 않는 연결입니다.');
+  assert.equal(h.elements['terminal-shell-label'].textContent, '', 'the shell and the kind of connection are not said twice');
 });
 
 test('Windows never advertises a pipe receipt as a working ConPTY terminal', async () => {
@@ -895,7 +896,9 @@ test('managed idle Terminal neither spawns nor attaches until the user chooses; 
   h.api.configureLocal(h.fetch, true); await settle();
   assert.deepEqual(h.requests.map(r => r.route), ['/terminal/shells']);
   assert.equal(h.elements['terminal-shell-start'].textContent, '새 터미널 열기');
+  assert.deepEqual([h.term.initialTheme.cursor, h.term.options.theme], ['#00000000', undefined], 'no cursor is drawn where nothing can be typed');
   assert.deepEqual(await h.api.attachLocal(ref), { ok: true }); await settle();
+  assert.deepEqual(h.term.options.theme, { ...h.term.initialTheme, cursor: '#f8f8f2' }, 'the cursor comes with the session');
   assert.equal(h.api.ptyId, ref.sessionId);
   assert.equal(h.api.isConnected(), true);
   assert.deepEqual(h.requests.map(r => r.route), ['/terminal/shells', '/terminal/attach', '/terminal/read']);
@@ -999,3 +1002,15 @@ test('u1: the terminal reports whether the shell\'s line editor is up (xterm bra
   h.term.modes = { bracketedPasteMode: 'yes' }; assert.equal(h.api.lineEditorReady(), null)
   h.term.modes = { get bracketedPasteMode() { throw new Error('gone'); } }; assert.equal(h.api.lineEditorReady(), null)
 })
+
+test('an ended session says so in Korean and in the terminal ink, with the code only when it failed', async () => {
+  for (const [exitCode, wanted] of [[0, '[종료됨]'], [3, '[종료됨 · 종료 코드 3]'], [null, '[종료됨]']]) {
+    const h = await uiFixture({ platform: 'darwin', transport: 'pty', respond: (route, body, defaults) => route === '/terminal/read'
+      ? { ok: true, sessionId: body.sessionId, status: 'EXITED', data: '', exited: true, exitConfirmed: true, exitCode } : defaults(route, body) });
+    await h.boot();
+    for (const tick of [...h.intervals.values()]) { await tick(); await settle(); }
+    const last = h.term.output.at(-1);
+    assert.equal(last, `\r\n\x1b[0m${wanted}\r\n`, String(exitCode));
+    assert.equal(h.messages.some(message => message.type === 'terminal-exit-confirmed'), true);
+  }
+});

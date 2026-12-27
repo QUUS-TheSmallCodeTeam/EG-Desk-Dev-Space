@@ -4,9 +4,10 @@
 // { profileId, avatar } — profileId null for the plain Codex. Pure display
 // models and thread fields: no DOM, no fetch. Inviting starts no run.
 import { agentWorkingView, displayProfileAvatar, isProfileId, isRunBusy, profileRunnable } from './EGDeskChatState.sys.mjs';
-import { boardMemberState } from './EGDeskBoardThread.sys.mjs';
+import { boardEngineLabel, boardMemberEngineId, boardMemberState } from './EGDeskBoardThread.sys.mjs';
 
 export const BASE_AGENT_NAME = 'Codex';
+const ENGINE_NAMES = new Set([BASE_AGENT_NAME, 'Claude', 'Antigravity']);
 const SELF_NAME = '나';
 const MAX_THREAD_MEMBERS = 200;
 const ROLE_LABELS = Object.freeze({ owner: '소유자', admin: '관리자', member: '멤버' });
@@ -85,13 +86,14 @@ export function memberAgentLinks(thread) {
 }
 
 /**
- * The '초대' list of a Board Thread: the plain Codex and every saved Agent that
- * can answer now, minus whoever is already in the room (by Agent, or by an
+ * The '초대' list of a Board Thread: the room's own engine (`baseName`; another
+ * one never answers in it) and every saved Agent that can answer now, minus whoever is already in the room (by Agent, or by an
  * earlier name-only member holding that name). `note` says why the list is
  * short; 'Agent 만들기' is always offered.
  */
 export function inviteMenuView(thread, options = {}) {
-  const { profiles = [], catalogStatus = 'ready', selfName = SELF_NAME } = isPlainObject(options) ? options : {};
+  const { profiles = [], catalogStatus = 'ready', selfName = SELF_NAME, baseName = BASE_AGENT_NAME } = isPlainObject(options) ? options : {};
+  const engine = ENGINE_NAMES.has(baseName) ? baseName : BASE_AGENT_NAME;
   const self = text(selfName) || SELF_NAME;
   const base = { choices: [], note: null, createLabel: 'Agent 만들기' };
   if (thread?.type !== 'group') return base;
@@ -100,13 +102,13 @@ export function inviteMenuView(thread, options = {}) {
   const joined = new Set(Object.values(links).map(link => link.profileId).filter(Boolean));
   const saved = catalogStatus === 'ready' ? (Array.isArray(profiles) ? profiles : []).filter(profileRunnable) : [];
   const choices = [];
-  if (names.size < MAX_THREAD_MEMBERS && !names.has(BASE_AGENT_NAME) && BASE_AGENT_NAME !== self) {
-    choices.push({ key: 'codex', profileId: null, name: BASE_AGENT_NAME, role: '기본 Codex', avatar: null });
+  if (names.size < MAX_THREAD_MEMBERS && !names.has(engine) && engine !== self) {
+    choices.push({ key: engine.toLowerCase(), profileId: null, name: engine, role: `기본 ${engine}`, avatar: null });
   }
   if (names.size < MAX_THREAD_MEMBERS) {
     for (const profile of saved) {
       const name = safeInviteName(profile?.name);
-      if (!name || name === self || name === BASE_AGENT_NAME || !isProfileId(profile?.id)) continue;
+      if (!name || name === self || name === BASE_AGENT_NAME || name === engine || !isProfileId(profile?.id)) continue;
       if (joined.has(profile.id) || names.has(name) || choices.some(choice => choice.name === name)) continue;
       choices.push({ key: `agent:${profile.id}`, profileId: profile.id, name, role: text(profile.role), avatar: displayProfileAvatar(profile.avatar) });
       if (choices.length >= MAX_THREAD_MEMBERS) break;
@@ -127,7 +129,7 @@ export function invitedThreadFields(thread, choice, options = {}) {
   const name = safeInviteName(choice.name);
   const profileId = choice.profileId === null || choice.profileId === undefined ? null : choice.profileId;
   if (!name || name === self || (profileId !== null && !isProfileId(profileId))) return null;
-  if (profileId === null && name !== BASE_AGENT_NAME) return null;
+  if (profileId === null && !ENGINE_NAMES.has(name)) return null;
   const names = namesOf(thread);
   if (names.length >= MAX_THREAD_MEMBERS) return null;
   const links = memberAgentLinks(thread);
@@ -189,9 +191,11 @@ function memberStatus(runs, labels, { roomAgentName, connected }) {
  * attributed to that Agent (run.board) or the last Board send's outcome for
  * it (thread.boardRoutes: '차례 대기' when deferred, '막힘' when refused), else
  * the last run it spoke as. `more` counts the members past `limit`.
+ * boardMultiCollab (EGDESK_BOARD_MULTI_COLLAB): each chip also says the engine that
+ * Agent answers with (engineId, engineLabel; null for the person and an earlier name).
  */
 export function memberChipViews(thread, options = {}) {
-  const { profiles = [], runs = [], roomAgentName = BASE_AGENT_NAME, connected = true, selfName = SELF_NAME, limit = 4 } =
+  const { profiles = [], runs = [], roomAgentName = BASE_AGENT_NAME, connected = true, selfName = SELF_NAME, limit = 4, boardMultiCollab = false, engineId: roomEngineId = null } =
     isPlainObject(options) ? options : {};
   const selfNameClean = text(selfName) || SELF_NAME;
   if (thread?.type !== 'group') return { chips: [], more: 0 };
@@ -211,12 +215,16 @@ export function memberChipViews(thread, options = {}) {
       runs, routes, connectedRunView: run => agentWorkingView(run, { connected }) });
     const status = self ? null : boardStatus || memberStatus(runs, label === name ? [name] : [name, label], { roomAgentName: text(roomAgentName) || BASE_AGENT_NAME, connected });
     const manageable = !self;
+    const engineId = boardMultiCollab !== true || self ? null : link?.profileId ? boardMemberEngineId(thread, link.profileId, { profiles: catalog, engine: roomEngineId })
+      : ENGINE_NAMES.has(name) ? name.toLowerCase() : null;
+    const engineLabel = boardEngineLabel(engineId);
     return {
       name, label, self, role, roleLabel: ROLE_LABELS[role], manageable,
       profileId: link?.profileId || null,
       avatar: displayProfileAvatar(profile?.avatar) || link?.avatar || null,
       status,
-      title: [label, ROLE_LABELS[role], status?.label, manageable ? '멤버 관리' : null].filter(Boolean).join(' · '),
+      ...(boardMultiCollab === true && { engineId, engineLabel }),
+      title: [label, ROLE_LABELS[role], engineLabel, status?.label, manageable ? '멤버 관리' : null].filter(Boolean).join(' · '),
     };
   });
   return { chips, more: Math.max(0, names.length - max) };

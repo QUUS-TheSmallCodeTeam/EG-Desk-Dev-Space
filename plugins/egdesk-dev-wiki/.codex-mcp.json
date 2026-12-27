@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "egdesk-dev-wiki": {
+      "command": "./bin/egdesk-dev-wiki",
+      "args": [
+        "mcp"
+      ],
+      "cwd": "."
+    }
+  }
+}

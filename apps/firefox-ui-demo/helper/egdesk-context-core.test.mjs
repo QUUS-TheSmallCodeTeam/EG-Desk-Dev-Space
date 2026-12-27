@@ -1597,12 +1597,13 @@ test('B2 transport false is not delivered and cannot produce a receipt or read.c
   assert.equal(h.events.some(event => event.name === 'context.read.completed'), false)
 })
 
-test('B2 preflight refuses Reader request, oversized aggregate, truncated and unreadable sources without Reader/delivery', async t => {
+test('B2 preflight refuses Reader request, truncated and unreadable sources without Reader/delivery; the size of the sources refuses nothing', async t => {
   const h = await scopedContextHarness(t)
   const small = await h.capture('Small')
   await assert.rejects(h.contexts.prepare({ ...h.scope(), contextSnapshotIds: [small.sourceId], contextCapabilities: { read: true, reader: true } }), e => e.code === 'CLAUDE_CONTEXT_READER_UNSUPPORTED')
   const large = await h.capture('Complete selected evidence. '.repeat(1000))
-  await assert.rejects(h.contexts.prepare({ ...h.scope(), contextSnapshotIds: [large.sourceId], contextUsage: { modelContextWindow: 1000000, usedTokens: -1000000 } }), e => e.code === 'CLAUDE_CONTEXT_READER_UNSUPPORTED')
+  const admitted = await h.contexts.prepare({ ...h.scope(), contextSnapshotIds: [large.sourceId], contextUsage: { modelContextWindow: 1000000, usedTokens: -1000000 } })
+  assert.deepEqual([admitted.capabilities.reader, admitted.readPlan.mode], [false, 'direct'])
   const selected = h.attachment('Clipped'); selected.content.truncated = true
   await assert.rejects(h.contexts.capture({ ...h.scope(), attachments: [selected] }), e => e.code === 'CONTEXT_CAPTURE_INCOMPLETE')
   const binary = path.join(h.dir, 'unreadable.bin'); await writeFile(binary, Buffer.from([0, 255, 0, 1]))
@@ -1610,7 +1611,7 @@ test('B2 preflight refuses Reader request, oversized aggregate, truncated and un
   await assert.rejects(h.contexts.prepare({ ...h.scope(), contextSnapshotIds: [captured.sourceId] }), e => e.code === 'UNSUPPORTED_SOURCE_FORMAT')
   const many = []
   for (let i = 0; i < 5; i++) many.push(await h.capture(`Selected source ${i}`))
-  await assert.rejects(h.contexts.prepare({ ...h.scope(), contextSnapshotIds: many.map(c => c.sourceId) }), e => e.code === 'CLAUDE_CONTEXT_READER_UNSUPPORTED')
+  assert.equal((await h.contexts.prepare({ ...h.scope(), contextSnapshotIds: many.map(c => c.sourceId) })).readPlan.attachmentCount, 5)
   const owner = h.contexts.owner(h.contexts.authority(h.route))
   for (const kind of ['packets', 'deliveries', 'readers', 'bindings']) assert.equal((await h.store.listRecords(owner, kind)).length, 0)
   assert.deepEqual(h.readerCalls, [])

@@ -14,7 +14,7 @@ test('u3/D10: noFolderBody keeps status and code and adds the existing sentence 
   assert.match(surface, new RegExp(`CHAT_REQUEST_PROJECT_CONNECT = '${NO_FOLDER_MESSAGE.replace('.', '\\.')} `), 'no new copy: the words are the screen\'s existing ones')
   for (const file of ['egdesk-file-tools.mjs', 'egdesk-command-executor.mjs']) {
     const text = readFileSync(new URL(`../helper/${file}`, import.meta.url), 'utf8')
-    assert.match(text, /import \{ noFolderBody \} from '\.\/egdesk-no-folder\.mjs'/); assert.match(text, /respond\(true, noFolderBody\('(FILE|COMMAND)_NO_FOLDER'\)\)/)
+    assert.match(text, /import \{ noFolderBody \} from '\.\/egdesk-no-folder\.mjs'/); assert.match(text, /respond\(true, noFolderBody\('(FILE|COMMAND)_NO_FOLDER', lastProjectOf\(run\)\)\)/)
     assert.doesNotMatch(text, /status: 'no_folder', code: '(FILE|COMMAND)_NO_FOLDER' \}/, 'no bare code-only refusal left')
   }
 })
@@ -27,6 +27,7 @@ test('u3/D11: nextDefaultRoomNumber is one above every default-named room (any e
   assert.equal(ChatState.nextDefaultRoomNumber(rooms(['Codex 1', 'Claude 3', 'Codex 2']), 0), 4)
   assert.equal(ChatState.nextDefaultRoomNumber(rooms(['Claude 1']), 7), 8, 'never below the counter')
   assert.equal(ChatState.nextDefaultRoomNumber(rooms(['견적 검토', 'Claude 1 메모', 'Codex', 'Claude 12x']), 0), 1, 'names the person chose, and unnumbered names, do not count')
+  assert.equal(ChatState.nextDefaultRoomNumber(rooms(['대화 1', 'Codex 2']), 0), 3, 'a room of several is not "대화 1" again either')
   assert.equal(ChatState.nextDefaultRoomNumber(null, NaN), 1); assert.equal(ChatState.nextDefaultRoomNumber([{ title: 5 }, null], 2), 3)
 })
 
@@ -37,7 +38,7 @@ test('u3/D11: switching a room to another engine never takes a name another room
   assert.equal(ChatState.relabelDefaultRoom(room, 'Claude', '나', { threads: [room] }).title, 'Claude 2', 'free: the number is kept')
   assert.equal(ChatState.relabelDefaultRoom(room, 'Claude').title, 'Claude 2', 'without the list: as before')
   assert.match(surface, /ChatState\.relabelDefaultRoom\(thread, engineLabel, SELF_MEMBER, \{ threads: state\.codex\.threads \}\)/)
-  assert.match(surface, /const nextNonce = normalizedType === 'group' \|\| typeof ChatState === 'undefined' \|\| !ChatState\.nextDefaultRoomNumber \? state\.codex\.threadNonce \+ 1 : ChatState\.nextDefaultRoomNumber\(state\.codex\.threads, state\.codex\.threadNonce\);/)
+  assert.match(surface, /const nextNonce = typeof ChatState === 'undefined' \|\| !ChatState\.nextDefaultRoomNumber \? state\.codex\.threadNonce \+ 1 : ChatState\.nextDefaultRoomNumber\(state\.codex\.threads, state\.codex\.threadNonce\);/)
 })
 
 // ---- D13: the list preview is the last message with words ----

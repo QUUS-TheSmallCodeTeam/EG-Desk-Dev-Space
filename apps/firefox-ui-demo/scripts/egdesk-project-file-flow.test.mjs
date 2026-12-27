@@ -7,6 +7,7 @@ import vm from 'node:vm';
 import { EventEmitter } from 'node:events';
 import { Readable } from 'node:stream';
 import * as FileView from '../overlay/resources/EGDeskFileView.sys.mjs';
+import * as DiffView from '../overlay/resources/EGDeskDiffView.sys.mjs';
 import * as FileCardState from '../overlay/resources/EGDeskFileCardState.sys.mjs';
 import * as RunResult from '../overlay/resources/EGDeskRunResult.sys.mjs';
 import { createFileCardZone } from '../overlay/resources/surface/EGDeskSurfaceFileCard.mjs';
@@ -528,12 +529,12 @@ async function cardFixture(t, { service = null } = {}) {
     open(callback) { pickerCalls++; Promise.resolve(nextPick).then(path => { this.file = path ? { path } : null; callback(path ? 1 : 0); }); }
   }
   const globals = { document, window: { AbortController, setTimeout, clearTimeout },
-    ChromeUtils: { importESModule: () => ({ ...FileView, createEGDeskFileServiceCallbacks: () => h.service }) },
+    ChromeUtils: { importESModule: url => String(url).endsWith('EGDeskDiffView.sys.mjs') ? DiffView : ({ ...FileView, createEGDeskFileServiceCallbacks: () => h.service }) },
     Cc: { '@mozilla.org/filepicker;1': { createInstance: () => new Picker() } }, Ci: { nsIFilePicker: { modeGetFolder: 2, returnOK: 1, returnCancel: 0 } } };
   const saved = new Map(Object.keys(globals).map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
   for (const [key, value] of Object.entries(globals)) Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
   t.after(async () => {
-    for (const card of document.body.querySelectorAll('.egd-file-card')) await card._fileView?.close();
+    for (const card of document.body.querySelectorAll('.egd-file-card')) { await card._fileView?.close(); card.remove(); }
     for (const [key, descriptor] of saved) { if (descriptor) Object.defineProperty(globalThis, key, descriptor); else delete globalThis[key]; }
   });
   const zone = createFileCardZone({ FileCardState, allocCardSeq: () => ++sequence, boardNotice: message => notices.push(message), chatBindingNonce: () => String(sequence),
@@ -1551,7 +1552,7 @@ test('File Card reopens its stored Board association with dirty content and refu
   assert.equal(restored._fileView.snapshot().projectId, 'project-a');
   assert.equal(restored.querySelector('.egdesk-file-editor').value, 'keep on reopen');
   assert.deepEqual(h.calls.filter(call => call[0] === 'open'), [['open', 'board-a']]);
-  for (const replacement of [project('different', [typed]), { ...project('a', [typed]), rootId: 'different-root' }]) {
+  for (const replacement of [project('different', [typed])]) {
     h.projects.set('board-a', replacement);
     const mismatched = await h.spawn({ restore: true, record });
     assert.equal(mismatched._fileView.snapshot().projectId, null);
@@ -1564,10 +1565,18 @@ test('File Card reopens its stored Board association with dirty content and refu
     assert.equal(mismatchCalls, 0, 'a failed or replaced saved binding never receives watcher events');
     await restored._fileView.flushFileChanges();
   }
+  // The same project under a new root: this card takes it, and its text stays on screen.
+  h.projects.set('board-a', { ...project('a', [typed]), rootId: 'different-root' });
+  const count = h.document.body.querySelectorAll('.egd-file-card').length;
+  const moved = await h.spawn({ restore: true, record }), left = moved.querySelector('.egdesk-file-left-copy-button');
+  assert.equal(h.document.body.querySelectorAll('.egd-file-card').length, count + 1, 'only the restored card itself');
+  assert.deepEqual([moved._fileView.snapshot().projectId, moved._fileView.snapshot().rootId, left.hidden], ['project-a', 'different-root', true]);
+  assert.equal(moved.querySelector('.egdesk-file-editor').value, 'keep on reopen');
   h.projects.set('board-a', project('a', [typed]));
   h.drafts.get(record.draftId).rootId = 'foreign-root';
   const foreignDraft = await h.spawn({ restore: true, record });
-  assert.equal(foreignDraft._fileView.snapshot().projectId, null, 'a valid Board/root cannot relabel another root\'s managed draft');
+  assert.deepEqual([foreignDraft._fileView.snapshot().projectId, foreignDraft._fileView.snapshot().sourceConnection, !!foreignDraft._fileRecord.projectCopy], ['project-a', 'reconnect-required', false], 'a valid Board/root cannot relabel another root\'s managed draft');
+  assert.equal(h.drafts.get(record.draftId).rootId, 'foreign-root');
   assert.equal(foreignDraft.querySelector('.egdesk-file-editor').value, 'keep on reopen');
 });
 
@@ -1613,7 +1622,7 @@ test('IDE uses the real helper Board project contract, preserving a dirty workin
   assert.deepEqual(h.runs, []); assert.deepEqual(h.terminalOptions, []);
 });
 
-test('real helper restart opens the verified project with fresh handles while retaining the old dirty draft separately', async t => {
+test('real helper restart opens the verified project with fresh handles and the typed text in the same card', async t => {
   const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'egdesk-project-card-restart-'));
   const rootPath = path.join(temp, 'project'), draftDirectory = path.join(temp, 'drafts');
   await fs.mkdir(rootPath); await fs.writeFile(path.join(rootPath, 'source.txt'), 'disk original\n');
@@ -1639,14 +1648,13 @@ test('real helper restart opens the verified project with fresh handles while re
   assert.equal(await first._beforeClose(), true); first.remove();
   await adapter.close(); adapter = makeAdapter();
   h.setTarget({ boardId: 'board-b', title: 'B 보드' }); requests.length = 0;
-  const oldDraftCard = await h.spawn({ restore: true, record });
-  const reopened = h.document.body.querySelectorAll('.egd-file-card').find(card => card._fileView?.snapshot().projectId === record.project.projectId);
-  assert.ok(reopened, oldDraftCard.textContent);
+  const reopened = await h.spawn({ restore: true, record });
+  assert.equal(h.document.body.querySelectorAll('.egd-file-card').length, 1, 'no second card');
+  assert.equal(reopened._fileView.snapshot().projectId, record.project.projectId);
   assert.notEqual(reopened._fileView.snapshot().rootId, previousRoot);
-  assert.equal(oldDraftCard._fileView.snapshot().projectId, null);
-  assert.equal(oldDraftCard.querySelector('.egdesk-file-editor').value, 'preserve dirty after helper restart');
-  assert.match(oldDraftCard.querySelector('.egd-file-card-notice').textContent, /새 파일 카드/);
-  assert.equal(Object.hasOwn(oldDraftCard._fileRecord, 'project'), false, 'old draft does not spawn another project Card on every restart');
+  assert.deepEqual([reopened._fileView.snapshot().draftId, reopened._fileView.snapshot().sourceConnection], [record.draftId, 'connected']);
+  assert.equal(reopened.querySelector('.egdesk-file-editor').value, 'preserve dirty after helper restart');
+  assert.equal(reopened.querySelector('.egd-file-card-notice').hidden, true);
   assert.equal(h.pickerCalls(), 1, 'verified same-folder reopening needs no second picker');
   assert.ok(requests.filter(request => request.pathname.endsWith('/projects/open')).every(request => request.body.boardId === 'board-a'));
   assert.equal(await fs.readFile(path.join(rootPath, 'source.txt'), 'utf8'), 'disk original\n');
@@ -1656,6 +1664,292 @@ test('real helper restart opens the verified project with fresh handles while re
   const replacedFolder = await h.spawn({ restore: true, record: newRecord });
   assert.equal(replacedFolder._fileView.snapshot().projectId, null, 'same display path with another inode is not silently adopted');
   assert.match(replacedFolder.querySelector('.egd-file-card-notice').textContent, /연결 확인 필요/);
+});
+
+// One card on a real helper and a real folder, driven the way a person does it.
+async function typedTextDesk(t, files) {
+  const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'egdesk-typed-text-'));
+  const rootPath = path.join(temp, 'project'), draftDirectory = path.join(temp, 'drafts');
+  const write = async (name, text) => { const file = path.join(rootPath, name); await fs.mkdir(path.dirname(file), { recursive: true }); await fs.writeFile(file, text); };
+  await fs.mkdir(rootPath);
+  for (const name of files) await write(name, `original of ${name}\n`);
+  const makeAdapter = () => createEGDeskFileHttpAdapter({ draftDirectory, localOwnerScope: 'egdesk-local',
+    gitReview: { status: async () => ({ available: false, isRepo: false, entries: [] }) } });
+  let adapter = makeAdapter(), asked = 0;
+  const service = FileView.createEGDeskFileServiceCallbacks({ request: async (pathname, body, options = {}) => {
+    const headers = { host: '127.0.0.1:39218', 'content-type': 'application/json', ...Object.fromEntries(Object.entries(options.headers || {}).map(([key, value]) => [key.toLowerCase(), value])) };
+    asked++;
+    try { return (await adapter.dispatch({ method: 'POST', pathname, body, request: { method: 'POST', url: pathname, headers, socket: { remoteAddress: '127.0.0.1' } } })).body; }
+    finally { asked--; }
+  } });
+  const h = await cardFixture(t, { service });
+  t.after(async () => { await adapter.close(); await fs.rm(temp, { recursive: true, force: true }); });
+  h.pick(rootPath);
+  // Nothing asked of the helper for a few turns: whatever was clicked is done.
+  const quiet = async () => { for (let calm = 0; calm < 6;) { await new Promise(resolve => setImmediate(resolve)); calm = asked ? 0 : calm + 1; } };
+  const cards = () => h.document.body.querySelectorAll('.egd-file-card'), card = () => cards()[0], view = () => card()._fileView;
+  const editor = (of = card()) => of.querySelector('.egdesk-file-editor'), left = (of = card()) => of.querySelector('.egdesk-file-left-copy-button');
+  const rows = (kind, of = card()) => of.querySelectorAll('[role="treeitem"]').filter(row => row.dataset.kind === kind);
+  const row = (name, of = card()) => [...rows('file', of), ...rows('directory', of)].find(node => node.dataset.relativePath === name);
+  const click = async node => { node.click(); await quiet(); };
+  const typed = new Map(); // working copy → the last text typed in it
+  const type = async text => {
+    if (!view().snapshot().draftId) return;
+    editor().value = text; editor().fire('input'); await view().flush(); typed.set(view().snapshot().draftId, text); await quiet();
+  };
+  const tell = async name => { view().onFileChanged({ rootId: view().snapshot().rootId, relativePath: name, change: 'rename' }); await view().flushFileChanges(); await quiet(); };
+  const restart = async (between = async () => {}) => {
+    const records = cards().map(item => structuredClone(item._fileRecord));
+    for (const item of cards()) { assert.equal(await item._beforeClose(), true); item.remove(); }
+    await adapter.close(); await between(); adapter = makeAdapter();
+    for (const record of records) await h.spawn({ restore: true, record });
+    await quiet();
+  };
+  // Everything a person can get on screen by pressing the button and the rows.
+  const reachable = async () => {
+    const seen = new Set();
+    for (const item of cards()) {
+      const look = () => { if (item._fileView.snapshot().draftId) seen.add(editor(item).value); };
+      const press = async () => { for (let i = 0; i < 2 * typed.size + 2 && !left(item).hidden; i++) { await click(left(item)); look(); } };
+      await item._fileView.recheckFolders(); await item._fileView.flushFileChanges(); await quiet();
+      look(); await press();
+      for (const folder of rows('directory', item)) if (folder.getAttribute('aria-expanded') !== 'true') await click(folder);
+      for (const name of rows('file', item).map(node => node.dataset.relativePath)) { const node = row(name, item); if (node) { await click(node); look(); await press(); } }
+    }
+    return seen;
+  };
+  const lost = async () => { const seen = await reachable(); return [...typed.values()].filter(text => !seen.has(text)); };
+  await h.spawn(); await click(card().querySelector('.egdesk-file-project-connect')); await until(() => rows('file').length > 0); await quiet();
+  return { rootPath, write, card, view, editor, left, row, rows, click, type, tell, restart, lost, quiet, typed,
+    remove: name => fs.rm(path.join(rootPath, name), { recursive: true, force: true }) };
+}
+
+test('typed text whose original changed while the app was closed keeps its button when the file is then deleted', async t => {
+  const d = await typedTextDesk(t, ['a.txt', 'b.txt']);
+  await d.click(d.row('a.txt')); await d.type('mine');
+  await d.restart(() => d.write('a.txt', 'changed while closed\n'));
+  await d.click(d.row('a.txt')); assert.equal(d.editor().value, 'changed while closed\n');
+  await d.remove('a.txt'); await d.tell('a.txt');
+  await d.click(d.row('b.txt')); assert.equal(d.left().hidden, false);
+  assert.equal(d.left().textContent, 'a.txt · 보관 사본 · 원본 재연결 필요', 'the button says which file it goes back to');
+  await d.click(d.left()); assert.equal(d.editor().value, 'mine');
+});
+
+test('typed text keeps a way back when its row is still there but no longer opens as text', async t => {
+  for (const [name, bytes] of [['binary', Buffer.from([0, 1, 2, 0, 255])], ['too large', Buffer.alloc(9 * 1024 * 1024, 97)]]) {
+    const d = await typedTextDesk(t, ['a.txt', 'b.txt']);
+    await d.click(d.row('a.txt')); await d.type('mine'); await d.click(d.row('b.txt'));
+    assert.equal(d.left().hidden, true, 'the row still leads to it');
+    await d.write('a.txt', bytes); await d.tell('a.txt');
+    await d.click(d.row('a.txt')); assert.equal(d.left().hidden, false, name);
+    await d.click(d.left()); assert.equal(d.editor().value, 'mine', name);
+    await d.view().close(); d.card().remove();
+  }
+});
+
+test('a folder that comes back without the file does not count as a way to its typed text', async t => {
+  const d = await typedTextDesk(t, ['sub/a.txt', 'b.txt']);
+  await d.click(d.row('sub')); await d.click(d.row('sub/a.txt')); await d.type('mine'); await d.click(d.row('b.txt'));
+  await d.remove('sub'); await d.tell('sub'); assert.equal(d.left().hidden, false);
+  await d.write('sub/other.txt', 'other\n'); await d.tell('sub');
+  assert.equal(d.left().hidden, false);
+  await d.click(d.left()); assert.equal(d.editor().value, 'mine');
+});
+
+// Whatever happens to the files, every text typed must be a press or two away.
+const TYPED_TEXT_SEEDS = 40;
+test('typed text can always be brought back on screen: random orders of opening, typing, outside changes and restarts', async t => {
+  const names = ['a.txt', 'b.txt', 'sub/a.txt', 'sub/c.txt'];
+  for (let seed = 1; seed <= TYPED_TEXT_SEEDS; seed++) {
+    let state = seed * 2654435761 >>> 0;
+    const random = limit => { state ^= state << 13; state ^= state >>> 17; state ^= state << 5; state >>>= 0; return state % limit; };
+    const d = await typedTextDesk(t, names), log = [];
+    const outside = async () => {
+      const name = names[random(names.length)], how = random(7);
+      log.push(`${['write', 'write', 'remove', 'remove', 'rename', 'binary', 'remove folder'][how]} ${how === 6 ? 'sub' : name}`);
+      if (how < 2) await d.write(name, `outside ${log.length}\n`);
+      else if (how < 4) await d.remove(name);
+      else if (how === 4) await fs.rename(path.join(d.rootPath, name), path.join(d.rootPath, `moved-${log.length}.txt`)).catch(() => {});
+      else if (how === 5) await d.write(name, Buffer.from([0, 1, 2, 0, 255]));
+      else await d.remove('sub');
+      return how === 6 ? 'sub' : name;
+    };
+    for (let step = 0; step < 14; step++) {
+      const pick = random(12);
+      if (pick < 4) {
+        const all = [...d.rows('file'), ...d.rows('directory')]; if (!all.length) continue;
+        const node = all[random(all.length)]; log.push(`click ${node.dataset.relativePath}`); await d.click(node);
+      } else if (pick < 7) { log.push(`type mine-${step}`); await d.type(`mine-${step}`); }
+      else if (pick === 7) { if (!d.left().hidden) { log.push('button'); await d.click(d.left()); } }
+      else if (pick < 11) { const name = await outside(); if (random(4)) await d.tell(name); else log.push('(not told)'); }
+      else { log.push('restart {'); await d.restart(random(2) ? outside : undefined); log.push('}'); }
+    }
+    assert.deepEqual(await d.lost(), [], `seed ${seed}: ${log.join(' > ')}`);
+    for (const item of [d.card()]) { await item._fileView.close(); item.remove(); }
+  }
+});
+
+test('restarting with a project file open keeps one card; typed text included', async t => {
+  const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'egdesk-project-card-one-'));
+  const rootPath = path.join(temp, 'project'), draftDirectory = path.join(temp, 'drafts');
+  await fs.mkdir(rootPath); await fs.writeFile(path.join(rootPath, 'source.txt'), 'disk original\n');
+  const makeAdapter = () => createEGDeskFileHttpAdapter({ draftDirectory, localOwnerScope: 'egdesk-local',
+    gitReview: { status: async () => ({ available: false, isRepo: false, entries: [] }) } });
+  let adapter = makeAdapter();
+  const service = FileView.createEGDeskFileServiceCallbacks({ request: async (pathname, body, options = {}) => {
+    const headers = { host: '127.0.0.1:39218', 'content-type': 'application/json', ...Object.fromEntries(Object.entries(options.headers || {}).map(([key, value]) => [key.toLowerCase(), value])) };
+    return (await adapter.dispatch({ method: 'POST', pathname, body,
+      request: { method: 'POST', url: pathname, headers, socket: { remoteAddress: '127.0.0.1' } } })).body;
+  } });
+  const h = await cardFixture(t, { service });
+  t.after(async () => { await adapter.close(); await fs.rm(temp, { recursive: true, force: true }); });
+  h.pick(rootPath);
+  const cards = () => h.document.body.querySelectorAll('.egd-file-card');
+  const restart = async (between = async () => {}) => {
+    const records = cards().map(card => structuredClone(card._fileRecord));
+    for (const card of cards()) { assert.equal(await card._beforeClose(), true); card.remove(); }
+    await adapter.close(); await between(); adapter = makeAdapter();
+    for (const record of records) await h.spawn({ restore: true, record });
+    return records;
+  };
+  const first = await h.spawn(); first.querySelector('.egdesk-file-project-connect').click(); await until(() => !first.querySelector('.egdesk-file-project-connect').disabled);
+  const projectId = first._fileView.snapshot().projectId;
+  first.querySelector('[role="treeitem"]').click(); await until(() => !!first._fileView.snapshot().draftId);
+  for (const round of [1, 2, 3]) {
+    // The third time the file was also changed while the app was closed.
+    const [before] = await restart(() => round === 3 ? fs.writeFile(path.join(rootPath, 'source.txt'), 'changed while closed\n') : undefined);
+    assert.equal(cards().length, 1, `restart ${round} adds no card`);
+    const [card] = cards(), shown = card._fileView.snapshot();
+    assert.deepEqual([shown.projectId, shown.sourceConnection], [projectId, 'connected']);
+    assert.notEqual(shown.rootId, before.root.rootId);
+    assert.equal(card.querySelector('.egdesk-file-editor').value, round === 3 ? 'changed while closed\n' : 'disk original\n');
+    assert.equal(card.querySelector('.egd-file-card-notice').hidden, true);
+    assert.equal(card._fileRecord.project.projectId, projectId);
+    assert.equal(JSON.stringify(card._fileRecord).includes('source.txt'), false, 'the Desk record holds no path');
+  }
+  // The file went away while the app was closed: the folder is back, nothing else is opened for it.
+  await restart(async () => { await fs.rename(path.join(rootPath, 'source.txt'), path.join(rootPath, 'moved.txt')); });
+  assert.equal(cards().length, 1);
+  assert.deepEqual([cards()[0]._fileView.snapshot().projectId, cards()[0]._fileView.snapshot().fileId], [projectId, null]);
+  // Typed text stays in this one card, at every restart.
+  const [last] = cards(), value = () => cards()[0].querySelector('.egdesk-file-editor').value;
+  const left = () => cards()[0].querySelector('.egdesk-file-left-copy-button');
+  const type = async text => { const editor = cards()[0].querySelector('.egdesk-file-editor'); editor.value = text; editor.fire('input'); await cards()[0]._fileView.flush(); };
+  const choose = async name => { cards()[0].querySelectorAll('[role="treeitem"]').find(row => row.dataset.relativePath === name).click(); await until(() => cards()[0].querySelector('.egdesk-file-title').textContent === name); await settle(8); };
+  last.querySelector('[role="treeitem"]').click(); await until(() => !!last._fileView.snapshot().draftId);
+  await type('mine');
+  const draftId = last._fileView.snapshot().draftId;
+  for (const between of [undefined, undefined,
+    // Written anew with the same content: another inode, the same original.
+    async () => { const at = path.join(rootPath, 'moved.txt'), text = await fs.readFile(at); await fs.writeFile(at + '~', text); await fs.rename(at + '~', at); }]) {
+    await restart(between);
+    assert.equal(cards().length, 1);
+    assert.deepEqual([value(), cards()[0]._fileView.snapshot().draftId, cards()[0]._fileView.snapshot().sourceConnection, left().hidden], ['mine', draftId, 'connected', true]);
+    assert.equal(cards()[0]._fileView.snapshot().projectId, projectId);
+  }
+  // The original changed while the app was closed: the typed text stays on screen and the card says so.
+  const said = () => cards()[0].querySelector('.egdesk-file-status');
+  const opened = await fs.readFile(path.join(rootPath, 'moved.txt'));
+  await restart(() => fs.writeFile(path.join(rootPath, 'moved.txt'), 'newer original\n'));
+  for (const round of [1, 2]) {
+    assert.deepEqual([cards().length, value(), cards()[0]._fileView.snapshot().draftId, cards()[0]._fileView.snapshot().projectId], [1, 'mine', draftId, projectId], `changed original, restart ${round}`);
+    assert.match(said().textContent, /원본이 열 때와 다릅니다/); assert.doesNotMatch(said().className, /visually-hidden/);
+    // Comparing reads the file as it is now, not only what it was.
+    cards()[0].querySelector('.egdesk-file-review-button').click();
+    await until(() => /현재 디스크 원본 ↔ 작업사본/.test(cards()[0].querySelector('.egdesk-file-review-heading')?.textContent || ''));
+    if (round === 1) await restart();
+  }
+  // One press on its row shows what is there now, one press on the button brings the text back.
+  await choose('moved.txt'); await until(() => value() === 'newer original\n');
+  assert.equal(left().hidden, false);
+  left().click(); await until(() => value() === 'mine');
+  assert.match(said().textContent, /원본이 열 때와 다릅니다/, 'the original is there, only its content differs'); assert.doesNotMatch(said().className, /visually-hidden/);
+  // Said as it is at that moment: replaced by yet another file, put back as it was, or gone.
+  const at = path.join(rootPath, 'moved.txt'), view = cards()[0]._fileView;
+  const back = async () => {
+    view.onFileChanged({ rootId: view.snapshot().rootId, relativePath: 'moved.txt', change: 'rename' }); await view.flushFileChanges(); await choose('moved.txt'); await until(() => value() !== 'mine');
+    left().click(); await until(() => value() === 'mine');
+  };
+  await fs.writeFile(path.join(rootPath, 'source.txt'), 's\n');
+  await fs.writeFile(at + '~', 'newest original\n'); await fs.rename(at + '~', at);
+  await back(); assert.match(said().textContent, /원본이 열 때와 다릅니다/);
+  await fs.writeFile(at + '~', opened); await fs.rename(at + '~', at);
+  await back(); assert.match(said().textContent, /원본을 다시 연결해 주세요/, 'nothing differs, so that is not said');
+  await choose('moved.txt'); await until(() => value() !== 'mine'); await fs.rm(at);
+  left().click(); await until(() => value() === 'mine'); assert.match(said().textContent, /원본을 다시 연결해 주세요/, 'it is gone');
+  // The file itself is gone: the way to the text stays, whatever else is opened, after another restart too.
+  await restart(async () => { await fs.rm(path.join(rootPath, 'source.txt')); await fs.writeFile(path.join(rootPath, 'b.txt'), 'b\n'); await fs.writeFile(path.join(rootPath, 'c.txt'), 'c\n'); });
+  assert.equal(value(), 'mine'); assert.match(said().textContent, /원본을 다시 연결해 주세요/); assert.doesNotMatch(said().className, /visually-hidden/);
+  for (let round = 0; round < 2; round++) {
+    await choose('b.txt'); assert.equal(left().hidden, false, 'no row leads to it');
+    left().click(); await until(() => value() === 'mine');
+    await choose('c.txt'); assert.equal(left().hidden, false, 'also after it was looked at once');
+    await restart(); assert.equal(cards().length, 1);
+  }
+  // Three such texts: pressing reaches every one of them.
+  await choose('b.txt'); await type('mine b'); await choose('c.txt'); await type('mine c');
+  await restart(async () => { await fs.rm(path.join(rootPath, 'b.txt')); await fs.rm(path.join(rootPath, 'c.txt')); });
+  const seen = new Set();
+  for (let press = 0; press < 3; press++) { const before = value(); left().click(); await until(() => value() !== before || press === 0); await settle(8); seen.add(value()); }
+  assert.deepEqual([...seen].sort(), ['mine', 'mine b', 'mine c']);
+});
+
+test('a restarted card whose folder cannot be listed still leads to its typed text, then and after the next restart', async t => {
+  const h = await cardFixture(t); h.projects.set('board-a', project('a', [typed]));
+  const card = await h.spawn(); card.querySelector('.egdesk-file-project-connect').click(); await settle();
+  await card._fileView.openFile('file-dir-a');
+  const editor = card.querySelector('.egdesk-file-editor'); editor.value = 'mine'; editor.fire('input'); await card._fileView.flush();
+  let record = structuredClone(card._fileRecord); const { draftId } = record;
+  assert.equal(await card._beforeClose(), true); card.remove();
+  const listDirectory = h.service.listDirectory;
+  for (const [root, fails] of [['root-2', true], ['root-3', true], ['root-4', false]]) {
+    h.projects.set('board-a', { ...project('a', [typed]), rootId: root });
+    h.service.listDirectory = fails ? async () => { throw new Error('unavailable'); } : listDirectory;
+    const again = await h.spawn({ restore: true, record });
+    assert.equal(h.document.body.querySelectorAll('.egd-file-card').length, 1, root);
+    record = structuredClone(again._fileRecord);
+    assert.ok(record.draftId === draftId || record.copies?.some(copy => copy.id === draftId), `${root}: the card remembers the copy`);
+    const left = again.querySelector('.egdesk-file-left-copy-button'), text = again.querySelector('.egdesk-file-editor');
+    if (!left.hidden) { text.value = ''; left.click(); }
+    await until(() => text.value === 'mine');
+    assert.equal(h.drafts.get(draftId).text, 'mine', root);
+    assert.equal(await again._beforeClose(), true); again.remove();
+  }
+});
+
+test('text begun while a restarted card still reads its copy stays in that card', async t => {
+  for (const how of ['typed', 'composing']) {
+    const h = await cardFixture(t); h.projects.set('board-a', project('a', [typed]));
+    const card = await h.spawn(); card.querySelector('.egdesk-file-project-connect').click(); await settle();
+    await card._fileView.openFile('file-dir-a');
+    const record = structuredClone(card._fileRecord);
+    assert.equal(await card._beforeClose(), true); card.remove();
+    // The helper came back with another root for the same project.
+    h.projects.set('board-a', { ...project('a', [typed]), rootId: 'root-again' });
+    const gate = deferred(), readDraft = h.service.readDraft; let checking = false;
+    const cards = () => h.document.body.querySelectorAll('.egd-file-card');
+    // Once the copy is on screen again, the next read is the card's own check of it.
+    h.service.readDraft = async input => {
+      const read = await readDraft(input);
+      if (!checking && cards().at(-1)._fileView?.snapshot().draftId === record.draftId) { checking = true; await gate.promise; }
+      return read;
+    };
+    const spawned = h.spawn({ restore: true, record });
+    await until(() => checking);
+    const old = cards().at(-1), editor = old.querySelector('.egdesk-file-editor');
+    if (how === 'composing') editor.fire('compositionstart');
+    editor.value = 'start 한'; editor.fire('input', { isComposing: how === 'composing' });
+    gate.resolve(); await spawned;
+    assert.equal(cards().length, 2, how);
+    assert.equal(old.querySelector('.egdesk-file-editor').value, 'start 한', how);
+    assert.equal(old._fileView.snapshot().draftId, record.draftId, how);
+    assert.equal(cards().filter(each => each._fileView.snapshot().rootId === 'root-again').length, 1, how);
+    if (how === 'composing') editor.fire('compositionend');
+    await old._fileView.flush();
+    assert.equal(h.drafts.get(record.draftId).text, 'start 한', how);
+    h.service.readDraft = readDraft;
+    for (const each of cards()) { await each._beforeClose(); each.remove(); }
+  }
 });
 
 test('File Card records remain backwards compatible and only persist opaque Board/project references', () => {

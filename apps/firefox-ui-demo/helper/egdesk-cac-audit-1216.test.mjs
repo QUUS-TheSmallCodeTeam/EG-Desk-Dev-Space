@@ -272,14 +272,20 @@ test('3. egdesk-file-tools: atomic write cleans up .egdesk-write-* temp file whe
   const target = path.join(root, 'notes.md')
   fs.writeFileSync(target, 'original\n')
 
+  // Right before fs.rename() (what changes earlier is seen by the edit itself, which then writes nothing), swap target into a non-empty directory so fs.rename fails with EISDIR/ENOTEMPTY.
+  const { rename } = fs.promises
+  let renames = 0
+  t.mock.method(fs.promises, 'rename', async (from, to) => {
+    renames++
+    fs.unlinkSync(target)
+    fs.mkdirSync(target)
+    fs.writeFileSync(path.join(target, 'keep.txt'), 'block rename\n')
+    return rename(from, to)
+  })
   const provider = createFileToolsProvider({
     mode: () => 'on',
     workspaceOf: () => root,
     inspect: async ({ paths }) => {
-      // Between resolveTarget() and fs.rename(), swap target into a non-empty directory so fs.rename fails with EISDIR/ENOTEMPTY.
-      fs.unlinkSync(target)
-      fs.mkdirSync(target)
-      fs.writeFileSync(path.join(target, 'keep.txt'), 'block rename\n')
       return { targets: Object.fromEntries(paths.map(p => [p, { exists: true, trackedFiles: 0, ignored: true }])), git: { dirty: false } }
     },
   })
@@ -289,7 +295,7 @@ test('3. egdesk-file-tools: atomic write cleans up .egdesk-write-* temp file whe
     tool: FILE_TOOL_NAMES.edit,
     arguments: { path: 'notes.md', mode: 'write', content: 'replacement\n' },
   })
-  assert.equal(res.success, false)
+  assert.equal(res.success, false); assert.equal(renames, 1)
   const leaked = fs.readdirSync(root).filter(name => name.startsWith('.egdesk-write-'))
   assert.deepEqual(leaked, [], `temp files leaked after rename failure: ${leaked.join(', ')}`)
 })

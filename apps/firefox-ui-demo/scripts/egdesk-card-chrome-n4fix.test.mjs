@@ -409,7 +409,8 @@ test('N4FIX-4. Headless Gecko: layer on -> Board menu in the chrome bar and the 
   assert.deepEqual(result.offCap.same, { 'n4-chat': true, 'n4-file': true, 'n4-widget': true, 'n4-onto': true }, 'capability off: byte-for-byte the same cards');
   assert.equal(result.offCap.barMenus, 0);
   assert.equal(result.offCap.lensInRow, true);
-  assert.equal(result.callsOffCap.length, 4, 'capability off: the Board menu works in its own row');
+  // 3820f68ea (P1: no empty field that asks to be filled): the head of a conversation in no Board does not say '소속 없음'; its '···' menu has '소속 보드' (egdesk-r1224-chat-head).
+  assert.deepEqual(result.callsOffCap.map(c => c.card), ['n4-chat', 'n4-file', 'n4-widget', 'n4-onto'].filter(id => id !== 'n4-chat'), 'capability off: the Board menu works in its own row');
   assert.ok(result.callsOffCap.every(c => !c.inBar));
 
   assert.equal(result.reOn.barMenus, 4, 'on again: moved again');

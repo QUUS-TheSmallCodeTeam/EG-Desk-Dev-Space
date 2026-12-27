@@ -3,6 +3,7 @@ import { askRequestedMotion, runRequestedMotion, isHistory } from './egdesk-brow
 import { undecidedField } from './egdesk-browser-field-text.mjs'
 import { classifyAction } from './egdesk-browser-action-classifier.mjs'
 import { DEFAULT_NAVIGATION_POLICY, evaluateNavigation, formResultLanded } from './egdesk-browser-url-policy.mjs'
+import { classifyPublicToolError } from './codex-tool-errors.mjs'
 import { isBrowserUserHold, NAMED_CHANGE, sameSiteNavigation } from './egdesk-browser-tool-runtime.mjs'
 import { DecisionError, FOREGROUND_DECISION_TIMEOUT_MS } from './egdesk-decision-client.mjs'
 import { labelKey, priorFacts, recordedChoice, safePath as safePathOf } from './egdesk-browser-task-memory.mjs'
@@ -218,6 +219,9 @@ function namesButton(request, label) {
   const name = norm(label), words = norm(request)
   return !!name && new RegExp('(?:^| )' + name + '(?:을|를|버튼)?(?: |$)', 'u').test(words)
 }
+function malformedRegionLabels(value) {
+  return value !== undefined && (!Array.isArray(value) || value.some(label => typeof label !== 'string'))
+}
 function regionLabelsOf(nav) {
   const labels = []
   if (typeof nav?.regionLabel === 'string' && nav.regionLabel.trim()) labels.push(nav.regionLabel)
@@ -229,6 +233,7 @@ function regionLabelsOf(nav) {
   return labels
 }
 function hasRestrictedRegion(nav, snapshot, classify, allowedCategories) {
+  if (malformedRegionLabels(nav?.regionLabels) || (nav?.regionLabel !== undefined && typeof nav.regionLabel !== 'string')) return true
   return regionLabelsOf(nav).some(label => SENSITIVE_REGION.test(normalizeSensitiveText(label)) ||
     !allowedCategories.includes(classify({ mode: 'activate', label, role: 'region', url: snapshot?.url })?.category))
 }
@@ -303,7 +308,7 @@ function elementKind(element, { textComboboxes = false } = {}) {
   if (role === 'link') return httpUrl(element.href) ? 'navigate' : 'press'
   if (isSearchLandmark(element)) return null
   const c = element.choice
-  if (c?.immediate || c?.sensitiveRegion || c?.regionLabels?.some(name => SENSITIVE_REGION.test(name)) || (c && (SENSITIVE_REGION.test(element.label) || element.label === 'Sensitive field'))) return null
+  if (c?.immediate || c?.sensitiveRegion || malformedRegionLabels(c?.regionLabels) || (Array.isArray(c?.regionLabels) && c.regionLabels.some(name => SENSITIVE_REGION.test(normalizeSensitiveText(name)))) || (c && (SENSITIVE_REGION.test(element.label) || element.label === 'Sensitive field'))) return null
   if (c && element.tag === 'input' && c.inForm && ['radio','checkbox'].includes(role) && typeof element.checked === 'boolean' && element.value !== 'mixed') return 'choice'
   if (c && element.tag === 'select' && role === 'combobox' && !c.multiple && !c.truncated && Array.isArray(element.options)) return 'choice'
   if (['time', 'date'].includes(role) && (element.tag !== 'input' || element.label === 'Sensitive field')) return null
@@ -347,6 +352,7 @@ export function buildReflexCandidates(snapshot, { classify = classifyAction, isA
     if (!record(element) || typeof element.ref !== 'string' || !element.ref) continue
     const kind = elementKind(element, { textComboboxes })
     if (!kind) {
+      if (malformedRegionLabels(element.choice?.regionLabels) && element.disabled !== true) { excluded.gated++; continue }
       if (UNSUPPORTED_ROLES.has(String(element.role || '')) && element.disabled !== true) {
         excluded.unsupported++
         const name = compactText(element.label, 60)
@@ -359,10 +365,10 @@ export function buildReflexCandidates(snapshot, { classify = classifyAction, isA
     const label = compactText(element.label, 100)
     if (kind === 'choice') {
       const safe = name => !SENSITIVE_REGION.test(name) && !isSensitiveLabel(name) && classify({ mode: 'activate', label: name, role: element.role, tag: element.tag, url: snapshot.url })?.category === 'none'
-      if (!safe(label) || element.choice.regionLabels?.some(name => !safe(name))) { excluded.gated++; continue }
+      if (!safe(label) || malformedRegionLabels(element.choice.regionLabels) || (Array.isArray(element.choice.regionLabels) && element.choice.regionLabels.some(name => !safe(name)))) { excluded.gated++; continue }
       const offer = (name, desired) => entries.push({ label: '[C' + (++counters.choice) + '] ' + name, description: 'reversible selection; now: ' + compactText(element.selectedLabel || element.value, 60), item: { kind, element, desired } })
       if (element.tag === 'select') {
-        for (const o of element.options.slice(0, MAX_SELECT_OFFERS)) if (o?.label && !o.disabled && safe(o.label) && safe(o.value) && o.value !== element.value && element.options.filter(other => other.value === o.value).length === 1) offer((label || 'list') + ': ' + o.label, o.value)
+        for (const o of element.options.slice(0, MAX_SELECT_OFFERS)) if (o?.label && !o.disabled && safe(o.label) && safe(o.value) && o.value !== element.value && element.options.filter(other => other?.value === o.value).length === 1) offer((label || 'list') + ': ' + o.label, o.value)
       } else if (label && (!element.checked || element.role === 'checkbox')) offer((element.checked ? 'uncheck ' : 'check ') + label, element.checked ? 'unchecked' : 'checked')
       continue
     }
@@ -382,7 +388,7 @@ export function buildReflexCandidates(snapshot, { classify = classifyAction, isA
     const nav = element.nav
     const named = !readOnly && kind === 'press' && element.tag === 'button' && element.role === 'button' && !element.href &&
       nav?.standalone === true && nav.form === null && nav.sensitiveRegion === false && typeof nav.regionLabel === 'string' &&
-      Array.isArray(nav.regionLabels) && nav.regionLabels.every(label => !SENSITIVE_REGION.test(label) && classify({ mode: 'activate', label, role: 'region', url: snapshot.url })?.category === 'none') &&
+      Array.isArray(nav.regionLabels) && nav.regionLabels.every(label => typeof label === 'string' && !SENSITIVE_REGION.test(normalizeSensitiveText(label)) && classify({ mode: 'activate', label, role: 'region', url: snapshot.url })?.category === 'none') &&
       !SENSITIVE_REGION.test(element.label) && !SENSITIVE_REGION.test(nav.regionLabel) && (!nav.regionLabel || classify({ mode: 'activate', label: nav.regionLabel, role: 'region', url: snapshot.url })?.category === 'none') &&
       namesButton(namedButtonRequest, element.label) && elements.filter(e => e?.role === 'button' && namesButton(namedButtonRequest, e.label)).length === 1
     const yieldsToProof = judged?.category === 'submit' && judged.reason === 'submit-vocabulary' && readOnly?.kind === 'get_form'
@@ -513,6 +519,7 @@ export function controlLines(snapshot, { limit = MAX_CONTROL_LINES, textCombobox
   // Even already-selected radios/lists (no action) supply evidence for goal_met.
   for (const el of Array.isArray(snapshot?.interactiveElements) ? snapshot.interactiveElements : []) {
     if (!record(el) || elementKind(el) !== 'choice') continue
+    if (malformedRegionLabels(el.choice?.regionLabels)) continue
     const regionLabels = Array.isArray(el.choice?.regionLabels) ? el.choice.regionLabels : []
     if ([el.label, el.selectedLabel, el.value, ...regionLabels].some(name => typeof name === 'string' && name && (isSensitiveLabel(name) || SENSITIVE_REGION.test(name) || classifyAction({ mode: 'activate', label: name, role: el.role, url: snapshot.url })?.category !== 'none'))) continue
     out.unshift(line(el.role, el.label || 'list', el.selectedLabel || el.value))
@@ -653,8 +660,8 @@ export async function decideReflexStep({ chatTask = false, goal, snapshot, optio
         'On this search results page, is the observed link ' + JSON.stringify(compactText(o.item.element.label, 100)) + ' (' + (parseHttpUrl(o.item.element.href)?.hostname ?? '') + ') a search result item itself? Search tabs, domain filters, menus and promotions are not result items. Judge this link only; code counts the items.')) : [choiceQuestion('next_step', entrySiteLinks && options.some(o => o.item.askSite)
         ? 'Which option moves toward the goal next? For an ordinal search result use the result destinations in page order, not the search page navigation controls. Selecting a link marked as requiring Card site permission asks the user on the Card; select the intended link rather than asking for its permission in chat.'
         : 'Which option moves toward the goal next?', choices)]),
-      ...lists.map((o, i) => predicateQuestion('select_' + i, 'Person said: ' + JSON.stringify(goal) + '. Does the person explicitly ask to set the observed list ' + JSON.stringify(compactText(o.item.element.label, 100) || 'list') + ' to ' + JSON.stringify(compactText(o.item.element.options.find(p => p.value === o.item.desired)?.label, 100)) + ' as the next browser action? Equivalent wording counts. Mention, negation, a condition, or a different option does not.')),
-      ...boxes.map((o, i) => predicateQuestion('box_' + i, 'Person said: ' + JSON.stringify(compactText(goal, 600)) + '. Does the person explicitly ask for exactly this change as a browser action: ' + JSON.stringify(compactText(String(o.value).replace(/^\[[A-Z]\d+\]\s*/, ''), 100)) + (o.item.element.choice?.regionLabels?.length ? ' (in the group ' + JSON.stringify(compactText(o.item.element.choice.regionLabels.at(-1), 60)) + ')' : '') + '? The same meaning in another language or other words counts (e.g. 양파 = Onion). Mention, negation, a condition, or a different option does not.')),
+      ...lists.map((o, i) => predicateQuestion('select_' + i, 'Person said: ' + JSON.stringify(goal) + '. Does the person explicitly ask to set the observed list ' + JSON.stringify(compactText(o.item.element.label, 100) || 'list') + ' to ' + JSON.stringify(compactText(o.item.element.options.find(p => p?.value === o.item.desired)?.label, 100)) + ' as the next browser action? Equivalent wording counts. Mention, negation, a condition, or a different option does not.')),
+      ...boxes.map((o, i) => predicateQuestion('box_' + i, 'Person said: ' + JSON.stringify(compactText(goal, 600)) + '. Does the person explicitly ask for exactly this change as a browser action: ' + JSON.stringify(compactText(String(o.value).replace(/^\[[A-Z]\d+\]\s*/, ''), 100)) + (Array.isArray(o.item.element.choice?.regionLabels) && o.item.element.choice.regionLabels.length && typeof o.item.element.choice.regionLabels.at(-1) === 'string' ? ' (in the group ' + JSON.stringify(compactText(o.item.element.choice.regionLabels.at(-1), 60)) + ')' : '') + '? The same meaning in another language or other words counts (e.g. 양파 = Onion). Mention, negation, a condition, or a different option does not.')),
       ...(post ? [predicateQuestion('post_requested', 'Person said: ' + JSON.stringify(compactText(goal, 600)) + '. Form fields now: ' + (postFields || 'none') + '. ' + postSubmitQuestion(post.item.element.label) + ' No if a field the person asked to fill is still empty, or if they said not to send.')] : []),
       ...(fan ? Object.entries(fan.groups).map(([name, members]) => choiceQuestion(STEP_GROUPS[name].question, STEP_GROUPS[name].ask, members.map(optionChoice))) : []),
       ...(options.some(o => o.item.kind === 'choice' && !lists.includes(o)) ? [predicateQuestion('choice_requested', 'In the person’s request ' + JSON.stringify(goal) + ', does the person ask for this very option and state (check, uncheck or pick) of the selected action? The same meaning in another language or other words counts (e.g. 중간 = Medium, 양파 = Onion). No if the person did not say which option, or left the choice to us.')] : []),
@@ -705,9 +712,15 @@ export async function decideReflexStep({ chatTask = false, goal, snapshot, optio
     if (high(n)) { resolved = post; certainty = n }
   }
   const resolvedMargin = 2 * certainty - 1
-  const disagrees = resolved && !resultOnly && asked.state === 'accepted' && asked.value !== resolved.value && !boxHits?.has(asked.value)
+  const fanned = fan ? fannedChoice(asked, result.answers, fan, thresholds) : asked
+  const resolvedInAskedGroup = !!(resolved && fan?.groups?.[asked.value]?.some(item => item.value === resolved.value))
+  const disagrees = resolved && !resultOnly && asked.state === 'accepted' && (
+    resolvedInAskedGroup
+      ? fanned.state === 'accepted' && fanned.value !== resolved.value
+      : asked.value !== resolved.value && !boxHits?.has(asked.value)
+  )
   if (resolvedMargin < thresholds.margin || disagrees) resolved = null
-  const next = resolved ? { state: 'accepted', value: resolved.value, confidence: certainty, margin: resolvedMargin, ranked: [{ value: resolved.value, probability: certainty }] } : fan ? fannedChoice(asked, result.answers, fan, thresholds) : asked
+  const next = resolved ? { state: 'accepted', value: resolved.value, confidence: certainty, margin: resolvedMargin, ranked: [{ value: resolved.value, probability: certainty }] } : fanned
   const out = { pageState: pageState.state, pageChecks: pageState.p,
     ...(typedSearchOffered && readPredicate(result.answers, 'search_only', thresholds.done).state === 'yes' ? { searchOnly: true } : {}),
     next: { value: next.value, confidence: next.confidence, margin: next.margin, state: next.state, ...(next.fan ? { fan: next.fan } : {}) },
@@ -846,10 +859,10 @@ export async function mapValuesToFields({ keys, fieldOptions, snapshot, client, 
   })
   const pairs = []
   keys.forEach((key, index) => {
-    const answer = result.answers[`field_${index}`]
-    if (answer?.type !== 'choice') return
+    const answer = result?.answers?.[`field_${index}`]
+    if (answer?.type !== 'choice' || !Array.isArray(answer.probabilities)) return
     for (const row of answer.probabilities) {
-      if (row.value === NO_FIELD) continue
+      if (!record(row) || row.value === NO_FIELD) continue
       const option = byValue.get(row.value)
       if (option && row.probability >= thresholds.choice) pairs.push({ key, value: row.value, ref: fieldRef(option), probability: row.probability })
     }
@@ -900,7 +913,7 @@ const failure = error => (error instanceof DecisionError ? error.code : 'unreach
 const OP_OF_TOOL = Object.freeze({ egdesk_browser_navigate: 'open', egdesk_browser_click: 'press', egdesk_browser_fill: 'fill', egdesk_browser_scroll: 'scroll', egdesk_browser_wait: 'wait' })
 export const STEP_TARGET_CHARS = 40
 export const EVIDENCE_VALUE_CHARS = 1000
-export const optionTarget = option => compactText(String((option?.item?.kind === 'choice' && option.item.element.tag === 'select' ? option.item.element.options.find(o => o.value === option.item.desired)?.label : null) ?? option?.item?.element?.label ?? option?.value ?? '').replace(/^\[[A-Z]\d+\]\s*/, ''), STEP_TARGET_CHARS) || null
+export const optionTarget = option => compactText(String((option?.item?.kind === 'choice' && option.item.element.tag === 'select' ? option.item.element.options?.find(o => o?.value === option.item.desired)?.label : null) ?? option?.item?.element?.label ?? option?.value ?? '').replace(/^\[[A-Z]\d+\]\s*/, ''), STEP_TARGET_CHARS) || null
 export const optionOp = option => (option?.item?.kind === 'fill' ? 'fill' : option?.item?.kind === 'navigate' ? 'open' : option?.item?.readOnly?.kind === 'get_form' ? 'submit' : 'press')
 // g (procedures): the one test for a field whose value may be shown or saved; optionStepDisplay and the procedure draft share it.
 export const isSensitiveLabel = label => {
@@ -915,7 +928,7 @@ export function optionStepDisplay(option, text) {
   const choice = kind === 'choice'
   const list = choice && element?.tag === 'select'
   // radio/checkbox: the shown value is the control's own name (not the internal checked/unchecked state); an unnamed field never previews
-  const value = choice ? (list ? element.options?.find(o => o.value === desired)?.label : element?.label) : text
+  const value = choice ? (list ? element.options?.find(o => o?.value === desired)?.label : element?.label) : text
   const safe = fieldDisplaySafe(element)
   const chars = [...String(value ?? '').replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, ' ').replace(/\s+/g, ' ').trim()]
   return { ...(choice ? { op: 'select', target: list ? compactText(element?.label, 40) : null } : {}),
@@ -972,10 +985,11 @@ export async function runBrowserReflex({ cardId, goal, authority, namedButtonReq
   const notEditable = new Set(arr(seed.notEditable).filter(key => typeof key === 'string')) // L6c a2: fields the page actor refused as not editable (fieldKey)
   // a1: values the caller gives when it resumes the task (the task tool's needs_value answer) join the pending ones. A name already typed (its field was
   // tried) is never typed again; any other name given again is matched again on the page as it is now.
+  const hasAttempted = (scope, ref) => attemptedRefs.has(fieldKey(scope, ref)) || attemptedRefs.has(ref)
   if (resumeState) {
     for (const [key, value] of Object.entries(values || {})) {
       const bound = assigned.get(key)
-      if (bound && attemptedRefs.has(bound.ref)) continue
+      if (bound && hasAttempted(bound, bound.ref)) continue
       assigned.delete(key); unmatched.delete(key); pending.set(key, value)
     }
   }
@@ -995,11 +1009,12 @@ export async function runBrowserReflex({ cardId, goal, authority, namedButtonReq
   }
   const heldResult = () => finish('escalated', { reason: 'human_step', staleBy: 'user-hold' })
   let lastFailure = null
+  let operateOver = null // the person's permission to operate the Card ended during this run: why
   const typedTexts = arr(seed.typedTexts).slice(-MAX_VALUES) // a2: the texts this run typed (typedSearch below)
   let arrival = seed.arrival?.goal === goal ? seed.arrival : null
   const finish = (outcome, extra = {}) => ({ outcome, steps, decisions: steps.filter(step => step.decision).length,
     state: { ...(typedTexts.length ? { typedTexts: typedTexts.slice(-MAX_VALUES) } : {}), ...(arrival ? { arrival } : {}), ...(resolvedMotion !== undefined ? { motion: { goal, value: resolvedMotion } } : {}), pending: [...pending], assigned: [...assigned], attemptedRefs: [...attemptedRefs], unmatched: [...unmatched], history: history.slice(-8), ...(notEditable.size ? { notEditable: [...notEditable] } : {}) },
-    ...(unmatched.size ? { unmatchedValues: [...unmatched] } : {}), ...extra })
+    ...(unmatched.size ? { unmatchedValues: [...unmatched] } : {}), ...extra, ...(operateOver && outcome === 'escalated' ? { endedBy: operateOver } : {}) })
 
   // One tool call; two consecutive failures with the same code stop the loop.
   // Read-only observer for progress facts (step number and whether a tool call just succeeded); it cannot change the loop.
@@ -1022,11 +1037,14 @@ export async function runBrowserReflex({ cardId, goal, authority, namedButtonReq
     } catch (error) {
       const code = typeof error?.code === 'string' ? error.code : 'TOOL_FAILED'
       if (isBrowserUserHold(error)) return { ok: false, held: true }
+      if (signal?.aborted) return { ok: false, aborted: true }
+      if (code === 'BROWSER_INTERACTION_NOT_GRANTED' && typeof error?.endedBy === 'string') operateOver = error.endedBy
       // a1: a navigation whose address the site changed (a redirect, added parameters): the page that loaded proves it (navigationLanded on a fresh observation); then it is done
       let landed = false
-      if (typeof meta.landed === 'function') {
+      if (typeof meta.landed === 'function' && operateOver === null) {
         try { landed = await meta.landed() } catch (readError) { if (isBrowserUserHold(readError)) return { ok: false, held: true } }
       }
+      if (signal?.aborted) return { ok: false, aborted: true }
       if (landed === true) {
         entry.actions.push({ tool, ok: true, status: meta.landedStatus ?? 'navigation-observed' })
         tell({ step: entry.step, action: tool, ok: true, ms: Date.now() - t0, stepMs: Date.now() - stepStart, ...described(tool, meta) })
@@ -1035,7 +1053,7 @@ export async function runBrowserReflex({ cardId, goal, authority, namedButtonReq
       }
       entry.actions.push({ tool, ok: false, code })
       tell({ step: entry.step, failed: tool, ok: false, ms: Date.now() - t0, stepMs: Date.now() - stepStart, ...(PUBLIC_CODE.test(code) ? { code } : {}), ...described(tool, meta) })
-      const repeated = lastFailure === code
+      const repeated = lastFailure === code || operateOver !== null // no other step can go through: only the person's press allows it again
       lastFailure = code
       return { ok: false, code, repeated, ...(typeof error?.staleBy === 'string' ? { staleBy: error.staleBy } : {}), ...(typeof error?.targetBy === 'string' ? { targetBy: error.targetBy } : {}) }
     }
@@ -1075,7 +1093,7 @@ export async function runBrowserReflex({ cardId, goal, authority, namedButtonReq
     for (let round = 1; round <= CHANGE_REDECISIONS; round++) {
       if (signal?.aborted) return { aborted: true }
       let seenNow
-      try { seenNow = await look() } catch (error) { return isBrowserUserHold(error) ? { held: true } : { result: finish('escalated', { reason: 'observe_failed', code: typeof error?.code === 'string' ? error.code : null }) } }
+      try { seenNow = await look() } catch (error) { return isBrowserUserHold(error) ? { held: true } : signal?.aborted ? { aborted: true } : { result: finish('escalated', { reason: 'observe_failed', code: typeof error?.code === 'string' ? error.code : null }) } }
       if (signal?.aborted) return { aborted: true }
       if (isDecisionCurrent && !isDecisionCurrent()) return { result: finish('fallback', { reason: 'evidence_unavailable' }) }
       if (!sameDocument(seenNow.now)) { rounds.push({ replaced: true }); return replan() }
@@ -1101,6 +1119,7 @@ export async function runBrowserReflex({ cardId, goal, authority, namedButtonReq
         if (decision.kind === 'blocked') return { result: finish('escalated', { reason: BLOCKED_STATES.has(decision.pageState) ? decision.pageState : 'blocked', ranked: decision.ranked }) }
         if (decision.kind === 'wait') {
           try { await callTool('egdesk_browser_wait', { cardId, for: 'idle', timeoutMs: 3000 }) } catch (error) { if (isBrowserUserHold(error)) return { held: true } }
+          if (signal?.aborted) return { aborted: true }
           before = now
           continue
         }
@@ -1111,7 +1130,7 @@ export async function runBrowserReflex({ cardId, goal, authority, namedButtonReq
         approved = { ref: fieldRef(chosen), kind: chosen.item.kind, key: targetKey(chosen.item.element, { value: chosen.item.kind !== 'fill' }) }
         option = chosen
         // the guard is taken from a look AFTER the request (it took longer than the page's changes): the decided target must still be the same element
-        try { seenNow = await look() } catch (error) { return isBrowserUserHold(error) ? { held: true } : { result: finish('escalated', { reason: 'observe_failed' }) } }
+        try { seenNow = await look() } catch (error) { return isBrowserUserHold(error) ? { held: true } : signal?.aborted ? { aborted: true } : { result: finish('escalated', { reason: 'observe_failed' }) } }
         if (signal?.aborted) return { aborted: true }
         if (isDecisionCurrent && !isDecisionCurrent()) return { result: finish('fallback', { reason: 'evidence_unavailable' }) }
         if (!sameDocument(seenNow.now)) { row.replaced = true; return replan() }
@@ -1123,6 +1142,7 @@ export async function runBrowserReflex({ cardId, goal, authority, namedButtonReq
       if (action.needsText || action.escalate) return replan()
       const done = await act(entry, action.tool, action.args, ctx.meta(option, action))
       if (done.held) return { held: true }
+      if (done.aborted || signal?.aborted) return { aborted: true }
       row.acted = done.ok ? 'ok' : done.code
       if (done.ok || !changeStale(done)) return { done, option, action }
       before = seenNow.now
@@ -1145,7 +1165,11 @@ export async function runBrowserReflex({ cardId, goal, authority, namedButtonReq
       // Without a stable document identifier, do not carry a binding across observations.
       const inScope = binding => binding.url === url && binding.documentId === documentId &&
         (binding.observationId === observationId || hasDocument)
-      const reserved = new Set(attemptedRefs)
+      const reserved = new Set()
+      for (const option of fields) {
+        const ref = fieldRef(option)
+        if (hasAttempted(snapshot, ref)) reserved.add(ref)
+      }
       for (const binding of assigned.values()) if (inScope(binding)) reserved.add(binding.ref)
       const bind = (key, option) => {
         const ref = fieldRef(option)
@@ -1197,7 +1221,7 @@ export async function runBrowserReflex({ cardId, goal, authority, namedButtonReq
         const binding = assigned.get(key)
         if (!binding || unmatched.has(key)) continue
         const option = byValue.get(binding.value)
-        if (option && inScope(binding) && fieldRef(option) === binding.ref && !attemptedRefs.has(binding.ref)) {
+        if (option && inScope(binding) && fieldRef(option) === binding.ref && !hasAttempted(snapshot, binding.ref)) {
           readyFields.set(key, option)
         } else unmatched.add(key)
       }
@@ -1206,9 +1230,11 @@ export async function runBrowserReflex({ cardId, goal, authority, namedButtonReq
         let option = readyFields.get(ready)
         let action = reflexActionArgs(option, { cardId, observationId, snapshot, text: pending.get(ready) })
         if (action.needsText) return { result: finish('needs_free_text', { field: option.value, label: compactText(option.item.element.label, 100), fieldTarget: askedFieldTarget(snapshot, option) }) }
-        attemptedRefs.add(action.args.ref)
+        let attemptedKey = fieldKey(snapshot, action.args.ref)
+        attemptedRefs.add(attemptedKey)
         let done = await act(entry, action.tool, action.args, { op: 'fill', target: optionTarget(option), valueName: ready, ...optionStepDisplay(option, action.args.text) })
         if (done.held) return { result: heldResult() }
+        if (done.aborted || signal?.aborted) return { result: finish('aborted') }
         if (changeStale(done)) {
           // L55: the page changed under the decided fill: the decision model sees what changed and decides (same field, another field, wait, or the loop decides anew)
           const via = await actThroughChange(entry, done, { option, snapshot, text: pending.get(ready), valueName: ready, meta: (opt, act2) => ({ op: 'fill', target: optionTarget(opt), valueName: ready, ...optionStepDisplay(opt, act2.args.text) }) })
@@ -1220,11 +1246,26 @@ export async function runBrowserReflex({ cardId, goal, authority, namedButtonReq
           if (via.replan) {
             if (staleRetried.has(ready)) return { result: unsettledResult() } // once per value, as before (L6 a1b)
             staleRetried.add(ready)
-            attemptedRefs.delete(action.args.ref); assigned.delete(ready); unmatched.delete(ready)
+            attemptedRefs.delete(attemptedKey); assigned.delete(ready); unmatched.delete(ready)
             for (const tried of [...triedHere]) if (tried.startsWith(`${ready}|`)) triedHere.delete(tried)
             return { retry: true }
           }
-          if (via.done) { done = via.done; option = via.option; action = via.action; attemptedRefs.add(action.args.ref) }
+          if (via.done) {
+            const initialRef = action.args.ref
+            done = via.done; option = via.option; action = via.action
+            if (action.args.ref !== initialRef) {
+              attemptedRefs.delete(attemptedKey)
+              attemptedKey = fieldKey(snapshot, action.args.ref)
+              assigned.set(ready, { value: option.value, ref: action.args.ref, documentId, url, observationId })
+              for (const [otherKey, otherBinding] of [...assigned]) {
+                if (otherKey !== ready && pending.has(otherKey) && inScope(otherBinding) && otherBinding.ref === action.args.ref) {
+                  assigned.delete(otherKey)
+                  triedHere.delete(`${otherKey}|${docKey}`)
+                }
+              }
+            }
+            attemptedRefs.add(attemptedKey)
+          }
         }
         if (done.ok && option.item.element.role === 'time' && done.result?.status !== 'postcondition-observed') return { result: finish('escalated', { reason: 'tool_failed', code: 'BROWSER_OUTCOME_UNKNOWN' }) }
         if (done.ok) { pending.delete(ready); history.push(`filled ${option.value}`); typedTexts.push(action.args.text) }
@@ -1233,7 +1274,7 @@ export async function runBrowserReflex({ cardId, goal, authority, namedButtonReq
           // model's own fill on the same Card went through): refused before any input on the same document, nothing was typed. The decision made on that observation
           // is NOT sent again on another one: the value's binding is dropped (still pending, its field untried), so the next step reads the page again and decides
           // where it goes anew. Once per value: a second refusal ends the task as before. A replaced document (or an unnamed refusal) ends it at once, as before.
-          staleRetried.add(ready); attemptedRefs.delete(action.args.ref); assigned.delete(ready); unmatched.delete(ready)
+          staleRetried.add(ready); attemptedRefs.delete(attemptedKey); assigned.delete(ready); unmatched.delete(ready)
           // L6c a2 (real window 19:27: the same element refused twice as [not-editable]): the re-decision is among the OTHER fields; this one is out for the task
           if (done.targetBy === 'not-editable') { notEditable.add(fieldKey(snapshot, action.args.ref)); entry.notEditable = true }
           for (const tried of [...triedHere]) if (tried.startsWith(`${ready}|`)) triedHere.delete(tried)
@@ -1252,7 +1293,7 @@ export async function runBrowserReflex({ cardId, goal, authority, namedButtonReq
     observe(step, null)
     let observed
     try { observed = await callTool('egdesk_browser_observe', { cardId }) }
-    catch (error) { return isBrowserUserHold(error) ? heldResult() : finish('escalated', { reason: 'observe_failed', code: typeof error?.code === 'string' ? error.code : null }) }
+    catch (error) { return isBrowserUserHold(error) ? heldResult() : signal?.aborted ? finish('aborted') : finish('escalated', { reason: 'observe_failed', code: typeof error?.code === 'string' ? error.code : null }) }
     if (signal?.aborted) return finish('aborted')
     const snapshot = observed?.snapshot
     const observationId = observed?.observationId
@@ -1274,6 +1315,7 @@ export async function runBrowserReflex({ cardId, goal, authority, namedButtonReq
       entry.rule = 'loading'
       const done = await act(entry, 'egdesk_browser_wait', { cardId, for: 'idle', timeoutMs: 5000 })
       if (done.held) return heldResult()
+      if (done.aborted || signal?.aborted) return finish('aborted')
       if (!done.ok && done.repeated) return finish('escalated', { reason: 'tool_failed', code: done.code })
       continue
     }
@@ -1431,6 +1473,7 @@ export async function runBrowserReflex({ cardId, goal, authority, namedButtonReq
       case 'wait': {
         const done = await act(entry, 'egdesk_browser_wait', { cardId, for: 'idle', timeoutMs: 5000 })
         if (done.held) return heldResult()
+        if (done.aborted || signal?.aborted) return finish('aborted')
         if (!done.ok && done.repeated) return finish('escalated', { reason: 'tool_failed', code: done.code })
         continue
       }
@@ -1438,6 +1481,7 @@ export async function runBrowserReflex({ cardId, goal, authority, namedButtonReq
       case 'scroll': {
         const done = await act(entry, 'egdesk_browser_scroll', { cardId, observationId, expectedRevision: snapshot.revision, direction: 'down', amount: 'page' })
         if (done.held) return heldResult()
+        if (done.aborted || signal?.aborted) return finish('aborted')
         if (done.ok) history.push('scrolled down')
         else if (done.repeated) return finish('escalated', { reason: 'tool_failed', code: done.code })
         continue
@@ -1499,15 +1543,15 @@ export async function runBrowserReflex({ cardId, goal, authority, namedButtonReq
             'Does the person ask to OPEN this destination, identifying it by this position, name or site? Its position among distinct destinations is ' + position + '; site ' + JSON.stringify(hostOfUrl(el.href)) + '; link title ' + JSON.stringify(el.label) + '. Asking to read a title does not ask to open it.')
           if (signal?.aborted || (isDecisionCurrent && !isDecisionCurrent())) return finish('aborted')
           try { answer = await callTool('egdesk_browser_request_site', { cardId, site: hostOfUrl(el.href), ...(requested ? { [requestedSiteEvidence]: { observationId, revision: snapshot.revision, href: el.href, ref: el.ref } } : {}) }) }
-          catch (error) { return isBrowserUserHold(error) ? heldResult() : finish('escalated', { reason: 'tool_failed', code: PUBLIC_CODE.test(error?.code) ? error.code : 'TOOL_FAILED' }) }
+          catch (error) { return isBrowserUserHold(error) ? heldResult() : signal?.aborted ? finish('aborted') : finish('escalated', { reason: 'tool_failed', code: PUBLIC_CODE.test(error?.code) ? error.code : 'TOOL_FAILED' }) }
           if (signal?.aborted) return finish('aborted')
           if (answer?.status !== 'site-allowed') return finish('escalated', { reason: answer?.status === 'site-pending' ? 'site_pending' : 'site_not_allowed' })
-          try { fresh = await callTool('egdesk_browser_observe', { cardId }) } catch (error) { return isBrowserUserHold(error) ? heldResult() : finish('escalated', { reason: 'observe_failed' }) }
+          try { fresh = await callTool('egdesk_browser_observe', { cardId }) } catch (error) { return isBrowserUserHold(error) ? heldResult() : signal?.aborted ? finish('aborted') : finish('escalated', { reason: 'observe_failed' }) }
           if (signal?.aborted) return finish('aborted')
           if (isDecisionCurrent && !isDecisionCurrent()) return finish('fallback', { reason: 'evidence_unavailable' })
           const now = fresh?.snapshot
           if (typeof fresh?.observationId !== 'string' || !Number.isSafeInteger(now?.revision) || now.url !== snapshot.url || now.documentId !== snapshot.documentId ||
-              !buildReflexCandidates(now, { askSite: true, classify, isAllowedUrl }).options.some(o => o.item.askSite && o.item.element.label === el.label && o.item.element.href === el.href)) {
+              !buildReflexCandidates(now, { askSite: true, classify, isAllowedUrl }).options.some(o => o.item.kind === 'navigate' && o.item.element.label === el.label && o.item.element.href === el.href)) {
             return finish('escalated', { reason: 'tool_failed', code: 'BROWSER_OBSERVATION_STALE' })
           }
           origin = { cardId, observationId: fresh.observationId, snapshot: now }
@@ -1519,27 +1563,51 @@ export async function runBrowserReflex({ cardId, goal, authority, namedButtonReq
             suggestion: { ref: option.item.element.ref, option: option.value, expectedTarget: expectedTargetOf(option.item.element) } })
         }
         // a navigation (a link, a read-only GET search) whose url postcondition read a failure: the page that loaded decides (navigationLanded)
-        const submitted = option.item.readOnly?.kind === 'get_form'
-        const expectedUrl = action.tool === 'egdesk_browser_navigate' ? action.args.url : null
-        const popupLoaded = decision.openOnly && option.item.kind === 'navigate' && !option.item.askSite && expectedUrl ? watchPopupLoad?.(cardId, expectedUrl) : null
+        let expectedUrl = action.tool === 'egdesk_browser_navigate' ? action.args.url : null
+        let watchedPopupUrl = null, popupLoaded = null
+        const watchPopup = (opt, dest) => {
+          const nextUrl = decision.openOnly && opt.item.kind === 'navigate' && !opt.item.askSite ? dest : null
+          if (nextUrl === watchedPopupUrl) return
+          watchedPopupUrl = nextUrl
+          popupLoaded = nextUrl ? watchPopupLoad?.(cardId, nextUrl) : null
+        }
+        watchPopup(option, expectedUrl)
         const popupDone = () => !signal?.aborted && (!isDecisionCurrent || isDecisionCurrent()) && popupLoaded?.() === true
-        const landed = expectedUrl ? async () => {
-          try { await callTool('egdesk_browser_wait', { cardId, for: 'load', timeoutMs: 5000 }) } catch (error) { if (isBrowserUserHold(error)) throw error }
-          const seen = await callTool('egdesk_browser_observe', { cardId })
-          return navigationLanded({ actual: seen?.snapshot?.url, expected: expectedUrl, from: snapshot.url, submitted })
-        } : null
-        let done = await act(entry, action.tool, action.args, { op: optionOp(option), target: optionTarget(option), ...optionStepDisplay(option, action.args.text), ...(landed ? { landed, landedStatus: submitted ? 'form-result-observed' : 'navigation-observed' } : {}) })
+        const landedMeta = (opt, actObj) => {
+          const sub = opt.item.readOnly?.kind === 'get_form'
+          const dest = actObj.tool === 'egdesk_browser_navigate' ? actObj.args.url : null
+          if (!dest) return {}
+          return {
+            landed: async () => {
+              if (signal?.aborted) return false
+              try { await callTool('egdesk_browser_wait', { cardId, for: 'load', timeoutMs: 5000 }) } catch (error) { if (isBrowserUserHold(error)) throw error }
+              if (signal?.aborted) return false
+              const seen = await callTool('egdesk_browser_observe', { cardId })
+              return navigationLanded({ actual: seen?.snapshot?.url, expected: dest, from: snapshot.url, submitted: sub })
+            },
+            landedStatus: sub ? 'form-result-observed' : 'navigation-observed',
+          }
+        }
+        let done = await act(entry, action.tool, action.args, { op: optionOp(option), target: optionTarget(option), ...optionStepDisplay(option, action.args.text), ...landedMeta(option, action) })
         if (done.held) return heldResult()
+        if (done.aborted || signal?.aborted) return finish('aborted')
         if (changeStale(done) && changeEligible(option)) {
           // L55: the page changed under the decided press: the decision model sees what changed and decides (same target, another target, wait, or the loop decides anew)
-          const via = await actThroughChange(entry, done, { option, snapshot, text: null, valueName: null, meta: (opt, act2) => ({ op: optionOp(opt), target: optionTarget(opt), ...optionStepDisplay(opt, act2.args.text), ...(landed ? { landed, landedStatus: submitted ? 'form-result-observed' : 'navigation-observed' } : {}) }) })
+          const via = await actThroughChange(entry, done, { option, snapshot, text: null, valueName: null, meta: (opt, act2) => {
+            watchPopup(opt, act2.tool === 'egdesk_browser_navigate' ? act2.args.url : null)
+            return { op: optionOp(opt), target: optionTarget(opt), ...optionStepDisplay(opt, act2.args.text), ...landedMeta(opt, act2) }
+          } })
           if (via.held) return heldResult()
           if (via.aborted) return finish('aborted')
           if (via.fallback) return finish('fallback', { reason: via.fallback })
           if (via.result) return via.result
           if (via.unsettled) return unsettledResult()
           if (via.replan) continue
-          if (via.done) { done = via.done; option = via.option; action = via.action }
+          if (via.done) {
+            done = via.done; option = via.option; action = via.action
+            expectedUrl = action.tool === 'egdesk_browser_navigate' ? action.args.url : null
+            watchPopup(option, expectedUrl)
+          }
         }
         if ((done.ok || done.code === 'POSTCONDITION_UNVERIFIED') && popupDone()) { entry.rule = 'popup_loaded'; return finish('done') }
         if (!done.ok) {
@@ -1565,6 +1633,7 @@ export async function runBrowserReflex({ cardId, goal, authority, namedButtonReq
         // a view change loads nothing: wait for the page to settle instead of a load
         const waited = await act(entry, 'egdesk_browser_wait', option.item.readOnly?.kind === 'view' ? { cardId, for: 'idle', timeoutMs: 5000 } : { cardId, for: 'load', timeoutMs: 10000 })
         if (waited.held) return heldResult()
+        if (waited.aborted || signal?.aborted) return finish('aborted')
         if (popupDone()) { entry.rule = 'popup_loaded'; return finish('done') }
       }
     }
@@ -1580,12 +1649,14 @@ export async function runBrowserReflex({ cardId, goal, authority, namedButtonReq
  * the outcome and what the reasoning model needs next, not the full step log
  * (that stays in the run's receipts and the Card's run record).
  */
+export const operateOverNote = endedBy => classifyPublicToolError({ code: 'BROWSER_INTERACTION_NOT_GRANTED', endedBy }, { browser: true }).message
 export function reflexResultForModel(result) {
   const pick = {}
   for (const key of ['outcome', 'reason', 'code', 'url', 'observationId', 'pageState', 'field', 'label', 'fields', 'suggestion', 'ranked', 'candidates', 'unmatchedValues', 'withheld', 'controls']) {
     if (result[key] !== undefined && result[key] !== null) pick[key] = result[key]
   }
   if (result.staleBy === 'user-hold') pick.staleBy = 'user-hold'
+  if (result.endedBy) Object.assign(pick, { endedBy: result.endedBy, forYouOnly: operateOverNote(result.endedBy) })
   pick.steps = Array.isArray(result.steps) ? result.steps.length : 0
   pick.decisions = Number.isSafeInteger(result.decisions) ? result.decisions : 0
   return JSON.stringify(pick)

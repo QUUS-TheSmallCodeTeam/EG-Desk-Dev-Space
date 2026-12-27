@@ -92,7 +92,8 @@ test('the rule meets what the surface draws: one line or three, each a state row
 test('other state rows are untouched: the rules of the running, failed and above-the-input rows equal the base commit', t => {
   const base = gitFile(BASE_COMMIT, CSS_REL);
   if (!base) return t.skip('base commit not in this checkout');
-  const lines = src => src.split('\n').filter(line => line.includes('.egd-codex-run-status') && !line.includes('[data-testid="chat-receipts"]'));
+  const lines = src => src.split('\n').filter(line => line.includes('.egd-codex-run-status') && !line.includes('[data-testid="chat-receipts"]')
+    && !line.includes('.egd-chat-project-where')); // the folder a request ran in stands under this line when the keyboard is on it: a line of its own, not a row's rule
   assert.deepEqual(lines(css.slice(0, begin) + css.slice(end + END.length)), lines(base));
   const cut = (src, a, b) => { const from = src.indexOf(a), to = src.indexOf(b, from); assert.ok(from > 0 && to > from, a); return src.slice(from, to); };
   for (const [a, b] of [['\n.egd-codex-run-status {\n  flex: 0 0 auto;', '\n/* B32:'], ['\n.egd-codex-run-status[data-status="submitting"],', '\n.egd-codex-run-status[data-status="failed"],'],

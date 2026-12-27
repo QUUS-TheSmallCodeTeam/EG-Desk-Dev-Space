@@ -241,6 +241,9 @@ const MODEL_ID = /^(?!.*\.\.)[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/
 const RPC_ID = /^antigravity:([A-Za-z0-9][A-Za-z0-9._-]{0,127}):perm:\d{1,12}$/
 const MAX_RPC_COUNTER = 999_999_999_999
 const DATA_IMAGE = /^data:(image\/(?:png|jpeg|gif|webp));base64,([A-Za-z0-9+/]+={0,2})$/
+const MI_CHARS = 1024 * 1024
+// Five pictures of 2 MiB are 13.4 Mi characters of base64: they fit one line of 16 Mi beside the words, there and back.
+const PICTURE_LIMITS = Object.freeze({ count: 5, chars: 3 * MI_CHARS, totalChars: 14 * MI_CHARS, lineChars: 16 * MI_CHARS })
 const plainObject = value => value && typeof value === 'object' && !Array.isArray(value) ? value : null
 
 /** Extracts the session/thread id from an Antigravity permission rpcId, or null. */
@@ -253,8 +256,8 @@ function definite(error, engineCode = null) {
   return Object.assign(error, { definite: true, ...(engineCode ? { engineCode } : {}) })
 }
 
-/** Converts EG-Desk turn input items to ACP `session/prompt` content blocks. */
-export function antigravityPromptBlocks({ input, additionalContext = null } = {}) {
+/** Converts EG-Desk turn input items to ACP `session/prompt` content blocks. pictures: hold them to PICTURE_LIMITS (antigravityPictures). */
+export function antigravityPromptBlocks({ input, additionalContext = null } = {}, { pictures = false } = {}) {
   const blocks = []
   for (const [key, entry] of Object.entries(plainObject(additionalContext) || {})) {
     const value = typeof entry === 'string' ? entry : typeof entry?.value === 'string' ? entry.value : null
@@ -276,8 +279,20 @@ export function antigravityPromptBlocks({ input, additionalContext = null } = {}
     }
   }
   if (!userItems) throw definite(chatError('EMPTY_MESSAGE', 'Message is required', 400))
+  if (pictures) {
+    const sizes = blocks.filter(block => block.type === 'image').map(block => block.data.length)
+    if (sizes.length > PICTURE_LIMITS.count || sizes.some(size => size > PICTURE_LIMITS.chars) || sizes.reduce((sum, size) => sum + size, 0) > PICTURE_LIMITS.totalChars) {
+      throw definite(chatError('CHAT_PICTURE_LIMIT', `At most ${PICTURE_LIMITS.count} pictures of 2 MiB go with one message`, 409))
+    }
+  }
   return blocks
 }
+
+const AGENT_LABEL = '[EG-Desk context: agent_instructions]'
+/** ACP has no place for an Agent's instructions, so they go in front of the message that first needs them. */
+const agentInstructionsText = instructions => instructions
+  ? `${AGENT_LABEL}\nThe person chose an Agent for this conversation. These are its instructions: follow them from this message on, in place of any Agent instructions given earlier.\n\n${instructions}`
+  : `${AGENT_LABEL}\nNo Agent is chosen for this conversation now. Agent instructions given earlier no longer apply.`
 
 function modelsFromSessionResult(result) {
   const available = result?.models?.availableModels
@@ -312,12 +327,14 @@ export function createAntigravityEngineAdapter(options = {}) {
     mcpServer = null,
     mcpPreferHttp = null,
     mcpLiveStats = null,
+    antigravityPictures = false,
     log = null,
     randomUUID = nodeRandomUUID,
     now: rawNow = Date.now,
     setTimer = (fn, ms) => { const timer = setTimeout(fn, ms); timer.unref?.(); return timer },
     clearTimer = timer => clearTimeout(timer),
   } = options
+  const picturesOn = antigravityPictures === true
   const now = () => {
     try {
       const t = typeof rawNow === 'function' ? Number(rawNow()) : Date.now()
@@ -339,7 +356,14 @@ export function createAntigravityEngineAdapter(options = {}) {
   const sinks = new Set()
   const sessions = new Map() // sessionId → session record
   const inFlightProcs = new Set() // { proc, cwd, threadId, aborted }
+  // A released flight no longer references its client, but dispose must still
+  // join the close until the transport has actually stopped.
+  const pendingCloses = new Set()
   const resumeInFlight = new Map() // threadId → Promise
+  const resumePendingCount = new Map() // threadId → active + queued resumeThread count
+  const releaseEpochs = new Map() // threadId → latest releaseSeq while resumeThread is pending
+  const startTurnResuming = new Set() // threadId currently invoking resumeThread from startTurn
+  let releaseSeq = 0
 
   const safeReal = target => { try { return fs.realpathSync(target) } catch { return null } }
 
@@ -380,6 +404,43 @@ export function createAntigravityEngineAdapter(options = {}) {
     return false
   }
 
+  // Which conversation worked last in each of these folders. A folder that has files in it is opened again for that conversation only: two conversations may have begun
+  // in the same empty folder, one after the other. It is kept beside the folders (never inside one), so it still holds after EG-Desk was closed and opened again.
+  const ownersFile = dataDir != null ? path.join(path.resolve(dataDir), ANTIGRAVITY_NEUTRAL_FOLDER_SEGMENTS[0], 'antigravity-folders.json') : null
+  let folderOwners = null // folder → threadId
+  function ownersOfFolders() {
+    if (folderOwners) return folderOwners
+    folderOwners = new Map()
+    try {
+      const info = ownersFile ? fs.lstatSync(ownersFile) : null
+      if (info?.isFile() && info.size <= 1024 * 1024) {
+        for (const [name, owner] of Object.entries(plainObject(JSON.parse(fs.readFileSync(ownersFile, 'utf8'))) || {})) {
+          if (path.basename(name) === name && typeof owner === 'string' && SESSION_ID.test(owner)) folderOwners.set(path.join(path.dirname(ownersFile), name), owner)
+        }
+      }
+    } catch {} // nothing known: a folder with files is opened for nobody
+    return folderOwners
+  }
+
+  function rememberFolderOwner(dir, threadId) {
+    if (!isManagedNeutralPath(dir)) return
+    const folder = path.resolve(dir)
+    const owners = ownersOfFolders()
+    if (owners.get(folder) === threadId) return
+    owners.set(folder, threadId)
+    if (!ownersFile || path.dirname(folder) !== path.dirname(ownersFile)) return
+    const saved = {}
+    for (const [known, owner] of owners) {
+      if (path.dirname(known) === path.dirname(ownersFile) && fs.existsSync(known)) saved[path.basename(known)] = owner
+    }
+    const written = `${ownersFile}.${process.pid}.tmp`
+    try {
+      fs.rmSync(written, { force: true })
+      fs.writeFileSync(written, `${JSON.stringify(saved)}\n`, { mode: 0o600, flag: 'wx' })
+      fs.renameSync(written, ownersFile)
+    } catch { try { fs.rmSync(written, { force: true }) } catch {} } // it still holds until EG-Desk is closed
+  }
+
   function validateResumeCwd(recordedCwd, { threadId = null } = {}) {
     if (!isAbsolute(recordedCwd)) return false
     const cleanRecordedCwd = path.resolve(recordedCwd)
@@ -407,7 +468,7 @@ export function createAntigravityEngineAdapter(options = {}) {
             if (path.dirname(realRecorded) !== realParent) return false
           }
         }
-        return fs.readdirSync(cleanRecordedCwd).length === 0
+        return fs.readdirSync(cleanRecordedCwd).length === 0 || (threadId != null && ownersOfFolders().get(cleanRecordedCwd) === threadId)
       }
       return true
     } catch {
@@ -447,6 +508,7 @@ export function createAntigravityEngineAdapter(options = {}) {
   }
   let rpcCounter = 0
   let disposed = false
+  let disposePromise = null
   let lastReady = false
   let discoveredModels = null
   let runtimeAuthRequired = false
@@ -518,6 +580,14 @@ export function createAntigravityEngineAdapter(options = {}) {
 
   const deliver = (kind, value) => { for (const sink of [...sinks]) { try { sink[kind]?.(ANTIGRAVITY_ENGINE_ID, value) } catch {} } }
   const statusChanged = () => { try { onStatusChange() } catch {} }
+  /** The end of a turn. What EG-Desk refused by itself in it is told first, unless the turn's whole answer is that very fact (fallbackMessage, said only where Antigravity said nothing). */
+  function endTurn(session, turn, ending) {
+    const answerSaysIt = ending.status === 'completed' && ending.fallbackMessage === ANTIGRAVITY_USER_MESSAGES.permissionAutoDenied && !session.translator.hasSaid()
+    if (turn.refused.length && !answerSaysIt) {
+      deliver('notification', { method: 'egdesk/engine/refused', params: { threadId: session.threadId, turnId: turn.turnId, engineId: ANTIGRAVITY_ENGINE_ID, count: turn.refused.length, names: turn.refused.slice(0, 3) } })
+    }
+    for (const event of session.translator.finishTurn(ending)) deliver('notification', event)
+  }
   const status = () => { try { return snapshot() || {} } catch { return {} } }
   function liveCount() {
     const live = new Set()
@@ -590,10 +660,10 @@ export function createAntigravityEngineAdapter(options = {}) {
 
   function scheduleIdle(session) {
     clearIdle(session)
-    if (!session.proc || session.activeTurn || session.turnStarting || session.proc.broker.size() > 0) return
+    if (!session.proc || session.activeTurn || session.turnStarting || resumeInFlight.has(session.threadId) || session.proc.broker.size() > 0) return
     session.idleTimer = setTimer(() => {
       session.idleTimer = null
-      if (session.proc && !session.activeTurn && !session.turnStarting && session.proc.broker.size() === 0) void closeProcess(session)
+      if (session.proc && !session.activeTurn && !session.turnStarting && !resumeInFlight.has(session.threadId) && session.proc.broker.size() === 0) void closeProcess(session)
     }, limits.idleTimeoutMs)
   }
 
@@ -601,35 +671,94 @@ export function createAntigravityEngineAdapter(options = {}) {
     proc && !proc.exited && (typeof proc.client?.state !== 'function' || proc.client.state() === 'ready')
   )
 
+  // A process keeps the Board it was opened with for as long as it is open. Once it has closed, the next one is opened for the Board the request names (none: no Board).
+  const isOpen = session => Boolean(session && !session.evicting && !session.closingPromise && isProcUsable(session.proc))
+
+  // loaded is a committed subscription, independent of process liveness.
+  // While loading only the flight owns its client. A crash or idle close
+  // detaches without unsubscribing. Release consumes the subscription once,
+  // before close callbacks or awaits can re-enter the adapter.
+  function transitionThread(session, event, proc = null, flight = null) {
+    switch (event) {
+      case 'loading':
+        assertStillUsable(flight)
+        flight.proc = proc
+        return
+      case 'commit':
+        assertStillUsable(flight)
+        if (!isProcUsable(proc) || (flight ? flight.proc !== proc : session.proc !== proc)) {
+          throw definite(engineError('ENGINE_UNAVAILABLE', 'Antigravity process is not available'))
+        }
+        if (flight) {
+          flight.proc = null
+          inFlightProcs.delete(flight)
+        }
+        session.proc = proc
+        session.loaded = true
+        return
+      case 'detach':
+        if (!proc || session.proc !== proc) return false
+        session.proc = null
+        return true
+      case 'release': {
+        const loaded = Boolean(session?.loaded)
+        if (session) session.loaded = false
+        return loaded ? 'unsubscribed' : 'notLoaded'
+      }
+      case 'turn':
+        if (!session?.loaded || (!session.turnStarting && resumeInFlight.has(session.threadId))) {
+          throw definite(chatError('THREAD_NOT_LOADED', 'Resume this Antigravity conversation first', 409))
+        }
+        if (proc && (session.proc !== proc || !isProcUsable(proc))) {
+          throw definite(engineError('ENGINE_UNAVAILABLE', 'Antigravity process is not available'))
+        }
+        return session.proc
+      default:
+        throw definite(engineError('ENGINE_UNAVAILABLE', 'Antigravity process is not available'))
+    }
+  }
+
   async function closeProcess(session, closeOptions) {
     clearIdle(session)
     clearSettle(session)
     const proc = session.proc
-    if (!proc) {
-      if (session.closingPromise) await session.closingPromise.catch(() => {})
-      return
-    }
-    session.proc = null
-    if (proc.mcpNonce) {
-      try { mcpServer?.unregisterSession?.(proc.mcpNonce) } catch {}
-      proc.mcpNonce = null
-    }
-    const closing = (async () => {
-      try {
-        await proc.client.close(closeOptions).catch(() => {})
-      } finally {
-        if (session.closingPromise === closing) session.closingPromise = null
-        statusChanged()
-      }
-    })()
-    session.closingPromise = closing
-    await closing
+    if (!transitionThread(session, 'detach', proc)) return session.closingPromise
+    await closeClientOnce(proc, closeOptions, session)
   }
 
-  async function abortProc(proc) {
+  // Publish the wait handle before synchronous close callbacks can re-enter.
+  // Startup failure, release and finally must join, never repeat, this close.
+  async function closeClientOnce(proc, closeOptions, session = null) {
     if (!proc) return
+    if (proc.closingPromise) {
+      releaseProcMcp(proc) // registration may have finished after the abort
+      return proc.closingPromise
+    }
+    let finish
+    const closing = new Promise(resolve => { finish = resolve })
+    proc.closingPromise = closing
+    pendingCloses.add(closing)
+    if (session) session.closingPromise = closing
     releaseProcMcp(proc)
-    await proc.client?.close({ graceMs: 0 }).catch(() => {})
+    try {
+      await proc.client.close(closeOptions)
+    } catch {} finally {
+      if (session?.closingPromise === closing) session.closingPromise = null
+      pendingCloses.delete(closing)
+      finish()
+      if (session) statusChanged()
+    }
+  }
+
+  function abortProc(proc) {
+    return closeClientOnce(proc, { graceMs: 0 })
+  }
+
+  function abortFlight(flight) {
+    flight.aborted = true
+    const proc = flight.proc
+    flight.proc = null
+    return abortProc(proc)
   }
 
   function assertStillUsable(flight = null) {
@@ -646,7 +775,7 @@ export function createAntigravityEngineAdapter(options = {}) {
     }
     const active = [...sessions.values()].filter(entry =>
       entry !== exceptSession && entry.proc && !entry.proc.exited && !entry.evicting && !inFlightProcRefs.has(entry.proc))
-    const idle = active.filter(entry => !entry.activeTurn && !entry.turnStarting && entry.proc.broker.size() === 0)
+    const idle = active.filter(entry => !entry.activeTurn && !entry.turnStarting && !resumeInFlight.has(entry.threadId) && entry.proc.broker.size() === 0)
       .sort((a, b) => a.lastUsedAt - b.lastUsedAt)
     const busyCount = (active.length - idle.length) + inFlightProcs.size
     if (busyCount >= limits.residentLimit) {
@@ -670,11 +799,14 @@ export function createAntigravityEngineAdapter(options = {}) {
       try { mcpServer?.unregisterSession?.(proc.mcpNonce) } catch {}
       proc.mcpNonce = null
     }
-    for (const notification of proc.broker.abortAll()) deliver('notification', notification)
-    if (session.proc === proc) session.proc = null
-    clearIdle(session)
-    clearSettle(session)
-    const turn = session.activeTurn
+    if (proc.broker) {
+      for (const notification of proc.broker.abortAll()) deliver('notification', notification)
+    }
+    const isCurrentProc = transitionThread(session, 'detach', proc)
+    const isTurnProc = session.activeTurn?.proc === proc
+    if (isCurrentProc || !session.proc) clearIdle(session)
+    if (isCurrentProc || isTurnProc) clearSettle(session)
+    const turn = isTurnProc ? session.activeTurn : null
     if (turn) {
       session.activeTurn = null
       const interrupted = turn.interruptRequested === true
@@ -684,16 +816,14 @@ export function createAntigravityEngineAdapter(options = {}) {
         ...(exitInfo?.errorMessage ? { message: exitInfo.errorMessage } : {}),
       })
       if (classified?.kind === 'auth') markAuthRequired()
-      for (const event of session.translator.finishTurn({
-        status: interrupted ? 'interrupted' : 'failed',
-        error: classified,
-      })) deliver('notification', event)
+      endTurn(session, turn, { status: interrupted ? 'interrupted' : 'failed', error: classified })
     }
     statusChanged()
   }
 
-  function attachHandlers(session, proc) {
+  function attachHandlers(session, proc, flight = null) {
     proc.onNotification = message => {
+      if (proc.exited || session.proc !== proc) return
       if (message?.method !== 'session/update') return
       if (session.replaying) return // suppress historical replay during session/load
       const activeAcpId = session.acpSessionId || session.threadId
@@ -704,6 +834,17 @@ export function createAntigravityEngineAdapter(options = {}) {
     }
     proc.onRequest = message => {
       const method = message?.method
+      const replaying = session.replaying && flight?.proc === proc
+      if (proc.exited || (session.proc !== proc && !replaying)) {
+        if (!proc.exited) {
+          if (method === 'session/request_permission') {
+            try { proc.client.respond(message.id, { outcome: { outcome: 'cancelled' } }) } catch {}
+          } else {
+            try { proc.client.respond(message.id, null, { code: -32601, message: `Unsupported client method: ${String(method || 'unknown')}` }) } catch {}
+          }
+        }
+        return
+      }
       if (method === 'session/request_permission') {
         const activeAcpId = session.acpSessionId || session.threadId
         if (session.replaying || (message.params?.sessionId !== undefined && message.params.sessionId !== activeAcpId)) {
@@ -718,6 +859,7 @@ export function createAntigravityEngineAdapter(options = {}) {
         const routed = proc.broker.request(message.id, message.params, {
           turnId: session.activeTurn?.turnId ?? null,
           cwd: session.spec.cwd,
+          noted: session.translator.toolInput?.(message.params?.toolCall?.toolCallId) ?? null,
         })
         if (routed.response) {
           if (routed.autoApproved) {
@@ -728,7 +870,12 @@ export function createAntigravityEngineAdapter(options = {}) {
             const reason = safeReasonToken(routed.reason)
             permissionTelemetry.autoDenied++
             permissionTelemetry.lastDeniedReason = reason
-            if (session.activeTurn) session.activeTurn.permissionDenialKind = 'autoDenied'
+            if (session.activeTurn) {
+              const call = message.params?.toolCall
+              const name = typeof call?.title === 'string' && call.title.trim() ? call.title.trim() : session.translator.toolName(call?.toolCallId)
+              session.activeTurn.permissionDenialKind = 'autoDenied'
+              session.activeTurn.refused.push(name ? String(name).slice(0, 200) : null)
+            }
             emitLog(`[egdesk-codex-bridge] antigravity permission outcome=auto_denied reason=${reason}`)
             statusChanged()
           }
@@ -765,17 +912,20 @@ export function createAntigravityEngineAdapter(options = {}) {
     }
     proc.client = createClient({
       ...clientOptions,
+      ...(picturesOn ? { limits: { ...clientOptions.limits, maxLineChars: PICTURE_LIMITS.lineChars, maxOutgoingLineChars: PICTURE_LIMITS.lineChars } } : {}),
       executablePath,
       cwd,
       env,
       onNotification: message => proc.onNotification(message),
       onRequest: message => proc.onRequest(message),
       onExit: exitInfo => {
+        proc.exited = true
+        releaseProcMcp(proc)
         if (sessionRef.current) onProcessExit(sessionRef.current, proc, exitInfo)
       },
     })
-    if (flight) flight.proc = proc
     try {
+      if (flight) transitionThread(null, 'loading', proc, flight)
       await proc.client.start()
       assertStillUsable(flight)
     } catch (error) {
@@ -850,6 +1000,8 @@ export function createAntigravityEngineAdapter(options = {}) {
   async function prepareMcpServers(proc, { threadId = null, clientThreadId = null, boardId = null, roomScope = null } = {}) {
     if (!mcpServer) return []
     await mcpServer.ensureStarted()
+    // Startup may outlast this client. Never register after its last cleanup.
+    if (proc.closingPromise || proc.exited || disposed) return []
     const nonce = mcpServer.registerSession({ threadId, clientThreadId, boardId, roomScope })
     proc.mcpNonce = nonce
     const preferHttp = typeof mcpPreferHttp === 'boolean'
@@ -878,12 +1030,25 @@ export function createAntigravityEngineAdapter(options = {}) {
         try { raw = await readPriorMessages(cid, { excludeLocalMessageId: params?.excludeLocalMessageId ?? null }) } catch { raw = null }
       }
     }
-    return buildAntigravityResumeSummary(raw)
+    return buildAntigravityResumeSummary(raw, picturesOn ? { pictures: true } : {})
+  }
+
+  /** The Agent as it is chosen for this message; a caller that says nothing about it changes nothing. */
+  function takeInstructions(session, params) {
+    if (typeof params?.developerInstructions === 'string') session.instructions = params.developerInstructions
+    if (typeof params?.agentBefore === 'function') session.agentBefore = params.agentBefore
+  }
+
+  /** What has to be said about the Agent before the next message, or null: its instructions while this conversation does not have them, or that they no longer apply. */
+  function agentTextDue(session) {
+    if (session.instructions == null || session.instructions === session.told) return null
+    if (session.instructions === '' && session.told === null && typeof session.agentBefore === 'function' && session.agentBefore() !== true) return null
+    return agentInstructionsText(session.instructions)
   }
 
   function rememberSession(session) {
     if (sessions.size >= limits.maxSessions && !sessions.has(session.threadId)) {
-      const oldest = [...sessions.values()].filter(entry => !entry.proc && !entry.starting && !entry.activeTurn && !entry.turnStarting)
+      const oldest = [...sessions.values()].filter(entry => !entry.proc && !entry.starting && !entry.activeTurn && !entry.turnStarting && !resumeInFlight.has(entry.threadId))
         .sort((a, b) => a.lastUsedAt - b.lastUsedAt)[0]
       if (oldest) sessions.delete(oldest.threadId)
     }
@@ -906,7 +1071,7 @@ export function createAntigravityEngineAdapter(options = {}) {
     return { modelId: configuredDefaultModel, explicit: false }
   }
 
-  async function applyModelSelection({ client, sessionId, configOptions, modelId, explicit, currentModelId, flight = null, session = null }) {
+  async function applyModelSelection({ client, sessionId, configOptions, modelId, explicit, currentModelId, flight = null, session = null, assertNotReleased = null }) {
     if (!modelId || modelId === currentModelId) return currentModelId
     try {
       await client.setModel({ sessionId, modelId, configOptions })
@@ -914,6 +1079,7 @@ export function createAntigravityEngineAdapter(options = {}) {
       else assertStillUsable()
       return modelId
     } catch (error) {
+      assertNotReleased?.()
       if (explicit) {
         handleSetModelError(error, { flight, session })
       }
@@ -928,6 +1094,9 @@ export function createAntigravityEngineAdapter(options = {}) {
       if (classified.kind === 'auth') {
         markAuthRequired()
         throw definite(engineError('ENGINE_LOGIN_REQUIRED', classified.message), classified.code)
+      }
+      if (classified.code === 'RUNTIME_LOST' || (typeof client?.state === 'function' && client.state() !== 'ready')) {
+        throw definite(engineError('ENGINE_UNAVAILABLE', classified.message), classified.code)
       }
       emitLog(`[egdesk-codex-bridge] antigravity default model fallback code=${classified.code || 'MODEL_UNAVAILABLE'}`)
       return currentModelId
@@ -959,12 +1128,7 @@ export function createAntigravityEngineAdapter(options = {}) {
     const ready = isReady()
     if (!ready) {
       for (const session of sessions.values()) void closeProcess(session, { graceMs: 0 })
-      for (const flight of [...inFlightProcs]) {
-        flight.aborted = true
-        const proc = flight.proc
-        flight.proc = null
-        void abortProc(proc)
-      }
+      for (const flight of [...inFlightProcs]) void abortFlight(flight)
     }
     if (ready !== lastReady) {
       lastReady = ready
@@ -1039,6 +1203,9 @@ export function createAntigravityEngineAdapter(options = {}) {
         if (!sessionId) {
           throw definite(engineError('ENGINE_UNAVAILABLE', 'Antigravity did not return a valid sessionId'), 'ACP_INVALID_SESSION')
         }
+        if (sessions.has(sessionId) || resumeInFlight.has(sessionId)) {
+          throw definite(engineError('ENGINE_UNAVAILABLE', 'Antigravity returned a duplicate sessionId'), 'ACP_SESSION_ID_COLLISION')
+        }
         if (proc.mcpNonce) mcpServer?.bindSessionThread?.(proc.mcpNonce, sessionId)
         const sessionModels = modelsFromSessionResult(created)
         if (sessionModels) { discoveredModels = sessionModels; statusChanged() }
@@ -1056,6 +1223,12 @@ export function createAntigravityEngineAdapter(options = {}) {
         })
 
         assertStillUsable(flight)
+        if (!isProcUsable(proc)) {
+          throw definite(engineError('ENGINE_UNAVAILABLE', 'Antigravity process exited before session was ready'), 'ACP_PROCESS_EXITED')
+        }
+        if (sessions.has(sessionId) || resumeInFlight.has(sessionId)) {
+          throw definite(engineError('ENGINE_UNAVAILABLE', 'Antigravity returned a duplicate sessionId'), 'ACP_SESSION_ID_COLLISION')
+        }
         proc.broker = createAntigravityPermissionBroker({
           threadId: sessionId,
           nextRpcId: () => nextRpcId(sessionId),
@@ -1071,14 +1244,16 @@ export function createAntigravityEngineAdapter(options = {}) {
           spec: { cwd, model: currentModelId },
           currentModelId,
           configOptions,
-          loaded: true,
+          instructions: typeof params?.developerInstructions === 'string' ? params.developerInstructions : '', // the Agent's, as chosen now ('': no Agent)
+          told: '', // the ones this Antigravity conversation has been given (null: EG-Desk does not know)
+          loaded: false,
           replaying: false,
           evicting: false,
           closingPromise: null,
           resumeMode: 'new',
           fallbackReason: null,
           pendingResumeSummary: null,
-          proc,
+          proc: null,
           starting: null,
           activeTurn: null,
           turnStarting: false,
@@ -1087,11 +1262,12 @@ export function createAntigravityEngineAdapter(options = {}) {
           settleTimer: null,
           translator: createAntigravityTranslator({ threadId: sessionId, cwd }),
         }
+        transitionThread(session, 'commit', proc, flight)
         committed = true
-        inFlightProcs.delete(flight)
         sessionRef.current = session
         attachHandlers(session, proc)
         rememberSession(session)
+        rememberFolderOwner(cwd, sessionId)
         scheduleIdle(session)
         statusChanged()
         return { thread: { id: sessionId, cwd }, cwd, model: currentModelId }
@@ -1109,24 +1285,38 @@ export function createAntigravityEngineAdapter(options = {}) {
     },
 
     async resumeThread(params = {}) {
+      const threadIdRaw = typeof params?.threadId === 'string' ? params.threadId.trim() : ''
+      const fromStartTurn = threadIdRaw ? startTurnResuming.delete(threadIdRaw) : false
       assertUsable()
-      const threadId = typeof params?.threadId === 'string' ? params.threadId.trim() : ''
+      const threadId = threadIdRaw
       if (!SESSION_ID.test(threadId)) throw definite(chatError('THREAD_NOT_FOUND', 'Invalid Antigravity session id', 404))
       const explicitModel = checkedModel(params?.model)
-
-      while (resumeInFlight.has(threadId)) {
-        await resumeInFlight.get(threadId).catch(() => {})
-      }
-      assertUsable()
-
-      const runResume = async () => {
-        let session = sessions.get(threadId)
-        while (session?.closingPromise) {
-          await session.closingPromise.catch(() => {})
-          session = sessions.get(threadId)
+      const startReleaseEpoch = releaseSeq
+      const assertNotReleased = () => {
+        if ((releaseEpochs.get(threadId) || 0) > startReleaseEpoch) {
+          throw definite(chatError('THREAD_NOT_LOADED', 'This conversation was released while resuming', 409))
         }
-        assertStillUsable()
-        if (session?.activeTurn) throw definite(chatError('RUN_IN_PROGRESS', 'This conversation already has an active turn', 409))
+      }
+      resumePendingCount.set(threadId, (resumePendingCount.get(threadId) || 0) + 1)
+
+      try {
+        while (resumeInFlight.has(threadId)) {
+          await resumeInFlight.get(threadId).catch(() => {})
+          assertNotReleased()
+        }
+        assertUsable()
+
+        const runResume = async () => {
+          let session = sessions.get(threadId)
+          while (session?.closingPromise) {
+            await session.closingPromise.catch(() => {})
+            session = sessions.get(threadId)
+          }
+          assertStillUsable()
+          assertNotReleased()
+          if (session?.activeTurn || (!fromStartTurn && session?.turnStarting)) {
+            throw definite(chatError('RUN_IN_PROGRESS', 'This conversation already has an active turn', 409))
+          }
 
         let cwd = params?.cwd != null ? params.cwd : (session?.spec.cwd ?? resolveDefaultSessionCwd({ exceptThreadId: threadId }))
         if (!isAbsolute(cwd)) throw definite(chatError('INVALID_CWD', 'The working folder must be an absolute path', 400))
@@ -1139,10 +1329,10 @@ export function createAntigravityEngineAdapter(options = {}) {
         const clientThreadId = typeof params?.clientThreadId === 'string' && params.clientThreadId
           ? params.clientThreadId
           : (session?.clientThreadId ?? null)
-        const { boardId, roomScope } = resolveLockedSessionScope(session, params)
+        const { boardId, roomScope } = resolveLockedSessionScope(isOpen(session) ? session : null, params)
 
         const allowEnvDefaultOnResume = !session?.spec?.model
-        if (session && !session.evicting && !session.closingPromise && isProcUsable(session.proc)) {
+        if (isOpen(session)) {
           if (clientThreadId && !session.clientThreadId) session.clientThreadId = clientThreadId
           if (boardId && !session.boardId) session.boardId = boardId
           if (roomScope && !session.roomScope) session.roomScope = roomScope
@@ -1153,6 +1343,7 @@ export function createAntigravityEngineAdapter(options = {}) {
               ...(clientThreadId ? { clientThreadId } : {}),
             })
           }
+          clearIdle(session)
           const modelReq = resolveModelRequest(explicitModel, { allowDefault: allowEnvDefaultOnResume })
           const nextModelId = await applyModelSelection({
             client: session.proc.client,
@@ -1162,14 +1353,19 @@ export function createAntigravityEngineAdapter(options = {}) {
             explicit: modelReq.explicit,
             currentModelId: session.currentModelId,
             session,
+            assertNotReleased,
           })
+          assertNotReleased()
+          if (!isProcUsable(session.proc)) {
+            throw definite(engineError('ENGINE_UNAVAILABLE', 'Antigravity process exited during session resume'), 'ACP_PROCESS_EXITED')
+          }
           if (nextModelId !== session.currentModelId) {
             session.currentModelId = nextModelId
             session.spec.model = nextModelId
           }
-          session.loaded = true
+          transitionThread(session, 'commit', session.proc)
+          takeInstructions(session, params)
           session.lastUsedAt = now()
-          scheduleIdle(session)
           return { thread: { id: threadId, turns: [], cwd: session.spec.cwd }, cwd: session.spec.cwd, model: session.currentModelId }
         }
 
@@ -1182,11 +1378,12 @@ export function createAntigravityEngineAdapter(options = {}) {
           clientThreadId: session.clientThreadId,
           boardId: session.boardId ?? null,
           roomScope: session.roomScope ?? null,
-          loaded: session.loaded,
           cwd: session.spec.cwd,
           model: session.spec.model,
           currentModelId: session.currentModelId,
           configOptions: session.configOptions,
+          instructions: session.instructions,
+          told: session.told,
           resumeMode: session.resumeMode,
           fallbackReason: session.fallbackReason,
           pendingResumeSummary: session.pendingResumeSummary,
@@ -1226,14 +1423,16 @@ export function createAntigravityEngineAdapter(options = {}) {
                 spec: { cwd, model: explicitModel },
                 currentModelId: explicitModel,
                 configOptions: null,
-                loaded: true,
+                instructions: null,
+                told: null,
+                loaded: false,
                 replaying,
                 evicting: false,
                 closingPromise: null,
                 resumeMode: 'session_load',
                 fallbackReason: null,
                 pendingResumeSummary: null,
-                proc: liveProc,
+                proc: null,
                 starting: null,
                 activeTurn: null,
                 turnStarting: false,
@@ -1243,17 +1442,15 @@ export function createAntigravityEngineAdapter(options = {}) {
                 translator: createAntigravityTranslator({ threadId, cwd }),
               }
             } else {
-              session.proc = liveProc
               session.acpSessionId = acpSessionId
               if (clientThreadId && !session.clientThreadId) session.clientThreadId = clientThreadId
-              if (boardId && !session.boardId) session.boardId = boardId
-              if (roomScope && !session.roomScope) session.roomScope = roomScope
-              session.loaded = true
+              session.boardId = boardId
+              session.roomScope = roomScope
               session.replaying = replaying
               session.spec.cwd = cwd
             }
             sessionRef.current = session
-            attachHandlers(session, liveProc)
+            attachHandlers(session, liveProc, flight)
           }
 
           let mcpServers = []
@@ -1317,7 +1514,6 @@ export function createAntigravityEngineAdapter(options = {}) {
 
           if (fallbackReason) {
             if (proc.exited || proc.client.state() !== 'ready') {
-              if (session && session.proc === proc) session.proc = null
               flight.proc = null
               await abortProc(proc)
               assertStillUsable(flight)
@@ -1365,6 +1561,7 @@ export function createAntigravityEngineAdapter(options = {}) {
               flight,
             })
             session.spec.model = session.currentModelId
+            session.told = '' // begun anew: nothing has been given to it yet
             session.resumeMode = 'summary_fallback'
             session.fallbackReason = fallbackReason
             session.pendingResumeSummary = await resolvePriorSummary(params, session)
@@ -1372,9 +1569,15 @@ export function createAntigravityEngineAdapter(options = {}) {
           }
 
           assertStillUsable(flight)
+          assertNotReleased()
+          if (!isProcUsable(proc)) {
+            throw definite(engineError('ENGINE_UNAVAILABLE', 'Antigravity process exited before session was ready'), 'ACP_PROCESS_EXITED')
+          }
+          transitionThread(session, 'commit', proc, flight)
           committed = true
-          inFlightProcs.delete(flight)
+          takeInstructions(session, params)
           rememberSession(session)
+          rememberFolderOwner(session.spec.cwd, threadId)
           session.lastUsedAt = now()
           recordResumeOutcome(session.resumeMode, session.fallbackReason)
           scheduleIdle(session)
@@ -1390,18 +1593,18 @@ export function createAntigravityEngineAdapter(options = {}) {
             inFlightProcs.delete(flight)
             const leaked = flight.proc || proc
             flight.proc = null
-            if (session && leaked && session.proc === leaked) session.proc = null
             if (session && prevSessionState) {
               session.acpSessionId = prevSessionState.acpSessionId
               session.clientThreadId = prevSessionState.clientThreadId
               session.boardId = prevSessionState.boardId
               session.roomScope = prevSessionState.roomScope
-              session.loaded = prevSessionState.loaded
               session.replaying = false
               session.spec.cwd = prevSessionState.cwd
               session.spec.model = prevSessionState.model
               session.currentModelId = prevSessionState.currentModelId
               session.configOptions = prevSessionState.configOptions
+              session.instructions = prevSessionState.instructions
+              session.told = prevSessionState.told
               session.resumeMode = prevSessionState.resumeMode
               session.fallbackReason = prevSessionState.fallbackReason
               session.pendingResumeSummary = prevSessionState.pendingResumeSummary
@@ -1414,30 +1617,64 @@ export function createAntigravityEngineAdapter(options = {}) {
         }
       }
 
-      const promise = runResume()
-      resumeInFlight.set(threadId, promise)
-      try {
-        return await promise
+        const promise = runResume()
+        resumeInFlight.set(threadId, promise)
+        try {
+          return await promise
+        } finally {
+          if (resumeInFlight.get(threadId) === promise) {
+            resumeInFlight.delete(threadId)
+          }
+          const s = sessions.get(threadId)
+          if (
+            s
+            && (releaseEpochs.get(threadId) || 0) <= startReleaseEpoch
+            && isProcUsable(s.proc)
+            && !s.activeTurn
+            && !s.turnStarting
+            && !s.idleTimer
+            && !disposed
+            && isReady()
+          ) {
+            scheduleIdle(s)
+          }
+        }
       } finally {
-        if (resumeInFlight.get(threadId) === promise) resumeInFlight.delete(threadId)
+        const remaining = (resumePendingCount.get(threadId) || 1) - 1
+        if (remaining <= 0) {
+          resumePendingCount.delete(threadId)
+          releaseEpochs.delete(threadId)
+        } else {
+          resumePendingCount.set(threadId, remaining)
+        }
       }
     },
 
     async releaseThread(threadId) {
-      const session = typeof threadId === 'string' ? sessions.get(threadId) : null
-      if (!session || !session.loaded) return { status: 'notLoaded' }
-      session.loaded = false
-      await closeProcess(session)
-      return { status: 'unsubscribed' }
+      if (typeof threadId !== 'string' || !threadId) return { status: 'notLoaded' }
+      const session = sessions.get(threadId)
+      const status = transitionThread(session, 'release')
+      // Capture the old generation before invoking any close callbacks. Never
+      // read back a replacement session or wait on a post-release resume.
+      const pending = resumeInFlight.get(threadId)
+      const flights = [...inFlightProcs].filter(flight => flight.threadId === threadId)
+      if (resumePendingCount.has(threadId)) releaseEpochs.set(threadId, ++releaseSeq)
+      await Promise.all([
+        session && closeProcess(session),
+        ...flights.map(abortFlight),
+        pending?.catch(() => {}),
+      ])
+      return { status }
     },
 
     async startTurn(params = {}) {
       assertUsable()
       const threadId = typeof params?.threadId === 'string' ? params.threadId : ''
       const session = sessions.get(threadId)
-      if (!session || !session.loaded) throw definite(chatError('THREAD_NOT_LOADED', 'Resume this Antigravity conversation first', 409))
+      transitionThread(session, 'turn')
       if (session.activeTurn || session.turnStarting) throw definite(chatError('RUN_IN_PROGRESS', 'This conversation already has an active turn', 409))
-      const basePrompt = antigravityPromptBlocks(params)
+      const basePrompt = antigravityPromptBlocks(params, { pictures: picturesOn })
+      const withPictures = picturesOn && basePrompt.some(block => block.type === 'image')
       const requestedModel = checkedModel(params?.model)
       const clientThreadId = typeof params?.clientThreadId === 'string' && params.clientThreadId
         ? params.clientThreadId
@@ -1445,30 +1682,38 @@ export function createAntigravityEngineAdapter(options = {}) {
       const excludeLocalMessageId = typeof params?.excludeLocalMessageId === 'string' && params.excludeLocalMessageId
         ? params.excludeLocalMessageId
         : null
-      const { boardId, roomScope } = resolveLockedSessionScope(session, params)
+      const open = isOpen(session)
+      const { boardId, roomScope } = resolveLockedSessionScope(open ? session : null, params)
       if (clientThreadId && !session.clientThreadId) session.clientThreadId = clientThreadId
-      if (boardId && !session.boardId) session.boardId = boardId
-      if (roomScope && !session.roomScope) session.roomScope = roomScope
+      if (open && boardId && !session.boardId) session.boardId = boardId
+      if (open && roomScope && !session.roomScope) session.roomScope = roomScope
 
       session.turnStarting = true
       try {
-        if (session.closingPromise || session.evicting || !isProcUsable(session.proc)) {
+        if (!open) {
           if (session.closingPromise) await session.closingPromise.catch(() => {})
           assertStillUsable()
-          await this.resumeThread({
-            threadId,
-            cwd: params?.cwd ?? session.spec.cwd,
-            model: requestedModel ?? session.spec.model,
-            ...(clientThreadId ? { clientThreadId } : {}),
-            ...(excludeLocalMessageId ? { excludeLocalMessageId } : {}),
-            ...(session.boardId ? { boardId: session.boardId } : {}),
-            ...(session.roomScope ? { roomScope: session.roomScope } : {}),
-          })
+          transitionThread(session, 'turn')
+          startTurnResuming.add(threadId)
+          try {
+            await this.resumeThread({
+              threadId,
+              cwd: params?.cwd ?? session.spec.cwd,
+              model: requestedModel ?? session.spec.model,
+              ...(clientThreadId ? { clientThreadId } : {}),
+              ...(excludeLocalMessageId ? { excludeLocalMessageId } : {}),
+              ...(boardId ? { boardId } : {}),
+              ...(roomScope ? { roomScope } : {}),
+            })
+          } finally {
+            startTurnResuming.delete(threadId)
+          }
           assertStillUsable()
         }
-        if (!session.loaded) throw definite(chatError('THREAD_NOT_LOADED', 'Resume this Antigravity conversation first', 409))
-        const proc = session.proc
+        const proc = transitionThread(session, 'turn')
         if (!isProcUsable(proc)) throw definite(engineError('ENGINE_UNAVAILABLE', 'Antigravity process is not available'))
+        // Before anything of this message is sent: the runtime then gives the message and its pictures back, and counts none of them.
+        if (withPictures && proc.client.info?.()?.supportsPromptImage !== true) throw definite(chatError('CHAT_PICTURE_ENGINE', 'This Antigravity connection does not take pictures', 409))
         if (proc.mcpNonce && (session.boardId || session.roomScope || clientThreadId)) {
           mcpServer?.bindSessionScope?.(proc.mcpNonce, {
             ...(session.boardId ? { boardId: session.boardId } : {}),
@@ -1483,24 +1728,24 @@ export function createAntigravityEngineAdapter(options = {}) {
           try {
             await proc.client.setModel({ sessionId: acpSessionId, modelId: requestedModel, configOptions: session.configOptions })
             assertStillUsable()
-            session.currentModelId = requestedModel
-            session.spec.model = requestedModel
           } catch (error) {
             session.turnStarting = false
             handleSetModelError(error, { session })
           }
         }
-        if (!session.loaded || session.proc !== proc || !isProcUsable(proc)) {
-          throw definite(engineError('ENGINE_UNAVAILABLE', 'Antigravity process is not available'))
+        transitionThread(session, 'turn', proc)
+        if (requestedModel && requestedModel !== session.currentModelId) {
+          session.currentModelId = requestedModel
+          session.spec.model = requestedModel
         }
 
-        const prompt = session.pendingResumeSummary
-          ? [{ type: 'text', text: session.pendingResumeSummary }, ...basePrompt]
-          : basePrompt
+        const agentText = agentTextDue(session)
+        const prompt = [...[agentText, session.pendingResumeSummary].filter(Boolean).map(text => ({ type: 'text', text })), ...basePrompt]
         session.pendingResumeSummary = null
+        if (session.instructions != null) session.told = session.instructions
 
         const turnId = String(randomUUID()).toLowerCase()
-        const turn = { turnId, interruptRequested: false, permissionDenialKind: null }
+        const turn = { turnId, proc, interruptRequested: false, permissionDenialKind: null, refused: [] }
         session.activeTurn = turn
         session.lastUsedAt = now()
         if (proc.mcpNonce) mcpServer?.bindSessionTurn?.(proc.mcpNonce, turnId)
@@ -1509,7 +1754,15 @@ export function createAntigravityEngineAdapter(options = {}) {
         for (const event of started) deliver('notification', event)
 
         // Fire `session/prompt` asynchronously while streaming `session/update`.
-        void proc.client.prompt({ sessionId: acpSessionId, prompt }).then(result => {
+        let promptPromise
+        try {
+          // Notification sinks can release synchronously from turn/started.
+          transitionThread(session, 'turn', proc)
+          promptPromise = Promise.resolve(proc.client.prompt({ sessionId: acpSessionId, prompt }))
+        } catch (syncError) {
+          promptPromise = Promise.reject(syncError)
+        }
+        void promptPromise.then(result => {
           if (session.activeTurn !== turn) return
           session.activeTurn = null
           if (proc.mcpNonce) mcpServer?.clearSessionTurn?.(proc.mcpNonce, turn.turnId)
@@ -1524,12 +1777,10 @@ export function createAntigravityEngineAdapter(options = {}) {
               ? ANTIGRAVITY_USER_MESSAGES.permissionAutoDenied
               : ANTIGRAVITY_USER_MESSAGES.permissionDeclined)
             : null
-          for (const event of session.translator.finishTurn({
-            status: cancelled ? 'interrupted' : 'completed',
-            fallbackMessage,
-          })) deliver('notification', event)
+          endTurn(session, turn, { status: cancelled ? 'interrupted' : 'completed', fallbackMessage })
           scheduleIdle(session)
         }, error => {
+          if (agentText) session.told = null // it may not have been taken in: said again with the next message
           if (session.activeTurn !== turn) return
           session.activeTurn = null
           if (proc.mcpNonce) mcpServer?.clearSessionTurn?.(proc.mcpNonce, turn.turnId)
@@ -1539,15 +1790,13 @@ export function createAntigravityEngineAdapter(options = {}) {
             for (const notification of proc.broker.abortAll()) deliver('notification', notification)
           }
           if (turn.interruptRequested) {
-            for (const event of session.translator.finishTurn({ status: 'interrupted' })) deliver('notification', event)
+            endTurn(session, turn, { status: 'interrupted' })
             scheduleIdle(session)
             return
           }
-          const classified = classifyAntigravityError(error)
+          const classified = classifyAntigravityError(error, { pictures: withPictures })
           if (classified.kind === 'auth') markAuthRequired()
-          for (const event of session.translator.finishTurn({ status: 'failed', error: classified })) {
-            deliver('notification', event)
-          }
+          endTurn(session, turn, { status: 'failed', error: classified })
           scheduleIdle(session)
         })
 
@@ -1590,7 +1839,12 @@ export function createAntigravityEngineAdapter(options = {}) {
       if (!answer) return false
       try {
         proc.client.respond(answer.acpReqId, answer.response)
-      } catch { return false }
+      } catch {
+        if (answer.resolvedNotification) deliver('notification', answer.resolvedNotification)
+        if (!session.activeTurn) scheduleIdle(session)
+        statusChanged()
+        return false
+      }
       if (answer.decision === 'accept') permissionTelemetry.approved++
       else if (answer.decision === 'decline') permissionTelemetry.declined++
       else permissionTelemetry.cancelled++
@@ -1615,30 +1869,31 @@ export function createAntigravityEngineAdapter(options = {}) {
       return () => { sinks.delete(sink) }
     },
 
-    async dispose() {
-      if (disposed) return
+    dispose() {
+      if (disposePromise) return disposePromise
       disposed = true
-      await Promise.all([
-        ...[...sessions.values()].map(session => closeProcess(session, { graceMs: 0 })),
-        ...[...inFlightProcs].map(flight => {
-          flight.aborted = true
-          const proc = flight.proc
-          flight.proc = null
-          return abortProc(proc)
-        }),
-      ])
-      if (lastReady) deliver('connection', { ready: false })
-      lastReady = false
-      for (const dir of createdEphemeralNeutrals) {
-        try { fs.rmdirSync(dir) } catch {}
-      }
-      createdEphemeralNeutrals.clear()
-      sinks.clear()
-      statusChanged()
+      disposePromise = (async () => {
+        await Promise.all([
+          ...[...sessions.values()].map(session => closeProcess(session, { graceMs: 0 })),
+          ...[...inFlightProcs].map(abortFlight),
+          ...pendingCloses,
+        ])
+        if (lastReady) deliver('connection', { ready: false })
+        lastReady = false
+        for (const dir of createdEphemeralNeutrals) {
+          try { fs.rmdirSync(dir) } catch {}
+        }
+        createdEphemeralNeutrals.clear()
+        sinks.clear()
+        statusChanged()
+      })()
+      return disposePromise
     },
 
     neutralFolder,
     validateResumeCwd,
+    /** The Board an open process reads cards for; null when none is open or it was opened for no Board. */
+    openBoardId: threadId => { const session = sessions.get(threadId); return isOpen(session) ? session.boardId ?? null : null },
     syncStatus,
     stats: () => ({
       sessions: sessions.size,

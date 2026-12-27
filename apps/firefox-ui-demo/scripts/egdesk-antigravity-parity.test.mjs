@@ -68,15 +68,15 @@ test('3. Surface send path preserves Antigravity follow-up routing, authorName, 
 
 test('4. Surface working bubble & Agent Peek recognize Antigravity natively even if Codex is offline', () => {
   assert.ok(
-    surfaceJs.includes("const activeEngineLabel = activeEngine.engineId === 'claude' ? 'Claude'")
-      && surfaceJs.includes("activeEngine.engineId === 'antigravity' ? (ChatState.ANTIGRAVITY_UI_TEXT?.label || 'Antigravity') : 'Codex'"),
-    'activeEngineLabel resolves Antigravity for working rows and camera follow',
+    surfaceJs.includes("const roomEngineLabel = roomEngine.engineId === 'claude' ? 'Claude'")
+      && surfaceJs.includes("roomEngine.engineId === 'antigravity' ? (ChatState.ANTIGRAVITY_UI_TEXT?.label || 'Antigravity') : 'Codex'"),
+    'roomEngineLabel resolves Antigravity for working rows and camera follow',
   )
   const chatStateJs = readFileSync(path.join(REPO_ROOT, 'overlay/resources/EGDeskChatState.sys.mjs'), 'utf8')
   assert.ok(
     chatStateJs.includes("(!connected && run?.engine !== 'antigravity' && run?.engineId !== 'antigravity')")
-      && surfaceJs.includes('if (working) {')
-      && surfaceJs.includes('messages.appendChild(codexAgentWorkingRow(working, {'),
+      && surfaceJs.includes('const node = codexAgentWorkingRow(rowObj, {')
+      && surfaceJs.includes('appendWorkingRow(targetEl, working, workingRun);'),
     'working indicator recognizes busy Antigravity runs natively even while Codex is disconnected',
   )
   assert.ok(

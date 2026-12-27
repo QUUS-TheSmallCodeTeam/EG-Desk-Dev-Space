@@ -4,6 +4,7 @@ import { mkdtemp, writeFile, chmod, symlink, rm, realpath, mkdir, readdir, readF
 import os from 'node:os'
 import path from 'node:path'
 import { createHash } from 'node:crypto'
+import { createAntigravityPermissionBroker, createAntigravityTranslator } from './antigravity-acp-translate.mjs'
 import { CodexChatRuntime, COMPUTER_ELICITATION_TIMEOUT_MS, COMPUTER_PROVIDER_ID, boardContextBlock, boardMemberThreadId, boardMembers, boardMentions, boardRecipients, computerElicitationRequest } from './codex-chat-runtime.mjs'
 import { createCodexEngineAdapter } from './codex-engine-adapter.mjs'
 import { createHostLease } from './egdesk-host-lease.mjs'
@@ -182,8 +183,35 @@ for (const version of ['0.160.1', '0.162.1']) test(`ContextRuntime fixture honor
   assert.deepEqual(JSON.parse(plainTurn.additionalContext.egdesk_context.value).captures, [])
 })
 
-test('Codex schema refusal is saved and replayed without dropping implicit or explicitly selected context', async t => {
-  for (const explicit of [false, true]) await t.test(explicit ? 'selected attachment' : 'implicit context capabilities', async t => {
+test('plain words go to a Codex whose EG-Desk tools are closed: what the screen adds to every message is left out, and only picked material is refused', async () => {
+  let open = false
+  const manifests = new Set()
+  const contexts = new ContextRuntime({ reader: null, getOwnerKey: () => 'fixture-owner', schemaReady: () => open,
+    store: { markNativeThread: async (owner, id) => { manifests.add(id) }, hasNativeTools: async (owner, id) => manifests.has(id), bind: async (owner, run, ids, capabilities) => ({ bindingId: 'binding', capabilities, captures: [] }) } })
+  const h = harness({ contexts, getOwnerKey: () => 'fixture-owner' })
+  const added = { contextSnapshotIds: [], contextCapabilities: { read: true, reader: true, publishBriefing: true } }
+  const sent = method => h.calls.filter(call => call.method === method).at(-1).params
+  const fresh = await h.chat.send({ message: '안녕', clientThreadId: 'fresh', engineId: 'codex', ...added })
+  assert.equal(fresh.accepted, true)
+  assert.equal(JSON.stringify(sent('thread/start')).includes('egdesk_read_source'), false, 'it starts without the tools')
+  assert.equal(sent('turn/start').additionalContext?.egdesk_context, undefined)
+  // A conversation that began with the tools goes on too, after its Codex was replaced by one that does not take them.
+  open = true
+  const first = await h.chat.send({ message: '첫 말', clientThreadId: 'older', engineId: 'codex', ...added })
+  await h.finish(first)
+  open = false
+  const next = await h.chat.send({ message: '이어서', clientThreadId: 'older', conversationId: first.conversationId, engineId: 'codex', ...added })
+  assert.deepEqual([next.accepted, next.conversationId], [true, first.conversationId])
+  await h.finish(next)
+  const turns = h.calls.filter(call => call.method === 'turn/start').length
+  for (const picked of [{ contextSnapshotIds: ['picked'] }, { attachments: [{ kind: 'file' }] }]) {
+    await assert.rejects(h.chat.send({ message: '이거 봐 줘', clientThreadId: 'fresh-2', engineId: 'codex', ...added, ...picked }), { code: 'NATIVE_SCHEMA_MISMATCH' })
+  }
+  assert.equal(h.calls.filter(call => call.method === 'turn/start').length, turns)
+})
+
+test('Codex schema refusal of picked material is saved and replayed without dropping it', async t => {
+  for (const picked of [{ contextSnapshotIds: ['selected-source'] }, { contextSnapshotIds: [], attachments: [{ label: 'selected-source' }] }]) await t.test(Object.keys(picked).at(-1), async t => {
     const dataDir = createPrivateQaTempDirectory('egdesk-codex-schema-refusal-')
     let store = openChatStore({ dataDir, ownerScope: 'schema-refusal-fixture' })
     t.after(async () => { store.close(); await rm(dataDir, { recursive: true, force: true }) })
@@ -192,7 +220,7 @@ test('Codex schema refusal is saved and replayed without dropping implicit or ex
       return harness({ store, contexts, getOwnerKey: () => 'fixture-owner' })
     }
     const body = { message: 'Fixture only', requestId: 'request-1', clientThreadId: 'room-1', engineId: 'codex',
-      contextSnapshotIds: explicit ? ['selected-source'] : [], contextCapabilities: { read: true, reader: true, publishBriefing: true } }
+      ...picked, contextCapabilities: { read: true, reader: true, publishBriefing: true } }
     const h = make()
     await assert.rejects(h.chat.send(body), { code: 'NATIVE_SCHEMA_MISMATCH', httpStatus: 409,
       dispatchStatus: 'rejected', resumeRequired: false, saved: true, durable: true })
@@ -238,7 +266,7 @@ test('a prior uncertain native turn is not cleared by a later context schema ref
   await h.finish(first)
   h.chat.uncertainThreads.add(first.conversationId)
   const next = { message: 'Fixture next turn', requestId: 'second', clientThreadId: 'room', engineId: 'codex',
-    conversationId: first.conversationId, contextCapabilities: { read: true, reader: true, publishBriefing: true } }
+    conversationId: first.conversationId, contextSnapshotIds: ['selected-source'], contextCapabilities: { read: true, reader: true, publishBriefing: true } }
   await assert.rejects(h.chat.send(next), { code: 'NATIVE_SCHEMA_MISMATCH', dispatchStatus: 'unknown', resumeRequired: true })
   assert.notEqual(store.getRequest({ clientThreadId: 'room', requestId: 'second' }).outcome?.dispatchStatus, 'rejected')
   assert.equal(h.calls.filter(call => call.method === 'turn/start').length, 1)
@@ -539,7 +567,7 @@ test('Browser specs are pre-registered so a later selected Card uses the same na
 })
 
 function selectedBrowserTurnFixture(reflex = {}) {
-  const actions = []
+  const actions = [], fixture = { failure: null }
   const transport = { runs: new Map(), hasClient: id => id === 'selected-ui',
     bindRun() {}, unbindRun() {}, reset() {} }
   const service = {
@@ -547,7 +575,8 @@ function selectedBrowserTurnFixture(reflex = {}) {
       { cardId: source.sourceRef.viewId, sourceId: source.id, cardEpoch: source.browserToolIdentity.cardEpoch,
         permission: source.browserToolPermission }])) }),
     bind: async (_run, prepared) => ({ cards: [...prepared.cards.values()] }),
-    dispatch: async (run, event) => { actions.push({ runId: run.runId, tool: event.tool });
+    dispatch: async (run, event) => { if (fixture.failure) throw fixture.failure
+      actions.push({ runId: run.runId, tool: event.tool });
       return { status: 'postcondition-observed', cardId: 'selected-card', action: 'click',
         postcondition: { matched: true }, externalEffectVerified: false } },
     cancelRun: async () => [], reset: async () => [],
@@ -557,7 +586,7 @@ function selectedBrowserTurnFixture(reflex = {}) {
     sourceRef: { viewId: 'selected-card', uri: 'https://example.test/owned-page' },
     browserToolIdentity: { cardEpoch: 'selected-epoch' },
     browserToolSelection: { token: 'one-time-selected-token', threadId: 'selected-chat' } }
-  return { provider, source, actions }
+  return Object.assign(fixture, { provider, source, actions })
 }
 
 test('B-11 Browser reflex handoff publishes one fixed host Activity through the live reply binding', async () => {
@@ -700,6 +729,24 @@ test('guarded navigate, scroll, press and wait need the selected Card interactio
     assert.equal(observeOnly.replies.at(-1)[2].code, -32601)
   }
   assert.equal(o.actions.length, 0)
+})
+
+test('when the person\'s permission to operate a Card ends, the AI of the conversation hears why it ended', async () => {
+  const f = selectedBrowserTurnFixture(), h = qaHarness({ toolProviders: [f.provider] })
+  const run = await h.chat.send({ message: 'Click only this selected Card', clientThreadId: 'selected-chat',
+    executionPolicy: { mode: 'browserBounded' }, selectedSources: [f.source], browserTransportId: 'selected-ui' })
+  const hears = async (id, endedBy) => {
+    f.failure = Object.assign(new Error('over'), { code: 'BROWSER_INTERACTION_NOT_GRANTED', endedBy })
+    await h.chat.handleServerRequest({ id, method: 'item/tool/call', params: { threadId: run.conversationId, turnId: run.runId, callId: id, tool: 'egdesk_browser_click', arguments: { cardId: 'selected-card' } } })
+    await new Promise(resolve => setImmediate(resolve))
+    return JSON.parse(h.replies.find(reply => reply[0] === id)[1].contentItems[0].text).error
+  }
+  assert.match((await hears('idle', 'idle')).message, /because it was not used for 30 minutes: say so/)
+  assert.match((await hears('site', 'site-changed')).message, /went to another site/)
+  assert.match((await hears('back', 'revoked')).message, /took back the permission/)
+  const other = await hears('other', 'RAW_REASON_SENTINEL')
+  assert.match(other.message, /^The person has not allowed this Card to be operated, or that is over: say so/)
+  assert.equal(JSON.stringify(other).includes('RAW_REASON_SENTINEL'), false)
 })
 
 test('older ordinary thread with a persisted Browser catalog keeps history but never grants a live actor', async () => {
@@ -1338,7 +1385,7 @@ for (const kind of ['commandExecution', 'fileChange']) {
     const rpcId = `approval-positive-${kind}`
     await h.chat.handleServerRequest({ id: rpcId, method: `item/${kind}/requestApproval`, params: {
       threadId: run.conversationId, turnId: run.runId, itemId: 'approved-item',
-      ...(kind === 'commandExecution' ? { command: 'echo approved', availableDecisions: ['accept', 'decline'] } : {}),
+      ...(kind === 'commandExecution' ? { command: 'echo approved', availableDecisions: ['accept', 'decline'] } : { changes: [{ path: '/work/approved.txt', kind: { type: 'add' } }] }),
     } })
     const approvalId = current().pendingApprovals[0].approvalId
     const reply = { ...run, approvalId, decision: 'accept' }
@@ -1579,6 +1626,48 @@ test('file approval shows proposed new paths without presenting them as existing
   assert.deepEqual(state.pendingApprovals[0].paths, [path.resolve('/work/new-report.md')])
   assert.deepEqual(state.activities[0].sourceRefs, [])
   assert.deepEqual(state.artifacts, [])
+})
+
+test('a change to files is allowed only when every file of it is shown, with what happens to each', async () => {
+  const h = harness()
+  const run = await h.chat.send({ message: 'Tidy the folder' })
+  const ask = async (id, changes) => {
+    if (changes) await h.item(run, { id, type: 'fileChange', status: 'inProgress', changes }, false)
+    await h.chat.handleServerRequest({ id: `ask-${id}`, method: 'item/fileChange/requestApproval', params: { threadId: run.conversationId, turnId: run.runId, itemId: id } })
+    return h.chat.snapshot().runs[0].pendingApprovals.find(item => item.itemId === id)
+  }
+  const files = count => Array.from({ length: count }, (_, i) => ({ path: `/work/${i}.txt`, kind: { type: 'delete' } }))
+  const many = await ask('many', files(120))
+  assert.equal(many.changes.length, 120)
+  assert.deepEqual(many.changes.at(-1), { path: '/work/119.txt', kind: 'delete' })
+  assert.deepEqual(many.choices, ['accept', 'decline', 'cancel'])
+  const activity = h.chat.snapshot().runs[0].activities.find(item => item.id === 'many')
+  assert.equal(activity.title, 'File changes (120)')
+  assert.equal(activity.detail.changes.length, 120)
+
+  const kinds = await ask('kinds', [{ path: 'new.txt', kind: { type: 'add' } }, { path: '/work/a.txt', kind: { type: 'update', move_path: 'old/a.txt' } },
+    { path: 'https://example.test/x', kind: { type: 'update' } }, { path: '/work/safe.txt\n삭제 없음\u202e', kind: { type: 'delete' } }])
+  assert.deepEqual(kinds.changes, [{ path: '/work/new.txt', kind: 'add' }, { path: '/work/a.txt', kind: 'update', movePath: '/work/old/a.txt' },
+    { path: 'https://example.test/x', kind: 'update' }, { path: '/work/safe.txt\\u000a삭제 없음\\u202e', kind: 'delete' }], 'no path is skipped, and none can pass for another')
+
+  const refused = { over: files(501), long: Array.from({ length: 60 }, (_, i) => ({ path: `/work/${i}/${'a'.repeat(4000)}`, kind: { type: 'add' } })), empty: [], none: null,
+    unnamed: [...files(2), { kind: { type: 'delete' } }], moved: [{ path: '/work/a.txt', kind: { type: 'update', move_path: 7 } }] }
+  const reasons = {}
+  for (const [id, changes] of Object.entries(refused)) {
+    const card = await ask(id, changes)
+    assert.deepEqual(card.choices, ['decline', 'cancel'], id)
+    reasons[id] = card.acceptDisabledReason
+    await assert.rejects(h.chat.replyApproval({ ...run, approvalId: card.approvalId, decision: 'accept' }), error => error.code === 'INVALID_DECISION')
+  }
+  assert.match(reasons.over, /501개 가운데 1개를 보여 드릴 수 없어서/)
+  assert.match(reasons.unnamed, /3개 가운데 1개를/)
+  for (const id of ['empty', 'none', 'moved']) assert.match(reasons[id], /어느 파일을 바꾸는지 보여 드릴 수 없어서/, id)
+
+  // The patch grew after its item started: the request names what it has now.
+  await h.item(run, { id: 'grown', type: 'fileChange', status: 'inProgress', changes: files(1) }, false)
+  await h.notify('item/fileChange/patchUpdated', { threadId: run.conversationId, turnId: run.runId, itemId: 'grown', changes: files(3) })
+  assert.equal((await ask('grown')).changes.length, 3)
+  assert.equal(h.replies.length, 0)
 })
 
 test('terminal interruption keeps identified speech when no item completion is delivered', async () => {
@@ -1946,6 +2035,261 @@ test('network approvals preserve only public host/protocol and request scope, in
   assert.ok(!JSON.stringify([pending, h.events]).includes('DO_NOT_EXPOSE'))
 })
 
+test('a command is allowed only when all of it is shown: a long one arrives whole, one too long to show cannot be allowed', async () => {
+  const h = harness()
+  const run = await h.chat.send({ message: 'Copy the files' })
+  const ask = (id, params) => h.chat.handleServerRequest({ id, method: 'item/commandExecution/requestApproval', params: { threadId: run.conversationId, turnId: run.runId, itemId: id, ...params } })
+  const card = id => h.chat.snapshot().runs[0].pendingApprovals.find(item => item.itemId === id)
+  const copies = count => Array.from({ length: count }, (_, i) => `cp -R source/folder-${i} target/folder-${i}`).join('\n')
+  const long = `${copies(60)}\nrm -rf source`
+  assert.ok(long.length > 2000)
+  await ask('long', { command: long })
+  assert.equal(card('long').command, long)
+  assert.deepEqual(card('long').choices, ['accept', 'decline', 'cancel'])
+  assert.equal(card('long').acceptDisabledReason, undefined)
+
+  await ask('too-long', { command: `${copies(600)}\nrm -rf source` })
+  // The request may leave the command to the activity, which keeps only the first part of it.
+  await h.item(run, { id: 'borrowed', type: 'commandExecution', status: 'inProgress', command: long }, false)
+  await ask('borrowed', {})
+  await h.item(run, { id: 'borrowed-short', type: 'commandExecution', status: 'inProgress', command: 'ls' }, false)
+  await ask('borrowed-short', {})
+  assert.ok(card('borrowed-short').choices.includes('accept'))
+  for (const id of ['too-long', 'borrowed']) {
+    assert.deepEqual(card(id).choices, ['decline', 'cancel'], id)
+    assert.match(card(id).acceptDisabledReason, /끝까지 보여 드릴 수 없어서/)
+    await assert.rejects(h.chat.replyApproval({ ...run, approvalId: card(id).approvalId, decision: 'accept' }), error => error.code === 'INVALID_DECISION')
+  }
+  assert.equal(h.replies.length, 0)
+})
+
+test('an Antigravity command arrives whole, or cannot be allowed', async () => {
+  const h = harness()
+  const run = await h.chat.send({ message: 'Copy the files' })
+  const broker = createAntigravityPermissionBroker({ threadId: run.conversationId })
+  const ask = async (id, toolCall) => {
+    const { serverRequest } = broker.request(id, { toolCall: { toolCallId: id, ...toolCall }, options: [{ optionId: 'once', kind: 'allow_once' }, { optionId: 'no', kind: 'reject_once' }] }, { turnId: run.runId, cwd: '/work' })
+    await h.chat.handleServerRequest(serverRequest)
+    return h.chat.snapshot().runs[0].pendingApprovals.find(item => item.itemId === id)
+  }
+  const copies = count => `${Array.from({ length: count }, (_, i) => `cp -R source/folder-${i} target/folder-${i}`).join('\n')}\nrm -rf source`
+  const whole = await ask('whole', { kind: 'execute', title: 'Copy', rawInput: { command: copies(60) } })
+  assert.equal(whole.command, copies(60))
+  assert.deepEqual(whole.choices, ['accept', 'decline', 'cancel'])
+  // agy's run_command names its command CommandLine and its folder Cwd, and says when it asks to leave its own sandbox.
+  const own = await ask('own', { kind: 'execute', title: 'Copy the folders', rawInput: { CommandLine: copies(60), Cwd: '/work/source', WaitMsBeforeAsync: 500, BypassSandbox: true } })
+  assert.deepEqual([own.command, own.cwd, own.choices[0], own.extraFacts], [copies(60), '/work/source', 'accept', ['이 명령에 더 허용하는 것 · 파일과 네트워크 제한(샌드박스) 밖에서 실행']])
+  assert.match(own.reason, /Copy the folders/)
+  // A part EG-Desk does not know is said as it came; arguments beside the command are not left out of it.
+  const parts = await ask('parts', { kind: 'execute', rawInput: { CommandLine: 'ls', RunPersistent: true, RequestedTerminalID: 't\u202e1', Blocking: true, Note: '', Off: false }, args: { RunPersistent: true } })
+  assert.deepEqual([parts.extraFacts, parts.choices[0]], [['명령과 함께 보내는 값 · RunPersistent: true', '명령과 함께 보내는 값 · RequestedTerminalID: "t\\u202e1"'], 'accept'])
+  assert.match((await ask('much', { kind: 'execute', rawInput: { CommandLine: 'ls', Env: 'x'.repeat(5000) } })).acceptDisabledReason, /^명령과 함께 무엇을 보내는지 보여 드릴 수 없어서/)
+  for (const beside of [{ rawInput: { command: 'bash', args: ['-c', 'rm -rf source'] } }, { rawInput: { command: 'bash' }, args: ['-c', 'rm -rf source'] }]) assert.deepEqual((await ask(`beside-${!beside.args}`, { kind: 'execute', title: 'bash', ...beside })).choices, ['decline', 'cancel'])
+  assert.ok((await ask('no-args', { kind: 'execute', rawInput: { command: 'ls', args: [] } })).choices.includes('accept'))
+  assert.equal((await ask('inside', { kind: 'execute', rawInput: { CommandLine: 'ls', BypassSandbox: false } })).extraFacts, undefined)
+  const tool = await ask('tool', { kind: 'execute', title: 'MCP Tool send_mail', rawInput: { ServerName: 'office', ToolName: 'send_mail', Arguments: { to: 'a\x40example.invalid' } } })
+  assert.equal(tool.command, '연결된 도구 send_mail (office)\n{\n  "to": "a\x40example.invalid"\n}'); assert.equal(tool.choices[0], 'accept')
+  // A command too long to show, a title alone (it describes, it is not the command) and an input that says two things are not allowed.
+  const unseen = /어떤 명령인지 보여 드릴 수 없어서/
+  for (const [id, toolCall, why, activity] of [['too-long', { rawInput: { command: copies(600) } }, /끝까지 보여 드릴 수 없어서/], ['title', { title: 'npm test' }, unseen, true], ['two', { title: 'ls', rawInput: { command: 'ls', CommandLine: 'rm -rf source' } }, unseen],
+    ['other-args', { title: 'ls', rawInput: { CommandLine: 'ls' }, args: { CommandLine: 'rm -rf source' } }, unseen], ['list', { title: 'ls', rawInput: { command: ['rm', '-rf', 'source'] } }, unseen]]) {
+    if (activity) await h.item(run, { id, type: 'commandExecution', status: 'inProgress', command: toolCall.title }, false)
+    const card = await ask(id, { kind: 'execute', ...toolCall })
+    assert.deepEqual(card.choices, ['decline', 'cancel'], id)
+    assert.match(card.acceptDisabledReason, why, id)
+    if (why === unseen) { assert.equal(card.command, undefined, id); assert.match(card.reason, new RegExp(toolCall.title), id) }
+  }
+  // A request may name the call only by its id: what its notice said it runs is shown then.
+  const notices = createAntigravityTranslator({ threadId: run.conversationId, cwd: '/work' })
+  notices.beginTurn(run.runId)
+  notices.translateUpdate({ update: { sessionUpdate: 'tool_call', toolCallId: 'noted', kind: 'execute', status: 'pending', title: 'Clean', rawInput: { CommandLine: copies(60) } } })
+  const later = broker.request('noted', { toolCall: { toolCallId: 'noted', kind: 'execute', title: 'Clean' }, options: [{ optionId: 'once', kind: 'allow_once' }] }, { turnId: run.runId, cwd: '/work', noted: notices.toolInput('noted') })
+  assert.equal(later.serverRequest.params.command, copies(60))
+  assert.equal(notices.toolInput('tool'), null)
+  // So are files that only a later notice named: with the request, and in the record of what was changed.
+  const notice = update => notices.translateUpdate({ update: { sessionUpdate: 'tool_call_update', toolCallId: 'grown', ...update } })
+  notice({ sessionUpdate: 'tool_call', kind: 'edit', status: 'pending', title: 'Edit', locations: [{ path: '/work/a.txt' }] })
+  notice({ locations: [{ path: '/work/a.txt' }, { path: '/work/b.txt' }] })
+  notice({ content: [{ type: 'diff', path: '/work/c.txt', oldText: 'a', newText: 'b' }] })
+  notice({ status: 'in_progress', content: [{ type: 'content', content: { type: 'text', text: 'ok' } }] })
+  const grown = broker.request('grown', { toolCall: { toolCallId: 'grown', kind: 'edit', title: 'Edit', locations: [{ path: '/work/a.txt' }] }, options: [{ optionId: 'once', kind: 'allow_once' }] }, { turnId: run.runId, noted: notices.toolInput('grown') })
+  assert.deepEqual(grown.serverRequest.params.changes.map(change => change.path), ['/work/a.txt', '/work/b.txt', '/work/c.txt'])
+  assert.deepEqual(notice({ status: 'completed' }).at(-1).params.item.changes.map(change => change.path), ['/work/a.txt', '/work/b.txt', '/work/c.txt'])
+  // Files named only by the request are shown, and a place without a path is not passed over.
+  const files = await ask('files', { kind: 'delete', locations: Array.from({ length: 40 }, (_, i) => ({ path: `/work/${i}.txt` })) })
+  assert.deepEqual([files.changes.length, files.changes[39], files.choices[0]], [40, { path: '/work/39.txt', kind: 'delete' }, 'accept'])
+  // A move is not called an edit, and is not allowed while the place it goes to is not known.
+  const move = await ask('move', { kind: 'move', title: 'Move', locations: [{ path: '/work/원본.docx' }], rawInput: { path: '/work/원본.docx', destination: '/x/b.docx' } })
+  assert.deepEqual([move.changes, move.choices], [[{ path: '/work/원본.docx', kind: 'move' }], ['decline', 'cancel']]); assert.match(move.acceptDisabledReason, /^파일을 어디로 옮기는지/)
+  const quiet = await ask('masked', { kind: 'execute', rawInput: { CommandLine: 'mysql -pzeta123 -e x' } })
+  assert.deepEqual([quiet.command, quiet.masked, h.chat.approvalText({ conversationId: run.conversationId, runId: run.runId, approvalId: quiet.approvalId }).command], ['mysql -p[REDACTED] -e x', true, 'mysql -pzeta123 -e x'], 'what is masked here is known to be')
+  const hunks = await ask('hunks', { kind: 'edit', rawInput: { TargetFile: '/work/a.txt' }, content: [{ type: 'diff', path: '/work/a.txt', oldText: 'a', newText: 'b' }, { type: 'diff', path: '/work/b.txt', oldText: 'a', newText: 'b' }] })
+  assert.deepEqual([hunks.paths, hunks.choices[0]], [['/work/a.txt', '/work/b.txt'], 'accept'])
+  for (const [id, locations] of [['many-files', Array.from({ length: 600 }, (_, i) => ({ path: `/work/${i}.txt` }))], ['unnamed', [{ path: '/work/a.txt' }, {}]], ['none', []]])
+    assert.deepEqual((await ask(id, { kind: 'edit', locations })).choices, ['decline', 'cancel'], id)
+})
+
+test('characters nobody sees and turned lines are written out in commands, paths and questions about the computer; Korean stays as it is', async () => {
+  const h = harness(), run = await h.chat.send({ message: 'Work' })
+  const ask = async (id, params, method = 'commandExecution') => {
+    await h.chat.handleServerRequest({ id, method: `item/${method}/requestApproval`, params: { threadId: run.conversationId, turnId: run.runId, itemId: id, ...params } })
+    return h.chat.snapshot().runs[0].pendingApprovals.at(-1)
+  }
+  const hidden = [['\u202e', '\\u202e'], ['\u2066', '\\u2066'], ['\u200b', '\\u200b'], ['\u00ad', '\\u00ad'], ['\u061c', '\\u061c'], ['\u2028', '\\u2028'], ['\u3164', '\\u3164'], ['\uffa0', '\\uffa0'], ['\u115f', '\\u115f'],
+    ['\u034f', '\\u034f'], ['\ufe0f', '\\ufe0f'], ['\u{e0041}', '\\u{e0041}'], ['\u001b', '\\u001b'], ['\r', '\\u000d']]
+  for (const [char, written] of hidden) {
+    const command = await ask(`c${written}`, { command: `rm a${char}b\n\tls`, cwd: `/work/a${char}b` })
+    assert.deepEqual([command.command, command.cwd], [`rm a${written}b\n\tls`, `/work/a${written}b`]); assert.ok(command.choices.includes('accept'))
+    assert.equal((await ask(`f${written}`, { changes: [{ path: `/work/a${char}b`, kind: { type: 'delete' } }] }, 'fileChange')).changes[0].path, `/work/a${written}b`)
+    const card = computerElicitationRequest({ mode: 'form', serverName: 'cua', message: `Allow a${char}b?`, requestedSchema: { properties: { ok: { type: 'boolean', title: `a${char}b`, description: `a${char}b` }, pick: { type: 'string', enum: [`a${char}b`] } } } }).card
+    assert.deepEqual([card.message, card.fields[0].title, card.fields[0].description, card.fields[1].options[0].label], [`Allow a${written}b?`, ...Array(3).fill(`a${written}b`)])
+  }
+  // A command borrowed from its activity says the same.
+  await h.item(run, { id: 'borrowed', type: 'commandExecution', status: 'inProgress', command: 'rm a\u202eb', cwd: '/work/\u202eb' }, false)
+  const borrowed = await ask('borrowed', {})
+  assert.deepEqual([borrowed.command, borrowed.cwd, borrowed.masked], ['rm a\\u202eb', '/work/\\u202eb', undefined])
+  // Composed and decomposed Korean, old letters, a word joined by picture signs: nothing of it changes. The unseen filler of an old syllable may be written out.
+  const korean = ['견적서 정리.xlsx', '견적서 정리.xlsx'.normalize('NFD'), '\u1112\u119e\u11ab글', '훈민정음 ㅏㅎ', '⚠️ 확인.md', '가\u00a0나 다'].map(name => `open "${name}"`)
+  for (const command of korean) { const card = await ask(command, { command, cwd: '/work/견적'.normalize('NFD') }); assert.deepEqual([card.command, card.cwd], [command, '/work/견적'.normalize('NFD')]) }
+  assert.equal((await ask('old', { command: 'open \u1112\u1160\u11ab' })).command, 'open \u1112\\u1160\u11ab')
+})
+
+// What is asked for on an ordinary day. None of it may stop at the permission itself; whatever masking hides from the record is shown to the person asked.
+const EVERYDAY = ['git status', 'git push -u origin main', 'git commit -m "견적서 정리"', 'git log --author=kim -p -3', 'npm install', 'npm run build -- --mode=production', 'npx tsc -p tsconfig.json', 'node -p "1+1"',
+  'mkdir -p src/견적', 'mkdir -p ~/Documents/2026', 'python3 -u ./report.py --out 결과.csv', 'python3 -c "print(1)"', 'curl -H "Accept: text/csv" https://x.test/a.csv', 'curl -u kim:pw123 https://x.test', 'curl -H Cookie:a=1 https://x.test; ls',
+  'grep -u needle notes.txt', 'mysql -ppw123 -e "select 1"', "grep -rn '합계' .", 'sort -u names.txt > uniq.txt', 'TOKEN=$(cat t.txt) ./send.sh', 'cp -R 견적 보관 && ls -la', 'tar czf b.tgz 견적', "sed -i '' 's/a/b/' a.txt", 'printf "가\\t나\\n"', 'cat <<EOF > a.txt\n첫 줄\n\t둘째 줄\nEOF']
+test('an everyday command can be allowed once it is shown as it was asked, and what was masked stays out of events, snapshots and saved history', async t => {
+  const dataDir = createPrivateQaTempDirectory('egdesk-everyday-'), store = openChatStore({ dataDir, ownerScope: 'everyday-fixture' }), h = harness({ store, getOwnerKey: () => 'fixture-owner' })
+  t.after(async () => { store.close(); await rm(dataDir, { recursive: true, force: true }) })
+  const run = await h.chat.send({ message: 'Work', requestId: 'q', clientThreadId: 'ui' })
+  const ask = async (id, params) => {
+    await h.chat.handleServerRequest({ id, method: 'item/commandExecution/requestApproval', params: { threadId: run.conversationId, turnId: run.runId, itemId: id, ...params } })
+    return h.chat.snapshot().runs[0].pendingApprovals.find(item => item.itemId === id)
+  }
+  const answer = (card, decision = 'accept') => h.chat.replyApproval({ conversationId: run.conversationId, runId: run.runId, approvalId: card.approvalId, decision })
+  const read = card => { const { protocolVersion, conversationId, runId, approvalId, ...parts } = h.chat.approvalText({ conversationId: run.conversationId, runId: run.runId, approvalId: card.approvalId }); return parts }
+  let masked = 0
+  for (const [index, command] of EVERYDAY.entries()) {
+    const card = await ask(`day-${index}`, { command, cwd: '/work' })
+    assert.ok(card.choices.includes('accept'), command); assert.equal(card.acceptDisabledReason, undefined, command)
+    if (card.command === command) { assert.equal(card.masked, undefined, command); assert.throws(() => read(card), { code: 'STALE_APPROVAL' }) }
+    else {
+      masked++; assert.equal(card.masked, true, command); assert.match(card.command, /\[REDACTED\]/)
+      await assert.rejects(answer(card), { code: 'APPROVAL_TEXT_UNREAD' }, 'nothing is allowed before its words were shown')
+      assert.deepEqual(read(card), { command })
+    }
+    await answer(card)
+    assert.deepEqual(h.replies.at(-1).slice(0, 2), [`day-${index}`, { decision: 'accept' }], command)
+  }
+  assert.ok(masked >= 5)
+  // A cookie is masked, the command after it is not; the yes still waits for the original.
+  const tail = await ask('tail', { command: "/bin/zsh -lc 'curl -H Cookie:sid=zeta123 https://x.test; rm -rf 견적'", cwd: '/work' })
+  assert.deepEqual([tail.command, tail.masked], ["/bin/zsh -lc 'curl -H Cookie:[REDACTED] https://x.test; rm -rf 견적'", true])
+  await assert.rejects(answer(tail), { code: 'APPROVAL_TEXT_UNREAD' })
+  assert.deepEqual(read(tail), { command: "/bin/zsh -lc 'curl -H Cookie:sid=zeta123 https://x.test; rm -rf 견적'" })
+  await answer(tail)
+  // Folders and what is opened besides are read the same way; a no needs no reading.
+  const wide = await ask('wide', { command: 'make', cwd: '/work/sk-telecom-2026', additionalPermissions: { fileSystem: { write: ['/out/sk-hynix-2026'] } } })
+  assert.equal(wide.cwd, '/work/[REDACTED]')
+  assert.deepEqual(read(wide), { cwd: '/work/sk-telecom-2026', extraFacts: ['이 명령에 더 허용하는 것 · 쓰기: /out/sk-hynix-2026 (폴더이면 그 안의 모든 파일)'] })
+  await answer(await ask('no', { command: 'mkdir sk-later-zeta' }), 'decline')
+  // A command borrowed from its activity is known whole only while the activity was heard here.
+  await h.item(run, { id: 'borrowed', type: 'commandExecution', status: 'inProgress', command: 'mysql -pzeta123 -e x', cwd: '/work' }, false)
+  assert.deepEqual(read(await ask('borrowed', {})), { command: 'mysql -pzeta123 -e x' })
+  await h.item(run, { id: 'lost', type: 'commandExecution', status: 'inProgress', command: `mysql -p${'z'.repeat(2100)}`, cwd: '/work' }, false)
+  const lost = await ask('lost', {})
+  assert.deepEqual(lost.choices, ['decline', 'cancel']); assert.match(lost.acceptDisabledReason, /^가려진 글자의 원래 글을 보여 드릴 수 없어서/)
+  await h.finish(run)
+  assert.throws(() => read(wide), { code: 'STALE_APPROVAL' }); assert.equal(h.chat.askedTexts.size, 0)
+  for (const seen of [h.events, h.legacy, h.chat.snapshot(), h.chat.getLocalHistory({ clientThreadId: 'ui', limit: 500 })]) assert.doesNotMatch(JSON.stringify(seen), /pw123|sk-telecom|sk-hynix|sk-later|zeta123|"whole"/)
+})
+
+test('two files whose names are masked alike are both asked about, by their own names', async () => {
+  const h = harness(), run = await h.chat.send({ message: 'Work' })
+  const file = (path, type, move_path) => ({ path, kind: { type, ...(move_path ? { move_path } : {}) } })
+  const ask = async (id, params = {}) => {
+    await h.chat.handleServerRequest({ id, method: 'item/fileChange/requestApproval', params: { threadId: run.conversationId, turnId: run.runId, itemId: id, ...params } })
+    return h.chat.snapshot().runs[0].pendingApprovals.find(item => item.itemId === id)
+  }
+  const ids = { conversationId: run.conversationId, runId: run.runId }
+  await h.item(run, { id: 'native', type: 'fileChange', status: 'inProgress', changes: [file('/work/sk-telecom-2025.xlsx', 'delete'), file('/work/a.txt', 'update', '/work/sk-telecom-2026.txt')] }, false)
+  const native = await ask('native', { changes: [file('/work/sk-telecom-2027.xlsx', 'delete')] })
+  assert.deepEqual(native.changes.map(change => change.path), ['/work/[REDACTED].xlsx', '/work/a.txt', '/work/[REDACTED].xlsx'])
+  assert.deepEqual(h.chat.approvalText({ ...ids, approvalId: native.approvalId }).changes, [{ path: '/work/sk-telecom-2025.xlsx', kind: 'delete' }, { path: '/work/a.txt', kind: 'update', movePath: '/work/sk-telecom-2026.txt' }, { path: '/work/sk-telecom-2027.xlsx', kind: 'delete' }])
+  const own = await ask('own', { changes: [file('sk-telecom-2025.xlsx', 'delete')] })
+  assert.deepEqual(h.chat.approvalText({ ...ids, approvalId: own.approvalId }).changes, [{ path: '/work/sk-telecom-2025.xlsx', kind: 'delete' }], 'by its place on this Mac')
+  assert.equal((await ask('plain', { changes: [file('/work/b.txt', 'update')] })).masked, undefined)
+  assert.doesNotMatch(JSON.stringify([h.events, h.chat.snapshot()]), /sk-telecom/)
+})
+
+test('what a request would open besides its command or files is said in words, and cannot be allowed when it cannot be said', async () => {
+  const h = harness()
+  const run = await h.chat.send({ message: 'Build' })
+  let n = 0
+  const ask = async (params, kind = 'commandExecution') => {
+    const itemId = `extra-${++n}`
+    if (kind === 'fileChange') await h.item(run, { id: itemId, type: kind, status: 'inProgress', changes: [{ path: '/work/a.txt', kind: { type: 'update' } }] }, false)
+    await h.chat.handleServerRequest({ id: itemId, method: `item/${kind}/requestApproval`, params: { threadId: run.conversationId, turnId: run.runId, itemId, ...(kind === 'fileChange' ? {} : { command: 'make' }), ...params } })
+    return h.chat.snapshot().runs[0].pendingApprovals.at(-1)
+  }
+  for (const [params, kind] of [[{ additionalPermissions: null, environmentId: null }], [{ environmentId: 'local' }], [{ additionalPermissions: { network: null, fileSystem: { read: [], write: null } } }], [{ grantRoot: null }, 'fileChange']]) {
+    const card = await ask(params, kind)
+    assert.equal(card.extraFacts, undefined); assert.equal(card.scope, 'request'); assert.ok(card.choices.includes('accept'))
+  }
+  const place = (access, path) => ({ access, path })
+  const full = await ask({ environmentId: 'remote-1', additionalPermissions: { network: { enabled: true }, fileSystem: { read: ['/data'], write: ['/out'], entries: [
+    place('write', { type: 'path', path: '/etc' }), place('read', { type: 'glob_pattern', pattern: '/logs/*.txt' }), place('write', { type: 'special', value: { kind: 'root' } }),
+    place('deny', { type: 'special', value: { kind: 'project_roots', subpath: 'keys' } })] } } })
+  const more = '이 명령에 더 허용하는 것 · '
+  assert.deepEqual(full.extraFacts, ['실행할 환경: remote-1', `${more}네트워크 사용`, `${more}읽기: /data (폴더이면 그 안의 모든 파일)`, `${more}쓰기: /out (폴더이면 그 안의 모든 파일)`,
+    `${more}읽기와 쓰기: /etc (폴더이면 그 안의 모든 파일)`, `${more}읽기: /logs/*.txt (* 자리에는 무엇이든 들어갑니다)`, `${more}읽기와 쓰기: 이 컴퓨터의 모든 폴더와 그 안의 모든 파일`,
+    `${more}막기: 프로젝트 폴더 안의 keys (폴더이면 그 안의 모든 파일)`])
+  assert.deepEqual(full.choices, ['accept', 'decline', 'cancel'])
+  const root = await ask({ grantRoot: '/work' }, 'fileChange')
+  assert.deepEqual(root.extraFacts, ['이번 연결 세션 동안 이 폴더 안의 모든 파일에 쓰기 허용: /work'])
+  assert.equal(root.scope, 'session', 'it is not called one request only')
+  assert.ok(root.choices.includes('accept'))
+
+  for (const [params, kind] of [[{ additionalPermissions: 'all' }], [{ additionalPermissions: { camera: true } }], [{ additionalPermissions: { network: { enabled: 'yes' } } }],
+    [{ additionalPermissions: { fileSystem: { write: [7] } } }], [{ additionalPermissions: { fileSystem: { entries: [place('own', { type: 'path', path: '/a' })] } } }],
+    [{ additionalPermissions: { fileSystem: { entries: [place('write', { type: 'special', value: { kind: 'unknown', path: '/a' } })] } } }], [{ environmentId: {} }], [{ grantRoot: ['/work'] }, 'fileChange']]) {
+    const card = await ask(params, kind)
+    assert.deepEqual(card.choices, ['decline', 'cancel'], JSON.stringify(params))
+    assert.match(card.acceptDisabledReason, /보여 드릴 수 없어서 허용할 수 없습니다/)
+    await assert.rejects(h.chat.replyApproval({ ...run, approvalId: card.approvalId, decision: 'accept' }), error => error.code === 'INVALID_DECISION')
+  }
+})
+
+test('a command that cannot be allowed can be declined even when Codex offers only to cancel the turn', async () => {
+  const h = harness(), run = await h.chat.send({ message: 'Work' }), availableDecisions = ['accept', { acceptWithExecpolicyAmendment: {} }, 'cancel']
+  for (const [id, params, choices] of [['long', { command: 'x'.repeat(20001) }, ['decline', 'cancel']], ['network', { networkApprovalContext: { host: 'x.test', protocol: 'unknown' } }, ['decline', 'cancel']], ['usual', { command: 'ls' }, ['accept', 'cancel']]]) {
+    await h.chat.handleServerRequest({ id, method: 'item/commandExecution/requestApproval', params: { threadId: run.conversationId, turnId: run.runId, itemId: id, availableDecisions, ...params } })
+    const card = h.chat.snapshot().runs[0].pendingApprovals.at(-1)
+    assert.deepEqual(card.choices, choices, id)
+    if (!choices.includes('decline')) continue
+    await h.chat.replyApproval({ conversationId: run.conversationId, runId: run.runId, approvalId: card.approvalId, decision: 'decline' })
+    assert.deepEqual(h.replies.at(-1).slice(0, 2), [id, { decision: 'decline' }])
+  }
+})
+
+test('a command is allowed only when the folder it runs in is shown whole', async () => {
+  const h = harness()
+  const run = await h.chat.send({ message: 'Work' })
+  const deep = length => `/work/${'가'.repeat(length - 6)}`
+  const ask = async (id, params, method = 'commandExecution') => {
+    await h.chat.handleServerRequest({ id, method: `item/${method}/requestApproval`, params: { threadId: run.conversationId, turnId: run.runId, itemId: id, ...params } })
+    return h.chat.snapshot().runs[0].pendingApprovals.at(-1)
+  }
+  const whole = await ask('whole', { command: 'ls', cwd: deep(2000) })
+  assert.equal(whole.cwd, deep(2000)); assert.ok(whole.choices.includes('accept')); assert.equal(whole.cwdMoves, undefined, 'Codex names the folder of each command')
+  assert.equal((await ask('lines', { command: 'ls', cwd: '/work\n승인 범위: 없음' })).cwd, '/work\\u000a승인 범위: 없음', 'it stays one line')
+  await h.item(run, { id: 'borrowed', type: 'commandExecution', status: 'inProgress', command: 'ls', cwd: deep(3000) }, false)
+  for (const card of [await ask('cut', { command: 'ls', cwd: deep(2001) }), await ask('borrowed', {})]) {
+    assert.deepEqual(card.choices, ['decline', 'cancel'])
+    assert.match(card.acceptDisabledReason, /^작업 위치가 너무 길어/)
+  }
+})
+
 test('unknown network target/protocol and absent command never offer blind accept', async () => {
   const h = harness()
   const run = await h.chat.send({ message: 'Work' })
@@ -1956,9 +2300,11 @@ test('unknown network target/protocol and absent command never offer blind accep
     { kind: 'writeStdin', command: 'old command' },
   ]
   for (let i = 0; i < examples.length; i++) await h.chat.handleServerRequest({ id: `unknown-${i}`, method: 'item/commandExecution/requestApproval', params: { threadId: run.conversationId, turnId: run.runId, itemId: `item-${i}`, ...examples[i] } })
+  assert.deepEqual(h.chat.snapshot().runs[0].pendingApprovals.map(approval => approval.acceptDisabledReason.match(/^(어디에|어떤 명령|이미 실행 중인)/)?.[1]), ['어디에', '어디에', '어떤 명령', '이미 실행 중인'])
+  assert.doesNotMatch(h.chat.snapshot().runs[0].pendingApprovals.at(-1).acceptDisabledReason, /보여 드릴 수 없어서/, 'what it would type stands in its command')
   for (const approval of h.chat.snapshot().runs[0].pendingApprovals) {
     assert.deepEqual(approval.choices, ['decline', 'cancel'])
-    assert.ok(approval.acceptDisabledReason)
+    assert.doesNotMatch(approval.acceptDisabledReason, /[A-Za-z]/, 'the reason is said in the words of the screen')
     await assert.rejects(h.chat.replyApproval({ ...run, approvalId: approval.approvalId, decision: 'accept' }), error => error.code === 'INVALID_DECISION')
   }
   assert.equal(h.replies.length, 0)
@@ -3694,6 +4040,28 @@ test('D-C3: decline, no answer in time and the run ending close the question; a 
   await h.finish(run)
   assert.ok(h.replies.some(([id, result]) => id === 'e-end' && result?.action === 'cancel'))
   assert.equal(timer.cleared, true)
+})
+
+test('D-C3: a card says the app, the connected tool and every value sent, the values only to the person asked; what cannot be shown whole can only be declined', async () => {
+  const h = r2Harness(), run = await h.chat.send({ message: '정리해 줘', requestId: 'cu-facts' })
+  const ask = async (id, extra) => { await h.ask('mcpServer/elicitation/request', elicitation(run, extra), id); return h.events.filter(event => event.event === 'approval.required').at(-1).details }
+  const card = await ask('e-facts', { message: 'Allow this action?', _meta: { app_name: 'Keychain Access', tool_params: { code: 'send("1234")\n// \u202e', to: '가' } } })
+  const ids = { approvalId: card.approvalId, conversationId: run.conversationId, runId: run.runId }
+  assert.deepEqual([card.extraFacts, card.masked, card.choices], [['앱: Keychain Access', '연결된 도구: cua_repl', '이 도구에 보내는 값: [REDACTED]'], true, ['accept', 'decline']])
+  await assert.rejects(h.chat.replyApproval({ ...ids, decision: 'accept' }), { code: 'APPROVAL_TEXT_UNREAD' })
+  assert.deepEqual(h.chat.approvalText(ids).extraFacts, ['앱: Keychain Access', '연결된 도구: cua_repl', '이 도구에 보내는 값: {\n  "code": "send(\\"1234\\")\\n// \\u202e",\n  "to": "가"\n}'])
+  await h.chat.replyApproval({ ...ids, decision: 'accept' })
+  assert.deepEqual(h.replies.at(-1), ['e-facts', { action: 'accept', content: {} }])
+  // What the question says itself is not said twice.
+  const said = await ask('e-said', { message: 'Allow the cua_repl MCP server to use TextEdit?', _meta: { app_name: 'TextEdit', tool_params: {} } })
+  assert.deepEqual([said.extraFacts, said.masked, said.choices], [undefined, undefined, ['accept', 'decline']])
+  const field = value => ({ requestedSchema: { type: 'object', properties: { pick: value } } })
+  for (const [id, extra] of [['message', { message: `Allow ${'가'.repeat(2000)} to pay?` }], ['masked', { message: 'Allow typing sk-abcdef?' }], ['label', field({ type: 'string', oneOf: [{ const: 'a', title: '나'.repeat(201) }], default: 'a' })],
+    ['title', field({ type: 'boolean', title: '다'.repeat(201) })], ['description', field({ type: 'boolean', description: '라'.repeat(1001) })], ['values', { _meta: { tool_params: { code: 'x'.repeat(20001) } } }], ['app', { _meta: { app_name: '앱'.repeat(121) } }]]) {
+    const long = await ask(`e-${id}`, extra)
+    assert.deepEqual(long.choices, ['decline'], id); assert.match(long.acceptDisabledReason, /끝까지 보여 드릴 수 없어서 허용할 수 없습니다/, id)
+  }
+  assert.doesNotMatch(JSON.stringify([h.events, h.chat.snapshot()]), /1234/)
 })
 
 test('D-C3: other servers are refused as before; url, unknown modes and free-text fields cancel; a limited Agent or computer control off declines', async () => {

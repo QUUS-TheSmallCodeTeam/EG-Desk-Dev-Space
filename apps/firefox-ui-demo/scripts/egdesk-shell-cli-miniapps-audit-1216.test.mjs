@@ -222,7 +222,7 @@ test('3.1 run-codex-bridge.sh: leading-zero 08 env values do not crash bash arit
     encoding: 'utf8',
     timeout: 4500,
     env: {
-      PATH: process.env.PATH,
+      PATH: process.env.PATH, EGDESK_DATA_DIR: makeTemp(t, 'egd-audit-bridge-data-'),
       EGDESK_BRIDGE_MAX_RESTARTS: '08',
       EGDESK_BRIDGE_STABLE_SECONDS: '08',
     },
@@ -251,7 +251,7 @@ test('3.2 run-codex-bridge.sh: waits to reap backoff sleep child on SIGTERM inst
   ].join('\n'));
   const fx = makeBridgeFixture(t, 'process.exit(1);\n');
   const child = spawn('/bin/bash', [fx.script], {
-    env: { PATH: `${bin}:${process.env.PATH}` },
+    env: { PATH: `${bin}:${process.env.PATH}`, EGDESK_DATA_DIR: path.join(dir, 'data') },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   t.after(() => { try { child.kill('SIGKILL'); } catch {} });

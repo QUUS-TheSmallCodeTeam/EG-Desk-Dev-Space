@@ -29,10 +29,12 @@ export function attentionReason(event, context = {}) {
   const name = event?.event;
   if (name === 'approval.required') return 'approval';
   if (name === 'userInput.required') return 'input';
+  if (name === 'heldAsk.changed' && event.details?.heldAsk?.state === 'waiting' && !ctx.chatVisible) return 'approval';
   if (name === 'run.completed') {
     const status = event.details?.status || 'completed';
     if (status === 'blocked') return 'blocked';
     if (ctx.chatVisible) return null;
+    if (ctx.heldAsk === true) return 'approval'; // it ended with a question: a command waits for a yes or no
     if (status === 'completed') return ctx.onsitePresence === true ? null : 'finished'; // EGDESK_AGENT_ONSITE_PRESENCE (default off)
     if (status === 'failed') return 'failed';
   }
@@ -72,26 +74,42 @@ export function noteChatEvent(model, event, context = {}) {
   const runId = runKey(event);
   if (!runId) return model || emptyAttention();
   const ctx = context && typeof context === 'object' ? context : {};
+  const roomId = typeof ctx.roomId === 'string' && ctx.roomId ? ctx.roomId : null;
   const reason = attentionReason(event, ctx);
   if (!reason) {
+    // The room moved on: how its earlier run ended is no longer news. A question that still waits stays.
+    if (event.event === 'run.started' && roomId) {
+      const kept = current.filter(item => item.roomId !== roomId || item.reason === 'approval' || item.reason === 'input');
+      if (kept.length < current.length) return Object.freeze({ items: Object.freeze(kept) });
+    }
     // The person answered here; that run no longer waits.
-    const isResolved = ['approval.resolved', 'userInput.resolved'].includes(event.event);
-    const isAntigravityEnded = event.engineId === 'antigravity'
-      && ['run.completed', 'run.unavailable'].includes(event.event);
-    if ((isResolved || isAntigravityEnded)
+    const isResolved = ['approval.resolved', 'userInput.resolved'].includes(event.event)
+      || event.event === 'heldAsk.changed' && event.details?.heldAsk?.state !== 'waiting';
+    // A run that is over waits for nobody, whether or not its engine took the question back first.
+    const isEnded = event.event === 'run.completed'
+      || event.engineId === 'antigravity' && event.event === 'run.unavailable';
+    if ((isResolved || isEnded)
       && current.some(item => item.runId === runId && (item.reason === 'approval' || item.reason === 'input'))) {
       return Object.freeze({ items: Object.freeze(current.filter(item => item.runId !== runId)) });
     }
     return model || emptyAttention();
   }
   const agentName = sanitizeAgentLabel(ctx.agentName) || 'Agent';
-  const item = Object.freeze({ runId, reason, agentName });
+  const item = Object.freeze({ runId, reason, agentName, ...(roomId ? { roomId } : {}) });
   const rest = current.filter(entry => entry.runId !== runId);
   return Object.freeze({ items: Object.freeze(trimAttentionItems([...rest, item])) });
 }
 
 export function dismissAttention() {
   return emptyAttention();
+}
+
+// The one the notice speaks of, and what is left once it was gone to: { roomId, runId, asks, rest }, null where there is no talk to go to.
+// `asks`: it stands in the talk with a question (approval or answer), not with how the run ended.
+export function nextAttention(model) {
+  const items = validItems(model), latest = items.at(-1);
+  if (!latest?.roomId) return null;
+  return Object.freeze({ roomId: latest.roomId, runId: latest.runId, asks: latest.reason === 'approval' || latest.reason === 'input', rest: Object.freeze({ items: Object.freeze(items.slice(0, -1)) }) });
 }
 
 // What the screen draws: null, or { agentName, line, count, label }.

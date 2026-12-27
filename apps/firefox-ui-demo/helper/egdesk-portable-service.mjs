@@ -41,6 +41,7 @@ export function portableExportPassphrase(passphrase) {
   return passphrase
 }
 const MAX_CHAT_IMPORT_BYTES = 64 * 1024 * 1024
+const MAX_CHAT_RECORD_BYTES = 16 * 1024 * 1024
 const MAX_CHAT_TITLE = 1000
 const MAX_LISTED_CONVERSATIONS = 10_000
 const MIN_REMAP_ID = 8
@@ -60,15 +61,15 @@ const ACCOUNT_KEYS = new Set(['accountidentity', 'accountid', 'accountemail', 'a
 // Native engine bindings and machine folders inside chat records; also null.
 const NATIVE_KEYS = new Set(['conversationid', 'nativeconversationid', 'localconversationid', 'runid', 'messageid', 'cwd', 'cwdpublic'])
 // Names of this machine's preference backups inside a Desk state.
-const LOCAL_KEYS = new Set(['recoverybackupkey', 'localhistorybackupkey'])
+const LOCAL_KEYS = new Set(['recoverybackupkey', 'localhistorybackupkey', 'recentpages'])
 const DESK_NULLS = new Set([...ACCOUNT_KEYS, ...LOCAL_KEYS])
 const CHAT_NULLS = new Set([...ACCOUNT_KEYS, ...LOCAL_KEYS, ...NATIVE_KEYS])
 const keyName = key => key.toLowerCase().replace(/[_-]/g, '')
 const isLocalBrowserUri = value => {
   if (typeof value !== 'string') return false
   let current = value.trim()
-  for (let depth = 0; depth < 4; depth++) {
-    const wrapped = /^(?:blob|view-source|jar):/i.exec(current)
+  while (true) {
+    const wrapped = /^(?:blob|view-source|jar|filesystem):/i.exec(current)
     if (!wrapped) break
     current = current.slice(wrapped[0].length).trim()
   }
@@ -343,33 +344,49 @@ export async function createExportSink(directory, fileName) {
   }
   const closed = new Promise(resolve => writable.once('close', resolve))
   let settled = false
+  let publishing = false
+  let aborted = false
+  let publishTask = null
   return {
     atomicPublish: true, stagingProtection: 'encrypted', writable,
     async publish() {
-      if (settled) fail('PORTABLE_EXPORT_FAILED', 'Export sink is already settled', 500)
-      await closed
-      try {
-        const published = await publishCreateOnly(tempPath, cleanDir, fileName)
-        settled = true
-        return { fileName: published }
-      } catch (error) {
-        settled = true
-        await fsp.rm(tempPath, { force: true }).catch(() => {})
-        throw error
-      }
+      if (settled || publishing || aborted) fail('PORTABLE_EXPORT_FAILED', 'Export sink is already settled', 500)
+      publishing = true
+      const task = (async () => {
+        try {
+          await closed
+          if (aborted) fail('PORTABLE_EXPORT_FAILED', 'Export sink was aborted', 500)
+          const published = await publishCreateOnly(tempPath, cleanDir, fileName, () => aborted)
+          settled = true
+          return { fileName: published }
+        } catch (error) {
+          settled = true
+          await fsp.rm(tempPath, { force: true }).catch(() => {})
+          if (typeof error?.httpStatus === 'number') throw error
+          fail('PORTABLE_EXPORT_FAILED', 'Export sink could not publish', 500, { reason: typeof error?.code === 'string' ? error.code : null })
+        } finally {
+          publishing = false
+          if (publishTask === task) publishTask = null
+        }
+      })()
+      publishTask = task
+      return task
     },
     async abort() {
-      if (settled) return
-      settled = true
+      if (settled && !publishing) return
+      aborted = true
       if (!writable.destroyed) writable.destroy()
       await closed
-      await fsp.rm(tempPath, { force: true })
+      if (publishTask) await publishTask.catch(() => {})
+      settled = true
+      await fsp.rm(tempPath, { force: true }).catch(() => {})
     },
   }
 }
-async function publishCreateOnly(tempPath, directory, fileName) {
+async function publishCreateOnly(tempPath, directory, fileName, isAborted = () => false) {
   const base = fileName.slice(0, -'.egdesk'.length)
   for (let index = 1; index <= 99; index++) {
+    if (isAborted()) fail('PORTABLE_EXPORT_FAILED', 'Export sink was aborted', 500)
     const candidate = index === 1 ? fileName : `${base} (${index}).egdesk`
     const target = path.join(directory, candidate)
     try { await fsp.link(tempPath, target) }
@@ -379,6 +396,10 @@ async function publishCreateOnly(tempPath, directory, fileName) {
       // Hard links are unavailable on this volume: exclusive copy, still never replacing a file.
       try { await fsp.copyFile(tempPath, target, constants.COPYFILE_EXCL) }
       catch (copyError) { if (copyError.code === 'EEXIST') continue; throw copyError }
+    }
+    if (isAborted()) {
+      await fsp.rm(target, { force: true }).catch(() => {})
+      fail('PORTABLE_EXPORT_FAILED', 'Export sink was aborted', 500)
     }
     await fsp.rm(tempPath, { force: true })
     return candidate
@@ -458,16 +479,28 @@ function selectChats(chat, threadIds, limits) {
   const matches = thread => threadIds === null || threadIds.has(thread.clientThreadId)
     || [...threadIds].some(id => thread.clientThreadId.startsWith(`${id}-binding-`))
   const chosen = []
-  let omitted = 0, listed = 0, cursor = null
+  const seenCursors = new Set()
+  let omitted = 0, listed = 0, pages = 0, emptyPages = 0, cursor = null
   while (listed < MAX_LISTED_CONVERSATIONS) {
+    if (++pages > MAX_LISTED_CONVERSATIONS) fail('CHAT_STORE_CORRUPT', 'Local chat cursor did not advance', 500)
     const page = chat.listConversations({ cursor, limit: 100 })
-    for (const thread of page.threads) {
+    const threads = Array.isArray(page?.threads) ? page.threads : []
+    for (const thread of threads) {
       listed++
       if (!matches(thread)) continue
       if (chosen.length < limits.maxChats) chosen.push(thread)
       else omitted++
     }
-    if (!page.hasMore || !page.nextCursor) break
+    if (!page?.hasMore || !page?.nextCursor) break
+    if (threads.length === 0) {
+      if (++emptyPages > 16) fail('CHAT_STORE_CORRUPT', 'Local chat cursor did not advance', 500)
+    } else {
+      emptyPages = 0
+    }
+    if (page.nextCursor === cursor || seenCursors.has(page.nextCursor)) {
+      fail('CHAT_STORE_CORRUPT', 'Local chat cursor did not advance', 500)
+    }
+    seenCursors.add(page.nextCursor)
     cursor = page.nextCursor
   }
   return { chosen, omitted }
@@ -502,13 +535,16 @@ function exportProfiles(profiles) {
   }
   return chosen
 }
+// All a Desk without its chats says about them: how the chat panel was shown. Named one by one, so a field added
+// to the record later (words, files or evidence of a message on its way) stays here on its own. The two keys are already null.
+const CHAT_VIEW_FIELDS = ['codexAccountKey', 'localHistoryBackupKey', 'hudView', 'recentEngineId']
 function exportDeskState(state, includeChats, counts) {
   const value = sanitizeTree(state, { nulls: DESK_NULLS, maskText: true }, counts)
   if (plain(value.chat)) {
     value.chat = includeChats
       ? sanitizeTree(value.chat, { nulls: CHAT_NULLS, maskText: true }, counts)
       // Conversation text stays here unless the user chose to include chats.
-      : { ...value.chat, threads: [], activeThreadId: null, threadDrafts: {} }
+      : { threads: [], activeThreadId: null, threadDrafts: {}, ...Object.fromEntries(CHAT_VIEW_FIELDS.filter(key => Object.hasOwn(value.chat, key)).map(key => [key, value.chat[key]])) }
   }
   return value
 }
@@ -714,10 +750,14 @@ export function mapExportError(error) {
 function exactFields(value, keys) {
   return plain(value) && Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key))
 }
-function readPayload(node, objects) {
+function readPayload(node, objects, budget = null) {
   if (!Array.isArray(node.objects) || node.objects.length !== 1 || node.objects[0].role !== 'body') damaged('UNSUPPORTED_CONTENT')
   const bytes = objects.get(node.objects[0].sha256)
   if (!bytes) damaged('MISSING_OBJECT')
+  if (budget) {
+    budget.total += bytes.length
+    if (budget.total > budget.maxBytes) fail('PORTABLE_FILE_TOO_LARGE', 'The file content exceeds the import limit; nothing was imported', 413)
+  }
   let value
   try { value = JSON.parse(UTF8_FATAL.decode(bytes)) } catch { damaged('INVALID_CONTENT') }
   if (!plain(value) || value.v !== 1) damaged('UNSUPPORTED_CONTENT')
@@ -725,12 +765,13 @@ function readPayload(node, objects) {
 }
 const isTitle = value => value === null || typeof value === 'string'
 /** The validated content model of a staged bundle, or PORTABLE_FILE_DAMAGED. */
-function parseBundleContent(manifest, objects) {
+function parseBundleContent(manifest, objects, maxBytes = PORTABLE_LIMITS.maxBundleBytes) {
   if (!Array.isArray(manifest?.roots) || manifest.roots.length !== 1) damaged('UNSUPPORTED_CONTENT')
   const byId = new Map(manifest.nodes.map(node => [node.id, node]))
   const root = byId.get(manifest.roots[0])
   if (!root || root.type !== 'board') damaged('UNSUPPORTED_CONTENT')
-  const top = readPayload(root, objects)
+  const budget = { total: 0, maxBytes }
+  const top = readPayload(root, objects, budget)
   if (top.kind !== KIND.root || !['desk', 'board'].includes(top.scope)) damaged('UNSUPPORTED_CONTENT')
   // Files from before the opt-in extras have no 'extras' and a two-key include.
   const legacy = !Object.hasOwn(top, 'extras')
@@ -752,16 +793,24 @@ function parseBundleContent(manifest, objects) {
     model.desk = top.desk.state
   }
   if (manifest.nodes.length !== root.refs.length + 1) damaged('UNSUPPORTED_CONTENT')
+  const seenBoardIds = new Set()
+  const seenThreadIds = new Set()
   for (const id of root.refs) {
     const node = byId.get(id)
     if (!node || node.id === root.id || node.refs.length) damaged('UNSUPPORTED_CONTENT')
-    const value = readPayload(node, objects)
-    if (node.type === 'board' && value.kind === KIND.board && top.scope === 'desk') model.boards.push(boardPayload(value))
-    else if (node.type === 'chat' && value.kind === KIND.chat) {
+    const value = readPayload(node, objects, budget)
+    if (node.type === 'board' && value.kind === KIND.board && top.scope === 'desk') {
+      const board = boardPayload(value)
+      if (seenBoardIds.has(board.boardId)) damaged('DUPLICATE_ID')
+      seenBoardIds.add(board.boardId)
+      model.boards.push(board)
+    } else if (node.type === 'chat' && value.kind === KIND.chat) {
       if (!exactFields(value, ['kind', 'v', 'clientThreadId', 'title', 'createdAt', 'updatedAt', 'truncated', 'runs'])
           || typeof value.clientThreadId !== 'string' || !value.clientThreadId.trim() || value.clientThreadId.length > 512 || value.clientThreadId.includes('\0')
           || !isTitle(value.title) || typeof value.truncated !== 'boolean' || !Array.isArray(value.runs) || !value.runs.every(plain)
           || ![value.createdAt, value.updatedAt].every(time => time === null || safeTime(time) !== null)) damaged('INVALID_CONTENT')
+      if (seenThreadIds.has(value.clientThreadId)) damaged('DUPLICATE_ID')
+      seenThreadIds.add(value.clientThreadId)
       model.chats.push(value)
     } else if (node.type === 'artifact' && value.kind === KIND.profile) {
       if (!exactFields(value, ['kind', 'v', 'lifecycle', 'body']) || !['active', 'draft'].includes(value.lifecycle) || !plain(value.body)) damaged('INVALID_CONTENT')
@@ -772,6 +821,7 @@ function parseBundleContent(manifest, objects) {
       model[entry.type === 'attachment' ? 'attachments' : 'fileDrafts'].push(entry)
     } else damaged('UNSUPPORTED_CONTENT')
   }
+  if (top.scope === 'desk' && model.desk === null && !model.boards.length) damaged('INVALID_CONTENT')
   matchExtrasManifest(extras, model.attachments, model.fileDrafts, damaged)
   if (hasPrivateKey(model.desk) || hasPrivateKey(model.board?.body) || model.boards.some(item => hasPrivateKey(item.body)) || model.chats.some(item => hasPrivateKey(item.runs)) || model.profiles.some(item => hasPrivateKey(item.body))) {
     fail('PORTABLE_PRIVATE_FIELD', 'The file contains a private field (password, token, key); nothing was imported')
@@ -860,15 +910,73 @@ function planImport(model, { desk, chat, profiles, attachments, fileDrafts }) {
     item.body = cleanBody
   }
   validateImportedBoardTree(boards)
+  const validChatId = value => typeof value === 'string' && Boolean(value.trim()) && value.length <= 512 && !value.includes('\0')
+  const validOptionalChatId = value => value == null || validChatId(value)
+  const validRefList = value => value === undefined || (Array.isArray(value) && value.length <= 10000 && value.every(validChatId))
+  const validChatRefs = input => {
+    const sourceRefs = Array.isArray(input.sourceRefs) ? input.sourceRefs : []
+    const artifacts = Array.isArray(input.artifacts) ? input.artifacts : []
+    const messages = Array.isArray(input.messages) ? input.messages : []
+    const activities = Array.isArray(input.activities) ? input.activities : []
+    const nestedSources = [...messages, ...activities].flatMap(item => [
+      ...(Array.isArray(item?.sourceRefs) ? item.sourceRefs : []),
+      ...(Array.isArray(item?.detail?.sourceRefs) ? item.detail.sourceRefs : []),
+    ])
+    if (!validRefList(input.contextRefs) || !validRefList(input.contextSnapshotIds) || !validRefList(input.context?.contextSnapshotIds)
+        || !validRefList(input.artifactRefs) || !validRefList(input.boardRefs)) return false
+    const packetIds = [...sourceRefs, ...nestedSources].map(ref => ref?.packetId ?? ref?.snapshotId).filter(Boolean)
+    const artifactIds = artifacts.map(item => item?.id).filter(Boolean)
+    const combinedContext = [...(input.contextRefs ?? []), ...(input.contextSnapshotIds ?? []), ...(input.context?.contextSnapshotIds ?? []), ...packetIds]
+    const combinedArtifact = [...(input.artifactRefs ?? []), ...artifactIds]
+    return combinedContext.length <= 10000 && combinedContext.every(validChatId)
+      && combinedArtifact.length <= 10000 && combinedArtifact.every(validChatId)
+  }
+  const fitsDepth = (value, maxDepth, depth = 0) => {
+    if (depth > maxDepth) return false
+    if (!value || typeof value !== 'object') return true
+    if (Array.isArray(value)) return value.every(item => fitsDepth(item, maxDepth, depth + 1))
+    return Object.values(value).every(child => fitsDepth(child, maxDepth, depth + 1))
+  }
   const chatPlans = chats.map(({ source, clientThreadId }) => {
-    const runs = source.runs.map(run => {
+    const seenRunIds = new Set()
+    const seenMessages = new Map()
+    const runs = source.runs.map((run, runIndex) => {
       const clean = sanitizeTree(run, { nulls: CHAT_NULLS, maskText: true }, counts)
       delete clean.clientThreadId
       delete clean.firstSeq
       delete clean.lastSeq
-      if (!Array.isArray(clean.messages) || !clean.messages.every(message => plain(message) && ['user', 'assistant'].includes(message.role) && typeof message.text === 'string')) {
+      if (!Array.isArray(clean.messages) || !validOptionalChatId(clean.requestId) || !validOptionalChatId(clean.localRunId)
+          || !validChatRefs(clean) || !fitsDepth(clean, 62)) {
         damaged('INVALID_CHAT_CONTENT')
       }
+      const duplicateRun = clean.localRunId != null && seenRunIds.has(clean.localRunId)
+      if (clean.localRunId != null) seenRunIds.add(clean.localRunId)
+      const runSlot = clean.localRunId != null ? `explicit:${clean.localRunId}` : `auto:${runIndex}`
+      const effectiveLocalRunId = clean.localRunId ?? `lr-${'0'.repeat(32)}`
+      for (let msgIndex = 0; msgIndex < clean.messages.length; msgIndex++) {
+        const message = clean.messages[msgIndex]
+        if (!plain(message) || !['user', 'assistant'].includes(message.role) || typeof message.text !== 'string'
+            || !validOptionalChatId(message.localMessageId) || !validChatRefs(message)) {
+          damaged('INVALID_CHAT_CONTENT')
+        }
+        if (!duplicateRun) {
+          if (message.localMessageId != null) {
+            const key = `explicit:${message.localMessageId}`
+            const prior = seenMessages.get(key)
+            if (prior && (prior.runSlot !== runSlot || prior.role !== message.role)) damaged('INVALID_CHAT_CONTENT')
+            seenMessages.set(key, { runSlot, role: message.role })
+          } else {
+            const nativeKey = typeof message.id === 'string' ? message.id : typeof message.messageId === 'string' ? message.messageId : String(msgIndex)
+            const key = `derived:${runSlot}\0${nativeKey}`
+            const prior = seenMessages.get(key)
+            if (prior && prior.role !== message.role) damaged('INVALID_CHAT_CONTENT')
+            seenMessages.set(key, { runSlot, role: message.role })
+          }
+        }
+        const effectiveLocalMsgId = message.localMessageId ?? `lm-${'0'.repeat(32)}`
+        jsonBytes({ ...message, localMessageId: effectiveLocalMsgId, localRunId: effectiveLocalRunId, requestId: clean.requestId ?? null, seq: 0 }, MAX_CHAT_RECORD_BYTES, 'PORTABLE_FILE_TOO_LARGE', 'A chat message')
+      }
+      jsonBytes({ ...clean, localRunId: effectiveLocalRunId, requestId: clean.requestId ?? null, firstSeq: 0, lastSeq: 0 }, MAX_CHAT_RECORD_BYTES, 'PORTABLE_FILE_TOO_LARGE', 'A chat run')
       return clean
     })
     const snapshot = { protocolVersion: 2, conversationId: null, truncated: source.truncated, historyComplete: true, runs }
@@ -990,7 +1098,7 @@ export function createPortableService({ desk, chat, profiles, attachments = null
     catch (error) { throw mapReadError(error) }
     let model, plan
     try {
-      model = parseBundleContent(stage.manifest, stage.objects)
+      model = parseBundleContent(stage.manifest, stage.objects, limits.maxBundleBytes)
       if (apply) plan = planImport(model, context)
     } catch (error) { await service.cancelImport({ importId: preview.importId }).catch(() => {}); throw error }
     const summary = summarizeContent(model)

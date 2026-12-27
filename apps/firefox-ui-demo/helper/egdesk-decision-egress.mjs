@@ -217,6 +217,8 @@ export const EGRESS_SITES = Object.freeze({
   'egdesk-browser-open-items.mjs': ['browser_task_record', 'page_text'], // L8 c37: the open task's goal and question, and the message, as yes/no predicates
   'egdesk-real-engine-browser-loop-hook.mjs': ['page_text'], // L8 c34: forwards the product's own browser-entry and step requests of a fixture turn (a logging wrapper; it declares nothing of its own)
   'egdesk-context-setup.mjs': ['speech_history', 'topic_history', 'memory_page', 'run_text: the person\'s message and, when EGDESK_MEMBRAIN_RECENT_CONTEXT is on, as context only up to 3 earlier human messages of the same conversation (500 characters each, never an Agent\'s words, never another conversation)'],
+  // Memory step 3 (switch EGDESK_CONTEXT_TOPIC_TWO_PASS, provisional name, default off): the second choice of the same turn, under the same client, consent and budget as egdesk-context-setup.mjs above.
+  'egdesk-context-two-pass.mjs': ['memory_page: the opening (at most 600 characters, secrets masked) of at most 6 ontology records whose title and summary the first request already showed; never a folder file, a place card, a Board, a selected source or past talk', 'previous_reply', 'run_text: the person\'s message'],
   // Round k (L76): MemBrain's structure judgment for a plan change: the person's message (run_text) and the plan's parts and same-type concept labels from the ontology (memory_page), the same
   // classes the plan-change proposal (planTimelineTransition, above) already sends for that proposal. Nothing is written by the call.
   // Round m (L171): the screen -> code -> data walk (EGDESK_SCREEN_CONTEXT, default off): the person's message (run_text, plus up to 3 earlier human messages as context only when passed) and LABELS of the static code map (screen areas, element testids, file#function names, endpoint paths, table names) and of the visible windows' kinds and titles from the screen snapshot. No database row value and no file text is ever sent; recent rows are read only afterwards to write the packet. Nothing is written by the call.
@@ -312,5 +314,7 @@ export const EGRESS_SITES = Object.freeze({
   'egdesk-working-memory-gate.mjs': ['terminal_output', 'page_text', 'topic_history'],
   // Round 2026-12-17: Two-Layer Visual & Decision-Model Self-Inspection Engine (Layer B blind element-by-element critique).
   // Runs only after Layer A deterministic DOM/SVG geometry passes; strips author self-excuses, PII, secrets, and local host paths before dispatch.
+  // Flag EGDESK_DECISION_RELAY (default off): POST /v1/decision/select, asked by a local program outside EG-Desk (the dev-wiki plugin) with its own conversation's words and its own wiki's pages.
+  'egdesk-decision-relay.mjs': ['run_text: the caller\'s own message or the work it hands on', 'memory_page: titles and the first 500 characters of the pages of the shared dev wiki (agent:egdesk-dev-wiki) only', 'previous_reply: the end of the assistant message before it; every text is masked, and a message with a key or token in it is refused before any request'],
   'egdesk-visual-decision-audit.mjs': ['canvas_text: sanitized visual element inventory (E1..En), board topography summary, and caller-supplied goal/evidenceItems only; secrets, PII, local host paths, and author self-excuses stripped before dispatch'],
 })

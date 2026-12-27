@@ -7,8 +7,11 @@ import vm from 'node:vm'
 import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { createEGDeskFileService, DEFAULT_SEARCH_IGNORES, lineDiff } from './egdesk-file-service.mjs'
+import { openEGDeskManagedDraftStore } from './egdesk-managed-drafts.mjs'
 import { createEGDeskGitReview } from './egdesk-git-review.mjs'
 import { createEGDeskFileView, createEGDeskGitStateIndex, EGDESK_GIT_STATE_LABELS, loadEGDeskFileViewPart, normalizeFileChangedEvent, parentFolderOf, suggestEGDeskCopyName } from '../overlay/resources/EGDeskFileView.sys.mjs'
+import { fileImageInfo } from '../overlay/resources/EGDeskFilePicture.sys.mjs'
+import * as FileCardState from '../overlay/resources/EGDeskFileCardState.sys.mjs'
 import * as DiffView from '../overlay/resources/EGDeskDiffView.sys.mjs'
 import * as RunResult from '../overlay/resources/EGDeskRunResult.sys.mjs'
 import * as ChangeReview from '../overlay/resources/EGDeskChangeReview.mjs'
@@ -287,11 +290,13 @@ test('FileView uses document timers without module-global timers, preserving deb
   const source = await fs.readFile(new URL('../overlay/resources/EGDeskFileView.sys.mjs', import.meta.url), 'utf8')
   const context = vm.createContext({})
   assert.equal(vm.runInContext('typeof setTimeout + "/" + typeof clearTimeout', context), 'undefined/undefined')
-  // The view imports the CodeMirror adapter and shared error-text helper; inline both (no imports of their own) so the
+  // The view imports the CodeMirror adapter, shared error-text helper and picture viewer; inline them (no imports of their own) so the
   // view runs with its textarea fallback when no bundle loader is given, as in production.
   const adapter = await fs.readFile(new URL('../overlay/resources/EGDeskCodeEditor.sys.mjs', import.meta.url), 'utf8')
   const errorTextHelper = await fs.readFile(new URL('../overlay/resources/EGDeskErrorText.sys.mjs', import.meta.url), 'utf8')
+  const pictureViewer = await fs.readFile(new URL('../overlay/resources/EGDeskFilePicture.sys.mjs', import.meta.url), 'utf8')
   const implementation = source
+    .replace(/^import \{[^}]*\} from '\.\/EGDeskFilePicture\.sys\.mjs'\n/m, () => pictureViewer.replace(/^export /gm, '') + '\n')
     .replace(/^import \{[^}]*\} from '\.\/EGDeskCodeEditor\.sys\.mjs'\n/m, () => adapter.replace(/^export /gm, '') + '\n')
     .replace(/^import \{[^}]*\} from '\.\/EGDeskErrorText\.sys\.mjs'\n/m, () => errorTextHelper.replace(/^export /gm, '') + '\n')
     .replace(/^export /gm, '').replaceAll('import.meta.url', JSON.stringify('file:///EGDeskFileView.sys.mjs'))
@@ -624,6 +629,45 @@ test('Save As suggests a copy name with the original extension and retains creat
   assert.deepEqual(options, { defaultName: 'source 사본.txt', createOnly: true })
   assert.equal(view.snapshot().draftId, 'draft')
   await view.close()
+})
+
+test('A file whose text is past the 8 MB a copy may hold opens for reading only and says why; the next file can be edited again', async () => {
+  const long = '가'.repeat(2_900_000) // about 5.5 MB as an old Korean program saves it, 8.3 MB as a copy
+  const texts = { long, short: '가나다' }, writes = []
+  const { view } = uiFixture({
+    readFile: async ({ fileId }) => ({ name: `${fileId}.csv`, size: 5_800_000, sha256: 'a'.repeat(64), diskRevision: `source-${fileId}`, kind: 'text', text: texts[fileId], encoding: 'cp949' }),
+    createDraft: async ({ fileId }) => ({ id: `draft-${fileId}`, fileId, head: 'h0', text: texts[fileId], baseText: texts[fileId], bufferRevision: 0, savedRevision: 0, sourceRevision: `source-${fileId}` }),
+    updateDraft: async ({ draftId, text }) => { writes.push(text); return { id: draftId, fileId: 'short', head: 'h1', text, baseText: texts.short, bufferRevision: 1, savedRevision: 0 } },
+  })
+  const editor = view.element.querySelector('textarea'), why = '이 파일은 글로 풀면 8MB를 넘어, 여기서는 읽기만 할 수 있습니다.'
+  // a text that cannot be written in when the cursor comes does not keep it
+  const cursorCame = [], focus = editor.focus; editor.focus = function (...args) { cursorCame.push(editor.readOnly); return focus?.apply(this, args) }
+  await view.openFile('long')
+  assert.equal(editor.value, long, 'the whole text is there to read')
+  assert.equal(editor.readOnly, true)
+  assert.ok(view.element.textContent.includes(why))
+  await view.openFile('short')
+  assert.equal(editor.readOnly, false)
+  assert.equal(view.element.textContent.includes(why), false)
+  assert.deepEqual(cursorCame, [true, false], 'each file is read-only or not before the cursor goes into it')
+  await view.close()
+  assert.deepEqual(writes, [])
+})
+
+test('Save As says when a letter the old Korean encoding does not have made the new file UTF-8, and nothing of it otherwise', async () => {
+  for (const encodingChanged of [{ from: 'cp949', to: 'utf-8', missing: '😀' }, undefined]) {
+    const { view } = uiFixture({
+      createDraft: async ({ fileId }) => ({ id: `draft-${fileId}`, fileId, head: 'h0', text: 'start', baseText: 'start', bufferRevision: 0, savedRevision: 0, saveAsAvailable: true }),
+      saveAs: async () => ({ targetName: '정산 사본.csv', resourceId: 'new-file', ...(encodingChanged ? { encodingChanged } : {}) }),
+    }, { chooseSaveAs: async () => ({ directoryId: 'directory', fileName: '정산 사본.csv' }) })
+    await view.openFile('file')
+    view.element.querySelector('.egdesk-file-save-as-button').click()
+    for (let index = 0; index < 8; index++) await nextTurn()
+    const said = view.element.textContent
+    assert.match(said, /새 파일 정산 사본\.csv 저장됨/)
+    assert.equal(said.includes("'😀' 글자는 원래 파일의 옛 한글 방식에 없어 UTF-8로 저장했습니다."), !!encodingChanged)
+    await view.close()
+  }
 })
 
 test('Save As partial or uncertain result warns about the target and keeps the draft without automatic retry', async () => {
@@ -1018,21 +1062,23 @@ test('File tree watcher refresh reopens the exact managed draft after create-onl
   assert.equal(editor.value, edited)
   assert.equal(store.records.size, 2, 'no duplicate draft for the original')
 
-  // A fresh tree binding must not resurrect the previous tree's draft, even
-  // when the helper still knows the same authorized opaque root.
+  // A folder connected anew gives the very same file back its draft, on the
+  // handle just granted; the old handle is never used for it again.
   await view.openRoot(rootHandle)
-  row('source.md').click(); await waitFor(() => editor.value === base)
-  assert.notEqual(view.snapshot().draftId, original.draftId)
+  row('source.md').click(); await waitFor(() => view.snapshot().draftId && editor.value === edited)
+  assert.equal(view.snapshot().draftId, original.draftId)
+  assert.notEqual(view.snapshot().fileId, original.fileId)
   const renewed = view.snapshot()
 
   // Reauthorization of the same folder still issues a distinct root grant.
   const otherRoot = await service.registerRoot(root)
   await view.openRoot(otherRoot)
-  row('source.md').click(); await waitFor(() => editor.value === base)
-  assert.notEqual(view.snapshot().draftId, renewed.draftId)
-  assert.notEqual(view.snapshot().draftId, original.draftId)
+  row('source.md').click(); await waitFor(() => view.snapshot().draftId && editor.value === edited)
+  assert.equal(view.snapshot().draftId, original.draftId)
+  assert.notEqual(view.snapshot().fileId, renewed.fileId)
+  assert.equal((await service.readDraft({ draftId: original.draftId })).rootId, otherRoot.rootId)
   await view.openRoot(rootHandle)
-  row('source.md').click(); await waitFor(() => editor.value === base)
+  row('source.md').click(); await waitFor(() => view.snapshot().draftId && editor.value === edited)
 
   // Keep the old inode alive so the same-bytes replacement cannot reuse it.
   await fs.rename(source, path.join(root, 'moved.md'))
@@ -1045,8 +1091,8 @@ test('File tree watcher refresh reopens the exact managed draft after create-onl
   const moved = view.snapshot()
   await fs.unlink(source)
   await fs.writeFile(source, base)
-  await refresh('source.md')
-  row('source.md').click(); await waitFor(() => view.snapshot().fileId !== moved.fileId)
+  await view.openRoot(rootHandle)
+  row('source.md').click(); await waitFor(() => view.snapshot().fileId && view.snapshot().fileId !== moved.fileId)
   assert.notEqual(view.snapshot().draftId, original.draftId)
   assert.equal(editor.value, base)
   await assert.rejects(service.readFile({ fileId: original.fileId }), { code: 'RESOURCE_CHANGED' })
@@ -1320,7 +1366,7 @@ test('File view compares the changed source without offering overwrite; explicit
   }), { parts: { diffView: DiffView }, chooseSaveAs: async options => { assert.equal(options.createOnly, true); return { directoryId: 'dest', fileName: 'copy.txt' } } })
   await view.openFile('file')
   assert.equal(view.element.querySelector('.egdesk-file-save-original-button'), null)
-  assert.match(view.element.querySelector('.egdesk-file-source-save-notice').textContent, /안전하게 덮어쓸 수 없습니다/)
+  assert.match(view.element.querySelector('.egdesk-file-source-save-notice').textContent, /^원본 파일은 여기서 바뀌지 않습니다\. 고친 글은 '작업사본 저장'이나 '다른 이름으로 새 파일 저장'으로 남겨 주세요\.$/)
   const editor = view.element.querySelector('textarea')
   editor.value = 'mine\n'; editor.fire('input')
   setDisk({ text: 'theirs\n', sha256: 'd'.repeat(64) })
@@ -1524,4 +1570,795 @@ test('terminal project command: quoted folder, one-line commands only, marker-bo
   assert.deepEqual([(await waiting).status, (await waiting).exitCode], ['unknown', null])
   const refused = TerminalState.createTerminalScriptRun({ write: async () => ({ ok: false, code: 'TERMINAL_INPUT_INACTIVE' }), command: 'ls', nonce, schedule: () => 1, cancel: () => {} })
   assert.deepEqual([(await refused.start()).status, (await refused.result).code], ['not-started', 'TERMINAL_INPUT_INACTIVE'])
+})
+
+test('text typed here survives a change made to the file outside, and the open file stays marked', async t => {
+  const { root, rootHandle, service } = await fixture(t, { gitReview: {} })
+  const file = path.join(root, 'memo.md')
+  const other = path.join(root, 'other.md')
+  await fs.writeFile(file, 'first\n')
+  await fs.writeFile(other, 'other\n')
+  await fs.writeFile(path.join(root, 'big.txt'), Buffer.alloc(9 * 1024 * 1024, 'a'))
+  const document = fakeDocument()
+  const view = createEGDeskFileView({ document, service })
+  document.body.append(view.element)
+  t.after(() => view.close())
+  const status = view.element.querySelector('.egdesk-file-status')
+  const editor = view.element.querySelector('textarea')
+  const row = name => treeItemNamed(view.element, name)
+  const waitFor = async predicate => {
+    for (let attempt = 0; attempt < 200 && !predicate(); attempt++) await new Promise(resolve => setTimeout(resolve, 5))
+    assert.ok(predicate(), status.textContent)
+  }
+  const refresh = async name => {
+    assert.equal(view.onFileChanged({ rootId: rootHandle.rootId, relativePath: name, change: 'rename' }), true)
+    await view.flushFileChanges()
+  }
+  const openOther = async () => { row('other.md').click(); await waitFor(() => editor.value === 'other\n') }
+
+  await view.openRoot(rootHandle)
+  row('memo.md').click(); await waitFor(() => editor.value === 'first\n')
+  editor.value = 'first\nmine\n'; editor.fire('input')
+  view.element.querySelector('.egdesk-file-save-button').click()
+  await waitFor(() => view.snapshot().savedRevision === 1)
+  const mine = view.snapshot().draftId
+
+  // Written in place, as many editors do.
+  await fs.writeFile(file, 'outside\n')
+  await refresh('memo.md')
+  row('memo.md').click(); await waitFor(() => /작업사본을 열었습니다/.test(status.textContent))
+  assert.equal(editor.value, 'first\nmine\n')
+  assert.equal(view.snapshot().draftId, mine)
+  assert.equal(status.textContent, '작업사본을 열었습니다. 원본이 열 때와 다릅니다.')
+  assert.equal(row('memo.md').getAttribute('aria-selected'), 'true')
+  assert.notEqual(row('other.md').getAttribute('aria-selected'), 'true')
+
+  // Replaced by a new file, as other editors do.
+  await openOther()
+  assert.notEqual(row('memo.md').getAttribute('aria-selected'), 'true')
+  await fs.writeFile(path.join(root, 'memo.tmp'), 'replaced\n')
+  await fs.rename(path.join(root, 'memo.tmp'), file)
+  await refresh('memo.md')
+  row('memo.md').click(); await waitFor(() => /작업사본을 열었습니다/.test(status.textContent) && view.snapshot().draftId === mine)
+  assert.equal(editor.value, 'first\nmine\n')
+  assert.equal(await fs.readFile(file, 'utf8'), 'replaced\n')
+
+  // The list was not read again, so the row still has its old handle.
+  await openOther()
+  await fs.writeFile(other, 'other later\n')
+  row('other.md').click(); await waitFor(() => editor.value === 'other later\n')
+  editor.value = 'other mine\n'; editor.fire('input')
+  await view.flush()
+  await fs.writeFile(other, 'other\n')
+  row('memo.md').click(); await waitFor(() => view.snapshot().draftId === mine)
+  row('other.md').click(); await waitFor(() => editor.value === 'other mine\n')
+  assert.equal(status.textContent, '작업사본을 열었습니다. 원본이 열 때와 다릅니다.')
+  await fs.writeFile(path.join(root, 'plain.md'), 'other\n')
+  await refresh('plain.md')
+
+  // Nothing typed: the file as it is now.
+  row('plain.md').click(); await waitFor(() => editor.value === 'other\n')
+  await fs.writeFile(path.join(root, 'plain.md'), 'plain now\n')
+  await refresh('plain.md')
+  row('plain.md').click(); await waitFor(() => editor.value === 'plain now\n')
+
+  // A file over the limit says so in the user's language.
+  row('big.txt').click()
+  const error = view.element.querySelector('[role="alert"]')
+  await waitFor(() => !error.hidden)
+  assert.equal(error.textContent, '파일이 허용된 크기를 넘습니다.')
+})
+
+test('a file with Windows line ends is not changed by opening it, and an edit keeps them', async t => {
+  const { root, rootHandle, service } = await fixture(t, { gitReview: {} })
+  await fs.writeFile(path.join(root, 'table.csv'), 'a,b\r\n1,2\r\n')
+  await fs.writeFile(path.join(root, 'mixed.txt'), 'a\r\nb\nc')
+  const document = fakeDocument()
+  const view = createEGDeskFileView({ document, service })
+  document.body.append(view.element)
+  t.after(() => view.close())
+  const status = view.element.querySelector('.egdesk-file-status')
+  const editor = view.element.querySelector('textarea')
+  // A real textarea only ever gives back \n.
+  let raw = ''
+  Object.defineProperty(editor, 'value', { configurable: true, get: () => raw, set: text => { raw = String(text).replace(/\r\n?/g, '\n') } })
+  const waitFor = async predicate => {
+    for (let attempt = 0; attempt < 200 && !predicate(); attempt++) await new Promise(resolve => setTimeout(resolve, 5))
+    assert.ok(predicate(), status.textContent)
+  }
+  await view.openRoot(rootHandle)
+  for (const name of ['mixed.txt', 'table.csv']) {
+    treeItemNamed(view.element, name).click(); await waitFor(() => /작업사본을 열었습니다/.test(status.textContent) && raw.startsWith('a'))
+    assert.equal(view.snapshot().dirty, false, name)
+    assert.equal(await view.flush(), undefined)
+  }
+  await waitFor(() => raw === 'a,b\n1,2\n')
+  const { draftId } = view.snapshot()
+  assert.equal((await service.readDraft({ draftId })).text, 'a,b\r\n1,2\r\n')
+  editor.value = 'a,b\n1,2\n3,4\n'; editor.fire('input')
+  await view.flush()
+  assert.equal((await service.readDraft({ draftId })).text, 'a,b\r\n1,2\r\n3,4\r\n')
+  editor.value = ''; editor.fire('input'); await view.flush()
+  editor.value = 'c\nd'; editor.fire('input'); await view.flush()
+  assert.equal((await service.readDraft({ draftId })).text, 'c\r\nd')
+})
+
+test('text typed just before or while a changed file is opened again stays on screen', async t => {
+  const pause = ms => new Promise(resolve => setTimeout(resolve, ms))
+  for (const [name, listed, during, replaced] of [
+    ['typed just before, list read again', true, false, false],
+    ['typed just before, file replaced', true, false, true],
+    ['typed while the copy is made, same handle', false, true, false],
+    ['typed while the copy is made, list read again', true, true, false],
+    ['typed while the copy is made, file replaced', true, true, true],
+  ]) {
+    const { root, rootHandle, service } = await fixture(t, { gitReview: {} })
+    const file = path.join(root, 'memo.md')
+    await fs.writeFile(file, 'first\n')
+    await fs.writeFile(path.join(root, 'other.md'), 'other\n')
+    let making = null, release = null
+    const slow = { ...service, createDraft: async input => {
+      const made = await service.createDraft(input)
+      if (making) { making(); making = null; await new Promise(resolve => { release = resolve }) }
+      return made
+    } }
+    const document = fakeDocument()
+    const view = createEGDeskFileView({ document, service: slow })
+    document.body.append(view.element)
+    t.after(() => view.close())
+    const status = view.element.querySelector('.egdesk-file-status')
+    const editor = view.element.querySelector('textarea')
+    const row = file => treeItemNamed(view.element, file)
+    const waitFor = async predicate => {
+      for (let attempt = 0; attempt < 200 && !predicate(); attempt++) await pause(5)
+      assert.ok(predicate(), name + ': ' + status.textContent + ' / ' + editor.value)
+    }
+    await view.openRoot(rootHandle)
+    row('memo.md').click(); await waitFor(() => editor.value === 'first\n')
+    const mine = view.snapshot().draftId
+    const type = () => { editor.value = 'first\nmine\n'; editor.fire('input') }
+    if (!during) type()
+    if (replaced) { await fs.writeFile(file + '.tmp', 'outside\n'); await fs.rename(file + '.tmp', file) }
+    else await fs.writeFile(file, 'outside\n')
+    if (listed) {
+      view.onFileChanged({ rootId: rootHandle.rootId, relativePath: 'memo.md', change: 'rename' })
+      await view.flushFileChanges()
+    }
+    const started = during ? new Promise(resolve => { making = resolve }) : null
+    row('memo.md').click()
+    if (during) { await started; type(); release() }
+    await waitFor(() => /작업사본을 열었습니다/.test(status.textContent) && status.textContent.includes('다릅니다'))
+    assert.equal(editor.value, 'first\nmine\n', name)
+    assert.equal(view.snapshot().draftId, mine, name)
+    assert.equal(view.snapshot().sourceConnection, replaced ? 'reconnect-required' : 'connected', name)
+    row('other.md').click(); await waitFor(() => editor.value === 'other\n')
+    row('memo.md').click(); await waitFor(() => editor.value === 'first\nmine\n')
+    assert.equal((await service.readDraft({ draftId: mine })).text, 'first\nmine\n', name)
+    assert.equal(await fs.readFile(file, 'utf8'), 'outside\n', name)
+  }
+})
+
+test('editing one line leaves the line ends of the others as they were', async t => {
+  const { root, rootHandle, service } = await fixture(t, { gitReview: {} })
+  const document = fakeDocument()
+  const view = createEGDeskFileView({ document, service })
+  document.body.append(view.element)
+  t.after(() => view.close())
+  const editor = view.element.querySelector('textarea')
+  let raw = ''
+  Object.defineProperty(editor, 'value', { configurable: true, get: () => raw, set: text => { raw = String(text).replace(/\r\n?/g, '\n') } })
+  const mixed = 'a\r\nb\nc\rd\r\n'
+  const cases = {
+    'mixed.txt': [mixed, [
+      ['a\nb!\nc\nd\n', 'a\r\nb!\nc\rd\r\n'], // one line edited
+      ['a\nb!\nnew\nc\nd\n', 'a\r\nb!\nnew\nc\rd\r\n'], // a line added
+      ['a\nb!\nc\nd\n', 'a\r\nb!\nc\rd\r\n'], // and removed
+      ['a\nb!c\nd\n', 'a\r\nb!c\rd\r\n'], // two lines joined
+      ['top\na\nb!c\nd\n', 'top\r\na\r\nb!c\rd\r\n'], // added at the top
+      ['top\na\nb!c\nd\nend\n', 'top\r\na\r\nb!c\rd\r\nend\r\n'], // and at the end
+      ['a\nb\nc\nd\n', mixed], // put back by hand
+    ]],
+    'cr.txt': ['a\rb\r', [['a\nb!\n', 'a\rb!\r'], ['a\nb!\nc\n', 'a\rb!\rc\r'], ['', ''], ['x\ny', 'x\ry']]],
+    'lf.txt': ['a\nb\n', [['a\nb!\n', 'a\nb!\n']]],
+  }
+  for (const [name, [text]] of Object.entries(cases)) await fs.writeFile(path.join(root, name), text)
+  await view.openRoot(rootHandle)
+  for (const [name, [text, edits]] of Object.entries(cases)) {
+    const previous = view.snapshot().draftId
+    treeItemNamed(view.element, name).click()
+    for (let attempt = 0; attempt < 200 && view.snapshot().draftId === previous; attempt++) await new Promise(resolve => setTimeout(resolve, 5))
+    assert.notEqual(view.snapshot().draftId, previous, name)
+    assert.equal(view.snapshot().dirty, false, name)
+    for (const [typed, wanted] of edits) {
+      raw = typed; editor.fire('input'); await view.flush()
+      assert.equal((await service.readDraft({ draftId: view.snapshot().draftId })).text, wanted, name + ' ' + JSON.stringify(typed))
+      assert.equal(view.snapshot().originalDirty, wanted !== text, name)
+    }
+  }
+})
+
+test('text typed into a file is there again when a link, the list or a search opens the file', async t => {
+  const pause = ms => new Promise(resolve => setTimeout(resolve, ms))
+  for (const outside of [false, true]) for (const looked of [false, true]) for (const first of ['link', 'row', 'search']) for (const again of ['link', 'row', 'search']) {
+    const name = (looked ? 'looked at, ' : '') + first + ' then ' + again + (outside ? ', changed outside' : '')
+    const { root, rootHandle, service } = await fixture(t, { gitReview: {} })
+    await fs.writeFile(path.join(root, 'memo.md'), 'first\n')
+    await fs.writeFile(path.join(root, 'other.md'), 'other\n')
+    const document = fakeDocument()
+    const view = createEGDeskFileView({ document, service })
+    document.body.append(view.element)
+    t.after(() => view.close())
+    const editor = view.element.querySelector('textarea')
+    const waitFor = async predicate => {
+      for (let attempt = 0; attempt < 200 && !predicate(); attempt++) await pause(5)
+      assert.ok(predicate(), name + ': ' + view.element.querySelector('.egdesk-file-status').textContent + ' / ' + editor.value)
+    }
+    const open = async way => {
+      if (way === 'link') return assert.equal(await view.openAt({ path: 'memo.md', line: 1 }), true, name)
+      if (way === 'row') return treeItemNamed(view.element, 'memo.md').click()
+      view.element.querySelector('.egdesk-file-search-input').value = 'memo'
+      view.element.querySelector('.egdesk-file-search').fire('submit')
+      await waitFor(() => view.element.querySelector('.egdesk-file-search-result'))
+      view.element.querySelector('.egdesk-file-search-result').click()
+    }
+    await view.openRoot(rootHandle)
+    if (looked) for (const way of ['row', 'link']) {
+      await open(way); await waitFor(() => editor.value === 'first\n')
+      treeItemNamed(view.element, 'other.md').click(); await waitFor(() => editor.value === 'other\n')
+    }
+    await open(first); await waitFor(() => editor.value === 'first\n')
+    const mine = view.snapshot().draftId
+    assert.equal(view.hasEditedCopy({ rootId: rootHandle.rootId, relativePath: 'memo.md' }), false, name)
+    editor.value = 'first\nmine\n'; editor.fire('input')
+    assert.equal(view.hasEditedCopy({ rootId: rootHandle.rootId, relativePath: 'memo.md' }), true, name)
+    treeItemNamed(view.element, 'other.md').click(); await waitFor(() => editor.value === 'other\n')
+    if (outside) await fs.writeFile(path.join(root, 'memo.md'), 'outside\n')
+    await open(again); await waitFor(() => editor.value !== 'other\n')
+    assert.equal(editor.value, 'first\nmine\n', name)
+    assert.equal(view.snapshot().draftId, mine, name)
+    assert.equal(view.snapshot().originalDirty, true, name)
+    assert.equal(view.element.querySelector('.egdesk-file-status').textContent.includes('다릅니다'), outside, name)
+  }
+})
+
+test('text of a restored card is there again when a link, the list or a search opens the file', async t => {
+  const pause = ms => new Promise(resolve => setTimeout(resolve, ms))
+  for (const outside of ['', 'written', 'replaced']) for (const way of ['link', 'row', 'search']) {
+    const name = way + ' ' + outside
+    const { root, rootHandle, service } = await fixture(t, { gitReview: {} })
+    const file = path.join(root, 'notes', 'memo.md')
+    await fs.mkdir(path.dirname(file)); await fs.writeFile(file, 'first\n'); await fs.writeFile(path.join(root, 'other.md'), 'other\n')
+    const start = async () => {
+      const document = fakeDocument(), view = createEGDeskFileView({ document, service })
+      document.body.append(view.element); t.after(() => view.close())
+      await view.openRoot(rootHandle)
+      return { view, editor: view.element.querySelector('textarea') }
+    }
+    const before = await start()
+    await before.view.openAt({ path: 'notes/memo.md' })
+    before.editor.value = 'first\nmine\n'; before.editor.fire('input'); await before.view.flush()
+    const { draftId } = before.view.snapshot()
+    await before.view.close()
+    if (outside === 'written') await fs.writeFile(file, 'outside\n')
+    if (outside === 'replaced') { await fs.writeFile(file + '.tmp', 'outside\n'); await fs.rename(file + '.tmp', file) }
+    const { view, editor } = await start()
+    const waitFor = async predicate => {
+      for (let attempt = 0; attempt < 200 && !predicate(); attempt++) await pause(5)
+      assert.ok(predicate(), name + ': ' + view.element.querySelector('.egdesk-file-status').textContent + ' / ' + editor.value)
+    }
+    await view.restoreDraft({ draftId })
+    assert.equal(editor.value, 'first\nmine\n', name)
+    assert.equal(view.hasEditedCopy({ rootId: rootHandle.rootId, relativePath: 'notes/memo.md' }), true, name)
+    treeItemNamed(view.element, 'other.md').click(); await waitFor(() => editor.value === 'other\n')
+    if (way === 'link') await view.openAt({ path: 'notes/memo.md' })
+    else if (way === 'row') {
+      treeItemNamed(view.element, 'notes').click(); await waitFor(() => treeItemNamed(view.element, 'memo.md'))
+      treeItemNamed(view.element, 'memo.md').click()
+    } else {
+      view.element.querySelector('.egdesk-file-search-input').value = 'memo'
+      view.element.querySelector('.egdesk-file-search').fire('submit')
+      await waitFor(() => view.element.querySelector('.egdesk-file-search-result'))
+      view.element.querySelector('.egdesk-file-search-result').click()
+    }
+    await waitFor(() => editor.value !== 'other\n')
+    assert.equal(editor.value, 'first\nmine\n', name)
+    assert.equal(view.snapshot().draftId, draftId, name)
+  }
+})
+
+test('after a restart, connecting the folder again brings back text typed into the same file only', async t => {
+  for (const [name, change, takesBack] of [
+    ['same file', async () => {}, true],
+    ['changed outside', file => fs.writeFile(file, 'outside\n'), false],
+    ['same words in a new file', async file => { await fs.rename(file, file + '.old'); await fs.writeFile(file, 'first\n') }, false],
+    ['another folder with the same name and words', null, false],
+  ]) {
+    const { root, rootHandle, service, store } = await fixture(t, { gitReview: {} })
+    const file = path.join(root, 'memo.md')
+    await fs.writeFile(file, 'first\n'); await fs.writeFile(path.join(root, 'other.md'), 'other\n')
+    const start = files => {
+      const document = fakeDocument(), view = createEGDeskFileView({ document, service: files, chooseRoot: async () => null })
+      document.body.append(view.element); t.after(() => view.close())
+      return { view, editor: view.element.querySelector('textarea'), left: view.element.querySelector('.egdesk-file-left-copy-button') }
+    }
+    const before = start(service)
+    await before.view.openRoot(rootHandle); await before.view.openAt({ path: 'memo.md' })
+    before.editor.value = 'first\nmine\n'; before.editor.fire('input'); await before.view.flush()
+    const { draftId } = before.view.snapshot()
+    await before.view.close()
+
+    const again = createEGDeskFileService({ draftStore: store, gitReview: {} }), { view, editor, left } = start(again)
+    const waitFor = async predicate => {
+      for (let attempt = 0; attempt < 200 && !predicate(); attempt++) await new Promise(resolve => setTimeout(resolve, 5))
+      assert.ok(predicate(), name + ': ' + view.element.querySelector('.egdesk-file-status').textContent + ' / ' + editor.value)
+    }
+    await view.restoreDraft({ draftId })
+    assert.equal(editor.value, 'first\nmine\n', name); assert.equal(left.hidden, true, name)
+    let folder = root
+    if (change) await change(file)
+    else { folder = await fs.mkdtemp(path.join(os.tmpdir(), 'egdesk-file-other-')); t.after(() => fs.rm(folder, { recursive: true, force: true })); await fs.writeFile(path.join(folder, 'memo.md'), 'first\n'); await fs.writeFile(path.join(folder, 'other.md'), 'other\n') }
+    await view.openRoot(await again.registerRoot(folder))
+    assert.equal(left.hidden, false, name + ': the typed text is never out of reach')
+    const words = await fs.readFile(path.join(folder, 'memo.md'), 'utf8')
+    treeItemNamed(view.element, 'memo.md').click(); await waitFor(() => view.snapshot().draftId)
+    if (takesBack) {
+      assert.equal(editor.value, 'first\nmine\n', name)
+      assert.equal(view.snapshot().draftId, draftId, name)
+      assert.equal(view.snapshot().sourceConnection, 'connected', name)
+      assert.equal(left.hidden, true, name)
+    } else {
+      assert.equal(editor.value, words, name)
+      assert.notEqual(view.snapshot().draftId, draftId, name)
+      assert.equal(left.hidden, false, name); assert.equal(left.title, 'memo.md', name)
+      assert.equal((await again.readDraft({ draftId })).text, 'first\nmine\n', name)
+      left.click(); await waitFor(() => view.snapshot().draftId === draftId)
+      assert.equal(editor.value, 'first\nmine\n', name)
+      assert.equal(left.hidden, true, name)
+      treeItemNamed(view.element, 'memo.md').click(); await waitFor(() => editor.value === words)
+    }
+    treeItemNamed(view.element, 'other.md').click(); await waitFor(() => editor.value === 'other\n')
+    assert.equal(left.hidden, true, name + ': an unrelated file says nothing')
+    assert.equal(await fs.readFile(path.join(folder, 'memo.md'), 'utf8'), words, name)
+  }
+})
+
+test('several words narrow a name search by the folders a file is in, and results come in reading order', async t => {
+  const { root, rootHandle, service } = await fixture(t, { gitReview: {} })
+  for (const company of ['한빛전기', '하늘테크']) for (const month of ['12월', '2월', '10월']) {
+    await fs.mkdir(path.join(root, company, month), { recursive: true })
+    await fs.writeFile(path.join(root, company, month, '견적서.md'), '')
+    await fs.writeFile(path.join(root, company, month, '사진.png'), '')
+  }
+  const names = async query => (await service.search({ rootId: rootHandle.rootId, query })).matches.map(match => match.relativePath)
+  assert.deepEqual(await names('한빛전기 12월 견적서'), [path.join('한빛전기', '12월', '견적서.md')])
+  assert.deepEqual(await names('한빛전기/12월'), [path.join('한빛전기', '12월')])
+  assert.deepEqual(await names('한빛전기 견적서'), ['2월', '10월', '12월'].map(month => path.join('한빛전기', month, '견적서.md')))
+  assert.deepEqual(await names('한빛전기 없는말'), [])
+  assert.deepEqual(await names('한빛전기'), ['한빛전기'], 'one word still means the name itself')
+})
+
+test('several words narrow a name search inside a git work tree too', async t => {
+  const { root, service, put } = await gitFixture(t)
+  await put('한빛전기/12월/견적서.md', '')
+  await put('하늘테크/12월/견적서.md', '')
+  const rootHandle = await service.registerRoot(root)
+  const found = await service.search({ rootId: rootHandle.rootId, query: '한빛전기 견적서' })
+  assert.deepEqual([found.source, found.matches.map(match => match.relativePath)], ['git-index', [path.join('한빛전기', '12월', '견적서.md')]])
+})
+
+test('content search reaches a deep file past many others before it gives up', async t => {
+  let clock = 0
+  // Every look at the clock costs 20 ms: a busy disk, without waiting for one.
+  const { root, rootHandle, service } = await fixture(t, { gitReview: {}, now: () => (clock += 20) })
+  await fs.mkdir(path.join(root, '많이')); await fs.mkdir(path.join(root, '거래처', '12월', '통화'), { recursive: true })
+  await Promise.all(Array.from({ length: 120 }, (_, index) => fs.writeFile(path.join(root, '많이', `${index}.md`), 'x\n')))
+  await fs.writeFile(path.join(root, '거래처', '12월', '통화', '메모.txt'), '설치비 확인\n')
+  const found = await service.searchContents({ rootId: rootHandle.rootId, query: '설치비' })
+  assert.deepEqual([found.matches.map(match => match.relativePath), found.truncated], [['거래처/12월/통화/메모.txt'], false])
+})
+
+test('File view says a search is under way until its answer comes', async t => {
+  let answer
+  const service = { ...treeService(), search: () => new Promise(resolve => { answer = resolve }) }
+  const document = fakeDocument()
+  const view = createEGDeskFileView({ document, service })
+  document.body.append(view.element)
+  t.after(() => view.close())
+  await view.openRoot({ rootId: 'root', directoryId: 'root-dir', name: 'root' })
+  const status = view.element.querySelector('.egdesk-file-status')
+  view.element.querySelector('.egdesk-file-search-input').value = '견적서'
+  view.element.querySelector('.egdesk-file-search').fire('submit')
+  assert.equal(status.textContent, '불러오는 중…')
+  answer({ matches: [], truncated: false }); await new Promise(resolve => setTimeout(resolve, 5))
+  assert.equal(status.textContent, '파일 이름 검색이 완료되었습니다.')
+})
+
+test('text typed while the open file is being followed stays on its own copy', async t => {
+  const { root, rootHandle, service } = await fixture(t, { gitReview: {} })
+  await fs.writeFile(path.join(root, 'memo.md'), 'first\n')
+  let hold = null
+  const document = fakeDocument()
+  const view = createEGDeskFileView({ document, service: { ...service, createDraft: async input => { const made = await service.createDraft(input); await hold?.(); return made } } })
+  document.body.append(view.element)
+  t.after(() => view.close())
+  const editor = view.element.querySelector('textarea')
+  await view.openRoot(rootHandle)
+  await view.openFile(await fileId(service, rootHandle.directoryId, 'memo.md'))
+  const mine = view.snapshot().draftId
+  await fs.writeFile(path.join(root, 'memo.md'), 'outside\n')
+  hold = async () => { editor.value = 'first\nmine\n'; editor.fire('input') }
+  assert.equal(await view.recheckOpenFile(), false)
+  assert.deepEqual([editor.value, view.snapshot().draftId], ['first\nmine\n', mine])
+})
+
+// The real SQLite store: its size on disk is the point.
+async function followFixture(t, text = 'first\n') {
+  const base = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'egdesk-follow-'))), root = path.join(base, 'files'), directory = path.join(base, 'drafts')
+  await fs.mkdir(root); await fs.mkdir(directory, { mode: 0o700 })
+  const file = path.join(root, 'server.log')
+  await fs.writeFile(file, text)
+  const open = async () => {
+    const store = await openEGDeskManagedDraftStore({ directory, ownerScope: 'follow' })
+    return { store, service: createEGDeskFileService({ draftStore: store, gitReview: {} }) }
+  }
+  const state = await open()
+  t.after(async () => { state.store.close(); await fs.rm(base, { recursive: true, force: true }) })
+  const show = async (service = state.service) => {
+    const document = fakeDocument(), view = createEGDeskFileView({ document, service }), rootHandle = await service.registerRoot(root)
+    document.body.append(view.element)
+    t.after(() => view.close())
+    await view.openRoot(rootHandle)
+    return { document, view, editor: view.element.querySelector('textarea'), id: await fileId(service, rootHandle.directoryId, 'server.log') }
+  }
+  const bytes = async () => { let sum = 0; for (const name of await fs.readdir(directory)) sum += (await fs.stat(path.join(directory, name))).size; return sum }
+  return { root, file, open, state, show, bytes }
+}
+
+test('a file that changes twenty times keeps one working copy and the store does not grow', async t => {
+  const h = await followFixture(t, '한 줄 기록 abcdefghij\n'.repeat(20000))
+  const { view, editor, id } = await h.show()
+  await view.openFile(id)
+  const copy = view.snapshot().draftId, change = async index => {
+    // Every third change puts a new file in the old one's place, as many programs do.
+    if (index % 3) await fs.appendFile(h.file, `새 줄 ${index}\n`)
+    else { await fs.writeFile(`${h.file}.new`, `${await fs.readFile(h.file, 'utf8')}새 줄 ${index}\n`); await fs.rename(`${h.file}.new`, h.file) }
+    assert.equal(await view.recheckOpenFile(), true, String(index))
+  }
+  // SQLite's write log fills once (4 MB) and is then written over.
+  for (let index = 0; index < 8; index++) await change(index)
+  const before = await h.bytes()
+  for (let index = 8; index < 20; index++) await change(index)
+  assert.deepEqual([(await h.state.store.list()).length, view.snapshot().draftId, view.snapshot().dirty], [1, copy, false])
+  assert.ok(editor.value.endsWith('새 줄 19\n'))
+  const after = await h.bytes()
+  assert.ok(after - before < (await fs.stat(h.file)).size, `${before} -> ${after}`)
+  editor.value += '내 글\n'; editor.fire('input'); await view.flush()
+  assert.match((await h.state.store.get(copy)).text, /새 줄 19\n내 글\n$/)
+})
+
+test('two cards on the same copy both follow, and typing in one never costs its text', async t => {
+  const h = await followFixture(t)
+  const a = await h.show(), b = await h.show()
+  await a.view.openFile(a.id)
+  const copy = a.view.snapshot().draftId
+  await b.view.restoreDraft({ fileId: a.id, draftId: copy })
+  await fs.writeFile(h.file, 'second\n')
+  assert.deepEqual([await a.view.recheckOpenFile(), await b.view.recheckOpenFile()], [true, true])
+  assert.deepEqual([a.editor.value, b.editor.value, b.view.snapshot().draftId], ['second\n', 'second\n', copy])
+  // The first card follows again; the second still shows the content before it when typing starts there.
+  await fs.writeFile(h.file, 'third\n')
+  assert.equal(await a.view.recheckOpenFile(), true)
+  b.editor.value = 'second\nmine\n'; b.editor.fire('input'); await b.view.flush()
+  const kept = await h.state.store.get(copy)
+  assert.deepEqual([kept.text, kept.baseText, b.editor.value], ['second\nmine\n', 'second\n', 'second\nmine\n'])
+  await fs.writeFile(h.file, 'fourth\n')
+  assert.deepEqual([await a.view.recheckOpenFile(), await b.view.recheckOpenFile()], [false, false])
+  assert.equal((await h.state.store.get(copy)).text, 'second\nmine\n')
+})
+
+for (const replaced of [false, true]) test(`the first key pressed while the copy takes a changed file is kept (${replaced ? 'new file in its place' : 'written in place'})`, async t => {
+  const h = await followFixture(t)
+  const service = { ...h.state.service }, { view, editor, id } = await h.show(service)
+  await view.openFile(id)
+  const copy = view.snapshot().draftId, create = service.createDraft
+  if (replaced) { await fs.writeFile(`${h.file}.new`, 'outside\n'); await fs.rename(`${h.file}.new`, h.file) } else await fs.writeFile(h.file, 'outside\n')
+  service.createDraft = async input => { const made = await create(input); editor.value = 'first\nmine\n'; editor.fire('input'); return made }
+  assert.equal(await view.recheckOpenFile(), false)
+  await view.flush()
+  const kept = await h.state.store.get(copy)
+  assert.deepEqual([kept.text, kept.baseText, kept.fileId, editor.value, view.snapshot().dirty], ['first\nmine\n', 'first\n', id, 'first\nmine\n', true])
+  assert.equal((await h.state.store.list()).length, 1)
+})
+
+test('after the helper starts again a file is followed on one copy, and text typed before stays', async t => {
+  const h = await followFixture(t)
+  const first = await h.show()
+  await first.view.openFile(first.id)
+  const typed = first.view.snapshot().draftId
+  first.editor.value = 'first\nmine\n'; first.editor.fire('input'); await first.view.flush()
+  h.state.store.close(); Object.assign(h.state, await h.open())
+  const again = await h.show()
+  await again.view.openFile(again.id)
+  for (let index = 0; index < 5; index++) { await fs.writeFile(h.file, `after ${index}\n`); assert.equal(await again.view.recheckOpenFile(), true) }
+  assert.equal(again.editor.value, 'after 4\n')
+  assert.deepEqual([(await h.state.store.list()).length, (await h.state.store.get(typed)).text], [2, 'first\nmine\n'])
+  // The copy with typed text is never taken over.
+  await assert.rejects(h.state.service.createDraft({ fileId: again.id, replaces: typed, expectedHead: (await h.state.store.get(typed)).head, operationId: 'x' }), { code: 'DRAFT_CONFLICT' })
+})
+
+test('the card says at once that the original of typed text changed, was deleted or renamed, and leaves the text alone', async t => {
+  const h = await followFixture(t), { view, editor, id } = await h.show()
+  const status = view.element.querySelector('.egdesk-file-status'), look = async () => { assert.equal(await view.recheckOpenFile(), false); return status.textContent }
+  await view.openFile(id); editor.value = 'first\nmine\n'; editor.fire('input'); await view.flush()
+  const copy = view.snapshot().draftId, before = status.textContent
+  assert.equal(await look(), before, 'nothing is said while the original is as it was')
+  await fs.utimes(h.file, new Date(), new Date()); assert.equal(await look(), before, 'nor when only its date changed')
+  await fs.writeFile(h.file, 'outside\n'); assert.equal(await look(), '원본이 열 때와 다릅니다.')
+  assert.doesNotMatch(status.className, /visually-hidden/)
+  editor.value = 'first\nmine too\n'; editor.fire('input'); assert.match(status.textContent, /원본이 열 때와 다릅니다\.$/)
+  await view.flush(); assert.match(await look(), /원본이 열 때와 다릅니다\.$/)
+  await fs.writeFile(`${h.file}.new`, 'first\n'); await fs.rename(`${h.file}.new`, h.file); assert.doesNotMatch(await look(), /원본이 열 때와/, 'the original is what it was again')
+  await fs.rename(h.file, `${h.file}.moved`); assert.equal(await look(), '파일을 찾을 수 없거나 열 수 없습니다.')
+  await fs.writeFile(h.file, 'new one\n'); assert.equal(await look(), '원본이 열 때와 다릅니다.')
+  assert.deepEqual([editor.value, view.snapshot().draftId, (await h.state.store.get(copy)).text], ['first\nmine too\n', copy, 'first\nmine too\n'])
+})
+
+test('the card says that an open file nobody typed in is gone, and follows it again when it is back', async t => {
+  for (const how of ['deleted', 'renamed']) {
+    const h = await followFixture(t), { view, editor, id } = await h.show(), status = view.element.querySelector('.egdesk-file-status')
+    await view.openFile(id)
+    if (how === 'deleted') await fs.unlink(h.file); else await fs.rename(h.file, `${h.file}.moved`)
+    await view.recheckOpenFile(); assert.equal(status.textContent, '파일을 찾을 수 없거나 열 수 없습니다.', how)
+    await fs.writeFile(h.file, 'back\n'); assert.equal(await view.recheckOpenFile(), true)
+    assert.equal(editor.value, 'back\n'); assert.doesNotMatch(status.textContent, /찾을 수 없거나/)
+    await fs.writeFile(h.file, Buffer.from([0, 1, 255])); await view.recheckOpenFile()
+    assert.equal(status.textContent, '원본이 열 때와 다릅니다.', 'the text on screen is not the file any more')
+  }
+})
+
+test('an original that changed under typed text is read once, not at every look', async t => {
+  const h = await followFixture(t), service = { ...h.state.service }, { view, editor, id } = await h.show(service), answers = []
+  await view.openFile(id); editor.value = 'mine\n'; editor.fire('input'); await view.flush()
+  await fs.writeFile(h.file, 'outside\n')
+  service.readFile = async input => { const read = await h.state.service.readFile(input); answers.push(read.unchanged === true); return read }
+  await view.recheckOpenFile(); await view.recheckOpenFile(); await view.recheckOpenFile()
+  assert.deepEqual(answers, [false, true, true])
+})
+
+test('an open file that did not change is not read again', async t => {
+  const h = await followFixture(t)
+  const service = { ...h.state.service }, { view, id } = await h.show(service), answers = []
+  await view.openFile(id)
+  service.readFile = async input => { const read = await h.state.service.readFile(input); answers.push(Object.keys(read)); return read }
+  await view.recheckOpenFile(); await view.recheckOpenFile()
+  assert.deepEqual(answers, [['fileId', 'unchanged'], ['fileId', 'unchanged']])
+})
+
+test('text typed in a file that is then deleted or renamed outside is still reached after another file is opened', async t => {
+  for (const how of ['deleted', 'renamed', 'its folder renamed']) {
+    const { root, rootHandle, service } = await fixture(t, { gitReview: {} })
+    await fs.mkdir(path.join(root, 'docs')); await fs.writeFile(path.join(root, 'docs', 'memo.md'), 'first\n'); await fs.writeFile(path.join(root, 'other.md'), 'other\n')
+    const document = fakeDocument(), view = createEGDeskFileView({ document, service })
+    document.body.append(view.element); t.after(() => view.close())
+    const editor = view.element.querySelector('textarea'), left = view.element.querySelector('.egdesk-file-left-copy-button')
+    const waitFor = async (predicate, what) => { for (let i = 0; i < 400 && !predicate(); i++) await new Promise(resolve => setTimeout(resolve, 5)); assert.ok(predicate(), how + ': ' + what) }
+    await view.openRoot(rootHandle)
+    treeItemNamed(view.element, 'docs').click(); await waitFor(() => treeItemNamed(view.element, 'memo.md'), 'listed')
+    treeItemNamed(view.element, 'memo.md').click(); await waitFor(() => editor.value === 'first\n', 'opened')
+    editor.value = 'first\nmine\n'; editor.fire('input')
+    if (how === 'deleted') await fs.rm(path.join(root, 'docs', 'memo.md'))
+    else if (how === 'renamed') await fs.rename(path.join(root, 'docs', 'memo.md'), path.join(root, 'docs', 'next.md'))
+    else await fs.rename(path.join(root, 'docs'), path.join(root, 'papers'))
+    view.onFileChanged({ rootId: rootHandle.rootId, relativePath: how === 'its folder renamed' ? 'docs' : 'docs/memo.md', change: 'rename' }); await view.flushFileChanges()
+    treeItemNamed(view.element, 'other.md').click(); await waitFor(() => editor.value === 'other\n', 'another file')
+    assert.equal(left.hidden, false, how)
+    left.click(); await waitFor(() => editor.value === 'first\nmine\n', 'the typed text is back')
+    treeItemNamed(view.element, 'other.md').click(); await waitFor(() => editor.value === 'other\n', 'away again')
+    assert.equal(left.hidden, false, how + ': and once more')
+    if (how !== 'deleted') continue
+    await fs.writeFile(path.join(root, 'docs', 'memo.md'), 'first\n')
+    view.onFileChanged({ rootId: rootHandle.rootId, relativePath: 'docs/memo.md', change: 'rename' }); await view.flushFileChanges()
+    assert.equal(left.hidden, true, 'its row is back and leads to the text')
+  }
+})
+
+test('after a restart the card still leads to text typed in a file that was not the open one', async t => {
+  const h = await followFixture(t)
+  await fs.writeFile(path.join(h.root, 'other.md'), 'other\n')
+  const first = await h.show()
+  await first.view.openFile(first.id)
+  first.editor.value = 'first\nmine\n'; first.editor.fire('input'); await first.view.flush()
+  const settled = async (screen, text) => { for (let i = 0; i < 400 && screen.editor.value !== text; i++) await new Promise(resolve => setTimeout(resolve, 5)); assert.equal(screen.editor.value, text) }
+  treeItemNamed(first.view.element, 'other.md').click(); await settled(first, 'other\n')
+  const record = JSON.parse(JSON.stringify(FileCardState.fileCardRecord({ rootId: 'gone-root', directoryId: 'gone-directory', name: 'files' }, first.view.snapshot())))
+  assert.equal(JSON.stringify(record).includes('mine'), false, 'the text itself is not written into the Desk')
+  h.state.store.close(); Object.assign(h.state, await h.open())
+  const document = fakeDocument(), view = createEGDeskFileView({ document, service: h.state.service }), again = { view, editor: view.element.querySelector('textarea') }
+  document.body.append(view.element); t.after(() => view.close())
+  await FileCardState.restoreFileCard(view, record)
+  const left = view.element.querySelector('.egdesk-file-left-copy-button')
+  assert.deepEqual([again.editor.value, left.hidden, left.title], ['other\n', false, 'server.log'])
+  assert.equal(left.textContent, 'server.log · 보관 사본 · 원본 재연결 필요', 'the button says which file it leads to')
+  left.click(); await settled(again, 'first\nmine\n')
+  // The folder connected again and the same file chosen: the text is taken back.
+  await view.openRoot(await h.state.service.registerRoot(h.root))
+  treeItemNamed(view.element, 'server.log').click(); await settled(again, 'first\nmine\n')
+  assert.equal(view.snapshot().sourceConnection, 'connected')
+})
+
+test('a file just under 8 MiB: typing past the limit is refused in Korean and everything on screen is kept', async t => {
+  const h = await followFixture(t, 'a'.repeat(8 * 1024 * 1024 - 8))
+  const { view, editor, id } = await h.show(), error = view.element.querySelector('.egdesk-file-error')
+  await view.openFile(id)
+  const type = text => { editor.value += text; editor.fire('input') }
+  type('한글'); assert.equal(editor.value.endsWith('a한글'), true)
+  type('끝'); assert.equal(editor.value.endsWith('a한글'), true, 'three bytes too many')
+  for (let i = 0; i < 400 && !error.textContent; i++) await new Promise(resolve => setTimeout(resolve, 5))
+  assert.equal(error.textContent, '파일이 허용된 크기를 넘습니다.')
+  await new Promise(resolve => setTimeout(resolve, 350))
+  assert.equal(error.textContent, '파일이 허용된 크기를 넘습니다.', 'and it can be read')
+  const { draftId, bufferRevision } = view.snapshot()
+  assert.equal((await h.state.service.readDraft({ draftId })).text, editor.value, 'the copy holds what the screen shows')
+  assert.ok(bufferRevision > 0)
+  const { head } = await h.state.service.readDraft({ draftId })
+  await assert.rejects(h.state.service.updateDraft({ draftId, expectedHead: head, text: 'a'.repeat(8 * 1024 * 1024 + 1), operationId: 'over' }), { code: 'FILE_TOO_LARGE' })
+  assert.equal(await view.close(), true)
+})
+
+async function goneCopiesFixture(t, names) {
+  const { root, rootHandle, service } = await fixture(t, { gitReview: {} })
+  for (const name of [...names, 'other.md', 'third.md']) await fs.writeFile(path.join(root, name), `${name}\n`)
+  const document = fakeDocument(), view = createEGDeskFileView({ document, service })
+  document.body.append(view.element); t.after(() => view.close())
+  const editor = view.element.querySelector('textarea'), left = view.element.querySelector('.egdesk-file-left-copy-button')
+  const shows = async text => { for (let i = 0; i < 400 && editor.value !== text; i++) await new Promise(resolve => setTimeout(resolve, 5)); assert.equal(editor.value, text) }
+  const choose = async name => { treeItemNamed(view.element, name).click(); await shows(`${name}\n`) }
+  await view.openRoot(rootHandle)
+  for (const name of names) { await choose(name); editor.value = `typed in ${name}`; editor.fire('input'); await view.flush() }
+  for (const name of names) { await fs.rm(path.join(root, name)); view.onFileChanged({ rootId: rootHandle.rootId, relativePath: name, change: 'rename' }) }
+  await view.flushFileChanges()
+  return { root, service, view, editor, left, shows, choose }
+}
+
+test('with three typed copies no row leads to, pressing the button reaches every one of them', async t => {
+  const names = ['a.md', 'b.md', 'c.md'], h = await goneCopiesFixture(t, names), seen = []
+  await h.choose('other.md')
+  for (const _ of names) {
+    assert.equal(h.left.hidden, false)
+    assert.ok(h.left.textContent.startsWith(`${h.left.title} · `), 'the name changes with the copy')
+    const text = `typed in ${h.left.title}`
+    h.left.click(); await h.shows(text); seen.push(text)
+  }
+  assert.deepEqual(seen.sort(), names.map(name => `typed in ${name}`))
+})
+
+for (const onScreen of [false, true]) test(`a copy no row leads to is still offered after it was opened by the button and another file was chosen${onScreen ? ' (on screen when the folder was connected anew)' : ''}`, async t => {
+  const h = await goneCopiesFixture(t, ['a.md'])
+  if (!onScreen) await h.choose('third.md')
+  // The folder is connected anew: the copy is now one from before this connection.
+  await h.view.openRoot(await h.service.registerRoot(h.root))
+  await h.choose('other.md'); assert.equal(h.left.hidden, false)
+  h.left.click(); await h.shows('typed in a.md')
+  for (const name of ['third.md', 'other.md']) { await h.choose(name); assert.equal(h.left.hidden, false, name) }
+  h.left.click(); await h.shows('typed in a.md')
+})
+
+test('an opened folder with nothing in it says so, and the line goes and comes with its files', async t => {
+  const { root, rootHandle, service } = await fixture(t, { gitReview: {} })
+  await fs.mkdir(path.join(root, 'bare'))
+  let listings = 0
+  const document = fakeDocument(), view = createEGDeskFileView({ document, service: { ...service, listDirectory: input => { listings++; return service.listDirectory(input) } } })
+  document.body.append(view.element); t.after(() => view.close())
+  await view.openRoot(rootHandle)
+  const folder = treeItemNamed(view.element, 'bare'), group = () => folder.querySelector('[role="group"]')
+  const lines = () => [...group().children].map(node => node.dataset.name || node.textContent)
+  folder.click(); for (let i = 0; i < 400 && !(group()?.children.length); i++) await new Promise(resolve => setTimeout(resolve, 5))
+  assert.deepEqual(lines(), ['표시할 항목이 없습니다.'])
+  assert.equal(group().querySelectorAll('[role="treeitem"]').length, 0, 'it is not a row to open')
+  const [line] = group().children, before = listings
+  await view.recheckFolders()
+  assert.equal(listings, before + 2, 'an unchanged empty folder is not listed a second time')
+  assert.equal(group().children[0], line)
+  const changed = async change => { view.onFileChanged({ rootId: rootHandle.rootId, relativePath: 'bare/new.md', change }); await view.flushFileChanges() }
+  await fs.writeFile(path.join(root, 'bare', 'new.md'), 'new\n'); await changed('rename')
+  assert.deepEqual(lines(), ['new.md'])
+  await fs.rm(path.join(root, 'bare', 'new.md')); await changed('rename')
+  assert.deepEqual(lines(), ['표시할 항목이 없습니다.'])
+})
+
+const PNG_1X1 = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64')
+const pngOf = (width, height) => { const bytes = Buffer.from(PNG_1X1); bytes.writeUInt32BE(width, 16); bytes.writeUInt32BE(height, 20); return bytes }
+const imageHeaders = {
+  gif: Buffer.concat([Buffer.from('GIF89a'), Buffer.from([3, 0, 2, 0, 0xf0, 0, 0]), Buffer.alloc(20, 0xff)]),
+  jpeg: Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 4, 1, 2, 0xff, 0xc4, 0, 3, 9, 0xff, 0xc2, 0, 11, 8, 0, 40, 0, 60, 1, 1, 0x11, 0]), Buffer.alloc(20)]),
+  webpLossy: Buffer.concat([Buffer.from('RIFF\0\0\0\0WEBPVP8 \0\0\0\0\0\0\0', 'latin1'), Buffer.from([0x9d, 1, 0x2a, 7, 0, 5, 0]), Buffer.alloc(8)]),
+  webpLossless: Buffer.concat([Buffer.from('RIFF\0\0\0\0WEBPVP8L\0\0\0\0', 'latin1'), Buffer.from([0x2f, 0x63, 0x40, 0x0c, 0]), Buffer.alloc(8)]),
+  webpExtended: Buffer.concat([Buffer.from('RIFF\0\0\0\0WEBPVP8X\0\0\0\0\0\0\0\0', 'latin1'), Buffer.from([9, 0, 0, 4, 0, 0]), Buffer.alloc(8)]),
+}
+
+test('a picture is known by its bytes, with its size from the header', () => {
+  const look = bytes => { const found = fileImageInfo(bytes.toString('base64')); return found && [found.type, found.width, found.height, found.tooLarge] }
+  assert.deepEqual(look(PNG_1X1), ['image/png', 1, 1, false])
+  assert.deepEqual(look(imageHeaders.gif), ['image/gif', 3, 2, false])
+  assert.deepEqual(look(imageHeaders.jpeg), ['image/jpeg', 60, 40, false])
+  assert.deepEqual(look(imageHeaders.webpLossy), ['image/webp', 7, 5, false])
+  assert.deepEqual(look(imageHeaders.webpLossless), ['image/webp', 100, 50, false])
+  assert.deepEqual(look(imageHeaders.webpExtended), ['image/webp', 10, 5, false])
+  assert.deepEqual(look(pngOf(60_000, 60_000)), ['image/png', 60_000, 60_000, true])
+  assert.equal(look(pngOf(0, 5)), null)
+  for (const bytes of [Buffer.alloc(64), Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>1</script></svg>'), Buffer.concat([Buffer.from([0xff, 0xd8, 0xff]), Buffer.alloc(60)])]) assert.equal(look(bytes), null)
+  assert.equal(fileImageInfo(undefined), null)
+})
+
+test('a picture that states a smaller size than it has is read at its largest', () => {
+  const look = (...parts) => { const found = fileImageInfo(Buffer.concat(parts.map(part => Buffer.from(part))).toString('base64')); return found && [found.width, found.height, found.broken, found.tooLarge] }
+  const size = (width, height) => [0xff, 0xc0, 0, 11, 8, height >> 8, height & 255, width >> 8, width & 255, 1, 1, 0x11, 0]
+  const scan = [0xff, 0xda, 0, 8, 1, 1, 0, 0, 63, 0, 5, 0xff, 0, 7, 0xff, 0xd3, 9], start = [0xff, 0xd8], end = [0xff, 0xd9]
+  assert.deepEqual(look(start, size(100, 100), size(20_000, 20_000), scan, end), [20_000, 20_000, false, true])
+  assert.deepEqual(look(start, size(100, 100), scan, size(300, 50), scan, end), [300, 100, false, false], 'one behind the drawn part counts too')
+  // A marker that stands alone has no length after it: read as one, it led past the real size to a false one inside a comment.
+  const comment = Buffer.concat([Buffer.from([0xff, 0xfe, 0xff, 0xff]), Buffer.alloc(0xfffd)]); Buffer.from(size(100, 100)).copy(comment, 0xfffe - 4)
+  assert.deepEqual(look([...start, 0xff, 0xd0], comment, size(20_000, 20_000), scan, end), [20_000, 20_000, false, true])
+  // The small preview inside a photo's own information is not the photo, whichever of the two is larger.
+  const preview = (width, height) => { const inside = [...start, ...size(width, height), ...scan, ...end]; return [0xff, 0xe1, 0, inside.length + 8, ...Buffer.from('Exif\0\0'), ...inside] }
+  for (const [width, height] of [[160, 120], [30_000, 30_000]]) assert.deepEqual(look(start, preview(width, height), size(400, 300), scan, end), [400, 300, false, false])
+  assert.deepEqual(look(start, size(400, 300), scan), [400, 300, true, false])
+  const gif = (...frame) => [...Buffer.from('GIF89a'), 1, 0, 1, 0, 0x80, 0, 0, ...Buffer.alloc(6), 0x21, 0xf9, 4, 0, 5, 0, 0, 0, 0x2c, 0, 0, 0, 0, ...frame, 0, 2, 0, 0x3b]
+  assert.deepEqual(look(gif(0x2c, 1, 0x2c, 1)), [300, 300, false, false]); assert.deepEqual(look(gif(1, 0, 1, 0)), [1, 1, false, false])
+  assert.deepEqual(look(gif(0x60, 0xea, 0x60, 0xea)), [60_000, 60_000, false, true])
+})
+
+test('a picture says when it was cut short and when it moves', () => {
+  const look = bytes => { const found = fileImageInfo(bytes.toString('base64')); return [found.broken, found.moving] }
+  const png = (...chunks) => Buffer.concat([PNG_1X1.subarray(0, 33), ...chunks.map(kind => Buffer.concat([Buffer.alloc(4), Buffer.from(kind), Buffer.alloc(4)]))])
+  assert.deepEqual(look(PNG_1X1), [false, false]); assert.deepEqual(look(PNG_1X1.subarray(0, 50)), [true, false])
+  assert.deepEqual(look(png('acTL', 'IDAT', 'IEND')), [false, true])
+  assert.deepEqual(look(imageHeaders.jpeg), [true, false]); assert.deepEqual(look(Buffer.concat([imageHeaders.jpeg, Buffer.from([0xff, 0xd9])])), [false, false])
+  const frame = Buffer.from([0, 0x21, 0xf9, 4, 0, 5, 0, 0, 0, 0x2c]), gif = imageHeaders.gif
+  assert.deepEqual(look(gif), [true, false]); assert.deepEqual(look(Buffer.concat([gif, frame, Buffer.from(';')])), [false, false])
+  assert.deepEqual(look(Buffer.concat([gif, frame, Buffer.alloc(8, 7), frame, Buffer.from(';')])), [false, true])
+  const webp = Buffer.from(imageHeaders.webpExtended); webp[20] = 2; assert.deepEqual(look(webp), [false, true])
+  webp.writeUInt32LE(9999, 4); assert.deepEqual(look(webp), [true, true])
+})
+
+test('a picture file is drawn in the card through the separate process, and other files say what they said', async t => {
+  const h = await followFixture(t), { view, document } = await h.show(), service = h.state.service, viewer = view.element.querySelector('.egdesk-file-viewer')
+  const rootHandle = await service.registerRoot(h.root), made = []
+  const createElement = document.createElement; document.createElement = tag => { const node = createElement.call(document, tag); if (tag === 'img') made.push(node); return node }
+  const open = async (name, bytes) => { made.length = 0; await fs.writeFile(path.join(h.root, name), bytes); await view.openFile(await fileId(service, rootHandle.directoryId, name)); return made[0] || null }
+  const settle = async (img, type = 'load', [naturalWidth, naturalHeight] = [1, 1]) => { Object.assign(img, { naturalWidth, naturalHeight }); img.fire(type); await new Promise(resolve => setImmediate(resolve)); return viewer.querySelector('img') }
+  // The bytes never go to the app's own decoder: no data: or blob: address stands in the src by itself.
+  const address = img => { const url = new URL(img.getAttribute('src')); assert.equal(url.protocol, 'moz-remote-image:'); assert.match(url.searchParams.get('url'), /^blob:/); return [url.searchParams.get('width'), url.searchParams.get('height'), url.searchParams.get('stretch')] }
+  await view.openRoot(rootHandle)
+  // The name does not matter, only what is inside.
+  for (const name of ['photo.png', 'photo.txt']) {
+    const picture = await settle(await open(name, PNG_1X1))
+    assert.deepEqual(address(picture), ['1', '1', 'false'], 'the largest it may be is always said')
+    assert.equal(picture.getAttribute('width') ?? null, null, 'a turned photo keeps its own shape')
+    assert.equal(picture.getAttribute('alt'), name); assert.equal(viewer.hidden, false); assert.equal(view.snapshot().draftId ?? null, null)
+  }
+  // It follows its file like a text does.
+  made.length = 0; await fs.writeFile(path.join(h.root, 'photo.txt'), Buffer.concat([imageHeaders.gif, Buffer.from(';')])); assert.equal(await view.recheckOpenFile(), true)
+  const before = viewer.querySelector('img'), followed = await settle(made[0], 'load', [3, 2]); assert.notEqual(followed, before); assert.deepEqual(address(followed), ['3', '3', 'false'])
+  // A large picture comes shrunk. In its own size it is asked for only after that, and again when its file changes.
+  const small = await open('wide.png', pngOf(9000, 100))
+  assert.deepEqual(address(small), ['3000', '3000', 'false']); assert.equal(await settle(small, 'load', [3000, 34]), small)
+  const box = () => ({ left: 0, top: 0, width: 300, height: 4 }); viewer.getBoundingClientRect = box
+  Object.assign(small, { offsetWidth: 300, offsetHeight: 4, getBoundingClientRect: box })
+  viewer.fire('dblclick', { target: small, clientX: 0, clientY: 0 }); await settle(made[1], 'load', [3000, 34]); assert.deepEqual(address(made[2]), ['9000', '100', 'false'])
+  assert.equal(await settle(made[2], 'load', [9000, 100]), made[2]); assert.equal(viewer.dataset.picture, 'full')
+  made.length = 0; await fs.writeFile(path.join(h.root, 'wide.png'), pngOf(100, 8000)); assert.equal(await view.recheckOpenFile(), true)
+  await settle(made[0], 'load', [3000, 38]); assert.deepEqual(address(made[1]), ['8000', '100', 'false'], 'a turned photo is asked for the way it is shown')
+  assert.equal(await settle(made[1], 'load', [8000, 100]), made[1])
+  // What comes back is not the picture the file spoke of.
+  for (const size of [[40, 40], [40, 31], [2, 1]]) { assert.equal(await settle(await open('false.png', pngOf(40, 20)), 'load', size), null); assert.equal(viewer.textContent, '파일이 깨져 있어 그림을 볼 수 없습니다.') }
+  assert.ok(await settle(await open('turned.png', pngOf(40, 20)), 'load', [20, 40]))
+  // Another file is chosen before the picture arrives: the late one does not take its place.
+  const late = await open('late.png', PNG_1X1)
+  assert.equal(await open('data.png', Buffer.from([0, 1, 2, 255, ...Buffer.alloc(60)])), null); assert.equal(viewer.textContent, '이 형식은 편집할 수 없습니다.')
+  assert.equal(await settle(late), null); assert.equal(viewer.textContent, '이 형식은 편집할 수 없습니다.')
+  assert.equal(await open('huge.png', pngOf(60_000, 60_000)), null); assert.equal(viewer.textContent, '그림이 너무 커서 열지 않습니다. 가로 60000, 세로 60000픽셀입니다.')
+  assert.equal(await settle(await open('broken.png', pngOf(4, 4)), 'error'), null); assert.equal(viewer.textContent, '파일이 깨져 있어 그림을 볼 수 없습니다.')
+  // SVG stays text: it can hold scripts and links.
+  assert.equal(await open('drawing.svg', '<svg xmlns="http://www.w3.org/2000/svg"/>'), null); assert.equal(typeof view.snapshot().draftId, 'string')
 })

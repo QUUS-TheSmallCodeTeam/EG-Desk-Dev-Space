@@ -207,7 +207,7 @@ const CHROME_BUTTON_SPECS = Object.freeze([
     selector: '.egd-card-dot-max',
     cls: 'egd-card-chrome-btn egd-card-chrome-btn-max',
     testid: 'window-focus', // 임시 이름: 집중 보기 / 최대화 단일 입구
-    defaultLabel: '카드 최대화',
+    defaultLabel: '집중 보기',
   }),
   Object.freeze({
     key: 'pin',
@@ -215,7 +215,7 @@ const CHROME_BUTTON_SPECS = Object.freeze([
     selector: '.egd-desk-window-pin-side, [data-testid="window-pin-side-dock"]',
     cls: 'egd-card-chrome-btn egd-card-chrome-btn-pin',
     testid: 'card-chrome-pin-side',
-    defaultLabel: '사이드에 고정',
+    defaultLabel: '사이드 패널에 고정',
   }),
   Object.freeze({
     key: 'sidepanel',
@@ -1480,7 +1480,7 @@ export function extractCardTitle(card, kind = detectCardKind(card)) {
   }
   if (kind === 'terminal') {
     const title = readText('.egd-terminal-title') || FALLBACK_TITLE_BY_KIND.terminal;
-    const session = readText('.egd-terminal-session');
+    const session = readText('.egd-terminal-session:not([data-egd-said-below])');
     return session && session !== title ? `${title} · ${session}` : title;
   }
   if (kind === 'file') {
@@ -1590,6 +1590,30 @@ export function isLegacyCardDragOrDblClickTarget(target) {
     return true;
   }
   return false;
+}
+
+export const CHAT_CONVERSATION_HEAD_SELECTOR = '.egd-codex-conversation-hud-head, .egd-codex-thread-active-head';
+// 임시 이름: 1안 상단 중앙 조작 바가 켜졌을 때 보이는 직계 옛 제목 줄(창/채팅)의 이동·더블클릭 허용 판정
+export function isOption1VisibleTitleTarget(target, doc) {
+  if (!target || typeof target.closest !== 'function') return false;
+  const root = doc?.documentElement || null;
+  const edgeAttr = root?.getAttribute?.('data-egd-edge-context-bar');
+  if (edgeAttr !== '1' && edgeAttr !== 'true') return false;
+  if (root?.classList?.contains?.('egd-initial-browser-focus')) return false;
+  const card = resolveEligibleLegacyCard(target);
+  if (!card) return false;
+  if (card.parentElement && card.parentElement.id !== 'egd-canvas-layer') return false;
+  if (target.closest('button, [role="button"], input, textarea, select, a, [contenteditable], .egd-card-dot, .egd-desk-window-toolbar, .egd-card-resize-hit, [data-no-window-drag]')) {
+    return false;
+  }
+  // The name of an open conversation stands in the body, over the row that would carry it.
+  if (card.classList?.contains?.('egd-chat-card') && target.closest(CHAT_CONVERSATION_HEAD_SELECTOR)) return true;
+  // Seen from far away, the name over a card stands for its title.
+  if (target.closest('.egd-card-far-name')) return true;
+  const found = findLegacyTitleRow(card);
+  if (!found?.row) return false;
+  return (found.shell === 'window' && found.head === target)
+    || found.row === target || Boolean(found.row.contains?.(target));
 }
 
 export function resolveCardFromChromeTarget(target, doc, ev = null) {
@@ -1744,8 +1768,9 @@ export function planLegacyTitleRowRelocations(card) {
   const found = findLegacyTitleRow(card);
   if (!found) return [];
   const plan = [];
+  const edge = card.ownerDocument?.documentElement?.getAttribute?.('data-egd-edge-context-bar') === '1';
   for (const node of childElementsOf(found.row)) {
-    if (hasAnyClass(node, CARD_CHROME_BAR_RELOCATE_CLASSES)) plan.push({ node, where: 'bar', head: found.head, row: found.row });
+    if (!edge && hasAnyClass(node, CARD_CHROME_BAR_RELOCATE_CLASSES)) plan.push({ node, where: 'bar', head: found.head, row: found.row });
   }
   if (found.shell === 'window') {
     // 렌즈는 제목 줄의 이름 상자(.egd-desk-window-identity) 바로 아래에 있다. 동기화마다 불리므로 두 단계만 본다.
@@ -1864,6 +1889,42 @@ class CardChromeEntryMap extends Map {
     for (const value of super.values()) this.onDrop?.(value);
     super.clear();
   }
+}
+
+// The names on the canvas (of a frame, of a card seen from far away) stand close over a card, and the resize zones round a card reach up to 10px out
+// of it, over the lower part of the name. Where a name is drawn the pointer is the name's: the zones on that spot let it through until it has left
+// the name. Beside the name they work as before. So too for the round point on an edge a line is drawn from: its outer half lies under a zone, and
+// where the point is seen a press takes the point, not the size of the card.
+const CANVAS_NAME_SELECTOR = '.egd-card-far-name, .egd-entity-frame-header, .egd-desk-port';
+export function letNamesThroughResizeZones({ doc, win, host, isBusy = () => false }) {
+  const open = new Set();
+  let point = null; // the point the pointer went out over: it stays drawn, though the pointer is not on its card any more
+  const at = ev => doc?.elementsFromPoint?.(ev.clientX, ev.clientY) || [];
+  const under = (node, ev) => { const box = node.getBoundingClientRect(); return ev.clientX >= box.left && ev.clientX < box.right && ev.clientY >= box.top && ev.clientY < box.bottom; };
+  const onName = ev => Boolean(at(ev).find(node => !host.contains(node))?.closest?.(CANVAS_NAME_SELECTOR));
+  const close = (ev = null) => {
+    if (ev && onName(ev)) return;
+    for (const zone of open) zone.style.pointerEvents = '';
+    open.clear();
+    if (point) point.style.clipPath = '';
+    point = null;
+    win?.removeEventListener?.('pointermove', close, true);
+  };
+  // True where the zone under the pointer lies over a name.
+  const onZone = ev => {
+    if (isBusy()) return false;
+    const card = open.size ? null : ev.relatedTarget?.closest?.('.egd-canvas-card, .egd-entity-frame');
+    point ||= [...(card?.children || [])].find(node => node.classList.contains('egd-desk-port') && under(node, ev)) || null;
+    if (point) point.style.clipPath = 'none';
+    if (!onName(ev)) { if (!open.size) close(); return false; }
+    if (!open.size) win?.addEventListener?.('pointermove', close, true);
+    for (const zone of at(ev).filter(node => node.classList?.contains?.('egd-card-chrome-resize'))) {
+      zone.style.pointerEvents = 'none';
+      open.add(zone);
+    }
+    return true;
+  };
+  return { onZone, close };
 }
 
 export function createCardChromeLayerController({
@@ -2106,6 +2167,7 @@ export function createCardChromeLayerController({
   // Active drag/resize initiated from Layer 2 chrome.
   let activeDrag = null;
   let activeResize = null;
+  const namesAndZones = letNamesThroughResizeZones({ doc, win, host, isBusy: () => Boolean(activeDrag || activeResize) });
   // 임시 이름: 크롬 레이어 단추가 원본 카드 동작을 호출하는 순간에만 내부 전달을 허용한다.
   let internalActionDispatch = false;
   // 임시 이름 (Lane M6 / PERFCHROME): layer 위임 리스너로 카드 자체의 기하 CSS transition·animation 진행 상태를 추적해 낡은 사각형 재사용을 막는다.
@@ -2573,8 +2635,20 @@ export function createCardChromeLayerController({
     }
   };
 
+  // The bar and the edges sit outside the card, so pressing them takes the keys off a running terminal.
+  const releaseActivePointerOp = () => {
+    const card = (activeDrag || activeResize)?.card;
+    endActivePointerOp(true);
+    try { card?._focusRunningTerminal?.(); } catch {}
+  };
+
   const onWindowMouseUp = () => {
-    if (activeDrag || activeResize) endActivePointerOp(true);
+    if (activeDrag || activeResize) releaseActivePointerOp();
+  };
+
+  // 임시 이름: mouseup 이 누락된 pointerup 단독 해제에서도 activeDrag/activeResize 를 종료한다.
+  const onWindowPointerUp = () => {
+    if (activeDrag || activeResize) releaseActivePointerOp();
   };
 
   const onWindowBlur = () => {
@@ -2822,7 +2896,10 @@ export function createCardChromeLayerController({
       hit.setAttribute('data-edges', JSON.stringify(spec.edges));
       hit.setAttribute('data-resize-edge', spec.name);
       hit.setAttribute('data-testid', `card-chrome-resize-${spec.name}`);
+      hit.addEventListener('pointerover', namesAndZones.onZone);
+      hit.addEventListener('pointermove', namesAndZones.onZone);
       hit.addEventListener('mousedown', (ev) => {
+        if (namesAndZones.onZone(ev)) return;
         const liveCard = doc.getElementById?.(card.id) || card;
         startResizeForCard(liveCard, spec.edges, ev);
       });
@@ -3045,6 +3122,10 @@ export function createCardChromeLayerController({
         restoreRelocatedNodes(records);
         return;
       }
+      if (records.some(rec => rec.where === 'bar') && doc.documentElement?.getAttribute?.('data-egd-edge-context-bar') === '1') {
+        restoreSavedRelocatedTabIndex(entry);
+        restoreRelocatedNodes(records);
+      }
       // 다른 코드가 옮겨 간 요소는 더 이상 우리 것이 아니다(되돌리지 않고 잊는다).
       for (let i = records.length - 1; i >= 0; i -= 1) {
         const rec = records[i];
@@ -3232,9 +3313,14 @@ export function createCardChromeLayerController({
     if (rec?.node && rec.parent && typeof rec.parent.insertBefore === 'function') {
       try {
         if (!entry.minimizedSlot || rec.node.parentNode === entry.minimizedSlot) {
+          const activeBefore = doc?.activeElement || null;
+          const keepFocus = (activeBefore && (activeBefore === rec.node || rec.node.contains?.(activeBefore))) ? activeBefore : null;
           if (rec.next && rec.next.parentNode === rec.parent) rec.parent.insertBefore(rec.node, rec.next);
           else if (rec.prev && rec.prev.parentNode === rec.parent) rec.parent.insertBefore(rec.node, rec.prev.nextSibling || null);
           else rec.parent.insertBefore(rec.node, null);
+          if (keepFocus && doc?.activeElement !== keepFocus && typeof keepFocus.focus === 'function') {
+            try { keepFocus.focus({ preventScroll: true }); } catch { try { keepFocus.focus(); } catch {} }
+          }
           return true;
         }
       } catch { /* ignore in mock DOMs */ }
@@ -3329,8 +3415,21 @@ export function createCardChromeLayerController({
         if (partialSyncEnabled && cardObservers.get(card.id)?.subbarOn === true) {
           selfMovedNodes.add(tileNode);
         }
+        const activeBefore = doc?.activeElement || null;
+        const keepFocus = (activeBefore && (activeBefore === tileNode || tileNode.contains?.(activeBefore))) ? activeBefore : null;
+        if (entry.minimizedSlot.hidden !== false) {
+          entry.minimizedSlot.hidden = false;
+        }
+        if (entry.cache.minimizedMode !== 'visible') {
+          entry.cache.minimizedMode = 'visible';
+          if (entry.item.dataset) entry.item.dataset.chromeMinimized = 'visible';
+          entry.item.setAttribute('data-chrome-minimized', 'visible');
+        }
         entry.minimizedSlot.appendChild(tileNode);
         card._egdChromeMinimizedTileNode = tileNode;
+        if (keepFocus && doc?.activeElement !== keepFocus && typeof keepFocus.focus === 'function') {
+          try { keepFocus.focus({ preventScroll: true }); } catch { try { keepFocus.focus(); } catch {} }
+        }
       }
       if (entry.bar && !entry.bar.hidden) {
         entry.bar.hidden = true;
@@ -4124,8 +4223,9 @@ export function createCardChromeLayerController({
           threshold: lowZoomGripHybridThreshold,
         })
         : null;
-      const effectiveBarHeight = minimizedTileState?.active ? 0 : (hybrid ? hybrid.barHeight : CARD_CHROME_BAR_HEIGHT_PX);
-      const effectiveBarMinWidth = minimizedTileState?.active ? 0 : resolveChromeBarMinWidth({ hybridMode: hybrid ? hybrid.mode : null, barHeight: effectiveBarHeight });
+      const edgeContextBarOn = doc?.documentElement?.getAttribute?.('data-egd-edge-context-bar') === '1';
+      const effectiveBarHeight = (minimizedTileState?.active || edgeContextBarOn) ? 0 : (hybrid ? hybrid.barHeight : CARD_CHROME_BAR_HEIGHT_PX);
+      const effectiveBarMinWidth = (minimizedTileState?.active || edgeContextBarOn) ? 0 : resolveChromeBarMinWidth({ hybridMode: hybrid ? hybrid.mode : null, barHeight: effectiveBarHeight });
       let subbarState = null;
       let subbarCardKind = '';
       if (cardChromeSubbarOn && !minimizedTileState?.active) {
@@ -5228,6 +5328,33 @@ export function createCardChromeLayerController({
   const guardLegacyDragEvent = (ev) => {
     if (!enabled || internalActionDispatch || isInitialBrowserFocusActive()) return;
     if (isRelocatedWidgetNameBoxTarget(ev.target)) return; // 임시 이름 (Lane WIDGETC): 옮긴 이름 상자의 제목 더블클릭(기존 편집기)·입력 칸 누름은 막지 않는다
+    if (isOption1VisibleTitleTarget(ev.target, doc)) {
+      const card = resolveEligibleLegacyCard(ev.target);
+      if (card) {
+        if (ev.type === 'mousedown') {
+          if (state?.canvasConnectors?.isConnectMode?.()) return;
+          startDragForCard(card, ev);
+          ev.preventDefault?.();
+          ev.stopImmediatePropagation?.();
+          ev.stopPropagation?.();
+          return;
+        }
+        if (ev.type === 'dblclick') {
+          // 위젯 제목 텍스트 더블클릭은 기존 인라인 이름 편집기를 우선한다.
+          if (ev.target.closest?.('.egd-widget-card-title')) return;
+          // The name of a conversation is written where it stands; its head tells the words from the space beside them.
+          if (ev.target.closest?.('.egd-codex-conversation-hud-title, .egd-codex-thread-active-title')) return;
+          ev.preventDefault?.();
+          ev.stopImmediatePropagation?.();
+          ev.stopPropagation?.();
+          if (ev.button === 0 && card.isConnected) {
+            toggleFullscreen?.(card);
+            scheduleSync();
+          }
+          return;
+        }
+      }
+    }
     if (!isLegacyCardControlTarget(ev.target) && !isLegacyCardDragOrDblClickTarget(ev.target)) return;
     ev.preventDefault?.();
     ev.stopImmediatePropagation?.();
@@ -5301,6 +5428,7 @@ export function createCardChromeLayerController({
   layer.addEventListener?.('dblclick', guardLegacyDragEvent, true);
   win?.addEventListener?.('mousemove', onWindowMouseMove);
   win?.addEventListener?.('mouseup', onWindowMouseUp);
+  win?.addEventListener?.('pointerup', onWindowPointerUp);
   win?.addEventListener?.('blur', onWindowBlur);
   win?.addEventListener?.('keydown', onWindowKeyDown);
   win?.addEventListener?.('resize', onResize);
@@ -5741,12 +5869,14 @@ export function createCardChromeLayerController({
     lookObserver = null;
     clearAllEntries();
     syncHostFocusTabListeners(); // 임시 이름 (Lane FOCUSTAB, R7-L1)
+    namesAndZones.close();
     layer.removeEventListener?.('click', guardLegacyControlEvent, true);
     layer.removeEventListener?.('keydown', guardLegacyControlEvent, true);
     layer.removeEventListener?.('mousedown', guardLegacyDragEvent, true);
     layer.removeEventListener?.('dblclick', guardLegacyDragEvent, true);
     win?.removeEventListener?.('mousemove', onWindowMouseMove);
     win?.removeEventListener?.('mouseup', onWindowMouseUp);
+    win?.removeEventListener?.('pointerup', onWindowPointerUp);
     win?.removeEventListener?.('blur', onWindowBlur);
     win?.removeEventListener?.('keydown', onWindowKeyDown);
     win?.removeEventListener?.('resize', onResize);

@@ -13,8 +13,8 @@ export const DRAG_SNAP_MIN_SIDE_DOCK_WIDTH = 320;
 export const DRAG_SNAP_MAX_SIDE_DOCK_WIDTH = 640;
 
 export const DRAG_SNAP_LABELS = Object.freeze({
-  focus: '전체 화면',
-  sideDock: '사이드 고정',
+  focus: '집중 보기',
+  sideDock: '사이드 패널',
   sideDockLeft: '왼쪽 고정',
   sideDockRight: '오른쪽 고정',
   sideDockStack: '스택에 추가',

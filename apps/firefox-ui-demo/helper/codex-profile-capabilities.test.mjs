@@ -5,9 +5,14 @@ import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { PassThrough, Writable } from 'node:stream'
 import test from 'node:test'
-import { createCodexEngineAdapter } from './codex-engine-adapter.mjs'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { spawn } from 'node:child_process'
+import os from 'node:os'
+import path from 'node:path'
+import { createCodexEngineAdapter, describeCodexEngine } from './codex-engine-adapter.mjs'
+import { publicEngineRow } from './engine-registry.mjs'
 import { createCodexProfileAppServers } from './codex-profile-app-servers.mjs'
-import { buildCodexAppServerLaunch, capabilitiesOf, createNativeCapabilityCache, resolveCodexExecutable } from './egdesk-native-capabilities.mjs'
+import { buildCodexAppServerLaunch, capabilitiesOf, createNativeCapabilityCache, inspectNativeCapabilities, recheckUnfinishedCapabilities, resolveCodexExecutable } from './egdesk-native-capabilities.mjs'
 
 const A = 'codex-11111111', B = 'codex-22222222'
 const PROOF = 'a'.repeat(64)
@@ -15,11 +20,12 @@ const PROOF = 'a'.repeat(64)
 const BINARIES = { '/bin/codex-a': { executable: '/bin/codex-a', version: '0.162.1', schemaMatch: true, dynamicTools: true, qaReadOnly: true, boardPeerContract: PROOF, threadDelete: true },
   '/bin/codex-b': { executable: '/bin/codex-b', version: '0.150.0', schemaMatch: false, dynamicTools: false, boardPeerContract: null, threadDelete: false } }
 
-function rig({ env = { PATH: '/system/bin', HOME: '/user' }, sharedDelete = false, inspectLog = [], probe = null, signedOut = [] } = {}) {
+function rig({ env = { PATH: '/system/bin', HOME: '/user' }, sharedDelete = false, inspectLog = [], probe = null, signedOut = [], recheck = null, onChange = () => {} } = {}) {
   const homes = new Map([[A, { home: '/private/one', identity: 'one' }], [B, { home: '/private/two', identity: 'two' }]])
   const children = [], shared = []
   const binaryOf = id => (id === A ? '/bin/codex-a' : '/bin/codex-b')
   const pool = createCodexProfileAppServers({ env, cwd: '/workspace', executable: id => binaryOf(id),
+    recheckCapabilities: recheck, onChange,
     inspectCapabilities: probe ?? (bin => { inspectLog.push(bin); return capabilitiesOf(BINARIES[bin]) }),
     // the shared server's contract would have been inherited before: it must not matter now
     getBoardPeerContract: () => 'f'.repeat(64),
@@ -108,6 +114,90 @@ test('probe cache: one probe per binary, again when the binary is replaced; a fa
   assert.equal(createNativeCapabilityCache({ stat: () => { throw new Error('gone') } })('/missing'), null)
   assert.equal(cache(''), null)
   assert.equal(capabilitiesOf(null), null)
+})
+
+// What a busy Mac does to the check of a Codex EG-Desk knows: `--version` or the spec does not come in time.
+const busy = { version: true, spec: true }
+const inspectBusy = ({ executable }) => inspectNativeCapabilities({ executable, env: {}, cwd: '/', fingerprint: () => 'b'.repeat(64), deleteProbe: () => null, steerProbe: () => null,
+  run: () => (busy.version ? { status: null, stdout: '', error: new Error('ETIMEDOUT') } : { status: 0, stdout: 'codex-cli 0.180.0\n' }),
+  probe: () => (busy.spec ? null : { contextContract: true, qaContract: true, schemaFingerprint: 'a'.repeat(64) }) })
+
+test('probe cache: a check that did not finish is not remembered; what a finished one says is, tools or none', () => {
+  let asked = 0
+  const cache = createNativeCapabilityCache({ stat: () => ({ size: 1, mtimeMs: 1 }), inspect: options => { asked += 1; return inspectBusy(options) } })
+  Object.assign(busy, { version: true, spec: true })
+  assert.deepEqual([cache('/bin/codex').version, cache('/bin/codex').dynamicTools, cache('/bin/codex').unfinished, asked], [null, false, true, 3])
+  busy.version = false
+  assert.deepEqual([cache('/bin/codex').version, cache('/bin/codex').dynamicTools, cache('/bin/codex').unfinished, asked], ['0.180.0', false, true, 6])
+  busy.spec = false
+  assert.deepEqual([cache('/bin/codex').dynamicTools, cache('/bin/codex').unfinished, asked], [true, undefined, 7], 'finished: asked once')
+  const unknown = inspectNativeCapabilities({ executable: '/bin/codex', env: {}, run: () => ({ status: 0, stdout: 'codex-cli 0.181.0\n' }), deleteProbe: () => null, steerProbe: () => null })
+  assert.deepEqual([unknown.schemaMatch, unknown.unfinished], [false, undefined], 'a build that is not on the list is known not to be')
+})
+
+test('a check that did not finish is asked again while the same process of the same file runs', async () => {
+  const world = (answers, extra = {}) => {
+    const w = { timers: [], found: [], still: 0, stamp: 'file-1', current: true, asked: 0 }
+    recheckUnfinishedCapabilities({ executable: '/bin/codex', unfinished: true }, { stamp: () => w.stamp, current: () => w.current, setTimer: (fn, ms) => { w.timers.push([fn, ms]) }, delays: [5, 30, 300],
+      inspect: async () => { w.asked += 1; return answers.length > 1 ? answers.shift() : answers[0] }, found: native => w.found.push(native), still: () => { w.still += 1 }, ...extra })
+    w.tick = async () => { const [fn, ms] = w.timers.shift(); await fn(); return ms }
+    return w
+  }
+  const good = { executable: '/bin/codex', dynamicTools: true }, not = { unfinished: true }
+  const soon = world([good])
+  assert.equal(await soon.tick(), 5)
+  assert.deepEqual([soon.found, soon.still, soon.timers.length], [[good], 0, 0], 'answered: not asked any more')
+  const late = world([not, not, not, not, good])
+  assert.deepEqual([await late.tick(), await late.tick(), await late.tick(), await late.tick(), await late.tick()], [5, 30, 300, 300, 300])
+  assert.deepEqual([late.found, late.still, late.timers.length], [[good], 4, 0])
+  const failing = world([good], { inspect: async () => { throw new Error('spawn EAGAIN') } })
+  await failing.tick(); assert.deepEqual([failing.still, failing.timers.length], [1, 1])
+  const gone = world([good]); gone.current = false; await gone.tick(); assert.deepEqual([gone.asked, gone.found, gone.timers.length], [0, [], 0], 'that process ended')
+  const updated = world([good]); updated.stamp = 'file-2'; await updated.tick(); assert.deepEqual([updated.asked, updated.found, updated.timers.length], [0, [], 0], 'the file is another Codex now')
+  for (const capabilities of [null, { executable: '/bin/codex' }, { executable: '/bin/codex', dynamicTools: true }]) {
+    recheckUnfinishedCapabilities(capabilities, { stamp: () => 'file-1', setTimer: () => assert.fail('nothing to ask again') })
+  }
+})
+
+test('a check that is being asked again ends with EG-Desk', { skip: process.platform === 'win32' }, async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'egdesk-recheck-')), bin = path.join(dir, 'codex'), pidFile = path.join(dir, 'pid')
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  await writeFile(bin, `#!/bin/sh\necho $$ > '${pidFile}'\nexec sleep 4\n`, { mode: 0o755 }) // a Codex that does not answer
+  const module = new URL('./egdesk-native-capabilities.mjs', import.meta.url).href
+  const desk = spawn(process.execPath, ['--input-type=module', '-e', `import { statSync } from 'node:fs'
+import { recheckUnfinishedCapabilities } from ${JSON.stringify(module)}
+recheckUnfinishedCapabilities({ executable: ${JSON.stringify(bin)}, unfinished: true }, { delays: [1], found() {} })
+setInterval(() => { if (statSync(${JSON.stringify(pidFile)}, { throwIfNoEntry: false })?.size) process.exit(0) }, 20)`], { stdio: 'ignore' })
+  assert.equal(await new Promise(resolve => desk.on('close', resolve)), 0)
+  const pid = Number(await readFile(pidFile, 'utf8')), alive = () => { try { process.kill(pid, 0); return true } catch { return false } }
+  assert.ok(pid > 1)
+  for (let i = 0; i < 40 && alive(); i += 1) await new Promise(resolve => setTimeout(resolve, 25))
+  assert.equal(alive(), false)
+})
+
+test("an added account's Codex opens its tools when the check comes through, without starting again", async () => {
+  const waiting = []
+  let changes = 0
+  const { pool, adapter, children } = rig({ probe: bin => (bin === '/bin/codex-a' ? capabilitiesOf({ executable: bin, unfinished: true }) : capabilitiesOf(BINARIES[bin])),
+    recheck: (capabilities, hooks) => waiting.push([capabilities, hooks]), onChange: () => { changes += 1 } })
+  await adapter.ensureReady(A); await adapter.ensureReady(B)
+  assert.deepEqual([pool.capabilities(A).dynamicTools, waiting.length, waiting[0][0].executable, waiting[0][1].current()], [false, 1, '/bin/codex-a', true])
+  const before = changes
+  waiting[0][1].found(capabilitiesOf(BINARIES['/bin/codex-a']))
+  assert.deepEqual([pool.capabilities(A).dynamicTools, adapter.boardPeerContract(A), children.length], [true, PROOF, 2])
+  assert.ok(changes > before, 'the screen hears of it')
+  await pool.dispose()
+  assert.equal(waiting[0][1].current(), false)
+})
+
+test('the bridge asks again for both kinds of account, and does not call a known Codex unsupported while its check is unfinished', async () => {
+  const source = await readFile(new URL('./codex-bridge-server.mjs', import.meta.url), 'utf8')
+  assert.match(source, /recheckCapabilities: \(capabilities, \{ current, found \}\) => recheckUnfinishedCapabilities\(capabilities, /)
+  assert.match(source, /appServerProcess = child\n  recheckNativeCapabilities\(\)/)
+  assert.match(source, /versionSupported: nativeCapabilities\.version && !nativeCapabilities\.unfinished \? nativeCapabilities\.schemaMatch : null,/)
+  const row = check => publicEngineRow(describeCodexEngine({ ready: true, version: '0.180.0', versionSupported: null, versionCheck: check }))
+  assert.equal(row('unfinished').versionCheck, 'unfinished')
+  assert.equal(Object.hasOwn(row(null), 'versionCheck') || Object.hasOwn(row('else'), 'versionCheck'), false)
 })
 
 test('the probe runs once per binary through the profile pool (two launches of one binary, one probe)', async () => {

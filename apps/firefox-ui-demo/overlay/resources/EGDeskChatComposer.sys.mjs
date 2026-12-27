@@ -5,7 +5,7 @@
 // the writing side: which names the room offers, which '@…' the caret is in,
 // what the list shows and what choosing a row puts in the draft. Pure — the
 // surface script owns the textarea and the list element.
-import { BOARD_ADDRESS_START, boardAddresses, boardLiteralMasked, boardStoreMembers } from './EGDeskBoardThread.sys.mjs';
+import { BOARD_ADDRESS_START, boardAddresses, boardEngineLabel, boardLiteralMasked, boardMemberEngineId, boardStoreMembers } from './EGDeskBoardThread.sys.mjs';
 import { profileRunnable } from './EGDeskChatState.sys.mjs';
 
 export const MENTION_LIST_LABEL = '부를 대상';
@@ -170,10 +170,11 @@ function resolveAttachmentDisplayTitle(source, fallbackHint = '') {
 
 // Compact composer attachment chip copy: keeps the card's real human title crisp
 // on the pill while preserving unsent context for the accessible title tooltip.
-export function formatAttachmentChipLabel(source, fallbackHint = '') {
+// operateEnded: the person allowed operating and that is over; the chip keeps saying which of the two it is.
+export function formatAttachmentChipLabel(source, fallbackHint = '', { operateEnded = false } = {}) {
   const label = resolveAttachmentDisplayTitle(source, fallbackHint);
   const interact = safeProp(source, 'kind') === 'browser' && safeProp(source, 'browserToolPermission') === 'interact';
-  return `${label}${interact ? ' · 조작 허용' : ''}`;
+  return `${label}${interact ? ` · 조작 허용${operateEnded ? ' 끝남' : ''}` : ''}`;
 }
 
 export function formatAttachmentChipTitle(source, location = '', fallbackHint = '') {
@@ -189,10 +190,11 @@ export function formatAttachmentChipTitle(source, location = '', fallbackHint = 
 
 // Offer only selections that produce a single explicit profile address. The
 // room-engine fallback is not a person to call; nor are self or legacy names.
+// engineId: the AI a word sent now goes to. A room with no AI chosen yet carries none itself, and its list then offered names that the send refused.
 export function mentionNames(thread, selfMember = '나', opts = {}) {
-  const { profiles, claudeBoard = false } = opts && typeof opts === 'object' ? opts : {};
-  // Round k (L80, EGDESK_CLAUDE_BOARD): a Claude room offers its Agents like a Codex room; off, it offers none.
-  if (thread?.type !== 'group' || (thread.engineId === 'claude' && claudeBoard !== true)) return [];
+  const { profiles, claudeBoard = false, engineId = null, boardMultiCollab = false } = opts && typeof opts === 'object' ? opts : {};
+  // Round k (L80, EGDESK_CLAUDE_BOARD): a Claude room offers its Agents like a Codex room; off, it offers none. EGDESK_BOARD_MULTI_COLLAB: a room of any engine offers Agents of every engine.
+  if (thread?.type !== 'group' || ((engineId || thread.engineId) === 'claude' && claudeBoard !== true && boardMultiCollab !== true)) return [];
   const members = boardStoreMembers(thread, { selfName: selfMember });
   const runnable = Array.isArray(profiles) ? new Set(profiles.filter(profileRunnable).map(profile => profile.id)) : null;
   return members.flatMap(({ profileId, label: name }) => {
@@ -200,6 +202,16 @@ export function mentionNames(thread, selfMember = '나', opts = {}) {
     const { invalid, mentioned } = boardAddresses('@' + name, members);
     return !invalid && mentioned.length === 1 && mentioned[0].profileId === profileId ? [name] : [];
   });
+}
+
+// EGDESK_BOARD_MULTI_COLLAB: the engine each offered name answers with ({ '솔빛': 'Codex' }), for the hints of nextMention. null with the switch off.
+export function mentionEngineHints(thread, selfMember = '나', opts = {}) {
+  if (opts?.boardMultiCollab !== true) return null;
+  const hints = Object.create(null), offered = new Set(mentionNames(thread, selfMember, opts));
+  for (const { profileId, label } of offered.size ? boardStoreMembers(thread, { selfName: selfMember }) : []) {
+    if (profileId && offered.has(label)) hints[label] = boardEngineLabel(boardMemberEngineId(thread, profileId, { profiles: opts.profiles, engine: opts.engineId }));
+  }
+  return hints;
 }
 
 // Names that start with the query first, then names that contain it.
@@ -238,7 +250,7 @@ export const emptyMention = () => ({ open: false, start: null, end: null, query:
 // open keeps narrowing with it. An '@' closed with Escape stays closed until
 // the caret leaves it.
 export function nextMention(prev, opts = {}) {
-  const { names = [], text = '', caret = 0, selectionEnd = null, active = true, composing = false } = opts && typeof opts === 'object' ? opts : {};
+  const { names = [], text = '', caret = 0, selectionEnd = null, active = true, composing = false, hints = null } = opts && typeof opts === 'object' ? opts : {};
   const before = prev && typeof prev === 'object' ? prev : emptyMention();
   if (!active) return { ...before, open: false, items: [] };
   const nameList = Array.isArray(names) ? names : [];
@@ -252,7 +264,7 @@ export function nextMention(prev, opts = {}) {
   const priorIndex = Number.isInteger(before.index) ? before.index : 0;
   return {
     open, ...mention, dismissedStart,
-    items: open ? matches.map(name => ({ name, kind: 'agent', label: `@${name}`, hint: AGENT_HINT })) : [],
+    items: open ? matches.map(name => ({ name, kind: 'agent', label: `@${name}`, hint: hints && Object.hasOwn(hints, name) && hints[name] || AGENT_HINT })) : [],
     index: sameQuery ? Math.max(0, Math.min(priorIndex, Math.max(0, matches.length - 1))) : 0,
   };
 }
@@ -298,12 +310,12 @@ export function mentionKeyAction(event, open) {
 }
 
 // ── CTX-04 pre-send scope preview ──
-// One <details> above the input: what this send gives the Agent (each row
-// can be removed), and earlier sources that changed since they were sent
-// (each can be attached again). The model is EGDeskInputContext
-// sendScopePreview; the host owns removal and attaching. textContent only.
+// One <details> above the input: what this send gives the Agent (its chip in
+// the tray takes it off), and earlier sources that changed since they were sent
+// (pressing one attaches it again). The model is EGDeskInputContext
+// sendScopePreview; the host owns attaching. textContent only.
 export function renderSendScope(opts = {}) {
-  const { document, model, open = false, onRemove, onAdd, onToggle } = opts && typeof opts === 'object' ? opts : {};
+  const { document, model, open = false, onAdd, onToggle } = opts && typeof opts === 'object' ? opts : {};
   if (!document?.createElement) throw new TypeError('renderSendScope requires a document');
   if (!model || typeof model !== 'object') return null;
   const make = (tag, className, text) => {
@@ -330,7 +342,15 @@ export function renderSendScope(opts = {}) {
     const row = make('li', `egd-chat-send-scope-item egd-chat-send-scope-${origin}`);
     row.setAttribute('data-testid', 'chat-send-scope-item');
     row.setAttribute('data-origin', origin);
-    const text = make('span', 'egd-chat-send-scope-text');
+    const again = item.action === 'add' && typeof onAdd === 'function';
+    const text = make(again ? 'button' : 'span', again ? 'egd-chat-send-scope-text egd-chat-send-scope-add' : 'egd-chat-send-scope-text');
+    if (again) {
+      text.type = 'button';
+      text.title = '다시 붙이기';
+      text.setAttribute('data-testid', 'chat-send-scope-add');
+      text.setAttribute('aria-label', [`${label} 다시 붙이기`, item.changed ? '바뀜' : '', note].filter(Boolean).join(' · '));
+      text.addEventListener('click', () => onAdd(item));
+    }
     text.append(make('span', 'egd-chat-send-scope-label', label));
     if (item.changed) {
       const chip = make('span', 'egd-chat-source-changed', '바뀜');
@@ -339,16 +359,6 @@ export function renderSendScope(opts = {}) {
     }
     if (note) text.append(make('span', 'egd-chat-send-scope-note', note));
     row.append(text);
-    const action = item.action === 'remove' ? 'remove' : item.action === 'add' ? 'add' : null;
-    const handler = action === 'remove' ? onRemove : action === 'add' ? onAdd : null;
-    if (action && typeof handler === 'function') {
-      const button = make('button', `egd-chat-send-scope-${action}`, action === 'remove' ? '빼기' : '다시 붙이기');
-      button.type = 'button';
-      button.setAttribute('data-testid', `chat-send-scope-${action}`);
-      button.setAttribute('aria-label', `${label} ${action === 'remove' ? '빼기' : '다시 붙이기'}`);
-      button.addEventListener('click', () => handler(item));
-      row.append(button);
-    }
     list.append(row);
   }
   details.append(list, make('p', 'egd-chat-send-scope-boundary', sanitizeChipText(model.boundary)));

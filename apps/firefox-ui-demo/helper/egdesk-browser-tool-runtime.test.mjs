@@ -1529,12 +1529,12 @@ test('the actor receipt stamp joins the same-clock record when the UI forwards i
 // navigation policy, opens and closes Cards, moves history and answers a site
 // question. Every request is recorded so the tests can check what left.
 function cardsFixture({ sites = [], answerSite = 'site-allowed' } = {}) {
-  const policy = () => ({ scope: 'same-site', allow: sites.flatMap(site => [site, `*.${site}`]), block: [], allowDowngrade: false })
+  const policy = () => ({ scope: 'same-site', allow: sites.flatMap(site => (site.includes('.') ? [site, `*.${site}`] : [site])), block: [], allowDowngrade: false })
   const identity = { profileId: 'firefox-default', accountId: 'fixture-account', userContextId: 0,
     engineAccountKey: 'codex:chatgpt:fixture@example.test', authorityEpoch: 0 }
   const pages = new Map([['browser-1', guardedSnapshot()]])
   const requests = []
-  let openedSeq = 1, siteAnswer = answerSite, openedIdentity = identity
+  let openedSeq = 1, siteAnswer = answerSite, openedIdentity = identity, cardRule = () => null, openedPermission = null
   const sendToUi = async request => {
     requests.push(request)
     const reply = extra => ({ requestId: request.requestId, ...extra })
@@ -1547,10 +1547,13 @@ function cardsFixture({ sites = [], answerSite = 'site-allowed' } = {}) {
       if (siteAnswer === 'site-allowed') sites.push(request.site)
       return reply({ status: siteAnswer, navigationPolicy: policy() })
     }
+    // The Card's own rule knows the number of an address; the helper's copy knows only its name.
+    const over = cardRule(request.kind === 'open-card' ? request.url : request.action?.url)
+    if (over) return reply({ status: 'rejected', error: `Browser ${request.kind === 'open-card' ? 'Card URL' : 'navigation'} is outside the allowed sites [${over}]`, dispatchPhase: 'not-dispatched' })
     if (request.kind === 'open-card') {
       const cardId = `browser-${++openedSeq}`
       pages.set(cardId, guardedSnapshot({ documentId: `document-${cardId}`, url: request.url }))
-      return reply({ status: 'card-opened', navigationPolicy: policy(), binding: { cardId, cardEpoch: `card-epoch-${openedSeq}`, url: request.url, ...openedIdentity } })
+      return reply({ status: 'card-opened', navigationPolicy: policy(), ...(openedPermission ? { permission: openedPermission } : {}), binding: { cardId, cardEpoch: `card-epoch-${openedSeq}`, url: request.url, ...openedIdentity } })
     }
     if (request.kind === 'close-card') { pages.delete(request.cardId); return reply({ status: 'card-closed' }) }
     if (request.kind === 'history') return reply({ status: 'acted', receipt: { dispatchReceipt: { actor: 'chrome', inputRoute: 'chrome-history',
@@ -1568,7 +1571,7 @@ function cardsFixture({ sites = [], answerSite = 'site-allowed' } = {}) {
   return { service, requests, dispatch, pages,
     of: kind => requests.filter(request => request.kind === kind),
     observe: (cardId = 'browser-1') => dispatch('egdesk_browser_observe', { cardId }),
-    setSiteAnswer(value) { siteAnswer = value }, setOpenedIdentity(value) { openedIdentity = value },
+    setSiteAnswer(value) { siteAnswer = value }, setOpenedIdentity(value) { openedIdentity = value }, setCardRule(value) { cardRule = value }, setOpenedPermission(value) { openedPermission = value },
     bind: () => service.bind(run, service.prepare({ selectedSources: [source()] })) }
 }
 
@@ -1625,6 +1628,65 @@ test('request_site asks the person once on a long budget; the answer on the Card
   assert.equal(pending.status, 'site-pending')
   await assert.rejects(f.dispatch('egdesk_browser_request_site', { cardId: 'browser-1', site: 'javascript:alert(1)' }), { code: 'INVALID_BROWSER_TOOL' })
   assert.equal(f.of('allow-site').length, 3)
+})
+
+test('request_site carries the number of an address without a domain, so the person sees and allows that very address', async () => {
+  const f = cardsFixture()
+  await f.bind()
+  await f.observe()
+  f.setSiteAnswer('site-refused')
+  for (const site of ['http://192.168.0.7:5000/stock?q=1', 'localhost:4000', 'http://nas/files', 'http://192.168.0.8:80/', 'https://www.pay.test:8443/x']) await f.dispatch('egdesk_browser_request_site', { cardId: 'browser-1', site })
+  assert.deepEqual(f.of('allow-site').map(({ site, port }) => [site, port]), [['192.168.0.7', '5000'], ['localhost', '4000'], ['nas', undefined], ['192.168.0.8', undefined], ['pay.test', undefined]])
+})
+
+test('a refused address without a domain is remembered with its number: another number there is asked, the same one is not', async () => {
+  const f = cardsFixture({ answerSite: 'site-refused' })
+  await f.bind()
+  await f.observe()
+  const ask = site => f.dispatch('egdesk_browser_request_site', { cardId: 'browser-1', site })
+  assert.equal((await ask('192.168.0.7:5000')).status, 'site-refused')
+  assert.equal((await ask('192.168.0.7:6000')).status, 'site-refused')
+  assert.equal((await ask('http://192.168.0.7/')).status, 'site-refused')
+  assert.deepEqual(f.of('allow-site').map(({ site, port }) => [site, port]), [['192.168.0.7', '5000'], ['192.168.0.7', '6000'], ['192.168.0.7', undefined]])
+  for (const site of ['http://192.168.0.7:5000/other', '192.168.0.7:6000', '192.168.0.7']) await assert.rejects(ask(site), { code: 'BROWSER_NAVIGATE_OUT_OF_SCOPE', message: /refused that site/ }, site)
+  await ask('pay.test')
+  await assert.rejects(ask('https://pay.test:8443/'), { code: 'BROWSER_NAVIGATE_OUT_OF_SCOPE' }, 'a site with a domain is refused whatever the number, as it is asked')
+  assert.equal(f.of('allow-site').length, 4)
+})
+
+test('another number of an allowed address: the Card refuses the move or the new Card, and the Agent hears that it may ask', async () => {
+  const f = cardsFixture({ sites: ['nas'] })
+  f.setCardRule(url => (url && new URL(url).port === '6000' ? 'outside-site' : url?.startsWith('http://nas/down') ? 'insecure-downgrade' : null))
+  await f.bind()
+  const seen = await f.observe()
+  const go = url => f.dispatch('egdesk_browser_navigate', { cardId: 'browser-1', observationId: seen.observationId, expectedRevision: seen.snapshot.revision, url, postcondition: { kind: 'url', value: url } })
+  await assert.rejects(go('https://nas:6000/'), error => error.code === 'BROWSER_NAVIGATE_OUT_OF_SCOPE' && error.navigation.reason === 'outside-site' && error.navigation.host === 'nas' &&
+    error.dispatched === false && /egdesk_browser_request_site/.test(error.message))
+  await assert.rejects(f.dispatch('egdesk_browser_open_card', { cardId: 'browser-1', url: 'https://nas:6000/' }), error => error.code === 'BROWSER_NAVIGATE_OUT_OF_SCOPE' && error.navigation.reason === 'outside-site')
+  assert.equal((await f.dispatch('egdesk_browser_request_site', { cardId: 'browser-1', site: 'https://nas:6000/' })).status, 'site-allowed')
+  assert.equal(f.of('allow-site')[0].port, '6000')
+})
+
+test('a Card the UI opened to be read only: the helper lets the run read it and close it, and nothing else', async () => {
+  const f = cardsFixture()
+  await f.bind()
+  await f.observe()
+  f.setOpenedPermission('observe')
+  const opened = await f.dispatch('egdesk_browser_open_card', { cardId: 'browser-1', url: 'https://example.test:8443/' })
+  assert.deepEqual([opened.status, opened.permission], ['card-opened', 'observe'])
+  assert.deepEqual(opened.cards.map(card => [card.cardId, card.permission]), [['browser-1', 'interact'], ['browser-2', 'observe']])
+  const seen = await f.observe('browser-2')
+  const at = { cardId: 'browser-2', observationId: seen.observationId, expectedRevision: seen.snapshot.revision }, click = { ...clickArgs(seen), cardId: 'browser-2' }
+  const others = { navigate: { ...at, url: 'https://example.test:8443/x', postcondition: { kind: 'url', value: 'https://example.test:8443/x' } }, click, pointer_click: click,
+    fill: { ...click, text: 'a', postcondition: { kind: 'target-value', value: 'a' } }, type: { ...click, text: 'a', postcondition: { kind: 'target-value', value: 'a' } }, press: { ...click, key: 'Enter' },
+    scroll: { ...at, direction: 'down' }, history: { ...at, action: 'back' }, wait: { cardId: 'browser-2', for: 'load', timeoutMs: 1000 }, request_site: { cardId: 'browser-2', site: 'other.test' },
+    open_card: { cardId: 'browser-2', url: 'https://example.test:8443/x' } }
+  assert.deepEqual(Object.keys(others).map(name => `egdesk_browser_${name}`).sort(), BROWSER_INTERACTION_TOOL_NAMES.filter(name => name !== 'egdesk_browser_close_card').sort())
+  const sent = f.requests.length
+  for (const [name, args] of Object.entries(others)) await assert.rejects(f.dispatch(`egdesk_browser_${name}`, args), { code: 'BROWSER_INTERACTION_NOT_GRANTED' }, name)
+  assert.equal(f.requests.length, sent, 'nothing reached the screen')
+  assert.equal((await f.dispatch('egdesk_browser_close_card', { cardId: 'browser-2' })).status, 'card-closed', 'it opened that Card, so it may put it away')
+  assert.deepEqual(f.of('close-card').map(request => request.cardId), ['browser-2'])
 })
 
 test('D-B2: open_card binds a Card with the same identity under this run; list_cards shows it; close_card closes only that Card', async () => {

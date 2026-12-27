@@ -752,6 +752,7 @@ test('Zone 3: browserPopupExternalAllowed & spawnBrowserPopup block DNS/userinfo
 
   const ctx = {
     URL,
+    state: {},
     window: {},
     document: { querySelectorAll: () => [openerCard] },
     Ci: { nsIBrowserDOMWindow: constants },

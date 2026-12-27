@@ -70,6 +70,12 @@ function resolveLimits(limits = {}) {
   }
 }
 
+/** The names of the pictures a message carried, at most five; never what is in them. */
+function pictureNames(message) {
+  if (!Array.isArray(message?.pictures)) return []
+  return message.pictures.slice(0, 5).map(picture => publicText(String((typeof picture === 'string' ? picture : picture?.name) || '그림').replace(/[\s\p{Cc}]+/gu, ' ').trim(), 80) || '그림')
+}
+
 function usableMessage(message, excludeLocalMessageId, maxMessageChars = ANTIGRAVITY_RESUME_LIMITS.maxMessageChars) {
   if (!message || typeof message !== 'object' || Array.isArray(message)) return null
   if (excludeLocalMessageId && message.localMessageId === excludeLocalMessageId) return null
@@ -82,6 +88,7 @@ function usableMessage(message, excludeLocalMessageId, maxMessageChars = ANTIGRA
     role: message.role,
     text,
     ts: Number.isSafeInteger(message.ts) && message.ts >= 0 && message.ts <= 8.64e15 ? message.ts : null,
+    ...(Array.isArray(message.pictures) && message.pictures.length ? { pictures: pictureNames(message) } : {}),
   }
 }
 
@@ -242,10 +249,11 @@ export function readPriorMessagesFromStore(store, clientThreadId, options = {}) 
 /**
  * Formats bounded prior conversation turns into a single text block for the
  * first `session/prompt` of a replacement ACP session. Returns `null` when
- * there are no usable prior messages.
+ * there are no usable prior messages. pictures: a message that carried pictures
+ * says how many and their names after its words (antigravityPictures).
  */
 export function buildAntigravityResumeSummary(input, options = {}) {
-  const { limits = {} } = options && typeof options === 'object' ? options : {}
+  const { limits = {}, pictures = false } = options && typeof options === 'object' ? options : {}
   const L = resolveLimits(limits)
   const rawList = Array.isArray(input) ? input : Array.isArray(input?.messages) ? input.messages : []
   const cleaned = []
@@ -255,7 +263,9 @@ export function buildAntigravityResumeSummary(input, options = {}) {
     if (!rawText) continue
     const text = neutralizeSummaryDelimiters(rawText).trim().slice(0, L.maxMessageChars)
     if (!text) continue
-    cleaned.push({ role: entry.role, text })
+    const names = pictures === true ? pictureNames(entry) : []
+    const note = names.length ? `\n${neutralizeSummaryDelimiters(`(함께 보낸 그림 ${names.length}장: ${names.join(', ')})`)}` : ''
+    cleaned.push({ role: entry.role, text, note })
   }
   if (!cleaned.length) return null
 
@@ -272,13 +282,13 @@ export function buildAntigravityResumeSummary(input, options = {}) {
   let used = 0
   for (let i = recent.length - 1; i >= 0; i--) {
     const label = recent[i].role === 'user' ? 'User' : 'Assistant'
-    const line = `${label}: ${recent[i].text}`
-    const cost = line.length + 1
+    const line = `${label}: ${recent[i].text}`, { note } = recent[i]
+    const cost = line.length + note.length + 1
     if (chosen.length > 0 && used + cost > bodyBudget) {
       omitted += i + 1
       break
     }
-    const clipped = cost > bodyBudget ? `${line.slice(0, Math.max(20, bodyBudget - 4))}...` : line
+    const clipped = cost > bodyBudget ? `${line.slice(0, Math.max(20, bodyBudget - 4 - note.length))}...${note}` : line + note
     chosen.unshift(clipped)
     used += clipped.length + 1
   }

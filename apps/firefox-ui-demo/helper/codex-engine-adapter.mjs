@@ -27,7 +27,7 @@ const VERSION_STATUSES = new Set(['supported', 'untested', 'unsupported'])
  * credential location or executable path is read or returned.
  */
 export function describeCodexEngine(options = {}) {
-  const { ready = false, starting = false, blocked = false, version = null, versionSupported = null, versionStatus = null, installed = null, auth = null, usage = null, residentProcesses = 0, models = null, extraProfiles = [], residentLimit = 1 } =
+  const { ready = false, starting = false, blocked = false, version = null, versionSupported = null, versionStatus = null, versionCheck = null, installed = null, auth = null, usage = null, residentProcesses = 0, models = null, extraProfiles = [], residentLimit = 1 } =
     options && typeof options === 'object' ? options : {}
   const signedIn = auth?.isLoggedIn === true
   const safeLimit = Number.isSafeInteger(residentLimit) && residentLimit > 0 ? residentLimit : 1
@@ -51,6 +51,8 @@ export function describeCodexEngine(options = {}) {
     // versionSupported: exact Context/QA schema contract; versionStatus: SUB-13 Chat range.
     versionSupported: typeof versionSupported === 'boolean' ? versionSupported : null,
     versionStatus: VERSION_STATUSES.has(versionStatus) ? versionStatus : null,
+    // Asked more than once, and the check of this Codex did not finish: its tools are closed for now, whatever its version.
+    ...(versionCheck === 'unfinished' ? { versionCheck } : {}),
     // A reported version means the CLI ran; otherwise not known here.
     installed: typeof installed === 'boolean' ? installed : publicVersion(version) ? true : null,
     capabilities: [...CODEX_CAPABILITIES],
@@ -141,7 +143,7 @@ export function isStaleLoginFailure(params, currentLoginId) {
 export function createCodexEngineAdapter(options = {}) {
   const { request, respond, getOwnerKey = () => null, isReady = () => true,
     describe = null, refresh = null, getModels = () => null, getBoardPeerContract = () => null, getSteerContract = () => null, getThreadDelete = () => false, profiles = null,
-    singleToolMcp = undefined, env = null, bridgePort = null, getGuidanceContext = null, fetchImpl = fetch } =
+    singleToolMcp = undefined, env = null, bridgePort = null, getGuidanceContext = null, fetchImpl = fetch, threadUnloadSeconds = null } =
     options && typeof options === 'object' ? options : {}
   const sinks = new Set()
   const deliver = (kind, value, profileId) => {
@@ -191,6 +193,11 @@ export function createCodexEngineAdapter(options = {}) {
         getGuidanceContext,
       })
     : null
+  // How long Codex keeps a thread nobody listens to, and with it the settings it was loaded with (60 s when not said). A one-time thread is gone
+  // once it is let go, so it keeps Codex's own time.
+  const oneTimeThreads = new Set()
+  const withUnloadTime = params => threadUnloadSeconds === null || params?.ephemeral === true || oneTimeThreads.has(params?.threadId) ? params
+    : { ...params, config: { ...(params?.config ?? {}), thread_unload_delay_secs: threadUnloadSeconds } }
   const wrapThreadCall = (method, params, id) => {
     if (!singleTool) return call(method, params, id)
     const { params: nextParams, originalTools } = singleTool.wrapThreadParams(params)
@@ -216,12 +223,19 @@ export function createCodexEngineAdapter(options = {}) {
     capabilities: () => new Set(CODEX_CAPABILITIES),
     ownerKey: id => shared(id) ? getOwnerKey() : publicAuthIdentityKey(profiles?.snapshot(id)?.auth),
     isReady: ready,
-    startThread: (params, id) => wrapThreadCall('thread/start', params, id),
-    resumeThread: (params, id) => wrapThreadCall('thread/resume', params, id),
+    startThread: (params, id) => {
+      const pending = wrapThreadCall('thread/start', withUnloadTime(params), id)
+      if (threadUnloadSeconds === null || params?.ephemeral !== true) return pending
+      return Promise.resolve(pending).then(result => { if (typeof result?.thread?.id === 'string') oneTimeThreads.add(result.thread.id); return result })
+    },
+    resumeThread: (params, id) => wrapThreadCall('thread/resume', withUnloadTime(params), id),
     releaseThread: (threadId, id) => {
-      singleTool?.unbindThread(threadId)
+      singleTool?.letGoOfThread(threadId)
       return call('thread/unsubscribe', { threadId }, id)
     },
+    // thread/resume takes no dynamicTools: Codex keeps the one tool `egdesk` the thread started with, and what is behind it is ours to give again.
+    unifiedTool: () => Boolean(singleTool), // a thread started now gets that one tool, so its list can change from message to message
+    bindThreadTools: (threadId, specs) => singleTool ? singleTool.bindThread(threadId, structuredClone(specs), { continued: true }) : false,
     startTurn: (params, id) => call('turn/start', params, id),
     boardPeerContract,
     steerContract,
@@ -243,9 +257,10 @@ export function createCodexEngineAdapter(options = {}) {
       try { supported = ready(id) && deleteAllowed(id) } catch { supported = false }
       if (!supported) throw chatError('THREAD_DELETE_UNSUPPORTED', 'This Codex cannot delete a thread', 409)
       singleTool?.unbindThread(threadId)
+      oneTimeThreads.delete(threadId)
       return call('thread/delete', { threadId }, id)
     },
-    forkThread: (params, id) => call('thread/fork', params, id),
+    forkThread: (params, id) => call('thread/fork', withUnloadTime(params), id),
     // Preserve legacy shared-RPC response arity and reject old scoped ids even
     // if accidentally called without a profile.
     respond: adapterRespond,

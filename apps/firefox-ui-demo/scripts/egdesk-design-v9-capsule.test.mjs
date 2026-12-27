@@ -124,8 +124,12 @@ test('every element named here is built as a non-interactive element in the surf
   assert.ok(classes.length >= 20);
   // the forked room badge and the account chip are buttons in one branch each; only their span form is named above
   const dual = new Set(['egd-codex-session-badge', 'egd-codex-system-chip']);
+  // said in the message itself, so the surface builds it no more; its old rule stays because this part of the stylesheet is kept as it was
+  // the same for the list of suggested sources: the Agent asks for what is missing in words now
+  const retired = new Set(['egd-codex-mention-chip-user', 'egd-context-suggest']);
+  for (const cls of retired) assert.ok(classes.includes(cls) && !js.includes(cls), 'retired: ' + cls);
   for (const cls of classes) {
-    if (dual.has(cls)) continue;
+    if (dual.has(cls) || retired.has(cls)) continue;
     const built = sources.filter(line => new RegExp("class: ['\"`][^'\"`]*\\b" + esc(cls) + "(?![a-z-])").test(line));
     const dynamic = built.length ? [] : sources.filter(line => line.includes(cls.replace(/-[a-z]+$/, '') + '-${'));
     assert.ok(built.length + dynamic.length >= 1, 'built in the surface: ' + cls);

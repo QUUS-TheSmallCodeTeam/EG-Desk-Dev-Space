@@ -991,9 +991,23 @@ function readVpcThreadsReadOnly(dbPath, limit, { registry = null, ownerDbPath = 
       return { ok: true, missing: false, total: 0, matchedTotal: 0, threads: [] }
     }
     const total = Number(db.prepare('SELECT COUNT(*) AS cnt FROM "threads"').get()?.cnt) || 0
+    let hasRowid = true
+    try {
+      db.prepare('SELECT rowid FROM "threads" LIMIT 0')
+    } catch {
+      hasRowid = false
+    }
+    const rowidSuffix = hasRowid ? ', rowid DESC' : ''
+    const tieBreakCol = cols.has('local_conversation_id')
+      ? `"local_conversation_id" DESC${rowidSuffix}`
+      : (cols.has('client_thread_id')
+        ? `"client_thread_id" DESC${rowidSuffix}`
+        : (hasRowid ? 'rowid DESC' : `"${selectCols[0]}" DESC`))
     const orderCol = cols.has('updated_at')
-      ? 'updated_at DESC, created_at DESC'
-      : (cols.has('created_at') ? 'created_at DESC' : 'rowid DESC')
+      ? (cols.has('created_at')
+        ? `"updated_at" DESC, "created_at" DESC, ${tieBreakCol}`
+        : `"updated_at" DESC, ${tieBreakCol}`)
+      : (cols.has('created_at') ? `"created_at" DESC, ${tieBreakCol}` : (hasRowid ? 'rowid DESC' : tieBreakCol))
     const quoted = selectCols.map(c => `"${c}"`).join(', ')
     const qLower = typeof q === 'string' ? q.trim().toLowerCase() : ''
 

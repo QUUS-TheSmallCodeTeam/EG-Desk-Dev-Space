@@ -320,6 +320,40 @@ export function restoreCardGeometry(card, snapshot, opts) {
   return true;
 }
 
+// 임시 이름: 접힌 카드의 논리 크기 변경(예: Undo/Redo) 시 펼침 복원 사본의 width/height를 동기화
+const collapsedInlineSizes = new WeakMap();
+
+function rememberCollapsedInlineSize(card) {
+  collapsedInlineSizes.set(card, { width: card.style?.width, height: card.style?.height });
+}
+
+export function syncCollapsedCardRestoreSize(card, { width, height } = {}) {
+  if (!card || typeof card !== 'object') return false;
+  const saved = parseSavedGeometryAttr(card);
+  if (!saved) return false;
+  let updated = false;
+  for (const [axis, value] of [['width', width], ['height', height]]) {
+    if (!Number.isFinite(value) || value <= 0) continue;
+    const px = Math.round(value);
+    saved[axis] = px + 'px';
+    // Preserve percentages and responsive limits. Only conflicting pixel limits clamp this axis.
+    for (const bound of ['min', 'max']) {
+      const key = bound + (axis === 'width' ? 'Width' : 'Height');
+      if (!/^\d+(?:\.\d+)?px$/.test(saved[key])) continue;
+      const limit = parseFloat(saved[key]);
+      if (bound === 'min' ? limit > px : limit < px) saved[key] = saved[axis];
+    }
+    updated = true;
+  }
+  if (!updated) return false;
+  if (collapsedInlineSizes.has(card)) rememberCollapsedInlineSize(card);
+  try {
+    card._egdMinimizedRestoreGeometry = saved;
+    card.setAttribute?.(MINIMIZED_RESTORE_DATA_ATTR, JSON.stringify(saved));
+  } catch {}
+  return true;
+}
+
 function resolveCardTitleAndSubtitle(card, kind, sensitive) {
   const meta = MINIMIZED_CARD_KINDS[kind] || MINIMIZED_CARD_KINDS.card;
 
@@ -545,7 +579,21 @@ export function syncMinimizedCardTileDom(card, doc, opts) {
   const existing = card.querySelector?.(`.${MINIMIZED_TILE_CLASS}`)
     || (card._egdChromeMinimizedTileNode?.classList?.contains?.(MINIMIZED_TILE_CLASS) ? card._egdChromeMinimizedTileNode : null);
 
+  // Some geometry writers only change inline pixels. Compare with the inline value at
+  // collapse (not the logical restore size), and never copy the icon tile itself.
+  const previous = collapsedInlineSizes.get(card);
+  if (previous) {
+    const changed = {};
+    for (const axis of ['width', 'height']) {
+      const value = card.style?.[axis];
+      if (value === previous[axis] || !/^\d+(?:\.\d+)?px$/.test(value)) continue;
+      const px = parseFloat(value);
+      if (px > 0 && px !== MINIMIZED_TILE_SIZE_PX) changed[axis] = px;
+    }
+    if (changed.width || changed.height) syncCollapsedCardRestoreSize(card, changed);
+  }
   if (!collapsed) {
+    collapsedInlineSizes.delete(card);
     if (existing) {
       existing._onExpand = null;
       existing._onClose = null;
@@ -564,6 +612,7 @@ export function syncMinimizedCardTileDom(card, doc, opts) {
   }
 
   const tile = resolveMinimizedCardTile(card);
+  rememberCollapsedInlineSize(card);
   try {
     card._egdMinimizedRestoreGeometry = tile.restoreGeometry;
     card.setAttribute?.(MINIMIZED_RESTORE_DATA_ATTR, JSON.stringify(tile.restoreGeometry));

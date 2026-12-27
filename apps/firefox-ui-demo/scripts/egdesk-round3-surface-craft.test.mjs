@@ -504,13 +504,16 @@ test('3. Dual-Chat Ergonomics: Canvas Chat <-> Side Space KakaoTalk Stack 1-clic
   const tabsUnpinBtn = panel.querySelector('[data-testid="side-dock-unpin"]');
   assert.equal(tabsUnpinBtn.hidden, false);
   assert.equal(tabsUnpinBtn.getAttribute('aria-label'), '캔버스로 꺼내기');
+  // This fixture has no pin on its head, so the dock's own button is its way back. A card whose pressed pin is in view needs no second one, however many are pinned.
+  assert.equal(chatCard.querySelector('.egd-desk-window-pin-side'), null);
+  assert.ok(surfaceCss.includes(':root.egd-design-virtual #egd-side-dock:has(.egd-side-dock-active-pane .egd-desk-window-pin-side[aria-pressed="true"]) .egd-side-dock-controls > .egd-side-dock-unpin-btn { display: none; }'));
 
   // Verify surface JS wires ⋯ menu transition without adding duplicate top-level Chat header buttons
   assert.match(surfaceJs, /chat-send-to-side-stack/);
   assert.match(surfaceJs, /chat-pop-to-canvas/);
   assert.match(surfaceJs, /function sendChatCardToSideStack\(/);
   assert.match(surfaceJs, /function popChatCardToCanvas\(/);
-  assert.match(surfaceJs, /사이드 스택으로 보내기/);
+  assert.match(surfaceJs, /sendToSideStackButton \|\| '사이드 패널에 고정'/);
   assert.match(surfaceJs, /캔버스로 꺼내기/);
 
   dock.dispose();

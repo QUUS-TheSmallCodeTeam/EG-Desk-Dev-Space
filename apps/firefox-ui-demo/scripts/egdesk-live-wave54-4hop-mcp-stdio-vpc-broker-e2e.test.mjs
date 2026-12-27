@@ -388,7 +388,7 @@ async function spawnIsolatedBridge({
   env.EGDESK_APP_SERVER_PORT = String(appServerPort)
   env.EGDESK_CODEX_BIN = '/nonexistent/egdesk-wave54-codex'
   env.EGDESK_CLAUDE_BIN = '/nonexistent/egdesk-wave54-claude'
-  env.EGDESK_ANTIGRAVITY = 'off'
+  env.EGDESK_ENGINE_ANTIGRAVITY = 'off'
   env.EGDESK_GRACEFUL_EXIT = 'on'
   env.EGDESK_PERF_FAST_BRIDGE_BOOT = 'on'
   env.EGDESK_DESK_TOOLS = '1'

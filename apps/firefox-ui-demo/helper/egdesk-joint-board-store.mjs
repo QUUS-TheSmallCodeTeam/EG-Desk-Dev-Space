@@ -50,6 +50,9 @@ const id = (v) => {
   );
   return v;
 };
+// A layout photo permission is for one company. photogrants (and the action photoPermission) is the OpenAI one, as before; every other company has its own row in photograntsto
+// (the action photoPermissionFor), so a service or a screen from before this never takes a Gemini permission for an OpenAI one. Withdrawing (photoPermission, allow false) ends all of them.
+const photoCompanies = ['gemini'];
 const schema = `PRAGMA foreign_keys=ON; PRAGMA busy_timeout=4000;
 CREATE TABLE IF NOT EXISTS identity(one INTEGER PRIMARY KEY CHECK(one=1),instance TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS people(id TEXT PRIMARY KEY,name TEXT NOT NULL,hash TEXT UNIQUE NOT NULL);
@@ -60,6 +63,7 @@ CREATE TABLE IF NOT EXISTS invites(id TEXT PRIMARY KEY,kind TEXT NOT NULL,src TE
 CREATE TABLE IF NOT EXISTS grants(id TEXT PRIMARY KEY,card TEXT NOT NULL REFERENCES cards(id),person TEXT NOT NULL,scope TEXT NOT NULL,basis TEXT NOT NULL,UNIQUE(card,person));
 CREATE TABLE IF NOT EXISTS appitems(card TEXT PRIMARY KEY REFERENCES cards(id),type TEXT NOT NULL,ref TEXT NOT NULL,state TEXT NOT NULL,rev INTEGER NOT NULL DEFAULT 1);
 CREATE TABLE IF NOT EXISTS photogrants(grantId TEXT PRIMARY KEY REFERENCES grants(id) ON DELETE CASCADE,stamp TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS photograntsto(grantId TEXT NOT NULL REFERENCES grants(id) ON DELETE CASCADE,provider TEXT NOT NULL,stamp TEXT NOT NULL,PRIMARY KEY(grantId,provider));
 CREATE TABLE IF NOT EXISTS appedit(grantId TEXT PRIMARY KEY REFERENCES grants(id) ON DELETE CASCADE,stamp TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS appruns(actor TEXT NOT NULL,request TEXT NOT NULL,sig TEXT NOT NULL,card TEXT NOT NULL,state TEXT NOT NULL,PRIMARY KEY(actor,request));
 CREATE TABLE IF NOT EXISTS cardlinks(child TEXT PRIMARY KEY REFERENCES cards(id), parent TEXT NOT NULL REFERENCES cards(id), kind TEXT NOT NULL, parentAccess TEXT NOT NULL, stamp TEXT NOT NULL);
@@ -130,6 +134,7 @@ export function createJointStore(path, { now = Date.now, teamApps=null } = {}) {
   const one = (sql, ...v) => db.prepare(sql).get(...v),
     all = (sql, ...v) => db.prepare(sql).all(...v),
     run = (sql, ...v) => db.prepare(sql).run(...v);
+  const photoGrantsTo = (k) => Object.fromEntries(all('SELECT provider,stamp FROM photograntsto WHERE grantId=?', k).filter((r) => photoCompanies.includes(r.provider)).map((r) => [r.provider, r.stamp]));
   const person = (p) => one('SELECT id,name FROM people WHERE id=?', p);
   const seat = (b, p) => one('SELECT * FROM seats WHERE board=? AND person=?', b, p);
   const activeCard = (k) =>
@@ -173,11 +178,11 @@ export function createJointStore(path, { now = Date.now, teamApps=null } = {}) {
       replied: !own && !!one('SELECT 1 FROM replies WHERE grantId=? AND rev=?', g.id, c.rev),
     };
     const app=appItem(c.id);if(app){const editor=editStamp(c,p,g);data.app={...app,mayEdit:!!editor&&appCatalog.includes(app.type),available:appCatalog.includes(app.type),...(editor?{editStamp:editor}:{})};}
-    if(scope==='board'&&g){const pg=one('SELECT stamp FROM photogrants WHERE grantId=?',g.id);if(pg)data.layoutPhotoGrant=pg.stamp;}
+    if(scope==='board'&&g){const pg=one('SELECT stamp FROM photogrants WHERE grantId=?',g.id);if(pg)data.layoutPhotoGrant=pg.stamp;data.layoutPhotoGrants=photoGrantsTo(g.id);}
     if (scope === 'board') data.layoutVersion = c.layoutRev;
     if (showPos) data.position = { x: c.x, y: c.y };
     if (own) {
-      data.grants = all('SELECT id,person,scope FROM grants WHERE card=? ORDER BY person', c.id);for(const grant of data.grants)grant.photo=!!one('SELECT 1 FROM photogrants WHERE grantId=?',grant.id);if(app)for(const grant of data.grants)grant.appEdit=!!one('SELECT 1 FROM appedit WHERE grantId=?',grant.id);
+      data.grants = all('SELECT id,person,scope FROM grants WHERE card=? ORDER BY person', c.id);for(const grant of data.grants){grant.photo=!!one('SELECT 1 FROM photogrants WHERE grantId=?',grant.id);grant.photos=[...(grant.photo?['openai']:[]),...Object.keys(photoGrantsTo(grant.id))];}if(app)for(const grant of data.grants)grant.appEdit=!!one('SELECT 1 FROM appedit WHERE grantId=?',grant.id);
       data.replies = all('SELECT id,src,body,at,rev FROM replies WHERE card=? AND dst=? ORDER BY at,id', c.id, p);
     }
     return data;
@@ -441,7 +446,8 @@ export function createJointStore(path, { now = Date.now, teamApps=null } = {}) {
           );
           break;
         case 'addApp':{const board=id(a.board),member=seat(board,p);requireThat(member);requireThat(appCatalog.includes(a.type)&&isAppRef(a.ref),400,'invalid-app');requireThat(one('SELECT count(*) n FROM cards WHERE board=? AND removed=0',board).n<120,409,'limit');const k=uid(),title=appLabels[a.type]+' · '+a.ref;run('INSERT INTO cards(id,board,author,epoch,title,body,kind) VALUES(?,?,?,?,?,?,?)',k,board,p,member.epoch,title,'팀 앱 업무 항목: '+a.ref,'task');run('INSERT INTO appitems(card,type,ref,state) VALUES(?,?,?,?)',k,a.type,a.ref,a.type==='shipment'?'ready':'waiting');break;}
-        case 'photoPermission':{const c=own(p,a.card),g=one('SELECT * FROM grants WHERE id=? AND card=?',id(a.grant),c.id);requireThat(right(g,c)&&g.scope==='board');requireThat(c.rev===a.version,409,'changed');requireThat(typeof a.allow==='boolean',400,'invalid-role');if(a.allow)run('INSERT OR IGNORE INTO photogrants VALUES(?,?)',g.id,uid());else run('DELETE FROM photogrants WHERE grantId=?',g.id);break;}
+        case 'photoPermission':{const c=own(p,a.card),g=one('SELECT * FROM grants WHERE id=? AND card=?',id(a.grant),c.id);requireThat(right(g,c)&&g.scope==='board');requireThat(c.rev===a.version,409,'changed');requireThat(typeof a.allow==='boolean',400,'invalid-role');if(a.allow)run('INSERT OR IGNORE INTO photogrants VALUES(?,?)',g.id,uid());else{run('DELETE FROM photogrants WHERE grantId=?',g.id);run('DELETE FROM photograntsto WHERE grantId=?',g.id);}break;}
+        case 'photoPermissionFor':{const c=own(p,a.card),g=one('SELECT * FROM grants WHERE id=? AND card=?',id(a.grant),c.id);requireThat(right(g,c)&&g.scope==='board');requireThat(c.rev===a.version,409,'changed');requireThat(photoCompanies.includes(a.provider),400,'invalid-role');run('INSERT OR IGNORE INTO photograntsto VALUES(?,?,?)',g.id,a.provider,uid());break;}
         case 'appPermission':{const c=own(p,a.card),g=one('SELECT * FROM grants WHERE id=? AND card=?',id(a.grant),c.id);requireThat(appItem(c.id)&&right(g,c)&&g.scope==='board');requireThat(c.rev===a.version,409,'changed');requireThat(typeof a.allow==='boolean',400,'invalid-role');if(a.allow)run('INSERT OR IGNORE INTO appedit VALUES(?,?)',g.id,uid());else run('DELETE FROM appedit WHERE grantId=?',g.id);break;}
         case 'addCard': {
           const b = id(a.board),

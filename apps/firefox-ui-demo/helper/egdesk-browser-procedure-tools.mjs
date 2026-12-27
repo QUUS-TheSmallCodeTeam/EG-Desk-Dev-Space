@@ -1,7 +1,8 @@
 import { PROCEDURE_FLAG } from './egdesk-browser-procedure.mjs'
-import { runProcedure } from './egdesk-browser-procedure-run.mjs'
+import { procedureCallTool, procedureDecide, runProcedure } from './egdesk-browser-procedure-run.mjs'
+import { procedureAutoOn } from './egdesk-browser-procedure-auto-store.mjs'
 import { pickTaskCard } from './egdesk-browser-task-tool.mjs'
-import { buildReflexCandidates, decideReflexStep, localDay } from './egdesk-browser-reflex.mjs'
+import { localDay } from './egdesk-browser-reflex.mjs'
 import { decisionThresholds } from './egdesk-decision-questions.mjs'
 import { FOREGROUND_DECISION_TIMEOUT_MS } from './egdesk-decision-client.mjs'
 
@@ -133,19 +134,13 @@ export function createProcedureTools({ procedures, browser, env = process.env, o
     busy.add(key)
     try {
       const scope = browser.reflexScope(run, { callId: `${event?.callId ?? 'procedure'}.run`, namespace: null }, picked.cardId)
-      const guardedCallTool = async (toolName, toolArgs) => {
-        if (!cardsOf(run).some(card => card?.cardId === picked.cardId && card?.permission === 'interact')) {
-          throw Object.assign(new Error('Browser card interaction grant revoked mid-flight'), { code: 'BROWSER_INTERACTION_NOT_GRANTED' })
-        }
-        return scope.callTool(toolName, toolArgs)
+      const decide = procedureDecide(scope, { today: () => localDay(now()), thresholds: t, timeoutMs })
+      const started = now()
+      const result = await runProcedure({ procedure, cardId: picked.cardId, values: args.values ?? {}, fromStep: args.fromStep ?? null, confirmed: args.confirmed ?? [], tools: { callTool: procedureCallTool(run, picked.cardId, scope) }, decide, onStep, run, sameSite: procedureAutoOn(env) })
+      // Flag EGDESK_BROWSER_PROCEDURE_AUTO: a run by hand counts too, and one that works takes the stale mark away.
+      if (procedureAutoOn(env) && typeof procedures.recordRun === 'function') {
+        try { await procedures.recordRun({ id: procedure.id, status: result.status, done: result.done, stepId: result.stepId ?? null, code: result.code ?? null, elapsedMs: now() - started, isResume: Boolean(args.fromStep) }) } catch { /* the numbers never change a run's answer */ }
       }
-      const decide = scope?.client ? async ({ goal, snapshot, change }) => {
-        const { options } = buildReflexCandidates(snapshot, { textComboboxes: true })
-        if (!options.length) return null
-        const out = await decideReflexStep({ goal, snapshot, options, today: localDay(now()), motion: null, ...(change ? { change } : {}), client: scope.client, thresholds: t, timeoutMs, authorizeDispatch: scope.authorizeDispatch })
-        return out?.kind === 'act' ? out.option.item.element.ref : null
-      } : null
-      const result = await runProcedure({ procedure, cardId: picked.cardId, values: args.values ?? {}, fromStep: args.fromStep ?? null, confirmed: args.confirmed ?? [], tools: { callTool: guardedCallTool }, decide, onStep, run })
       tell(run, procedure.id, Number.isInteger(result?.index) && result.index >= 0 ? result.index : result?.status === 'done' ? procedure.steps.length - 1 : null)
       return reply({ ...result, procedureId: procedure.id, name: procedure.name, cardId: picked.cardId })
     } finally { busy.delete(key) }

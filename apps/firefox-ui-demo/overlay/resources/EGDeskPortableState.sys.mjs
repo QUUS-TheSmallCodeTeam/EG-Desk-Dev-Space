@@ -543,24 +543,34 @@ export function createPortableFlow({ request, saveBeforeExport = async () => ({ 
     const source = state.source;
     publish({ busy: true, step: 'importing', error: null });
     let held = false;
+    let redrawn = true;
+    let importResult = null;
+    let partialDeskWritten = false;
+    let importSent = false;
+    const replacesDesk = state.preview?.replacesDesk === true;
     try {
       held = true;
-      const ready = await beforeImport({ replacesDesk: state.preview?.replacesDesk === true });
+      const ready = await beforeImport({ replacesDesk });
       if (epoch !== generation) return snapshot();
       if (ready?.ok === false) throw Object.assign(new Error('desk not kept'), { status: -1, code: 'PORTABLE_DESK_NOT_KEPT' });
+      importSent = true;
       const result = await call(portableImportRequest(source, secret), 'import');
+      importResult = result;
       secret = '';
-      let redrawn = true;
       try { redrawn = (await applyImported(result))?.redrawn !== false; } catch { redrawn = false; }
       if (epoch !== generation) return snapshot();
       return publish({ busy: false, step: 'done', source: null, done: portableImportDoneView(result, { redrawn }) });
     } catch (error) {
+      if (error?.written?.desk || (replacesDesk && importSent && (error?.status === 0 || error?.status >= 500))) {
+        partialDeskWritten = true;
+        redrawn = false;
+      }
       if (epoch !== generation) return snapshot();
       const locked = ['PORTABLE_PASSPHRASE_REQUIRED', 'PORTABLE_PASSPHRASE_INVALID'].includes(error?.code);
       if (locked) secret = '';
       return publish({ busy: false, step: locked ? 'locked' : 'preview', error: portableErrorText(error), errorField: locked ? 'passphrase' : null });
     } finally {
-      if (held) try { afterImport(); } catch { /* Same. */ }
+      if (held) try { afterImport({ deskImported: Boolean(importResult?.desk) || partialDeskWritten, redrawn }); } catch { /* Same. */ }
     }
   }
   function back() {

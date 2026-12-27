@@ -570,7 +570,7 @@ test('3. Zoom-Out Usable Card Controls update --egd-zoom-control-scale and rende
   const bar = card.querySelector('[data-testid="card-zoom-out-controls"]');
   assert.ok(bar && !bar.hidden);
   assert.equal(bar.querySelector('[data-testid="zoom-out-action-focus"]').textContent, '집중 보기');
-  assert.equal(bar.querySelector('[data-testid="zoom-out-action-side-dock"]').textContent, '사이드 고정');
+  assert.equal(bar.querySelector('[data-testid="zoom-out-action-side-dock"]').textContent, '사이드 패널');
   assert.equal(bar.querySelector('[data-testid="zoom-out-action-close"]').textContent, '닫기');
 
   bar.querySelector('[data-testid="zoom-out-action-focus"]').dispatchEvent({ type: 'click' });

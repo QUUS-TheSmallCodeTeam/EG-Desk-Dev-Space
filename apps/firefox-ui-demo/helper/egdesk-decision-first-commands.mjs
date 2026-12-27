@@ -9,6 +9,7 @@
 import path from 'node:path'
 import fs from 'node:fs'
 import { choiceQuestion, decisionThresholds, readChoice } from './egdesk-decision-questions.mjs'
+import { endedPartwayNote } from './egdesk-command-executor.mjs'
 import { OBSERVE_PICK_CACHE_KEY, OBSERVE_RULES } from './egdesk-observe-first.mjs' // u5: read-only computer viewing joins the same pick when its candidates are offered
 
 export const DECISION_FIRST_PICK = 'df_pick'
@@ -144,13 +145,18 @@ export async function decidePick(params = {}) {
 /** The result as context for the engine when it must explain or fix (facts only, no instruction beyond what it needs to know). */
 export const COMMAND_RESULT_KEY = 'egdesk_command_result'
 export function commandResultBlock(params = {}) {
-  const { command, status, exitCode = null, durationMs = null, health = null, tests = null, worktree = null, tail = '' } = params && typeof params === 'object' ? params : {}
+  const { command, status, stopped = false, exitCode = null, durationMs = null, health = null, tests = null, worktree = null, tail = '' } = params && typeof params === 'object' ? params : {}
   const cleanCommand = safeText(command).replace(/[\r\n\u0000-\u001f\u007f]+/g, ' ').slice(0, 300)
-  const lines = ['EG-Desk already ran this command for the person\'s message, with its own runner, before your turn; its result is below, so you need no tool call to see it.', `Command: \`${cleanCommand}\``]
+  const cut = status === 'ran' && stopped === true, lost = status === 'ran' && !cut && !Number.isSafeInteger(exitCode) // ended by its time limit; or nothing told how it ended
+  const lines = [cut || lost ? 'EG-Desk tried to run this command for the person\'s message, with its own runner, before your turn; what came of it is below.' : 'EG-Desk already ran this command for the person\'s message, with its own runner, before your turn; its result is below, so you need no tool call to see it.', `Command: \`${cleanCommand}\``]
   if (status === 'needs_person') lines.push('It was NOT run: it needs the person\'s approval first.')
   else if (status === 'stopped') lines.push('It was stopped before it finished.')
+  else if (status === 'not_started') lines.push('It was NOT run: it could not be started. Most often its folder was renamed, moved or deleted.')
   else {
-    lines.push(`It finished${Number.isFinite(durationMs) && durationMs >= 0 ? ` in ${(durationMs / 1000).toFixed(1)} s` : ''} with exit code ${exitCode ?? 'unknown'}${health ? `; EG-Desk's reading of the result: ${health}` : ''}.`)
+    if (cut) lines.push('It ran past its time limit and was ended partway: it did not finish, and what it changes may be half done. Check what it did before you run it again.')
+    else if (lost) lines.push('It ended with no exit code: it may never have started, or may have ended partway. Check what it did before you run it again.')
+    else lines.push(`It finished${Number.isFinite(durationMs) && durationMs >= 0 ? ` in ${(durationMs / 1000).toFixed(1)} s` : ''} with exit code ${exitCode ?? 'unknown'}${health ? `; EG-Desk's reading of the result: ${health}` : ''}.`)
+    if (!cut && !lost && endedPartwayNote(exitCode)) lines.push(endedPartwayNote(exitCode))
     if (tests && Number.isSafeInteger(tests.passed) && Number.isSafeInteger(tests.failed)) lines.push(`Its test runner counted ${tests.passed} passed, ${tests.failed} failed${Number.isSafeInteger(tests.total) ? `, ${tests.total} in total` : ''}.`)
     if (worktree?.state === 'conflict') lines.push(`Git status reports files in conflict${Array.isArray(worktree.files) && worktree.files.length ? `: ${worktree.files.join(', ')}` : ''}.`)
     else if (/^\s*git\s/.test(cleanCommand) && (worktree?.state === 'clean' || worktree?.state === 'uncommitted_work')) lines.push(worktree.state === 'clean' ? 'Git status after the command: the working tree is clean.' : `Git status after the command: ${Number.isSafeInteger(worktree.uncommitted) ? worktree.uncommitted : 'some'} changed tracked files, ${Number.isSafeInteger(worktree.untracked) ? worktree.untracked : 'some'} untracked files.`)

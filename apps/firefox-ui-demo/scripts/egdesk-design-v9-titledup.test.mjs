@@ -125,7 +125,7 @@ test('surface wiring: isOn() decides, the head is read only with the look on, th
   assert.match(js, /el\('div', \{ class: 'egd-codex-conversation-hud-head', data: \{ kind: activeThread\.type \} \},/);
   assert.match(js, /el\('h2', \{ class: 'egd-codex-conversation-hud-title', title: activeIdentity\.title \}, activeIdentity\.title\),/);
   // The name is drawn after the Chat view, so the head it reads is the one just drawn.
-  assert.ok(js.indexOf('unsubscribeFrameTitle = state.codexBridge.subscribe(syncChatFrameTitle);') > js.indexOf("mountCodexHUD(body, state.codexBridge, {\n        mode: 'canvas',"));
+  assert.ok(js.indexOf('unsubscribeFrameTitle = codexBridge.subscribe(syncChatFrameTitle);') > js.indexOf("mountCodexHUD(body, codexBridge, {\n        mode: 'canvas',") && js.includes("mountCodexHUD(body, codexBridge, {\n        mode: 'canvas',"));
 });
 
 test('drag and double press: the bar selectors and the bar markup are the base commit\'s', t => {

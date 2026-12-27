@@ -325,6 +325,11 @@ export class EGDeskBrowserAgentRuntimeParent extends JSWindowActorParent {
       data = message.data;
     } catch { throw new Error("Unsupported Browser actor parent message"); }
     if (name === "captureScreenshot") return this.captureScreenshot(data && typeof data === "object" && !Array.isArray(data) ? data : {});
+    if (name === "highlightsMoved") {
+      const page = !this.#destroyed && this.manager?.isCurrentGlobal !== false && this.browsingContext?.top?.embedderElement;
+      if (page && Array.isArray(data)) page.dispatchEvent(new page.ownerDocument.defaultView.CustomEvent("egd-highlights-moved", { detail: data }));
+      return undefined;
+    }
     if (name !== "authorizeAct") throw new Error("Unsupported Browser actor parent message");
     if (this.#destroyed) return { authorized: false, reason: "document-changed" };
     const context = this.browsingContext || this.manager?.browsingContext;

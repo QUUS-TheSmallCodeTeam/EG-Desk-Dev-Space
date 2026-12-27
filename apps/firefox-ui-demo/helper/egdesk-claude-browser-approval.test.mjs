@@ -84,8 +84,27 @@ test('D24, decision-first approvals never run a page question as a shell command
   assert.equal(denied.decision, 'deny'); ledger.turnEnded({ turnId: 't1' })
   assert.equal(ledger.pendingAsk('c1').own, 'page')
   const diag = (path, reason, extra = {}) => ({ path, reason, option: null, ...extra })
-  const out = await w.chat.decisionFirstReply({ cid: 'c1', body: { message: '네' }, context: {}, diag })
+  const out = await w.chat.decisionFirstReply({ cid: 'c1', body: { message: '네', heldAsksShown: [ledger.heldAsk('c1').id] }, context: {}, diag })
   assert.deepEqual([out.diag.reason, out.diag.option, out.entry, w.ran], ['approval_recorded', 'approved', undefined, []])
   ledger.turnStarted({ conversationId: 'c1', turnId: 't2' })
   assert.equal((await ledger.check({ sessionId: 'c1', turnId: 't2', cwd: '/', command: 'press "즐겨찾기에 추가" on www.google.com', floor: ['page_press_unproven'], identity: 'page:press:www.google.com:abc', own: 'page' })).decision, 'allow')
+})
+
+test('a yes to one page is not a yes to the same button of another page, nor of the same page opened again', async t => {
+  for (const move of [w => { w.pw.state.pages['/other'] = structuredClone(w.pw.state.pages['/']); w.pw.go('/other') }, w => w.pw.go('/')]) {
+    const w = google(t), { first } = await askFirst(w)
+    const reply = await w.browserSend('네', { conversationId: first.conversationId }); await w.drain()
+    move(w) // the page changed between the question and the press
+    const again = await callTool(w, 'egdesk_card_press', PRESS)
+    assert.equal(again.status, 'needs_person', JSON.stringify(again)); assert.notEqual(w.pw.state.cur.path, '/fav')
+    w.transports.at(-1).finish(); await w.settled(reply)
+  }
+})
+
+test('an answer that is neither a yes nor a no is not told to the Agent as a refusal', async t => {
+  const w = google(t, { reply_runs_command: 0.4, reply_declines_command: 0.3 }), { first } = await askFirst(w)
+  const reply = await w.browserSend('그건 뭔데?', { conversationId: first.conversationId }); await w.drain()
+  const sent = JSON.stringify(w.transports.at(-1).sent)
+  assert.doesNotMatch(sent, /state=not_approved/); assert.match(sent, /oi1 approval: neither agreed to nor declined, no longer waiting/)
+  w.transports.at(-1).finish(); await w.settled(reply)
 })

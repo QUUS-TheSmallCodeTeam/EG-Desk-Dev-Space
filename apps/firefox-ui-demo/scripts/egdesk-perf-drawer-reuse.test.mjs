@@ -28,7 +28,7 @@ test('fixed git revisions: disabling the optional hooks yields byte-identical pr
     assert.ok(off(gitShow(candidate, file)) === gitShow(base, file), file);
   }
 }));
-const fitSource = current.slice(current.indexOf('  let drawerReuseEnabled ='), current.indexOf('  function trimLinkMatch'));
+const fitSource = current.slice(current.indexOf('  let drawerReuseEnabled ='), current.indexOf('  function openUrlInBrowserCard'));
 function measureFit(on, width, offset, scale = 1, frames = null, geometry = {}) {
   const tasks = []; let dirty = true, flushes = 0, reads = 0;
   const style = new Proxy({}, { set(o, k, v) { dirty ||= (o[k] ?? '') !== v; o[k] = v; return true; } });

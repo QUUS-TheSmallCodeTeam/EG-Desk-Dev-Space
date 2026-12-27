@@ -332,11 +332,12 @@ function parseDeclarations(body) {
 const MAX_CSS_NESTING_DEPTH = 64;
 const MAX_COLOR_RESOLVE_DEPTH = 32;
 
-/** Flat list of style rules with the @media preludes that wrap them. */
-export function readCssRules(cssText) {
+/** A scope audit can inspect conditional panel styles. Token resolution has
+ * no panel width, so it keeps excluding those rules by default. */
+export function readCssRules(cssText, { includeContainers = false } = {}) {
   if (typeof cssText !== 'string') return [];
   const rules = [];
-  const walk = (text, media, depth) => {
+  const walk = (text, media, depth, containers = []) => {
     if (depth > MAX_CSS_NESTING_DEPTH) return;
     let cursor = 0;
     while (cursor < text.length) {
@@ -347,10 +348,12 @@ export function readCssRules(cssText) {
       const close = matchingBrace(text, open);
       if (close < 0) break;
       const body = text.slice(open + 1, close);
-      if (/^@media\b/i.test(prelude)) walk(body, [...media, prelude.slice(6).trim()], depth + 1);
-      else if (/^@(supports|layer|-moz-document)\b/i.test(prelude)) walk(body, media, depth + 1);
+      if (/^@media\b/i.test(prelude)) walk(body, [...media, prelude.slice(6).trim()], depth + 1, containers);
+      else if (includeContainers && /^@container\b/i.test(prelude)) walk(body, media, depth + 1, [...containers, prelude.slice(10).trim()]);
+      else if (/^@(supports|layer|-moz-document)\b/i.test(prelude)) walk(body, media, depth + 1, containers);
       else if (!prelude.startsWith('@')) {
-        rules.push({ selectors: splitTopLevel(prelude), media, declarations: parseDeclarations(body) });
+        rules.push({ selectors: splitTopLevel(prelude), media, declarations: parseDeclarations(body),
+          ...(containers.length ? { containers } : {}) });
       }
       cursor = close + 1;
     }

@@ -212,7 +212,7 @@ test('Enter: within one reaction time after the highlight moved, Enter runs the 
   assert.match(surface, /results\[state\.railSearchEnterIndex\?\.\(\) \?\? state\.railSearch\.activeIndex\] \|\| results\[0\];/)
   assert.match(surface, /state\.railSearchEnterIndex = \(\) => HudRouting\.hudEnterIndex\(\{ activeIndex: state\.railSearch\.activeIndex, suggestion: state\.railSearch\.suggestion, now: Date\.now\(\) \}\);/)
   assert.match(surface, /state\.railSearch\.personMoved = true; state\.railSearch\.suggestion = null; \/\/ L1 c20: the person's own choice wins\n      state\.railSearch\.activeIndex = \(state\.railSearch\.activeIndex \+ delta/)
-  assert.match(surface, /onmouseenter: \(\) => \{\n          state\.railSearch\.activeIndex = index;\n          state\.railSearch\.personMoved = true; state\.railSearch\.suggestion = null;/)
+  assert.match(surface, /onmousemove: \(\) => \{\n          if \(state\.railSearch\.activeIndex === index && state\.railSearch\.personMoved\) return;\n          state\.railSearch\.activeIndex = index;\n          state\.railSearch\.personMoved = true; state\.railSearch\.suggestion = null;/)
   assert.match(surface, /    scheduleRailSearchFiles\(state\.railSearch\.query\);\n    \/\/ L1 c20:[^\n]*\n    state\.railSearch\.personMoved = false; state\.railSearch\.suggestion = null;\n    scheduleHudRouting\(\);/)
   // the glue never executes a row or moves focus
   for (const name of ['routeHudQuery', 'suggestHudRow', 'scheduleHudRouting']) assert.ok(!/execute|\.focus\(|executeRailSearchResult|spawn|setDraft/.test(decl(name)), name)

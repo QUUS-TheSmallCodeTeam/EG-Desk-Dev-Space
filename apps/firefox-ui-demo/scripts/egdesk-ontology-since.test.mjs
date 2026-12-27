@@ -243,7 +243,7 @@ test('flag off is identical to the base commit outside the lane\'s marked sectio
 
 test('the actual render function can resolve the since hook in its zone', () => {
   const opening = 'function renderOntologyMap(stage, graph, localState) {';
-  const instrumented = ont.replace('export function', 'function')
+  const instrumented = ont.replace(/^export function /gm, 'function ')
     .replace(opening, opening + " return typeof ontoSinceDraw;")
     .replace('return { spawnOntologyMapCard };', 'return { renderOntologyMap };');
   const zone = new Function(instrumented + '\nreturn createOntologyZone({});')();

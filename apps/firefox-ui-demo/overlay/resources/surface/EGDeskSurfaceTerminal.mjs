@@ -172,7 +172,14 @@ export function createTerminalZone(deps) {
     const closeLinkedCards = () => {
       for (const linked of [...linkedCards]) {
         linkedCards.delete(linked);
-        try { if (linked.isConnected !== false) { if (typeof linked._deskWindowShell?.requestClose === 'function') linked._deskWindowShell.requestClose(); else linked.remove?.(); } } catch (error) { console.warn(TAG, 'linked sign-in card could not be closed:', error?.message || error); }
+        try {
+          // A page may have left its first card. Let its owner close the current instance.
+          if (linked._endLinkedSignin) linked._endLinkedSignin();
+          else if (linked.isConnected !== false) {
+            if (typeof linked._deskWindowShell?.requestClose === 'function') linked._deskWindowShell.requestClose();
+            else linked.remove?.();
+          }
+        } catch (error) { console.warn(TAG, 'linked sign-in card could not be closed:', error?.message || error); }
       }
     };
     const openRequestedUrls = (urls, sessionId) => {
@@ -337,6 +344,12 @@ export function createTerminalZone(deps) {
       finally { attaching = false; markHeldRest(); } // EGD-DESIGN-V9-TERM-FINALLY
     }
     renderHeld();
+    // The Dock brings an empty window back instead of opening one more. A session kept since it opened must be listed in it too.
+    card._reuseEmptyTerminal = () => {
+      if (!idle || terminalDisposed || attaching || card._terminalStarted || frameApi()?.ptyId) return false;
+      renderHeld();
+      return true;
+    };
     // Desk iframes cannot start an unowned PTY. Wait for the current frame's
     // authenticated API before allocating this window's transport scope.
     const query = ['managed=1'];
@@ -411,6 +424,7 @@ export function createTerminalZone(deps) {
       // c36: the session ended for good (exited, or lost the connection after it had been up): the login flow reads this to show the failure at once
       if (ev.data?.type === 'terminal-exit-confirmed' || (ev.data?.type === 'terminal-disconnected' && everConnected)) card._sessionEnded = true;
       if (['terminal-exit-confirmed', 'terminal-no-session', 'terminal-disconnected'].includes(ev.data?.type)) closeLinkedCards();
+      if (['terminal-connecting', 'terminal-ready', 'terminal-exit-confirmed'].includes(ev.data?.type)) card._terminalStarted = true;
       if (ev.data?.type === 'terminal-new-session') {
         const shellId = ev.data.shellId;
         if (typeof shellId === 'string' && /^[a-z][a-z0-9-]{0,31}$/.test(shellId)) spawnTerminalCard({ shellId });
@@ -453,6 +467,9 @@ export function createTerminalZone(deps) {
           && boardCloseRequests.has(card.dataset.projectionId)) {
         void completeAgendaClose({ projectionId: card.dataset.projectionId });
       }
+      // '세션 없음' before anything ran says what the '새 터미널 열기' button below it says; the look leaves the button (stylesheet).
+      sessionText.toggleAttribute?.('data-egd-said-below', sessionText.textContent === '세션 없음' && !everConnected);
+      try { state.sideDock?.refreshTabLabel?.(card); } catch {} // its tab in the side panel says the same as its head
       if (typeof syncQuietEmpty === 'function') syncQuietEmpty(); // flag EGDESK_DESIGN_QUIET_EMPTY; the early returns above never change the session text
     };
     window.addEventListener('message', onTerminalReady);
@@ -572,6 +589,12 @@ export function createTerminalZone(deps) {
     console.warn(TAG, 'terminal card spawned (chrome:// + node bridge :39218)', id);
     shell.registerCleanup(cleanupCard);
     card._termBrowser = termBrowser;
+    // Going in and out of the focus view with a button takes the keys off a running terminal; the surface gives them back with this.
+    card._focusRunningTerminal = () => {
+      if (!frameApi()?.isConnected?.()) return false;
+      focusTerminal();
+      return document.activeElement === termBrowser;
+    };
     card._closeOwnedRuntime = async () => {
       try {
         const api = termBrowser.contentWindow?.terminalAPI;

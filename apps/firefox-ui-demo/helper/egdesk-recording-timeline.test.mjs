@@ -511,6 +511,44 @@ test('bridge service: writes JSONL for all 5 sources on shared clock and closes 
   assert.equal(entries.at(-1).kind, 'recording.stop')
 })
 
+test('bridge service: a tool call is written with the plain name the chat runtime gives it, and with nothing new beside it', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'egd-tl-tool-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const id = 'rec-20261215030000-445566'
+  const told = []
+  const svc = createRecordingTimelineService({ enabled: () => true, now: () => 1_765_731_000_000, reorderWindowMs: 0, onAgentStepStart: step => told.push(step.tool) })
+  await svc.onRecordingEvent({ type: 'recording', state: 'started', id, startedAtMs: 1_765_731_000_000, dir })
+  const key = ['sk', 'abcdefghijklmnop1234'].join('-')
+  const cases = [
+    ['dynamicToolCall', { tool: 'egdesk_read_file' }, 'egdesk_read_file'],
+    ['dynamicToolCall', { tool: ' Read ' }, 'Read'],
+    ['dynamicToolCall', { tool: 'egdesk_publish_briefing_regions' }, 'egdesk_publish_briefing_regions'],
+    // what is no plain name stays the kind: a sentence, a path, a file, a secret, a name that goes on and on, nothing at all
+    ...['Read the salary table', '/srv/private/salary.xlsx', 'salary.xlsx', '급여표', key, `token=${key}`, 'a1B2'.repeat(9), 'x'.repeat(121), '', 7, null, undefined].map(tool => ['dynamicToolCall', { tool }, 'dynamicToolCall']),
+    ['dynamicToolCall', undefined, 'dynamicToolCall'],
+    // a connected server names its own tools, so the name alone does not say what it does
+    ['mcpToolCall', { server: 'some-server', tool: 'click' }, 'mcpToolCall'],
+    ['commandExecution', { command: 'ls /srv/private' }, 'commandExecution'],
+  ]
+  cases.forEach(([kind, detail], i) => {
+    const activity = status => ({ id: `item-${i}`, kind, status, title: '/srv/private/title', detail: detail && { ...detail, executedBy: 'egdesk', arguments: 'kept-out' }, sourceRefs: [] })
+    svc.onChatEvent({ type: 'chat.event', event: 'activity.started', runId: 'run-1', details: activity('inProgress') })
+    svc.onChatEvent({ type: 'chat.event', event: 'activity.completed', runId: 'run-1', details: activity('completed') })
+  })
+  svc.onChatEvent({ type: 'chat.event', event: 'activity.started', runId: 'run-1', details: { activity: { id: 'own', kind: 'dynamicToolCall', tool: 'browser.click', detail: { tool: 'egdesk_read_file' } } } })
+  await svc.onRecordingEvent({ type: 'recording', state: 'stopped', id })
+
+  const file = path.join(dir, `${id}.timeline.jsonl`), rows = readJsonl(file), names = cases.map(([, , name]) => name)
+  const of = kind => rows.filter(row => row.kind === kind)
+  assert.deepEqual(of('agent.tool.call').map(row => row.data.tool), [...names, 'browser.click'], 'the name the event itself gives comes first')
+  assert.deepEqual(of('step.start').map(row => row.data.tool), [...names, 'browser.click'])
+  assert.deepEqual(of('agent.tool.result').map(row => row.data.tool), names)
+  assert.deepEqual(told, [...names, 'browser.click'])
+  for (const row of of('agent.tool.call').slice(0, -1)) assert.deepEqual(Object.keys(row.data), ['runId', 'callId', 'tool', 'activityKind', 'status'])
+  for (const row of of('agent.tool.result')) assert.deepEqual(Object.keys(row.data), ['runId', 'callId', 'tool', 'status', 'ok'])
+  assert.doesNotMatch(fs.readFileSync(file, 'utf8'), /salary|급여|private|kept-out|executedBy|some-server|abcdefgh|a1B2/)
+})
+
 // ── 4. Chrome Controller Fixture (P6a CustomEvent + NetworkObserver) ───────
 
 test('chrome controller: respects flags, handles P6a CustomEvent, strips network bodies/auth, and closes on stop', async t => {

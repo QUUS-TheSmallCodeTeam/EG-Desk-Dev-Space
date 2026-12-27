@@ -664,7 +664,7 @@ test('Fix 3: expanded spatial-canvas brief hides duplicate Side-Dock pane in BOT
   assert.equal(res.ok, true);
   assert.equal(res.spatialExpanded, true);
 
-  // Stack mode: ONLY Chat appears (사이드 스택 · 1), ZERO brief stack item
+  // Stack mode: ONLY Chat appears (사이드 패널 · 1), ZERO brief stack item
   assert.equal(dock.tabCount(), 1, 'hidden spatial brief excluded from Side-Dock tabCount');
   assert.deepEqual(dock.listEntries().map(e => e.id), ['egd-chat-card-1']);
   const panel = dock.getElement();
@@ -672,7 +672,7 @@ test('Fix 3: expanded spatial-canvas brief hides duplicate Side-Dock pane in BOT
   assert.equal(stackItems.length, 1, 'only Chat pane renders in Side-Dock Stack while Spatial Brief is on Canvas');
   assert.equal(stackItems[0].dataset.kind, 'chat');
   const summaryEl = panel.querySelector('[data-testid="side-dock-stack-summary"]');
-  assert.equal(summaryEl.textContent, '사이드 스택 · 1');
+  assert.equal(summaryEl.textContent, '사이드 패널 · 1');
 
   // Tabs mode: ALSO ZERO duplicate brief tab
   dock.setLayoutMode('tabs');
@@ -686,7 +686,7 @@ test('Fix 3: expanded spatial-canvas brief hides duplicate Side-Dock pane in BOT
   assert.equal(host.isSpatialExpanded(), false);
   assert.equal(dock.tabCount(), 2, 'collapsing Spatial Brief restores visual-brief into Side-Dock');
   assert.equal(panel.querySelectorAll('.egd-side-dock-stack-item').length, 2);
-  assert.equal(panel.querySelector('[data-testid="side-dock-stack-summary"]').textContent, '사이드 스택 · 2');
+  assert.equal(panel.querySelector('[data-testid="side-dock-stack-summary"]').textContent, '사이드 패널 · 2');
   assert.equal(dock.activeEntry()?.id, VISUAL_BRIEF_TAB_ID);
 
   // Re-expanding hides it again cleanly

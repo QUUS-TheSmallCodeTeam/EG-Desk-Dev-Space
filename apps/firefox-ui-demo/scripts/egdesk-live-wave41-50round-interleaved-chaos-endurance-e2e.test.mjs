@@ -79,19 +79,31 @@ import {
   findFirefoxBinary,
   waitForMarionettePort,
 } from './egdesk-headless-gecko.support.mjs'
+import {
+  isOption1EdgeBarMode,
+  resolveWave41Config,
+  selectFinalCheckpointKey,
+  evaluateLegacyChromeSweepStep,
+  evaluateOption1TargetBarSnapshot,
+  evaluatePattern1FrameVisibility,
+} from './egdesk-wave41-bar-check.support.mjs'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const APP_DIR = path.resolve(HERE, '..')
 const OVERLAY_DIR = path.join(APP_DIR, 'overlay')
 const BRIDGE_SCRIPT = path.join(APP_DIR, 'helper', 'codex-bridge-server.mjs')
 const DEFAULT_ROUND_TMP = os.tmpdir()
-const REPORT_JSON_PATH = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'egdesk-')), 'wave41-50round-endurance.json')
+const WAVE41_CONFIG = resolveWave41Config(process.env)
+const REPORT_JSON_PATH = process.env.EGDESK_WAVE41_REPORT_PATH?.trim()
+  ? WAVE41_CONFIG.reportJsonPath
+  : path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'egdesk-wave41-')), WAVE41_CONFIG.reportJsonPath)
 
 const FORBIDDEN_PORTS = new Set([...FORBIDDEN_MARIONETTE_PORTS, 2828, 39218, 39219, 39228, 39229])
 
-const TOTAL_ROUNDS = 50
+const TOTAL_ROUNDS = WAVE41_CONFIG.totalRounds
+const PARTIAL_RUN = WAVE41_CONFIG.partialRun
 const CHECKPOINT_ROUNDS = new Set([1, 5, 10, 20, 30, 40, 50])
-const REQUIRED_CHECKPOINTS = ['baseline', 'R1', 'R10', 'R20', 'R30', 'R40', 'R50']
+const REQUIRED_CHECKPOINTS = WAVE41_CONFIG.requiredCheckpoints
 
 const activeCleanups = new Set()
 let exitHooksInstalled = false
@@ -290,7 +302,7 @@ function buildIsolatedBridgeEnv({ dataDir, bridgePort, appServerPort, firefoxPro
   env.EGDESK_APP_SERVER_PORT = String(appServerPort)
   env.EGDESK_CODEX_BIN = '/nonexistent/egdesk-wave41-codex'
   env.EGDESK_CLAUDE_BIN = '/nonexistent/egdesk-wave41-claude'
-  env.EGDESK_ANTIGRAVITY = 'off'
+  env.EGDESK_ENGINE_ANTIGRAVITY = 'off'
   env.EGDESK_GRACEFUL_EXIT = 'on'
   env.EGDESK_PERF_FAST_BRIDGE_BOOT = 'on'
   env.EGDESK_DESK_TOOLS = 'on'
@@ -1220,6 +1232,7 @@ test(
               : null,
           },
           survivingVpcOntologyFacts: survivingOntologyFactIds.length,
+          rssChecksEvaluated: Boolean(checkpoints.R50),
           totalElapsedMs: Date.now() - suiteStartMs,
         }
         const payload = {
@@ -1230,6 +1243,8 @@ test(
             firefoxBootMs: stack.ffBootMs,
             bridgePort: stack.bridgePort,
             designVirtualOn: stack.bootState.designVirtualOn,
+            partialRun: PARTIAL_RUN,
+            targetRounds: TOTAL_ROUNDS,
           },
           summary,
           checkpoints,
@@ -1475,25 +1490,55 @@ test(
             btn.click()
             try { window.__egdesk?.state?.cardChromeLayer?.syncNow?.() } catch {}
             await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))
+            const edgeBarAttr = document.documentElement.getAttribute('data-egd-edge-context-bar')
             const visibleChromeItems = Array.from(document.querySelectorAll('#egd-card-chrome-layer .egd-card-chrome-item'))
               .filter(el => !el.hidden && getComputedStyle(el).display !== 'none').length
+            const readCardVis = (cid) => {
+              const el = document.getElementById(cid)
+              const t = el?.querySelector?.('.egd-widget-card-title') || null
+              const cr = el?.getBoundingClientRect?.()
+              const tr = t?.getBoundingClientRect?.()
+              return {
+                id: cid,
+                connected: Boolean(el && el.isConnected),
+                hidden: el?.hidden === true,
+                rectOk: Boolean(cr && cr.width > 0 && cr.height > 0),
+                titleVisible: Boolean(t && getComputedStyle(t).display !== 'none' && getComputedStyle(t).visibility !== 'hidden' && tr && tr.width > 0 && tr.height > 0),
+              }
+            }
+            const ecbEl = document.getElementById('egd-edge-context-bar')
             return {
+              edgeBarAttr,
               before,
               after: btn.textContent?.trim(),
               ariaExpanded: btn.getAttribute('aria-expanded'),
               collapsedAttr: frameEl.getAttribute('data-collapsed'),
               w1Hidden: document.getElementById(id1)?.hidden === true,
               w2Hidden: document.getElementById(id2)?.hidden === true,
+              cards: [readCardVis(id1), readCardVis(id2)],
               visibleChromeItems,
+              edgeBarOpen: Boolean(ecbEl && !ecbEl.hidden && ecbEl.getAttribute('data-open') === '1'),
             }
           }, resolvedFrameId, w1Id, w2Id)
+          const p1Mode = isOption1EdgeBarMode({ edgeBar: collapseInfo.edgeBarAttr }) ? 'option1' : 'legacy'
           assert.equal(collapseInfo.before, '접기')
           assert.equal(collapseInfo.after, '펼치기')
           assert.equal(collapseInfo.ariaExpanded, 'false')
           assert.equal(collapseInfo.collapsedAttr, 'true')
           assert.equal(collapseInfo.w1Hidden, true)
           assert.equal(collapseInfo.w2Hidden, true)
-          assert.equal(collapseInfo.visibleChromeItems, 0, `R${round} P1 collapsed frame must leave 0 visible Layer-2 chrome items`)
+          const p1CollapseRes = evaluatePattern1FrameVisibility({
+            mode: p1Mode,
+            phase: 'collapse',
+            visibleChromeItems: collapseInfo.visibleChromeItems,
+            cards: collapseInfo.cards,
+            edgeBarOpen: collapseInfo.edgeBarOpen,
+          })
+          assert.equal(
+            p1CollapseRes.ok,
+            true,
+            `R${round} P1 collapse (${p1Mode}) failed: ${JSON.stringify(p1CollapseRes.failures)}`,
+          )
 
           // Expand (`펼치기`) via real UI button click
           const expandInfo = await firefox.callChrome(async (fid, id1, id2) => {
@@ -1504,15 +1549,31 @@ test(
             btn.click()
             try { window.__egdesk?.state?.cardChromeLayer?.syncNow?.() } catch {}
             await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))
+            const edgeBarAttr = document.documentElement.getAttribute('data-egd-edge-context-bar')
             const visibleChromeItems = Array.from(document.querySelectorAll('#egd-card-chrome-layer .egd-card-chrome-item'))
               .filter(el => !el.hidden && getComputedStyle(el).display !== 'none').length
+            const readCardVis = (cid) => {
+              const el = document.getElementById(cid)
+              const t = el?.querySelector?.('.egd-widget-card-title') || null
+              const cr = el?.getBoundingClientRect?.()
+              const tr = t?.getBoundingClientRect?.()
+              return {
+                id: cid,
+                connected: Boolean(el && el.isConnected),
+                hidden: el?.hidden === true,
+                rectOk: Boolean(cr && cr.width > 0 && cr.height > 0),
+                titleVisible: Boolean(t && getComputedStyle(t).display !== 'none' && getComputedStyle(t).visibility !== 'hidden' && tr && tr.width > 0 && tr.height > 0),
+              }
+            }
             return {
+              edgeBarAttr,
               before,
               after: btn.textContent?.trim(),
               ariaExpanded: btn.getAttribute('aria-expanded'),
               collapsedAttr: frameEl.getAttribute('data-collapsed'),
               w1Hidden: document.getElementById(id1)?.hidden === true,
               w2Hidden: document.getElementById(id2)?.hidden === true,
+              cards: [readCardVis(id1), readCardVis(id2)],
               visibleChromeItems,
             }
           }, resolvedFrameId, w1Id, w2Id)
@@ -1522,7 +1583,17 @@ test(
           assert.equal(expandInfo.collapsedAttr, 'false')
           assert.equal(expandInfo.w1Hidden, false)
           assert.equal(expandInfo.w2Hidden, false)
-          assert.equal(expandInfo.visibleChromeItems, 2, `R${round} P1 expanded frame must restore 2 visible Layer-2 chrome items`)
+          const p1ExpandRes = evaluatePattern1FrameVisibility({
+            mode: p1Mode,
+            phase: 'expand',
+            visibleChromeItems: expandInfo.visibleChromeItems,
+            cards: expandInfo.cards,
+          })
+          assert.equal(
+            p1ExpandRes.ok,
+            true,
+            `R${round} P1 expand (${p1Mode}) failed: ${JSON.stringify(p1ExpandRes.failures)}`,
+          )
 
           await firefox.syncOverlayFrames()
 
@@ -1597,17 +1668,209 @@ test(
           const preGeom = preCard.geometry
           const preCam = preInspect.data.camera
 
-          // Enter real Focus View via Layer-2 chrome maximize button
-          const enterInfo = await firefox.callChrome(async (cid) => {
-            try { window.__egdesk?.state?.cardChromeLayer?.syncNow?.() } catch {}
-            await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))
-            const chromeItem = document.querySelector(`#egd-card-chrome-layer .egd-card-chrome-item[data-card-id="${CSS.escape(cid)}"]`)
-            const maxBtn = chromeItem?.querySelector?.('.egd-card-chrome-btn-max') || null
-            if (!maxBtn) throw new Error(`Missing .egd-card-chrome-btn-max for ${cid}`)
-            maxBtn.click()
-            return { clicked: true }
+          const readP2TargetBarSnapshot = () => firefox.callChrome((cid) => {
+            const root = document.documentElement
+            const st = window.__egdesk?.state || {}
+            const rectObj = (r) => r ? {
+              top: r.top,
+              left: r.left,
+              right: r.right,
+              bottom: r.bottom,
+              width: r.width,
+              height: r.height,
+            } : null
+            const hitChainAt = (x, y) => {
+              const hit = document.elementFromPoint(x, y)
+              if (!hit) return { hit: null, chain: [] }
+              const chain = []
+              let cur = hit
+              for (let i = 0; cur && i < 6; i++) {
+                const cls = typeof cur.className === 'string' && cur.className.trim()
+                  ? `.${cur.className.trim().split(/\s+/).join('.')}`
+                  : ''
+                chain.push(`${String(cur.tagName || '').toLowerCase()}${cur.id ? '#' + cur.id : ''}${cls}`)
+                cur = cur.parentNode
+              }
+              return { hit, chain }
+            }
+            const card = document.getElementById(cid)
+            const cardCs = card ? getComputedStyle(card) : null
+            const cr = card?.getBoundingClientRect?.() || null
+            const titleEl = card?.querySelector?.('.egd-widget-card-title') || null
+            const titleCs = titleEl ? getComputedStyle(titleEl) : null
+            const tr = titleEl?.getBoundingClientRect?.() || null
+            const titleHit = (titleEl && tr && tr.width > 0 && tr.height > 0)
+              ? hitChainAt(tr.left + tr.width / 2, tr.top + tr.height / 2)
+              : { hit: null, chain: [] }
+
+            const esc = CSS.escape(String(cid || ''))
+            const chromeItem = document.querySelector(`#egd-card-chrome-layer .egd-card-chrome-item[data-card-id="${esc}"]`)
+            const legacyBarEl = chromeItem?.querySelector?.('.egd-card-chrome-bar') || null
+            const legacyBarCs = legacyBarEl ? getComputedStyle(legacyBarEl) : null
+            const br = legacyBarEl?.getBoundingClientRect?.() || null
+
+            const ecb = document.getElementById('egd-edge-context-bar')
+            const ecbCs = ecb ? getComputedStyle(ecb) : null
+            const er = ecb?.getBoundingClientRect?.() || null
+            const ecbTitleEl = ecb?.querySelector?.('[data-testid="egd-ecb-title"]') || null
+            const ecbFocusEl = ecb?.querySelector?.('[data-testid="egd-ecb-focus"]') || null
+            const efr = ecbFocusEl?.getBoundingClientRect?.() || null
+            const focusHit = (ecbFocusEl && efr && efr.width > 0 && efr.height > 0)
+              ? hitChainAt(efr.left + efr.width / 2, efr.top + efr.height / 2)
+              : { hit: null, chain: [] }
+
+            return {
+              rootAttrs: {
+                worldFixed: root.getAttribute('data-egd-world-fixed-canvas'),
+                edgeBar: root.getAttribute('data-egd-edge-context-bar'),
+                chromeLayer: root.getAttribute('data-egd-card-chrome-layer'),
+                designVirtual: root.classList.contains('egd-design-virtual'),
+              },
+              viewport: { width: window.innerWidth, height: window.innerHeight },
+              zoom: Number.isFinite(st.zoom) ? Math.round(st.zoom * 100) / 100 : null,
+              chromeItems: document.querySelectorAll('#egd-card-chrome-layer .egd-card-chrome-item').length,
+              card: {
+                id: cid,
+                connected: Boolean(card && card.isConnected),
+                hidden: card?.hidden === true,
+                selected: Boolean(card?.classList?.contains?.('egd-entity-selected')),
+                active: Boolean(card?.classList?.contains?.('egd-entity-active')),
+                outlineStyle: cardCs?.outlineStyle || 'none',
+                outlineWidthPx: cardCs ? Number.parseFloat(cardCs.outlineWidth) || 0 : 0,
+                opacity: cardCs ? Number.parseFloat(cardCs.opacity) : 0,
+                rect: rectObj(cr),
+              },
+              cardTitle: {
+                exists: Boolean(titleEl),
+                text: titleEl?.textContent?.trim() || '',
+                display: titleCs?.display || 'none',
+                visibility: titleCs?.visibility || 'hidden',
+                opacity: titleCs ? Number.parseFloat(titleCs.opacity) : 0,
+                rect: rectObj(tr),
+                hitMatch: Boolean(titleHit.hit && titleEl && (titleHit.hit === titleEl || titleEl.contains(titleHit.hit))),
+                hitChain: titleHit.chain,
+              },
+              legacyBar: {
+                barDisplay: legacyBarCs?.display || 'none',
+                barVisibility: legacyBarCs?.visibility || 'hidden',
+                barRect: rectObj(br),
+                gapY: (cr && br) ? Math.round(Math.abs(cr.top - br.bottom) * 10) / 10 : 999,
+              },
+              ecb: {
+                exists: Boolean(ecb),
+                parentTag: String(ecb?.parentNode?.tagName || '').toLowerCase(),
+                parentId: ecb?.parentNode?.id || null,
+                hidden: ecb?.hidden === true,
+                openAttr: ecb?.getAttribute?.('data-open') || null,
+                mode: ecb?.getAttribute?.('data-mode') || null,
+                cardIdAttr: ecb?.getAttribute?.('data-card-id') || null,
+                display: ecbCs?.display || 'none',
+                visibility: ecbCs?.visibility || 'hidden',
+                opacity: ecbCs ? Number.parseFloat(ecbCs.opacity) : 0,
+                rect: rectObj(er),
+                titleText: ecbTitleEl?.textContent?.trim() || '',
+                focusBtnExists: Boolean(ecbFocusEl),
+                focusBtnDisabled: Boolean(ecbFocusEl?.disabled),
+                focusBtnText: ecbFocusEl?.textContent?.trim() || '',
+                focusBtnLabel: ecbFocusEl?.getAttribute?.('aria-label') || null,
+                focusBtnRect: rectObj(efr),
+                focusHitMatch: Boolean(focusHit.hit && ecbFocusEl && (focusHit.hit === ecbFocusEl || ecbFocusEl.contains(focusHit.hit))),
+                focusHitChain: focusHit.chain,
+              },
+            }
           }, cardId)
-          assert.equal(enterInfo.clicked, true)
+
+          const initialSnap = await readP2TargetBarSnapshot()
+          const option1Mode = isOption1EdgeBarMode(initialSnap.rootAttrs)
+          const option1Failures = []
+          let baselineTitleRelTop = null
+          const baselineZoom = Number.isFinite(initialSnap.zoom) && initialSnap.zoom > 0 ? initialSnap.zoom : 1
+          if (initialSnap.cardTitle.exists && initialSnap.card.rect && initialSnap.cardTitle.rect) {
+            baselineTitleRelTop = initialSnap.cardTitle.rect.top - initialSnap.card.rect.top
+          }
+
+          if (option1Mode) {
+            // Option 1: desk_annotate creates widgets with activate:false, so verify card selection via real input first
+            assert.equal(initialSnap.card.selected, false, `R${round} P2 newly spawned widget must start unselected (activate:false)`)
+            assert.equal(initialSnap.card.active, false, `R${round} P2 newly spawned widget must not start active`)
+            assert.equal(initialSnap.ecb.hidden, true, `R${round} P2 #egd-edge-context-bar must be hidden before selection`)
+            assert.equal(initialSnap.ecb.openAttr, '0', `R${round} P2 #egd-edge-context-bar data-open must be "0" before selection`)
+            const selectInfo = await firefox.callChrome(async (cid) => {
+              const card = document.getElementById(cid)
+              const dispatchClick = (node, rx = 0.5, ry = 0.5) => {
+                if (!node) return { hit: null }
+                const r = node.getBoundingClientRect()
+                const cx = r.left + r.width * rx
+                const cy = r.top + r.height * ry
+                const hit = document.elementFromPoint(cx, cy) || node
+                for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) {
+                  const Ev = type.startsWith('pointer') ? PointerEvent : MouseEvent
+                  hit.dispatchEvent(new Ev(type, {
+                    bubbles: true,
+                    cancelable: true,
+                    button: 0,
+                    buttons: type.includes('down') ? 1 : 0,
+                    clientX: cx,
+                    clientY: cy,
+                  }))
+                }
+                return { hit: String(hit.className || hit.tagName || '') }
+              }
+              const titlebar = card?.querySelector?.('.egd-desk-window-titlebar') || null
+              const tbRes = dispatchClick(titlebar, 0.75, 0.5)
+              await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))
+              const titlebarSelected = Boolean(card?.classList?.contains?.('egd-entity-selected') || card?.classList?.contains?.('egd-entity-active'))
+              let bodySelected = false
+              let bodyHit = null
+              if (!titlebarSelected) {
+                const bodyEl = card?.querySelector?.('.egd-widget-card-body') || card
+                const bdRes = dispatchClick(bodyEl, 0.5, 0.5)
+                bodyHit = bdRes.hit
+                await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))
+                bodySelected = Boolean(card?.classList?.contains?.('egd-entity-selected') || card?.classList?.contains?.('egd-entity-active'))
+              }
+              return { titlebarSelected, titlebarHit: tbRes.hit, bodySelected, bodyHit }
+            }, cardId)
+            if (!selectInfo.titlebarSelected) {
+              option1Failures.push({
+                stage: 'select',
+                code: 'option1_titlebar_click_blocked',
+                message: `restored .egd-desk-window-titlebar click did not select card (hit=${selectInfo.titlebarHit}, bodyFallbackSelected=${selectInfo.bodySelected})`,
+              })
+            }
+            const afterSelectSnap = await readP2TargetBarSnapshot()
+            const selCheck = evaluateOption1TargetBarSnapshot(afterSelectSnap, {
+              expectedCardId: cardId,
+              expectedTitle: spec.title,
+              expectedZoom: 1,
+              requireSelected: true,
+              requireFocusButtonText: '최대화',
+            })
+            if (!selCheck.ok) {
+              option1Failures.push(...selCheck.failures.map(f => ({ stage: 'after-select', ...f })))
+            }
+
+            // Trigger Focus View via Option 1 #egd-edge-context-bar [data-testid="egd-ecb-focus"]
+            const enterInfo = await firefox.callChrome(async () => {
+              const btn = document.querySelector('#egd-edge-context-bar [data-testid="egd-ecb-focus"]')
+              if (!btn) throw new Error('Missing Option 1 #egd-edge-context-bar [data-testid="egd-ecb-focus"]')
+              btn.click()
+              return { clicked: true }
+            })
+            assert.equal(enterInfo.clicked, true)
+          } else {
+            // Legacy mode: enter real Focus View via Layer-2 chrome maximize button
+            const enterInfo = await firefox.callChrome(async (cid) => {
+              try { window.__egdesk?.state?.cardChromeLayer?.syncNow?.() } catch {}
+              await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))
+              const chromeItem = document.querySelector(`#egd-card-chrome-layer .egd-card-chrome-item[data-card-id="${CSS.escape(cid)}"]`)
+              const maxBtn = chromeItem?.querySelector?.('.egd-card-chrome-btn-max') || null
+              if (!maxBtn) throw new Error(`Missing .egd-card-chrome-btn-max for ${cid}`)
+              maxBtn.click()
+              return { clicked: true }
+            }, cardId)
+            assert.equal(enterInfo.clicked, true)
+          }
 
           // Wait until Focus View active + camera settled
           const focusState = await waitUntil(async () => {
@@ -1630,6 +1893,19 @@ test(
           }, { timeoutMs: 8000, intervalMs: 40, label: `R${round} P2 Focus View settled` })
           assert.equal(focusState.active, true)
           assert.equal(focusState.cardId, cardId)
+
+          if (option1Mode) {
+            const focusSnap = await readP2TargetBarSnapshot()
+            const focusBarCheck = evaluateOption1TargetBarSnapshot(focusSnap, {
+              expectedCardId: cardId,
+              expectedTitle: spec.title,
+              requireSelected: true,
+              requireFocusButtonText: '복원',
+            })
+            if (!focusBarCheck.ok) {
+              option1Failures.push(...focusBarCheck.failures.map(f => ({ stage: 'focus-view', ...f })))
+            }
+          }
 
           // Run desk_audit_visual INSIDE Focus View -> 0 defects!
           const focusAudit = await callDesk('desk_audit_visual', {
@@ -1678,33 +1954,48 @@ test(
           }, { timeoutMs: 8000, intervalMs: 40, label: `R${round} P2 Focus View Escape exit` })
 
           // Zoom Sweep: 1.0x -> 0.55x -> 1.25x -> 1.0x
-          const sweepResults = await firefox.callChrome(async (cid) => {
-            const st = window.__egdesk.state
-            const steps = [1.0, 0.55, 1.25, 1.0]
-            const out = []
-            for (const z of steps) {
+          const sweepSteps = [1.0, 0.55, 1.25, 1.0]
+          for (const z of sweepSteps) {
+            await firefox.callChrome(async (targetZ) => {
+              const st = window.__egdesk.state
               if (typeof st.setCanvasViewportTarget === 'function') {
-                st.setCanvasViewportTarget({ pan: { x: 0, y: 0 }, zoom: z }, { immediate: true })
+                st.setCanvasViewportTarget({ pan: { x: 0, y: 0 }, zoom: targetZ }, { immediate: true })
               } else {
-                st.zoom = z
-                st.zoomTarget = z
+                st.zoom = targetZ
+                st.zoomTarget = targetZ
               }
               try { st.cardChromeLayer?.syncNow?.() } catch {}
               await new Promise(r => requestAnimationFrame(r))
-              const chromeItems = document.querySelectorAll('#egd-card-chrome-layer .egd-card-chrome-item').length
-              const cardEl = document.getElementById(cid)
-              const barEl = document.querySelector(`#egd-card-chrome-layer .egd-card-chrome-item[data-card-id="${CSS.escape(cid)}"] > .egd-card-chrome-bar`)
-              const cr = cardEl?.getBoundingClientRect?.()
-              const br = barEl?.getBoundingClientRect?.()
-              const gapY = (cr && br) ? Math.abs(cr.top - br.bottom) : 999
-              out.push({ targetZoom: z, actualZoom: Math.round((st.zoom || 0) * 100) / 100, chromeItems, gapY: Math.round(gapY * 10) / 10 })
+            }, z)
+            const snap = await readP2TargetBarSnapshot()
+            if (option1Mode) {
+              const opt1Step = evaluateOption1TargetBarSnapshot(snap, {
+                expectedCardId: cardId,
+                expectedTitle: spec.title,
+                expectedZoom: z,
+                baselineTitleRelTop,
+                baselineZoom,
+                requireSelected: true,
+                requireFocusButtonText: '최대화',
+              })
+              if (!opt1Step.ok) {
+                option1Failures.push(...opt1Step.failures.map(f => ({ stage: `zoom-${z}`, ...f })))
+              }
+            } else {
+              // Legacy mode: strictly preserve chromeItems === 1 and gapY <= 4
+              const legacyStep = evaluateLegacyChromeSweepStep({
+                targetZoom: z,
+                actualZoom: snap.zoom,
+                chromeItems: snap.chromeItems,
+                barDisplay: snap.legacyBar.barDisplay,
+                barVisibility: snap.legacyBar.barVisibility,
+                barRect: snap.legacyBar.barRect,
+                cardRect: snap.card.rect,
+                gapY: snap.legacyBar.gapY,
+              })
+              assert.ok(legacyStep.gapY <= 4, `R${round} P2 chrome bar drifted at zoom ${z}: gapY=${legacyStep.gapY}px`)
+              assert.equal(legacyStep.ok, true, `R${round} P2 legacy chrome check failed at zoom ${z}: ${JSON.stringify(legacyStep.failures)}`)
             }
-            return out
-          }, cardId)
-          for (const step of sweepResults) {
-            assert.ok(Math.abs(step.actualZoom - step.targetZoom) <= 0.02, `R${round} P2 zoom sweep mismatch: ${JSON.stringify(step)}`)
-            assert.equal(step.chromeItems, 1, `R${round} P2 zoom sweep must maintain exact 1 chrome item`)
-            assert.ok(step.gapY <= 4, `R${round} P2 chrome bar drifted at zoom ${step.targetZoom}: gapY=${step.gapY}px`)
           }
 
           // Real Window Resize Chaos:
@@ -1760,12 +2051,25 @@ test(
             cards: document.querySelectorAll('#egd-canvas-layer > .egd-canvas-card').length,
             chromeItems: document.querySelectorAll('#egd-card-chrome-layer .egd-card-chrome-item').length,
             focusActive: document.documentElement.classList.contains('egd-card-focus-active'),
+            ecbHidden: Boolean(!document.getElementById('egd-edge-context-bar') || document.getElementById('egd-edge-context-bar').hidden),
+            ecbOpen: document.getElementById('egd-edge-context-bar')?.getAttribute('data-open') || '0',
           }))
           assert.equal(cleanState.cards, 0)
           assert.equal(cleanState.chromeItems, 0)
           assert.equal(cleanState.focusActive, false)
+          if (option1Mode) {
+            assert.equal(cleanState.ecbHidden, true, `R${round} P2 #egd-edge-context-bar must hide after teardown`)
+            assert.equal(cleanState.ecbOpen, '0', `R${round} P2 #egd-edge-context-bar data-open must reset to "0" after teardown`)
+          }
 
-          detail = { focusType, resizeTarget: `${resizeTarget.width}x${resizeTarget.height}`, cardId }
+          if (option1Mode && option1Failures.length > 0) {
+            assert.fail(
+              `R${round} P2 Option 1 visible target bar verification failed (${option1Failures.length} issue(s)): `
+              + JSON.stringify(option1Failures),
+            )
+          }
+
+          detail = { focusType, resizeTarget: `${resizeTarget.width}x${resizeTarget.height}`, cardId, barMode: option1Mode ? 'option1' : 'legacy' }
         }
 
         // ------------------------------------------------------------------
@@ -2231,9 +2535,11 @@ test(
       })
 
       // Final Hard Certification Assertions
-      assert.equal(perRoundRecords.length, TOTAL_ROUNDS, 'All 50 rounds must complete')
-      for (let p = 0; p < 5; p++) {
-        assert.equal(patternCounts[p], 10, `Pattern ${p} must run exactly 10 times`)
+      assert.equal(perRoundRecords.length, TOTAL_ROUNDS, `All ${TOTAL_ROUNDS} rounds must complete`)
+      if (!PARTIAL_RUN) {
+        for (let p = 0; p < 5; p++) {
+          assert.equal(patternCounts[p], 10, `Pattern ${p} must run exactly 10 times`)
+        }
       }
       for (const key of REQUIRED_CHECKPOINTS) {
         assert.ok(checkpoints[key], `Missing required checkpoint ${key}`)
@@ -2252,31 +2558,34 @@ test(
       )
 
       // 2. DOM Node Count: R50 - R1 <= 25 (zero unbounded DOM accumulation!)
+      const finalCpKey = selectFinalCheckpointKey(checkpoints)
       const domR1 = checkpoints.R1.dom.domNodes
-      const domR50 = checkpoints.R50.dom.domNodes
+      const domR50 = checkpoints[finalCpKey].dom.domNodes
       const domDeltaR50R1 = domR50 - domR1
       assert.ok(
         domDeltaR50R1 <= 25,
-        `DOM node leak detected across 50 rounds! R1=${domR1}, R10=${checkpoints.R10.dom.domNodes}, `
-        + `R20=${checkpoints.R20.dom.domNodes}, R30=${checkpoints.R30.dom.domNodes}, `
-        + `R40=${checkpoints.R40.dom.domNodes}, R50=${domR50} (R50 - R1 = ${domDeltaR50R1} > 25). `
-        + `R1 subtrees=${JSON.stringify(checkpoints.R1.dom.subtreeCounts)} vs R50 subtrees=${JSON.stringify(checkpoints.R50.dom.subtreeCounts)}`,
+        `DOM node leak detected across ${TOTAL_ROUNDS} rounds! R1=${domR1}, R10=${checkpoints.R10?.dom?.domNodes}, `
+        + `R20=${checkpoints.R20?.dom?.domNodes}, R30=${checkpoints.R30?.dom?.domNodes}, `
+        + `R40=${checkpoints.R40?.dom?.domNodes}, ${finalCpKey}=${domR50} (${finalCpKey} - R1 = ${domDeltaR50R1} > 25). `
+        + `R1 subtrees=${JSON.stringify(checkpoints.R1.dom.subtreeCounts)} vs ${finalCpKey} subtrees=${JSON.stringify(checkpoints[finalCpKey].dom.subtreeCounts)}`,
       )
       // Also check steady late-round stability R50 - R10 <= 10 (no monotonic per-round leak!)
-      const domDeltaR50R10 = domR50 - checkpoints.R10.dom.domNodes
-      assert.ok(
-        domDeltaR50R10 <= 10,
-        `Late-round monotonic DOM growth detected! R10=${checkpoints.R10.dom.domNodes}, R50=${domR50} (delta=${domDeltaR50R10} > 10)`,
-      )
+      const domDeltaR50R10 = checkpoints.R10 ? (domR50 - checkpoints.R10.dom.domNodes) : 0
+      if (!PARTIAL_RUN || checkpoints.R50) {
+        assert.ok(
+          domDeltaR50R10 <= 10,
+          `Late-round monotonic DOM growth detected! R10=${checkpoints.R10?.dom?.domNodes}, R50=${domR50} (delta=${domDeltaR50R10} > 10)`,
+        )
+      }
 
       // 3. Process RSS: cold-to-R50 envelope + strict steady-state R10->R50 & late R20->R50 leak guards + absolute cap
       // Note: Under concurrent headless Firefox suites, macOS memory compressor may compress cold R1 pages (~28MB)
       // prior to Pattern 3/4 warmup even when R50 absolute RSS is lower than solo runs; therefore we pair a 96MB
       // cold-to-R50 envelope with strict post-warmup steady-state bounds (R10->R50 < 32MB, R20->R50 < 16MB, R50 < 260MB).
       const bridgeRssR1Kb = checkpoints.R1.rss.bridgeRssKb
-      const bridgeRssR10Kb = checkpoints.R10.rss.bridgeRssKb
-      const bridgeRssR20Kb = checkpoints.R20.rss.bridgeRssKb
-      const bridgeRssR50Kb = checkpoints.R50.rss.bridgeRssKb
+      const bridgeRssR10Kb = checkpoints.R10?.rss?.bridgeRssKb
+      const bridgeRssR20Kb = checkpoints.R20?.rss?.bridgeRssKb
+      const bridgeRssR50Kb = checkpoints.R50?.rss?.bridgeRssKb
       const bridgeDeltaMb = (bridgeRssR1Kb && bridgeRssR50Kb)
         ? round2((bridgeRssR50Kb - bridgeRssR1Kb) / 1024)
         : null
@@ -2314,8 +2623,8 @@ test(
         )
       }
       const ffRssR1Kb = checkpoints.R1.rss.firefoxRssKb
-      const ffRssR10Kb = checkpoints.R10.rss.firefoxRssKb
-      const ffRssR50Kb = checkpoints.R50.rss.firefoxRssKb
+      const ffRssR10Kb = checkpoints.R10?.rss?.firefoxRssKb
+      const ffRssR50Kb = checkpoints.R50?.rss?.firefoxRssKb
       // Under concurrent headless Firefox runs, macOS memory compressor may temporarily compress
       // R10 pages below R1 before subsequent GC/alloc cycles; anchor against max(R1, R10) and cap absolute R50 RSS.
       const ffWarmBaselineKb = Math.max(ffRssR1Kb || 0, ffRssR10Kb || 0)
@@ -2360,14 +2669,14 @@ test(
       assert.equal(fs.existsSync(REPORT_JSON_PATH), true, `Telemetry JSON report must exist at ${REPORT_JSON_PATH}`)
 
       console.log(
-        `[Wave 41] PASS — 50 interleaved chaos rounds | `
-        + `DOM: Base=${checkpoints.baseline.dom.domNodes} R1=${domR1} R10=${checkpoints.R10.dom.domNodes} `
-        + `R20=${checkpoints.R20.dom.domNodes} R30=${checkpoints.R30.dom.domNodes} R40=${checkpoints.R40.dom.domNodes} `
-        + `R50=${domR50} (R50-R1=${domDeltaR50R1}, R50-R10=${domDeltaR50R10}) | `
+        `[Wave 41] PASS - ${TOTAL_ROUNDS} interleaved chaos rounds${PARTIAL_RUN ? ' (partial)' : ''} | `
+        + `DOM: Base=${checkpoints.baseline.dom.domNodes} R1=${domR1} R10=${checkpoints.R10?.dom?.domNodes ?? 'n/a'} `
+        + `R20=${checkpoints.R20?.dom?.domNodes ?? 'n/a'} R30=${checkpoints.R30?.dom?.domNodes ?? 'n/a'} R40=${checkpoints.R40?.dom?.domNodes ?? 'n/a'} `
+        + `${finalCpKey}=${domR50} (${finalCpKey}-R1=${domDeltaR50R1}${checkpoints.R50 ? `, R50-R10=${domDeltaR50R10}` : ''}) | `
         + `orphans: chrome=0 frames=0 connSVG=0 vpcPills=0 | errors=0 | `
         + `latency: p50=${p50Ms}ms p95=${p95Ms}ms max=${maxMs}ms | `
-        + `bridgeRSS: Base=${checkpoints.baseline.rss.bridgeRssMb}MB R1=${checkpoints.R1.rss.bridgeRssMb}MB R50=${checkpoints.R50.rss.bridgeRssMb}MB (delta=${bridgeDeltaMb}MB) | `
-        + `ffRSS: Base=${checkpoints.baseline.rss.firefoxRssMb}MB R1=${checkpoints.R1.rss.firefoxRssMb}MB R50=${checkpoints.R50.rss.firefoxRssMb}MB | `
+        + `bridgeRSS: Base=${checkpoints.baseline.rss.bridgeRssMb}MB R1=${checkpoints.R1.rss.bridgeRssMb}MB ${finalCpKey}=${checkpoints[finalCpKey].rss.bridgeRssMb}MB (delta=${bridgeDeltaMb ?? 'n/a'}MB) | `
+        + `ffRSS: Base=${checkpoints.baseline.rss.firefoxRssMb}MB R1=${checkpoints.R1.rss.firefoxRssMb}MB ${finalCpKey}=${checkpoints[finalCpKey].rss.firefoxRssMb}MB | `
         + `report=${REPORT_JSON_PATH}`,
       )
     } catch (err) {

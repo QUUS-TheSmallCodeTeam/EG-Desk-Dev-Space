@@ -139,7 +139,6 @@ function extractFunctionDeclaration(source, name) {
 function createSurfaceSuggestHarness({ quietRetryMod, clock, fetchImpl, signals = null }) {
   const surfaceSource = readText(SURFACE_JS_PATH);
   const sectionSrc = extractSection(surfaceSource, 'QUIETSUGGESTRETRY');
-  const buildSrc = extractFunctionDeclaration(surfaceSource, 'buildContextSuggestions');
   const resolveMatch = surfaceSource.match(/    async function resolveContextSuggestions\(threadId, force\) \{([\s\S]*?)\n    \}\n/);
   assert.ok(resolveMatch, 'resolveContextSuggestions must be extractable from eg-desk-surface.uc.js');
   const requestMatch = surfaceSource.match(/    function requestContextSuggestions\(threadId, \{ force = false, immediate = false \} = \{\}\) \{([\s\S]*?)\n    \}\n/);
@@ -198,7 +197,6 @@ function createSurfaceSuggestHarness({ quietRetryMod, clock, fetchImpl, signals 
     const CONTEXT_SUGGEST_RETRY_MS = 600000;
     const CONTEXT_SUGGEST_FAILED = ChatState.CONTEXT_SUGGEST_UI_COPY.failed;
     ${sectionSrc}
-    ${buildSrc}
     function requestContextSuggestions(threadId, { force = false, immediate = false } = {}) {${requestMatch[1]}
     }
     async function resolveContextSuggestions(threadId, force) {${resolveMatch[1]}
@@ -209,7 +207,6 @@ function createSurfaceSuggestHarness({ quietRetryMod, clock, fetchImpl, signals 
       quietSuggestRetryCancelThread,
       quietSuggestRetryCancelAll,
       quietSuggestRetryController,
-      buildContextSuggestions,
       requestContextSuggestions,
       resolveContextSuggestions,
       getSeq: () => contextSuggestSeq,
@@ -240,7 +237,7 @@ function createSurfaceSuggestHarness({ quietRetryMod, clock, fetchImpl, signals 
     makeFakeEl(),
     Chat,
     QuietSuggestRetryProxy,
-    { neverSuggestEntryForSource: () => null, neverSuggestActionLabel: () => '' },
+    {},
     () => ({ kind: 'file', neverSuggest: [] }),
     (view) => (view ? `Card ${view.id}` : null),
     () => 'Board 1',
@@ -324,10 +321,7 @@ test('default-off flag wiring: bridge capability, real-engine-check, lazy Proxy,
   assert.equal(clock.pending().length, 0, 'OFF path schedules zero retry timers');
   assert.equal(harness.getImportCount(), 0, 'OFF path must never load EGDeskQuietSuggestRetry.sys.mjs');
 
-  const errorBanner = harness.runtime.buildContextSuggestions(harness.state.codex.threads[0], { dismissContextSuggestions() {} });
-  assert.ok(errorBanner, 'OFF path preserves existing error banner on non-quiet failure');
-  assert.equal(errorBanner.data.state, 'error');
-  assert.ok(errorBanner.className.includes('egd-context-suggest-error'));
+  assert.equal(harness.state.contextSuggest.byThread['room-1'].status, 'error', 'OFF path keeps the failure as it was');
 });
 
 test('pure policy module: retry classification, AbortError exclusion, and quiet failure state', async () => {
@@ -352,9 +346,6 @@ test('pure policy module: retry classification, AbortError exclusion, and quiet 
   assert.equal(mod.shouldRetrySuggestError(Object.assign(new Error('401'), { status: 401 }), { attempt: 0, maxRetries: 2 }), false);
   assert.equal(mod.shouldRetrySuggestError(Object.assign(new Error('400'), { status: 400, code: 'INVALID_RESOLVER_SIGNAL' }), { attempt: 0, maxRetries: 2 }), false);
 
-  // Quiet failure UI policy
-  assert.equal(mod.shouldShowSuggestErrorBanner({ status: 'error', resolution: null, error: 'failed' }, { quietEnabled: true }), false);
-  assert.equal(mod.shouldShowSuggestErrorBanner({ status: 'error', resolution: null, error: 'failed' }, { quietEnabled: false }), true);
 
   const retrying = mod.quietSuggestFailureEntry({ resolution: { resolutionId: RESOLUTION_ID } }, { phase: 'retrying' });
   assert.equal(retrying.status, 'retrying');
@@ -395,10 +386,6 @@ test('EGDESK_QUIET_SUGGEST_RETRY=on: 1st failure -> 2nd automatic retry succeeds
   assert.equal(harness.state.contextSuggest.byThread['room-1'].status, 'retrying');
   assert.equal(harness.state.contextSuggest.byThread['room-1'].error, null);
 
-  // During retry wait: zero failure banner in composer UI
-  const duringRetryUi = harness.runtime.buildContextSuggestions(harness.state.codex.threads[0], { dismissContextSuggestions() {} });
-  assert.equal(duringRetryUi, null, 'no failure banner or error line shown during retry');
-
   // Flush retry timer -> 2nd attempt succeeds
   await clock.flushAll();
   await pendingRun;
@@ -407,13 +394,6 @@ test('EGDESK_QUIET_SUGGEST_RETRY=on: 1st failure -> 2nd automatic retry succeeds
   assert.equal(clock.pending().length, 0, 'no dangling retry timers after success');
   assert.equal(harness.state.contextSuggest.byThread['room-1'].status, 'ready');
   assert.equal(harness.state.contextSuggest.byThread['room-1'].error, null);
-
-  const afterRetryUi = harness.runtime.buildContextSuggestions(harness.state.codex.threads[0], { dismissContextSuggestions() {} });
-  assert.ok(afterRetryUi, 'recommendations render normally after retry succeeds');
-  assert.notEqual(afterRetryUi.data.state, 'error');
-  assert.equal(findNodes(afterRetryUi, (n) => String(n.className).includes('egd-context-suggest-error')).length, 0);
-  assert.equal(findNodes(afterRetryUi, (n) => n.data?.testid === 'chat-context-candidate').length, 1);
-  assert.ok(nodeText(afterRetryUi).includes('Card egd-file-card-2'));
 });
 
 test('EGDESK_QUIET_SUGGEST_RETRY=on: exhausted retries and non-retryable failures stay completely silent with empty state', async () => {
@@ -447,9 +427,6 @@ test('EGDESK_QUIET_SUGGEST_RETRY=on: exhausted retries and non-retryable failure
   assert.equal(harness.state.contextSuggest.byThread['room-1'].error, null);
   assert.equal(harness.getEmits(), 0, 'quiet empty failure with nothing shown causes zero unnecessary redraws');
 
-  const uiAfterExhausted = harness.runtime.buildContextSuggestions(harness.state.codex.threads[0], { dismissContextSuggestions() {} });
-  assert.equal(uiAfterExhausted, null, 'zero error banner or error text after exhausted retries');
-
   // Non-retryable 400 error (which would have shown an error banner when OFF) also stays silent when ON
   const clock2 = makeFakeClock();
   let badCalls = 0;
@@ -468,7 +445,6 @@ test('EGDESK_QUIET_SUGGEST_RETRY=on: exhausted retries and non-retryable failure
   assert.equal(clock2.pending().length, 0);
   assert.equal(harness2.state.contextSuggest.byThread['room-1'].status, 'idle');
   assert.equal(harness2.state.contextSuggest.byThread['room-1'].error, null);
-  assert.equal(harness2.runtime.buildContextSuggestions(harness2.state.codex.threads[0], { dismissContextSuggestions() {} }), null);
 });
 
 test('EGDESK_QUIET_SUGGEST_RETRY=on: AbortError does not retry; newer input/thread switch/unload cancels pending timer and blocks stale overwrite', async () => {
@@ -492,7 +468,6 @@ test('EGDESK_QUIET_SUGGEST_RETRY=on: AbortError does not retry; newer input/thre
     assert.equal(calls, 1, 'AbortError must not trigger retry');
     assert.equal(clock.pending().length, 0, 'AbortError must schedule zero retry timers');
     assert.equal(harness.state.contextSuggest.byThread['room-1'].error, null);
-    assert.equal(harness.runtime.buildContextSuggestions(harness.state.codex.threads[0], { dismissContextSuggestions() {} }), null);
   }
 
   // Part B: Newer input cancels pending retry timer immediately and stale response cannot overwrite newer result

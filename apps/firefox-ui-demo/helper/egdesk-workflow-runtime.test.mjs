@@ -492,6 +492,23 @@ test('workflow shutdown closes the task store independently, refusing new and de
   } finally { await reopened.close() }
 })
 
+test('workflow shutdown says how many events it could not hand over, and a slow observer never holds the task store open', async t => {
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), 'egdesk-drain-close-'))
+  const chat = new CodexChatRuntime({ request: async () => assert.fail('no native calls'), respond() {}, verifyFile: async () => null, emit() {} })
+  const wf = await openWorkflowRuntime({ dataDir, port: 0, chat, getOwnerKey: () => 'account-A', ensureAuth: async () => {} })
+  t.after(async () => { await wf.close(); await rm(dataDir, { recursive: true, force: true }) })
+  let elapsed = 0
+  const lines = [], storeClosed = []
+  t.mock.method(performance, 'now', () => elapsed)
+  t.mock.method(console, 'error', line => { lines.push(String(line)) })
+  wf.bus.subscribe({ owner: 'egdesk-local', topics: ['terminal.exit'] }, () => { storeClosed.push(wf.workflowStore.closed === true); elapsed += 1000 })
+  for (let i = 0; i < 8; i++) wf.publishTerminalExit({ sessionId: `synthetic-${i}`, exitCode: 0 })
+  await wf.close()
+  assert.equal(storeClosed.length, 5)
+  assert.equal(storeClosed.at(-1), true)
+  assert.deepEqual(lines, ['[egdesk-codex-bridge] 3 workflow events were not handed over before shutdown'])
+})
+
 test('workflow shutdown cannot register an in-flight source under a switched account while the wiki drains', async t => {
   const { createAgentWikiRuntime } = await import('./agent-wiki-runtime.mjs')
   const dataDir = await mkdtemp(path.join(os.tmpdir(), 'egdesk-source-close-'))

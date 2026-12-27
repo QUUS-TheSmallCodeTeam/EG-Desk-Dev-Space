@@ -17,7 +17,7 @@ const moduleText = readFileSync(new URL('../overlay/resources/EGDeskDesignVirtua
 const BEGIN = '/* ==== EGD-DESIGN-VIRTUAL-BEGIN ====', END = '/* ==== EGD-DESIGN-VIRTUAL-END ==== */';
 const begin = css.indexOf(BEGIN), end = css.indexOf(END);
 const before = css.slice(0, begin), section = css.slice(begin, end + END.length);
-const rules = readCssRules(section);
+const rules = readCssRules(section, { includeContainers: true });
 const SCOPED = /^(?::root\.egd-design-virtual|:where\(:root\.egd-design-virtual\))(?![\w-])/;
 
 test('the look is one marked block at the end of the stylesheet', () => {
@@ -32,17 +32,56 @@ test('off is the old stylesheet: nothing before the marker names the look', () =
   assert.doesNotMatch(before, /egdv-/);
 });
 
+// A part only the new look shows is taken away from the old one by name; every other rule needs the root class.
+const HIDDEN_WITHOUT_THE_LOOK = [':root:not(.egd-design-virtual) .egd-card-head-close'];
 test('every rule of the look is scoped to the root class', () => {
   for (const rule of rules) {
-    for (const selector of rule.selectors) assert.match(selector, SCOPED, `unscoped selector: ${selector}`);
+    for (const selector of rule.selectors) {
+      if (HIDDEN_WITHOUT_THE_LOOK.includes(selector)) continue;
+      assert.match(selector, SCOPED, `unscoped selector: ${selector}`);
+    }
+  }
+  for (const selector of HIDDEN_WITHOUT_THE_LOOK) {
+    assert.ok(section.includes(`${selector} { display: none; }`), `the old look only loses ${selector}`);
   }
   assert.equal(DESIGN_VIRTUAL_CLASS, 'egd-design-virtual');
 });
 
-test('at-rules of the look are media and prefixed keyframes only', () => {
-  const noComments = section.replace(/\/\*[\s\S]*?\*\//g, '');
-  const atRules = [...noComments.matchAll(/@([\w-]+)\s+([^{;]*)/g)].map(m => [m[1], m[2].trim()]);
-  for (const [name, rest] of atRules) {
+// A narrow reader can be docked inside a wide window. Its existing
+// panel queries must stay local and pass the same selector + focus audits.
+function readerWidth(query) {
+  const [, name, conditions] = /^(egd-reader(?:-activity)?)\s+(.+)$/.exec(query) ?? [];
+  if (!name) return false;
+  return conditions.split(/\s+or\s+/).every(c =>
+    /^\((?:(?:min|max)-width:\s*|(?:\d+(?:px|em)\s*<=?\s*)?width\s*<\s*)\d+(?:px|em)\)$/.test(c));
+}
+
+test('panel queries are restricted to the two named reader widths', () => {
+  const conditional = rules.filter(r => r.containers);
+  assert.ok(conditional.length, 'the audit descends into reader queries');
+  for (const rule of conditional) {
+    for (const selector of rule.selectors) {
+      assert.match(selector, /^:root\.egd-design-virtual\s+(?::is\()?\.(?:egd-ontology-reader|egd-reader-subjects)\b/);
+    }
+    assert.ok(rule.containers.every(readerWidth));
+  }
+  for (const invalid of ['(width < 70px)', 'egd-chat (width < 70px)',
+    'egd-reader style(--test: 1)', 'egd-reader (width < 70px) or (height < 2px)']) {
+    assert.equal(readerWidth(invalid), false, invalid);
+  }
+});
+
+test('at-rules outside the reader are media and prefixed keyframes only', () => {
+  const start = '/* EGD-DESIGN-V9-ONTOLOGY-READER-BEGIN */', stop = '/* EGD-DESIGN-V9-ONTOLOGY-READER-END */';
+  const a = section.indexOf(start), b = section.indexOf(stop);
+  assert.ok(a > 0 && b > a && a === section.lastIndexOf(start) && b === section.lastIndexOf(stop));
+  const noComments = section.replace(/\/\*[\s\S]*?\*\//g, comment => ' '.repeat(comment.length));
+  for (const match of noComments.matchAll(/@([\w-]+)\s*([^{;]*)/g)) {
+    const name = match[1], rest = match[2].trim();
+    if (name === 'container') {
+      assert.ok(a < match.index && match.index < b && readerWidth(rest), `unexpected @container ${rest}`);
+      continue;
+    }
     assert.ok(name === 'media' || name === 'keyframes', `unexpected @${name}`);
     if (name === 'keyframes') assert.match(rest, /^egdv-/, `keyframes ${rest} must carry the egdv- prefix`);
   }

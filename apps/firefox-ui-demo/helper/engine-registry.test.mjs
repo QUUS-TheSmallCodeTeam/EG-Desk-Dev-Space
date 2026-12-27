@@ -152,7 +152,7 @@ test('static bridge wiring: project lookup stays in the local file mount and con
   const chat = source.slice(at('const chat = new CodexChatRuntime({'), at('claudeEngine.subscribe({'))
   assert.match(chat, /resolveProjectWorkspace: request => localFiles\.resolveProjectWorkspace\(request\),/)
   assert.doesNotMatch(chat, /resolveProjectWorkspace[^\n]*(?:ownerKey|ownerScope|absolutePath|allowedRoots)/)
-  const attach = at('const detachContextServices = contexts.attachServices({ bus: workflow.bus, settings: bridgeSettings.contextSuggest, boards: deskStore })')
+  const attach = at('const detachContextServices = contexts.attachServices({ bus: workflow.bus, settings: bridgeSettings.contextSuggest, boards: deskStore, onSourcesTracked: () => workflow.settleRoots() })')
   assert.ok(at('workflow = await openWorkflowRuntime({') < attach)
   const replayWorkflow = at('for (const root of pendingFileRoots.values()) workflow.watchRoot(root)')
   assert.ok(attach < replayWorkflow)

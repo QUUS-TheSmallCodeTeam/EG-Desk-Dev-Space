@@ -5,6 +5,7 @@ import { applyRateLimitsUpdate, normalizeRateLimits } from './codex-account-usag
 import { ACCESS_FAILURE_KINDS, accessCause, accessFailureScope, publicAccessFailure, publicAuthIdentityKey } from './codex-auth-state.mjs'
 import { BOARD_MEMBERS_PATH, readBoardMembers, writeBoardMembers } from './egdesk-board-members.mjs'
 import { isAuthOpaqueUrl } from './egdesk-auth-opaque.mjs'
+import { noteTalkOf } from './egdesk-one-time-egress.mjs'
 
 function allowedBridgeOrigins(port) {
   return ['chrome://browser', 'chrome://userchrome', `http://127.0.0.1:${port}`, `http://localhost:${port}`, `http://[::1]:${port}`]
@@ -76,6 +77,7 @@ export async function readJsonBody(req, { maxBytes = 65536 } = {}) {
     const raw = new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks, size))
     const body = JSON.parse(raw)
     if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Error()
+    noteTalkOf(body)
     return body
   } catch { throw chatError('INVALID_JSON', 'Expected a JSON object') }
 }
@@ -129,6 +131,8 @@ const CHAT_ACTIONS = Object.freeze({
   '/chat/user-input': 'replyUserInput', '/chat/fork': 'fork',
   '/chat/board/send': 'sendBoard', '/chat/share': 'shareMessages', '/chat/subagent/reassign': 'reassignSubAgent',
   '/chat/rooms/agent': 'setRoomAgent',
+  // Agent-project rooms (flag EGDESK_AGENT_PROJECTS): get-or-create the 1:1 room for (agentId, projectId); 404 when off.
+  '/chat/rooms/project': 'ensureAgentProjectRoom',
   // The surface closed this conversation or left this room: { clientThreadId } → its live session ends (closeSession; 200, memory only).
   '/chat/session/close': 'closeSession',
   // The person deleted this conversation in the surface: { clientThreadId } -> its ephemeral per-conversation state ends (forgetConversation; 200, memory and module state only).
@@ -138,7 +142,7 @@ const SENDS = new Set(['/chat/send', '/chat/board/send'])
 // CHAT-01: a local-store write like /chat/history/import — no engine, no turn —
 // so it takes no engine account check: a pick made while signed out is still
 // kept for the next start, and the offline QA restart probe can record one.
-const LOCAL_WRITES = new Set(['/chat/rooms/agent', '/chat/session/close', '/chat/conversation/forget'])
+const LOCAL_WRITES = new Set(['/chat/rooms/agent', '/chat/rooms/project', '/chat/session/close', '/chat/conversation/forget'])
 
 export function createChatHttpHandler(chat, ensureAuth, history = chat) {
   return async (req, res, url) => {
@@ -214,6 +218,21 @@ export function createChatHttpHandler(chat, ensureAuth, history = chat) {
       }
       return true
     }
+    // The search through everything said with one Agent (flag EGDESK_AGENT_MULTI_SEARCH=on; off, this route is not there). Local history only: no engine account is asked.
+    //   GET /chat/history/search?agentId=&q=[&projectId=][&limit=1-50][&cursor=]   agentId 'direct:' is the talk without an Agent
+    if (req.method === 'GET' && url.pathname === '/chat/history/search' && chat.agentMultiSearch === true) {
+      try {
+        const asked = {}, names = { agentId: 'agentId', q: 'query', projectId: 'projectId', limit: 'limit', cursor: 'cursor' }
+        for (const [name, value] of url.searchParams) {
+          if (!Object.hasOwn(names, name) || Object.hasOwn(asked, names[name])) throw chatError('INVALID_TALK_SEARCH', 'Only agentId, q, projectId, limit and cursor are accepted, once each', 400)
+          asked[names[name]] = name === 'limit' ? (/^\d{1,2}$/.test(value) ? Number(value) : NaN) : value
+        }
+        sendJson(res, 200, await chat.searchAgentTalk(asked))
+      } catch (error) {
+        sendJson(res, errorStatus(error?.httpStatus, 500), { code: typeof error?.code === 'string' && error.code ? error.code : 'CHAT_HISTORY_ERROR', error: publicText(extractErrorText(error), 2000) || 'Chat history request failed' })
+      }
+      return true
+    }
     // u4 (flag EGDESK_DECISION_CALL_LOG=on; off, this route is not there): the decision-call rows of the most recent turns, closed fields only (kind, start/end ms from the turn's start, input and cached tokens, outcome).
     //   GET /chat/decision-calls[?limit=N]   N is 1-64, default 10
     if (req.method === 'GET' && url.pathname === '/chat/decision-calls' && typeof chat.decisionCallTurns === 'function' && chat.callLog?.()) {
@@ -251,13 +270,22 @@ export function createChatHttpHandler(chat, ensureAuth, history = chat) {
     // they need no account call; runs of a signed-out account are gone.
     //   GET /chat/run-changes?conversationId=&runId=[&itemId=]
     //   GET /chat/command-output?conversationId=&runId=&itemId=
-    if (req.method === 'GET' && (url.pathname === '/chat/run-changes' || url.pathname === '/chat/command-output')) {
+    // Likewise what a waiting request's session choice would allow (CodexChatRuntime.sessionAllows):
+    //   GET /chat/session-allows?conversationId=&runId=&approvalId=
+    // and the original words of a waiting request that was partly masked (CodexChatRuntime.approvalText):
+    //   GET /chat/approval-text?conversationId=&runId=&approvalId=
+    if (req.method === 'GET' && ['/chat/run-changes', '/chat/command-output', '/chat/session-allows', '/chat/approval-text'].includes(url.pathname)) {
       try {
         const id = (name, required = true) => {
           const value = url.searchParams.get(name)
           if (value === null && !required) return null
           if (typeof value !== 'string' || !value.trim() || value.length > 300) throw chatError('INVALID_RUN_OUTPUT_QUERY', `${name} is required`)
           return value
+        }
+        if (['/chat/session-allows', '/chat/approval-text'].includes(url.pathname)) {
+          const asked = { conversationId: id('conversationId'), runId: id('runId'), approvalId: id('approvalId') }
+          sendJson(res, 200, url.pathname === '/chat/session-allows' ? chat.sessionAllows(asked) : chat.approvalText(asked))
+          return true
         }
         const query = { conversationId: id('conversationId'), runId: id('runId'), itemId: id('itemId', url.pathname === '/chat/command-output') }
         sendJson(res, 200, url.pathname === '/chat/run-changes' ? chat.runChanges(query) : chat.commandOutput(query))
@@ -314,7 +342,10 @@ export function createChatHttpHandler(chat, ensureAuth, history = chat) {
       // A new branch is created (201); a retried one answers with it (200).
       sendJson(res, SENDS.has(url.pathname) || url.pathname === '/chat/subagent/reassign' ? 202 : url.pathname === '/chat/fork' && !result?.duplicate ? 201 : 200, result)
     } catch (error) {
-      sendJson(res, errorStatus(error?.httpStatus, 500), {
+      const status = errorStatus(error?.httpStatus, 500)
+      // Which sources stopped a Board message, by the names the person knows them by.
+      const denied = status < 500 && Array.isArray(error?.deniedAttachments) ? error.deniedAttachments.filter(row => typeof row?.label === 'string' && typeof row.code === 'string') : []
+      sendJson(res, status, {
         accepted: false,
         conversationId: typeof error?.conversationId === 'string' ? error.conversationId : (typeof body.conversationId === 'string' ? body.conversationId : ''),
         requestId: typeof error?.requestId === 'string' ? error.requestId : (typeof body.requestId === 'string' ? body.requestId : null),
@@ -323,6 +354,8 @@ export function createChatHttpHandler(chat, ensureAuth, history = chat) {
         ...(typeof error?.saved === 'boolean' ? { saved: error.saved } : {}),
         ...(typeof error?.durable === 'boolean' ? { durable: error.durable } : {}),
         ...(typeof error?.dispatchStatus === 'string' ? { dispatchStatus: error.dispatchStatus } : {}),
+        ...(denied.length ? { deniedAttachments: denied.map(({ label, code }) => ({ label, code })) } : {}),
+        ...(typeof error?.ranCommand?.command === 'string' ? { ranCommand: { command: error.ranCommand.command, exitCode: error.ranCommand.exitCode ?? null, ...(error.ranCommand.stopped === true ? { stopped: true } : {}) } } : {}),
         ...(['clientThreadId', 'localConversationId', 'localRunId', 'localMessageId'].reduce((fields, key) => {
           if (typeof error?.[key] === 'string') fields[key] = error[key]
           return fields

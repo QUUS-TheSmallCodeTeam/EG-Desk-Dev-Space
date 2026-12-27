@@ -386,6 +386,27 @@ test('Chat thread menu inline rename and delete avoid window.prompt and window.c
   assert.equal(state.codex.threads[0].id, 't2');
   assert.ok(notices.includes('대화방을 삭제했습니다.'));
 
+  // The composer names no run project while it is decided: this menu names it and opens the same panel, with the talk flag on or off. Only in the open conversation.
+  const opened = [], shown = (codex, room) => {
+    state.codex.threadMenu = { threadId: 't2', left: 10, top: 10 };
+    Object.assign(state.codex, { hudView: 'conversation', activeThreadId: 't2', runProjectTalkUi: true }, codex);
+    return runInNewContext(`${extractSection('  function buildRunProjectMenuItem(thread, bridge) {', '  // Taking an attachment off')}\n${renderMenuSrc}\nrenderThreadMenu;`, {
+      el, codex: state.codex, state, codexBridge: bridge, codexThreadAgentProfile: () => ({ id: 'default', name: 'Codex', server: false }), codexAgentProfileChoices: () => [],
+      codexProfileAvatar: () => null, spawnSettingsCard: () => {}, renderForkMenuItems: () => [], chatHeadUsageRing: () => null, codexSolePartner: () => false, ChatState: { chatThreadReadiness: () => ({}) },
+      window: { setTimeout: fn => fn() }, chatRequestProjectSelection: () => ({ target: null, invalid: false, display: null }), chatRoomProjectState: () => room, openChatRequestProjectPanel: id => opened.push(id),
+    })(state.codex.threads[0]).byTestId('chat-thread-project')[0];
+  };
+  const decided = { status: 'ready', value: { status: 'connected', source: 'board', project: { title: '하늘 납품', displayPath: '/\x55sers/example/하늘 납품' } } };
+  const item = shown({}, decided);
+  assert.equal(item.textContent, '실행 프로젝트 · 하늘 납품');
+  item.dispatch('click');
+  assert.deepEqual(opened, ['t2']);
+  assert.equal(state.codex.threadMenu, null);
+  assert.equal(shown({}, { status: 'ready', value: { status: 'none', source: null, project: null } }).textContent, '실행 프로젝트');
+  assert.equal(shown({ runProjectTalkUi: false }, decided).textContent, '실행 프로젝트 · 하늘 납품');
+  assert.equal(shown({ activeThreadId: 't9' }, decided), undefined);
+  state.codex.runProjectTalkUi = false;
+
   // 3. Last remaining thread disables delete button cleanly
   state.codex.threadMenu = { threadId: 't2', left: 10, top: 10 };
   const lastMenu = renderThreadMenu(state.codex.threads[0]);

@@ -1,0 +1,56 @@
+#!/bin/sh
+# 맞는 Node를 골라 egdesk-dev-wiki.mjs를 부른다. 차례: EGDESK_NODE, 이 저장소(worktree면 본 저장소도)의 고정 Node,
+# doctor가 적어 둔 Node(플러그인이 저장소 밖에 설치된 경우), PATH의 node.
+# 지금 폴더에 있는 Node는 찾지 않는다. 남의 저장소에서 훅이 돌 때 그 안의 실행 파일을 부르지 않으려는 것이다.
+self=$0
+while [ -h "$self" ]; do
+  link=$(readlink "$self")
+  case $link in
+    /*) self=$link ;;
+    *) self=$(dirname "$self")/$link ;;
+  esac
+done
+here=$(CDPATH='' cd "$(dirname "$self")" 2>/dev/null && pwd -P)
+
+pinned() {
+  for candidate in "$1"/apps/firefox-ui-demo/.tmp/node-runtime/node-v24.22.1-*/bin/node "$1"/apps/firefox-ui-demo/.tmp/node-runtime/*/bin/node; do
+    if [ -x "$candidate" ]; then node=$candidate; return 0; fi
+  done
+  return 1
+}
+
+remembered() {
+  data=${EGDESK_DATA_DIR:-}
+  if [ -z "$data" ]; then
+    case $(uname -s) in
+      Darwin) data="${HOME:-}/Library/Application Support/EG-Desk" ;;
+      *) data="${XDG_STATE_HOME:-${HOME:-}/.local/state}/egdesk" ;;
+    esac
+  fi
+  # 여기 적힌 파일을 실행하므로, 상대 경로이거나 링크를 거치는 자리의 것은 믿지 않는다.
+  case $data in /*) ;; *) return 1 ;; esac
+  note=$data/agent-wiki/egdesk-dev-wiki.node
+  if [ -h "$data" ] || [ -h "$data/agent-wiki" ] || [ -h "$note" ] || [ ! -f "$note" ]; then return 1; fi
+  IFS= read -r candidate < "$note"
+  case $candidate in /*) [ -x "$candidate" ] && node=$candidate ;; *) return 1 ;; esac
+}
+
+node=
+if [ -n "${EGDESK_NODE:-}" ] && [ -x "$EGDESK_NODE" ]; then
+  node=$EGDESK_NODE
+elif ! pinned "$here/../../.."; then
+  common=$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR git -C "$here" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)
+  if [ -z "$common" ] || ! pinned "$common/.."; then remembered || node=$(command -v node 2>/dev/null); fi
+fi
+
+# 훅은 어떤 경우에도 작업을 막지 않는다. Node가 없거나 너무 오래돼 바로 죽어도 조용히 끝난다.
+if [ "${1:-}" = hook ] || [ "${1:-}" = hook-agy ]; then
+  if [ -n "$node" ]; then "$node" --no-warnings "$here/egdesk-dev-wiki.mjs" "$@" 2>/dev/null; fi
+  exit 0
+fi
+
+if [ -z "$node" ]; then
+  echo "egdesk-dev-wiki: Node를 찾지 못했어요. EGDESK_NODE에 Node 24 실행 파일을 적거나 apps/firefox-ui-demo/scripts/install-egdesk-node.mjs로 고정 Node를 받아 주세요." >&2
+  exit 127
+fi
+exec "$node" --no-warnings "$here/egdesk-dev-wiki.mjs" "$@"

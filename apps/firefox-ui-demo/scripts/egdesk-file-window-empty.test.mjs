@@ -112,6 +112,19 @@ test('a new File window shows one prompt and the connect buttons, with no search
   assert.deepEqual(h.view.element.children.slice(0, 2).map(node => node.className), ['egdesk-file-empty', 'egdesk-file-toolbar']);
 });
 
+test('with no Board open the File window does not offer to connect a Board project, and offers it once one opens', t => {
+  let open = false, reads = 0;
+  const h = viewFixture(t, { getProjectTarget: () => { reads++; return open ? { boardId: 'board-a', title: '보고서' } : null; }, chooseProject: async () => null, hasOpenBoard: () => open });
+  assert.equal(shown(h, '.egdesk-file-project-connect'), false, 'it could only say to select a Board first');
+  assert.equal(reads, 0);
+  assert.equal(shown(h, '.egdesk-file-connect'), true, 'a plain folder needs no Board');
+  open = true; h.view.refreshProjectTarget();
+  assert.equal(shown(h, '.egdesk-file-project-connect'), true);
+  assert.match(h.find('.egdesk-file-project-connect').textContent, /보고서/);
+  open = false; h.view.refreshProjectTarget();
+  assert.equal(shown(h, '.egdesk-file-project-connect'), false);
+});
+
 test('connecting a folder brings search and tabs; save and compare wait for a chosen text file', async t => {
   const h = viewFixture(t);
   h.find('.egdesk-file-connect').click(); await settle();

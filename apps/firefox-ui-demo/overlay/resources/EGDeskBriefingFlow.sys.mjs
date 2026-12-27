@@ -711,20 +711,28 @@ export function startBriefingFlow({
  * Replaces ephemeral annotations completely (zero leak).
  */
 export function selectBriefingFlowStep(flowState, stepIndex, {
+  steps = null,
   currentCamera = null,
   cardGeometries = null,
   safeRect = null,
   reducedMotion = flowState?.reducedMotion === true,
   now = 0,
 } = {}) {
-  if (!flowState || !Array.isArray(flowState.steps) || flowState.steps.length === 0) {
+  const stepList = Array.isArray(steps)
+    ? Object.freeze(steps.slice())
+    : (Array.isArray(flowState?.steps) ? flowState.steps : null);
+  if (!flowState || !stepList || stepList.length === 0) {
     return { state: createIdleBriefingFlowState(), targetCamera: null, durationMs: 0 };
   }
-  const idx = clamp(Number.isInteger(stepIndex) ? stepIndex : 0, 0, flowState.steps.length - 1);
-  const step = flowState.steps[idx];
-  const prevStep = flowState.activeIndex >= 0 && flowState.activeIndex !== idx
-    ? flowState.steps[flowState.activeIndex]
+  const idx = clamp(Number.isInteger(stepIndex) ? stepIndex : 0, 0, stepList.length - 1);
+  const step = stepList[idx];
+  if (!step || typeof step !== 'object') {
+    return { state: createIdleBriefingFlowState(), targetCamera: null, durationMs: 0 };
+  }
+  const prevRaw = Array.isArray(flowState.steps) && flowState.activeIndex >= 0
+    ? flowState.steps[flowState.activeIndex] || null
     : null;
+  const prevStep = prevRaw && prevRaw.targetCardId !== step.targetCardId ? prevRaw : null;
   const fromCam = cloneCamera(currentCamera) || cloneCamera(flowState.glide?.toCamera) || cloneCamera(flowState.originCamera);
   const cardGeo = resolveGeometryFromMap(cardGeometries, step.targetCardId);
   const prevCardGeo = prevStep ? resolveGeometryFromMap(cardGeometries, prevStep.targetCardId) : null;
@@ -736,7 +744,7 @@ export function selectBriefingFlowStep(flowState, stepIndex, {
     cardGeometry: cardGeo,
     prevCardGeometry: prevCardGeo,
     reducedMotion,
-    totalSteps: flowState.steps.length,
+    totalSteps: stepList.length,
   });
 
   const glide = durationMs > 0 && fromCam && targetCamera
@@ -751,6 +759,7 @@ export function selectBriefingFlowStep(flowState, stepIndex, {
 
   const nextState = Object.freeze({
     ...flowState,
+    steps: stepList,
     status: glide ? 'gliding' : 'active',
     activeIndex: idx,
     glide,
@@ -870,8 +879,17 @@ export function buildFollowUpAskDraft({
     || CANVAS_ANSWER_BRIEFING_COPY.defaultStepLabel(stepNumber);
   const note = cleanText(step.note, 48);
   const prefix = CANVAS_ANSWER_BRIEFING_COPY.askPromptPrefix(stepNumber, label, note);
-  const prev = String(existingDraft ?? '').trimEnd();
-  const mergedDraft = prev ? `${prev}\n${prefix}` : prefix;
+  const rawExisting = typeof existingDraft === 'string' ? existingDraft : String(existingDraft ?? '');
+  const trimmedExisting = rawExisting.trimEnd();
+  const trimmedPrefix = prefix.trimEnd();
+  let mergedDraft;
+  if (!trimmedExisting) {
+    mergedDraft = prefix;
+  } else if (trimmedExisting === trimmedPrefix || trimmedExisting.endsWith(`\n${trimmedPrefix}`)) {
+    mergedDraft = rawExisting;
+  } else {
+    mergedDraft = rawExisting.endsWith('\n') ? `${rawExisting}${prefix}` : `${rawExisting}\n${prefix}`;
+  }
   return Object.freeze({
     text: prefix,
     mergedDraft,

@@ -277,8 +277,11 @@ function geckoAdapter(browserWindow) {
       const wal = appendChecked(parent, 'Cookies-wal', 'file', true);
       const shm = appendChecked(parent, 'Cookies-shm', 'file', true);
       const journal = appendChecked(parent, 'Cookies-journal', 'file', true);
-      if (journal && journal.fileSize > 0) fail('source-busy');
-      const sizes = [file.fileSize, wal?.fileSize ?? 0, shm?.fileSize ?? 0];
+      if (journal) {
+        const journalSize = journal.fileSize;
+        if (!Number.isSafeInteger(journalSize) || journalSize !== 0) fail('source-busy');
+      }
+      const sizes = [file.fileSize, wal ? wal.fileSize : 0, shm ? shm.fileSize : 0];
       if (sizes.some(size => !Number.isSafeInteger(size) || size < 0) ||
           sizes.reduce((sum, size) => sum + size, 0) > MAX_DB_BYTES) fail('resource-limit');
       return file;
@@ -361,8 +364,8 @@ function geckoAdapter(browserWindow) {
         check();
         return fileError(error);
       } finally {
-        signal?.removeEventListener('abort', onAbort);
-        if (timer !== undefined) stopTimer(timer);
+        try { signal?.removeEventListener('abort', onAbort); } catch {}
+        if (timer !== undefined) { try { stopTimer(timer); } catch {} }
         if (connection) { try { await connection.close(); } catch {} }
       }
     }
@@ -479,8 +482,17 @@ function rowBytes(row) {
 
 function asBytes(value) {
   if (isUint8Array(value)) return value.byteLength <= MAX_FIELD_BYTES ? new Uint8Array(value) : value;
-  if (Array.isArray(value) && value.length <= MAX_FIELD_BYTES &&
-      value.every(n => Number.isInteger(n) && n >= 0 && n <= 255)) return Uint8Array.from(value);
+  if (Array.isArray(value) && value.length <= MAX_FIELD_BYTES) {
+    const len = value.length;
+    const out = new Uint8Array(len);
+    for (let i = 0; i < len; i++) {
+      if (!Object.hasOwn(value, i)) return null;
+      const n = value[i];
+      if (!Number.isInteger(n) || n < 0 || n > 255) return null;
+      out[i] = n;
+    }
+    return out;
+  }
   return null;
 }
 
@@ -575,12 +587,19 @@ async function decryptCookie(crypt, key, encrypted, host, version) {
 }
 
 function sameCookie(expected, actual, id) {
+  const origin = actual?.originAttributes;
+  if (!origin || typeof origin !== 'object' || origin.userContextId !== id || origin.privateBrowsingId !== 0) {
+    return false;
+  }
+  for (const name of Object.keys(origin)) {
+    if (name !== 'userContextId' && name !== 'privateBrowsingId' &&
+        origin[name] !== '' && origin[name] !== 0 && origin[name] !== false) return false;
+  }
   return actual?.host === expected.host && actual?.path === expected.path && actual?.name === expected.name &&
     actual?.value === expected.value && actual?.isSecure === expected.isSecure &&
     actual?.isHttpOnly === expected.isHttpOnly && actual?.isSession === expected.isSession &&
     actual?.expiry === expected.expiry && actual?.sameSite === expected.sameSite &&
-    actual?.schemeMap === expected.schemeMap && actual?.isPartitioned === false &&
-    actual?.originAttributes?.userContextId === id && actual?.originAttributes?.privateBrowsingId === 0;
+    actual?.schemeMap === expected.schemeMap && actual?.isPartitioned === false;
 }
 
 function identitySnapshot(identity, id, name) {
@@ -812,8 +831,12 @@ export function createBrowserCookieImporter(rawOptions = {}) {
     if (scopeMode === 'standard-web' && explicitScopeCompatibilityConsent !== true) {
       return receipt('failed', 'scope-compatibility-consent-required');
     }
-    if (!validSignal(signal)) return receipt('failed', 'invalid-signal');
-    if (signal?.aborted) return receipt('cancelled');
+    try {
+      if (!validSignal(signal)) return receipt('failed', 'invalid-signal');
+      if (signal?.aborted) return receipt('cancelled');
+    } catch {
+      return receipt('failed', 'invalid-signal');
+    }
     const profile = typeof profileId === 'string' ? profiles.get(profileId) : null;
     if (!profile) return receipt('failed', 'profile-not-enumerated');
     if (busy) return receipt('failed', 'busy');
@@ -970,7 +993,9 @@ export function createBrowserCookieImporter(rawOptions = {}) {
       const status = counts.skipped || counts.unsupported || counts.failed ? 'partial' : 'imported';
       return receipt(status, undefined, { userContextId: ownedId, containerName });
     } catch (error) {
-      const cancelled = signal?.aborted || error?.code === 'cancelled';
+      let signalAborted = false;
+      try { signalAborted = Boolean(signal?.aborted); } catch {}
+      const cancelled = signalAborted || error?.code === 'cancelled';
       if (ownedId !== null) {
         let identityStillOwned = !owner;
         try { if (owner) identityStillOwned = identitySnapshot(adapter.getIdentity(ownedId), ownedId, containerName) === owner.fingerprint; }
@@ -1018,8 +1043,14 @@ export function createBrowserCookieImporter(rawOptions = {}) {
       if (!verifiedIdentity()) return { status: 'cleanup-required', reason: 'ownership-unverified' };
       if (!unused()) return { status: 'cleanup-required', reason: 'identity-in-use-or-unverified' };
       const before = adapter.cookies.list(attrs);
-      if (before?.then) return { status: 'cleanup-required', reason: 'cleanup-unverified' };
-      const snapshot = cookieSnapshot(before, userContextId);
+      let snapshot;
+      try {
+        if (before?.then) return { status: 'cleanup-required', reason: 'cleanup-unverified' };
+        snapshot = cookieSnapshot(before, userContextId);
+      } catch {
+        invalidateOwner(owner);
+        return { status: 'cleanup-required', reason: 'import-changed' };
+      }
       const digest = await cookieCommitment(adapter.crypto, owner.salt, snapshot);
       const same = sameBytes(digest, owner.commitment);
       digest.fill(0);
@@ -1027,7 +1058,11 @@ export function createBrowserCookieImporter(rawOptions = {}) {
       if (!verifiedIdentity()) return { status: 'cleanup-required', reason: 'ownership-unverified' };
       if (!unused()) return { status: 'cleanup-required', reason: 'identity-in-use-or-unverified' };
       const current = adapter.cookies.list(attrs);
-      if (current?.then || cookieSnapshot(current, userContextId) !== snapshot) {
+      let currentSnapshot = null;
+      try {
+        if (!current?.then) currentSnapshot = cookieSnapshot(current, userContextId);
+      } catch { currentSnapshot = null; }
+      if (currentSnapshot !== snapshot) {
         invalidateOwner(owner);
         return { status: 'cleanup-required', reason: 'import-changed' };
       }

@@ -28,6 +28,7 @@ export const SPATIAL_HIERARCHY_LABELS = PREZI_HIERARCHY_LABELS;
 export const SPATIAL_LEVEL_ZOOM_BANDS = PREZI_LEVEL_ZOOM_BANDS;
 export const STORYLINE_ZOOM_MODES = Object.freeze(['macro', 'meso', 'micro']);
 export const STORYLINE_MAX_STEPS = 12;
+export const STORYLINE_MAX_FEEDBACK_LEN = 400;
 
 export {
   easeInOutCubic,
@@ -49,7 +50,12 @@ const ZOOM_TO_HIERARCHY_LEVEL = Object.freeze({
 
 const ST_UNSAFE_CTRL_RE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069\u200e\u200f\u061c]+/g;
 const ST_LONE_SURROGATE_RE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
-const ST_SECRET_RE = /\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}|\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\b|\b(?:sk-[A-Za-z0-9_-]{12,}|(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9_-]{10,}|AIza[0-9A-Za-z_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|(?:AKIA|ASIA)[0-9A-Z]{16}|ya29\.[A-Za-z0-9._-]{16,})\b|(?<![A-Za-z0-9_./-])1\/\/0[A-Za-z0-9._-]{20,}(?![A-Za-z0-9._-])|\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|secret[_-]?key|client[_-]?secret|password|passwd|pwd|secret)\s*[:=]\s*(?:"[^"\n]+"|'[^'\n]+'|[^\s,;]+)/gi;
+// A private key and a "Basic" sign-in are looked for as EGDeskNativeBriefBuilders does it: the key by its first line, in capitals or small letters, and
+// "basic" only where what follows is not plainly words ("basic information", "Basic guide").
+const ST_PRIVATE_KEY_RE = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----.*?(?:-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|$)/gi;
+const ST_PLAIN_WORD = '(?:[A-Za-z][a-z]{0,19}|[A-Z]{2,14}|20[0-9]{2})';
+const ST_BASIC_RE = new RegExp(String.raw`\b[Bb][Aa][Ss][Ii][Cc]\s+(?!${ST_PLAIN_WORD}(?:[-._/]${ST_PLAIN_WORD}){0,12}[-._/]{0,3}(?![A-Za-z0-9._~+/=-]))[A-Za-z0-9._~+/=-]{8,}`, 'g');
+const ST_SECRET_RE = /\bBearer\s+[A-Za-z0-9._~+/=-]{8,}|\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\b|\b(?:sk-[A-Za-z0-9_-]{12,}|(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9_-]{10,}|AIza[0-9A-Za-z_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|(?:AKIA|ASIA)[0-9A-Z]{16}|ya29\.[A-Za-z0-9._-]{16,})\b|(?<![A-Za-z0-9_./-])1\/\/0[A-Za-z0-9._-]{20,}(?![A-Za-z0-9._-])|\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|secret[_-]?key|client[_-]?secret|password|passwd|pwd|secret)\s*[:=]\s*(?:"[^"\n]+"|'[^'\n]+'|[^\s,;]+)/gi;
 const ST_KO_SECRET_RE = /(?<![0-9.,kKmM만천백억\p{L}])(비밀\s*번호|패스워드|비번|암호(?!화)|시크릿(?:\s*키)?|인증\s*토큰|액세스\s*토큰|리프레시\s*토큰|API\s*키|비밀\s*키|보안\s*키)\s*([:=])\s*(?:"[^"\n]+"|'[^'\n]+'|[^\s,;]+)/giu;
 
 function sliceStUtf16Safe(str, max) {
@@ -66,6 +72,8 @@ function cleanText(raw, maxLen = 120) {
   let out = raw
     .replace(ST_UNSAFE_CTRL_RE, ' ')
     .replace(ST_LONE_SURROGATE_RE, '')
+    .replace(ST_PRIVATE_KEY_RE, '[REDACTED]')
+    .replace(ST_BASIC_RE, '[REDACTED]')
     .replace(ST_SECRET_RE, '[REDACTED]');
   if (/[\u1100-\u11ff]/.test(out)) {
     const nfc = out.normalize('NFC');
@@ -78,6 +86,8 @@ function cleanText(raw, maxLen = 120) {
   if (!collapsed) return '';
   return collapsed.length <= maxLen ? collapsed : `${sliceStUtf16Safe(collapsed, Math.max(1, maxLen - 1)).trimEnd()}…`;
 }
+
+export { cleanText as cleanStorylineText };
 
 /**
  * Validate and normalize a Storyline choreography payload (`desk_choreograph`).
@@ -160,8 +170,14 @@ export function createStorylineController(opts) {
     getEntityFrames = () => null,
     onStepChange = null,
     onStateChange = null,
+    onBeforePlay = null, // 임시 이름: 발표 단계 이동 직전 기존 카메라 추종 양보 훅
     hasHigherOverlay = null,
     reducedMotion = false,
+    stepFeedbackEnabled = false, // EGDESK_DESK_AUTHORING_PLUS: boolean or () => boolean
+    onStepFeedback = null, // ({ storyline, step, stepIndex, feedbackText }) => { ok, message?, viewChat? } or a promise of it
+    getFeedbackScope = () => '',
+    getAuthorCaption = null,
+    bindAuthorTitle = null,
   } = opts && typeof opts === 'object' ? opts : {};
   let activeStoryline = null;
   let playing = false;
@@ -172,6 +188,12 @@ export function createStorylineController(opts) {
   let humanListenersBound = false;
   let escapeListenerBound = false;
   let lastHandledEscapeEv = null;
+  let stepFeedback = stepFeedbackEnabled;
+  let feedbackLine = null;
+  let editorOpen = false;
+  const feedbackDrafts = new Map(); // Only for this registration. Each step keeps its own unfinished line.
+  const inEditor = target => stepFeedbackOn() && (target?.closest?.('#egd-storyline-author-popover, [data-testid="design-tool-storyline"]')
+    || (editorOpen && doc?.documentElement?.hasAttribute?.('data-egd-storyline-pick')));
   const autoUnfoldedFrameIds = new Set();
   const autoPinnedOpenFrameIds = new Set();
 
@@ -227,20 +249,27 @@ export function createStorylineController(opts) {
       const frame = frames.getFrame?.(fid);
       const isPinned = Boolean(frame?.pinnedOpen || frames.isPinnedOpen?.(fid));
       if (frame && !frame.collapsed && !isPinned) {
-        try { frames.toggleCollapse?.(fid, true); } catch {}
+        try { frames.toggleCollapse?.(fid, true, { reason: 'restore' }); } catch {}
       }
       autoUnfoldedFrameIds.delete(fid);
     }
   }
 
-  const onHumanWheel = () => {
-    if (!playing) return;
+  // An event may come from the window, which is no Node: `contains` throws on it.
+  function inFeedbackLine(target) {
+    try { return Boolean(target && feedbackLine?.panel?.contains?.(target)); } catch { return false; }
+  }
+
+  const onHumanWheel = (ev) => {
+    if (!playing || inFeedbackLine(ev?.target) || inEditor(ev?.target)) return;
     stop({ reason: 'human-wheel', keepHud: true });
   };
 
   const onHumanPointerDown = (ev) => {
     if (!playing) return;
-    if (hudEl && ev?.target && hudEl.contains?.(ev.target)) return;
+    if (inEditor(ev?.target) || (hudEl && ev?.target && hudEl.contains?.(ev.target))) return;
+    // Moving the HUD back onto the reopen button between press and release would swallow its click.
+    if (stepFeedbackOn() && ev?.target?.closest?.('#egd-dock > .egd-reopen-chip')) return;
     stop({ reason: 'human-pointer', keepHud: true });
   };
 
@@ -336,6 +365,7 @@ export function createStorylineController(opts) {
   };
 
   const onHumanKeyDownCapture = (ev) => {
+    if (inFeedbackLine(ev?.target)) return; // Escape there closes the line only
     if (disposed || !playing || !ev || ev.repeat || ev.defaultPrevented || ev.isComposing || ev.keyCode === 229 || ev.which === 229 || ev.key === 'Process') return;
     if (ev.key !== 'Escape') return;
     if (isProtectedEscapeNode(ev.target) || isProtectedEscapeNode(safeActiveElement())) return;
@@ -409,7 +439,155 @@ export function createStorylineController(opts) {
     return hudEl;
   }
 
+  function stepFeedbackOn() {
+    return typeof onStepFeedback === 'function' && (typeof stepFeedback === 'function' ? stepFeedback() : stepFeedback) === true;
+  }
+
+  function closeFeedbackLine({ refocus = false, preserve = false } = {}) {
+    if (!feedbackLine) return;
+    const { panel, toggle, input, index, scope } = feedbackLine;
+    if (preserve && input.value) feedbackDrafts.set(index, { scope, text: input.value });
+    feedbackLine = null;
+    panel.remove();
+    toggle.setAttribute('aria-expanded', 'false');
+    if (refocus) toggle.focus?.({ preventScroll: true });
+  }
+
+  function openFeedbackLine(toggle, makeBtn, restore = false) {
+    const index = stepIndex, scope = getFeedbackScope();
+    const saved = feedbackDrafts.get(index);
+    feedbackDrafts.delete(index);
+    const panel = doc.createElement('div');
+    panel.className = 'egd-storyline-hud-feedback';
+    panel.setAttribute('data-testid', 'storyline-feedback-panel');
+    const input = doc.createElement('input');
+    input.type = 'text';
+    input.className = 'egd-storyline-hud-feedback-input';
+    for (const [name, value] of Object.entries({
+      maxlength: STORYLINE_MAX_FEEDBACK_LEN, placeholder: '이 단계에 대해 Agent에게 남길 의견...', 'aria-label': '현재 단계 의견', 'data-testid': 'storyline-feedback-input',
+    })) input.setAttribute(name, String(value));
+    const status = doc.createElement('span');
+    status.className = 'egd-storyline-hud-feedback-status';
+    for (const [name, value] of Object.entries({ role: 'status', 'aria-live': 'polite', 'data-testid': 'storyline-feedback-status' })) status.setAttribute(name, value);
+    const line = { panel, toggle, input, scope, index };
+    if (saved?.scope === scope) input.value = saved.text;
+    let viewChat = null;
+    const primary = 'egd-storyline-hud-btn-primary';
+    const view = makeBtn('채팅 보기', primary, 'storyline-feedback-view-chat', () => {
+      if (feedbackLine !== line || !viewChat) return;
+      const message = viewChat();
+      if (message) status.textContent = message;
+      else {
+        arcPlayer.cancel();
+        closeFeedbackLine();
+      }
+    });
+    const clearStatus = () => {
+      status.textContent = '';
+      if (viewChat) submitBtn.classList.add(primary);
+      viewChat = null;
+      view.remove();
+    };
+    input.addEventListener('input', clearStatus);
+
+    const submit = () => {
+      if (submitBtn.disabled || composing || feedbackLine !== line) return;
+      clearStatus();
+      if (scope !== getFeedbackScope()) {
+        status.textContent = '대화 창을 먼저 확인해 주세요. 의견을 쓰던 곳이 바뀌었습니다.';
+        return;
+      }
+      const written = input.value;
+      const feedbackText = cleanText(written, STORYLINE_MAX_FEEDBACK_LEN);
+      if (!feedbackText) {
+        status.textContent = '남길 의견을 입력해 주세요.';
+        return;
+      }
+      const settle = (result) => {
+        if (feedbackLine !== line) return; // another step is shown, or the line was closed
+        submitBtn.disabled = false;
+        if (input.value !== written || composing || scope !== getFeedbackScope()) return;
+        const done = result?.ok === true;
+        if (done) {
+          input.value = '';
+          if (typeof result.viewChat === 'function') {
+            viewChat = result.viewChat;
+            submitBtn.classList.remove(primary);
+            footer.appendChild(view);
+          }
+        }
+        status.textContent = result?.message || (done ? '채팅 입력칸에 넣었습니다.' : '의견을 넣지 못했습니다. 다시 시도해 주세요.');
+      };
+      submitBtn.disabled = true;
+      status.textContent = '';
+      let result = null;
+      try { result = onStepFeedback({ storyline: activeStoryline, step: activeStoryline.steps[stepIndex], stepIndex, feedbackText }); } catch {}
+      if (typeof result?.then === 'function') result.then(settle, () => settle(null));
+      else settle(result);
+    };
+    const submitBtn = makeBtn('채팅에 넣기', primary, 'storyline-feedback-submit', submit);
+    const cancelBtn = makeBtn('취소', '', 'storyline-feedback-cancel', () => closeFeedbackLine({ refocus: true }));
+
+    let composing = false;
+    let composedAt = 0;
+    input.addEventListener('compositionstart', () => { composing = true; clearStatus(); });
+    input.addEventListener('compositionend', () => { composing = false; composedAt = Date.now(); });
+    input.addEventListener('keyup', (ev) => { if (ev.key === 'Enter') composedAt = 0; });
+    const onKeyDown = (ev) => {
+      ev.stopPropagation?.(); // what is typed here is not a shortcut of the Desk
+      if (composing || ev.isComposing || ev.keyCode === 229 || ev.which === 229 || ev.key === 'Process') return;
+      if (ev.key === 'Escape') {
+        ev.preventDefault?.();
+        closeFeedbackLine({ refocus: true });
+      } else if (ev.key === 'Enter' && ev.currentTarget === input) {
+        ev.preventDefault?.();
+        if (Date.now() - composedAt < 60) composedAt = 0; // the Enter that ended a letter
+        else submit();
+      }
+    };
+    const footer = doc.createElement('div');
+    footer.className = 'egd-storyline-hud-feedback-footer';
+    footer.appendChild(status);
+    for (const node of [input, submitBtn, cancelBtn, view]) node.addEventListener('keydown', onKeyDown);
+    for (const node of [input, submitBtn, cancelBtn, footer]) panel.appendChild(node);
+    hudEl.appendChild(panel);
+    feedbackLine = line;
+    toggle.setAttribute('aria-expanded', 'true');
+    if (!restore) input.focus?.({ preventScroll: true });
+  }
+
+  function setStepFeedbackEnabled(enabled) {
+    const before = stepFeedbackOn();
+    stepFeedback = enabled === true;
+    if (!disposed && activeStoryline && stepFeedbackOn() !== before) renderHud();
+  }
+
+  function setEditorOpen(open) {
+    editorOpen = open;
+    if (hudEl) hudEl.hidden = !activeStoryline || (editorOpen && !playing);
+  }
+
+  function captionWords() {
+    const current = playing && stepIndex >= 0 ? activeStoryline?.steps[stepIndex] : null;
+    if (stepFeedbackOn() && getAuthorCaption) return getAuthorCaption(activeStoryline, current);
+    return current?.caption || activeStoryline?.title || '';
+  }
+
+  function refreshCaption(caption = hudEl?.querySelector?.('.egd-storyline-hud-caption')) {
+    if (!caption || !activeStoryline) return;
+    const words = captionWords();
+    caption.textContent = words || '제목 가림';
+    if (stepFeedbackOn() && bindAuthorTitle) bindAuthorTitle(caption, captionWords);
+  }
+
   function renderHud() {
+    const preserve = !!activeStoryline && stepFeedbackOn();
+    closeFeedbackLine({ preserve });
+    if (!preserve) feedbackDrafts.clear();
+    else if (feedbackDrafts.size) {
+      const scope = getFeedbackScope();
+      for (const [index, saved] of feedbackDrafts) if (saved.scope !== scope) feedbackDrafts.delete(index);
+    }
     if (!activeStoryline) {
       if (hudEl) hudEl.hidden = true;
       return;
@@ -417,13 +595,12 @@ export function createStorylineController(opts) {
     if (disposed) return;
     const node = ensureHud();
     if (!node) return;
-    node.hidden = false;
+    node.hidden = editorOpen && !playing;
     node.setAttribute('data-playing', String(playing));
     if (typeof node.replaceChildren === 'function') node.replaceChildren();
     else while (node.firstChild) node.removeChild(node.firstChild);
 
     const total = activeStoryline.steps.length;
-    const current = playing && stepIndex >= 0 ? activeStoryline.steps[stepIndex] : null;
 
     const badge = doc.createElement('span');
     badge.className = 'egd-storyline-hud-badge';
@@ -433,10 +610,8 @@ export function createStorylineController(opts) {
     const caption = doc.createElement('span');
     caption.className = 'egd-storyline-hud-caption';
     caption.setAttribute('data-testid', 'storyline-hud-caption');
-    caption.textContent = current
-      ? (current.caption || activeStoryline.title)
-      : activeStoryline.title;
     node.appendChild(caption);
+    refreshCaption(caption);
 
     const makeBtn = (label, cls, testid, onclick) => {
       const btn = doc.createElement('button');
@@ -463,6 +638,12 @@ export function createStorylineController(opts) {
         node.appendChild(makeBtn('완료', 'egd-storyline-hud-btn-primary', 'storyline-finish', () => stop({ reason: 'finish', keepHud: true })));
       }
       node.appendChild(makeBtn('잠시 멈춤', '', 'storyline-stop', () => stop({ reason: 'stop-btn', keepHud: true })));
+      if (stepFeedbackOn()) {
+        const toggle = makeBtn('의견 남기기', '', 'storyline-feedback-toggle', () => (feedbackLine ? closeFeedbackLine() : openFeedbackLine(toggle, makeBtn)));
+        toggle.setAttribute('aria-expanded', 'false');
+        node.appendChild(toggle);
+        if (feedbackDrafts.has(stepIndex)) openFeedbackLine(toggle, makeBtn, true);
+      }
     }
     node.appendChild(makeBtn('닫기', '', 'storyline-dismiss', () => dismiss()));
   }
@@ -482,7 +663,7 @@ export function createStorylineController(opts) {
       ok: true,
       storyline: activeStoryline,
       cameraMoved: false,
-      entryChipLabel: `[${activeStoryline.title} · 흐름 따라가기 ▶]`,
+      entryChipLabel: `[${captionWords() || '제목 가림'} · 흐름 따라가기 ▶]`,
     };
   }
 
@@ -506,7 +687,8 @@ export function createStorylineController(opts) {
         enclosingFrameId = ownerFrame.id || ownerFrame.frameId;
         if (ownerFrame.collapsed) {
           try {
-            frames.toggleCollapse?.(enclosingFrameId, false);
+            // 임시 이름: storyline-auto-unfold (발표 임시 펼침을 수동 펼침 Esc 스택과 구분)
+            frames.toggleCollapse?.(enclosingFrameId, false, { reason: 'storyline-auto-unfold' });
             autoUnfoldedFrameIds.add(enclosingFrameId);
             newlyUnfoldedId = enclosingFrameId;
           } catch {}
@@ -522,7 +704,7 @@ export function createStorylineController(opts) {
 
     const rollbackNewlyOpened = () => {
       if (newlyUnfoldedId) {
-        try { frames?.toggleCollapse?.(newlyUnfoldedId, true); } catch {}
+        try { frames?.toggleCollapse?.(newlyUnfoldedId, true, { reason: 'storyline-auto-unfold' }); } catch {}
         autoUnfoldedFrameIds.delete(newlyUnfoldedId);
       }
       if (newlyPinnedOpenId) {
@@ -578,6 +760,9 @@ export function createStorylineController(opts) {
       },
       zoom: goalZoom,
     };
+    if (typeof onBeforePlay === 'function') {
+      try { onBeforePlay({ step, stepIndex: index, totalSteps: total, resolved, goalCamera }); } catch {}
+    }
 
     playing = true;
     stepIndex = index;
@@ -682,6 +867,9 @@ export function createStorylineController(opts) {
     hasEscapeListener: () => escapeListenerBound, // 임시 이름 (Lane ESCCOMBO)
     getStepIndex: () => stepIndex,
     getStoryline: () => activeStoryline,
+    setStepFeedbackEnabled,
+    setEditorOpen,
+    refreshCaption,
     dispose,
   };
 }

@@ -9,6 +9,7 @@ import {createJointAudit} from './EGDeskJointSpatialAuditView.sys.mjs';
 import {describeSpatialObservation} from './EGDeskJointSpatialLabels.sys.mjs';
 import {boardCardAction, boardMaterials, createBoardStructure} from './EGDeskJointBoardStructure.sys.mjs';
 import {createJointPresence, createShareStore, projectionPresence} from './EGDeskJointPresence.sys.mjs';
+import {DECISION_PROVIDER_UI_TEXT} from './EGDeskAccountSettingsView.sys.mjs';
 const errors = {'invalid-app':'승인된 앱과 40자 이내의 항목 번호를 확인하세요.','app-unavailable':'팀 앱에 연결할 수 없습니다. 변경은 반영되지 않았습니다.','app-interrupted':'권한 또는 연결이 바뀌어 변경을 마치지 않았습니다. 현재 상태를 확인하세요.','app-busy':'이 항목의 다른 변경이 진행 중입니다.','invalid-transition':'현재 상태에서는 선택할 수 없는 변경입니다.',cycle:'서로를 기다리는 순환 관계는 만들 수 없습니다.',
   'invalid-address': 'HTTPS 주소 또는 이 컴퓨터의 로컬 주소(localhost)를 입력해 주세요.',
   'invalid-key': '협업 서비스에서 발급한 계정 키를 입력하세요.',
@@ -498,6 +499,7 @@ export function createUI(h) {
   async function openMaterialAction(card, action) {
     const currentPage = page;
     const binding = {id:card.id,access:card.access,action,snapshot:JSON.stringify(card)};
+    void readPhotoCompany();
     await fresh();
     if (page !== currentPage || !materialsContext) return;
     if (!materialEntry(binding)) { showMaterials(card.id); return; }
@@ -536,6 +538,7 @@ export function createUI(h) {
     }
     if (!wasOpen) panelOpener = d.activeElement || null;
     h.onPanelOpen?.();
+    void readPhotoCompany();
     warn = '';
     if (!view && type !== 'hub') {
       advance = type;
@@ -557,6 +560,28 @@ export function createUI(h) {
     draw();
     if (materialsContext) (d.querySelector('#egd-joint-panel h3') || d.querySelector('[data-testid="joint-panel-close"]'))?.focus();
   }
+  // The company this computer asks for layout recommendations. A photo permission names it and is given for it alone; not known: OpenAI, the words and the record as before.
+  let photoCompany = 'openai', photoAsk = 0;
+  // Asked again before the answer came: the older answer changes nothing (null).
+  async function readPhotoCompany() {
+    const ask = ++photoAsk;
+    let to = null;
+    try { to = (await h.decisionCompany?.())?.provider; } catch {}
+    if (ask !== photoAsk) return null;
+    const next = to === 'gemini' ? 'gemini' : 'openai';
+    const changed = next !== photoCompany;
+    photoCompany = next;
+    if (changed && page?.type === 'card' && !closed) draw();
+    return photoCompany;
+  }
+  const photoWords = (c, g, companies, verb) => g.person+' · '+c.title+'의 보이는 글자와 위치를 '+companies.map(k=>DECISION_PROVIDER_UI_TEXT.destinations[k]).join('·')+'용 배치 사진에 넣을 수 있는 권한을 '+verb+'합니다. 당사자가 사진을 확인하고 전송해야 하며, 이미 전송한 사진을 지우지는 못합니다.';
+  const photoButtons = (c, g) => {
+    const target = {card:c.id,grant:g.id,version:c.version};
+    return [
+      g.photos.length ? btn('배치 사진 사용 허용 회수…','photo-withdraw',()=>form('confirm',{card:c.id,copy:photoWords(c,g,g.photos,'회수'),operation:{action:'photoPermission',...target,allow:false}})) : null,
+      g.photos.includes(photoCompany) ? null : btn('배치 사진에서 사용 허용…','photo-permission',async()=>{const at=page,to=await readPhotoCompany();if(!to||page!==at)return;if(g.photos.includes(to)){draw();return;}form('confirm',{card:c.id,copy:photoWords(c,g,[to],'허용'),operation:to==='openai'?{action:'photoPermission',...target,allow:true}:{action:'photoPermissionFor',...target,provider:to}});}),
+    ].filter(Boolean);
+  };
   const ptxt = (t) => el('p', { class: 'egd-joint-help' }, t),
     fld = (label, id, { multi = false, val = '', secret = false } = {}) => {
       const input = el(multi ? 'textarea' : 'input', {
@@ -569,7 +594,16 @@ export function createUI(h) {
       input.value = val;
       return { input, row: el('label', { class: 'egd-joint-field' }, el('span', {}, label), input) };
     };
+  // Drawn anew under the person's keys, the panel keeps them: on the same button, or on 닫기 when that button is gone. Escape is heard from there on.
   function draw() {
+    const box = d.getElementById('egd-joint-panel'), held = d.activeElement, inside = !!held && held !== box && !!box?.contains?.(held);
+    const alike = () => [...box.querySelectorAll('[data-testid]')].filter(node => node.dataset.testid === held.dataset?.testid), before = inside ? alike() : [];
+    drawPage();
+    if (!inside || !box.isConnected || box.contains(d.activeElement)) return;
+    const after = alike(), same = after.length === before.length ? after[before.indexOf(held)] : null;
+    (same || box.querySelector('[data-testid="joint-panel-close"]'))?.focus?.({preventScroll:true});
+  }
+  function drawPage() {
     if (!page || closed) return;
     let box = d.getElementById('egd-joint-panel');
     if (!box) {
@@ -923,7 +957,7 @@ export function createUI(h) {
             'div',
             { class: 'egd-joint-line' },
             ptxt(g.person + ' · ' + (g.scope === 'single' ? '카드 단독' : '보드 안')),
-            ...(g.scope==='board'?[btn(g.photo?'배치 사진 사용 허용 회수…':'배치 사진에서 사용 허용…','photo-permission',()=>form('confirm',{card:c.id,copy:g.person+' · '+c.title+'의 보이는 글자와 위치를 OpenAI Decisions용 배치 사진에 넣을 수 있는 권한을 '+(g.photo?'회수':'허용')+'합니다. 당사자가 사진을 확인하고 전송해야 하며, 이미 전송한 사진을 지우지는 못합니다.',operation:{action:'photoPermission',card:c.id,grant:g.id,version:c.version,allow:!g.photo}}))]:[]),
+            ...(g.scope==='board'?photoButtons(c,g):[]),
             ...(c.app&&g.scope==='board'?[btn(g.appEdit?'변경 권한 회수…':'상태 변경 허용…','app-permission',()=>form('confirm',{card:c.id,copy:g.person+' · '+c.app.ref+' 한 건의 상태 변경만 '+(g.appEdit?'회수':'허용')+'합니다. 다른 자료에는 적용하지 않습니다.',operation:{action:'appPermission',card:c.id,grant:g.id,version:c.version,allow:!g.appEdit}}))]:[]),
             btn('공개 회수…', 'revoke', () =>
               form('confirm', {
@@ -985,7 +1019,31 @@ export function createUI(h) {
       add(
         heading('확인'),
         el('p', { class: 'egd-joint-text' }, copy),
-        btn('확인하고 적용', 'confirm', () => send(operation)),
+        btn('확인하고 적용', 'confirm', () => {
+          if (operation?.action === 'place') {
+            const live = findCard(operation.card);
+            const liveProj = live?.b ? h.byId(key(live.b)) : null;
+            const liveMember = liveProj?.members?.find((m) => m.sourceId === operation.card);
+            const liveEl = liveMember && d.getElementById(liveMember.viewId);
+            const liveGeom = liveEl ? h.geometry(liveEl) : null;
+            if (
+              !live?.c?.own ||
+              !liveGeom ||
+              !Number.isFinite(liveGeom.x) ||
+              !Number.isFinite(liveGeom.y) ||
+              !liveProj?.offset ||
+              !Number.isFinite(liveProj.offset.x) ||
+              !Number.isFinite(liveProj.offset.y) ||
+              live.c.version !== operation.version ||
+              live.c.layoutVersion !== operation.layoutVersion ||
+              Math.round(liveGeom.x - liveProj.offset.x) !== operation.x ||
+              Math.round(liveGeom.y - liveProj.offset.y) !== operation.y
+            ) {
+              throw Error('changed');
+            }
+          }
+          return send(operation);
+        }),
         btn('취소', 'back', back),
       );
       return;

@@ -91,31 +91,42 @@ export function sameCamera(a, b, opts = {}) {
 
 export function createReturnView() {
   let saved = null;
+  let trail = null; // where the last chained move left the camera
   return {
     remember(camera) {
       const next = toCamera(camera);
       if (!next) return false;
       saved = next;
+      trail = null;
       return true;
     },
     // Called after the move: a press that did not move the camera (전체 보기
     // twice in a row) must not overwrite the view the user can still return to.
-    rememberIfMoved(before, after) {
+    // Chained moves (⌘Z pressed again and again) are one trip: until the person
+    // moves the camera, the way back leads to where the first one started.
+    rememberIfMoved(before, after, opts) {
       const from = toCamera(before);
       if (!from || sameCamera(from, after)) return false;
+      const chain = opts?.chain === true;
+      const going = chain && !!saved && sameCamera(trail, from);
+      trail = chain ? toCamera(after) : null;
+      if (going) return false;
       saved = from;
       return true;
     },
+    // The app moved the camera on its own in the middle of such a trip.
+    follow(from, to) { if (sameCamera(trail, from)) trail = toCamera(to); },
     // A view equal to where the camera already is gives nothing to return to.
     available(current) { return !!saved && !sameCamera(saved, current); },
     peek() { return saved ? { pan: { ...saved.pan }, zoom: saved.zoom } : null; },
     take(current) {
+      trail = null;
       if (!saved || sameCamera(saved, current)) { saved = null; return null; }
       const out = saved;
       saved = null;
       return out;
     },
-    clear() { saved = null; },
+    clear() { saved = null; trail = null; },
   };
 }
 

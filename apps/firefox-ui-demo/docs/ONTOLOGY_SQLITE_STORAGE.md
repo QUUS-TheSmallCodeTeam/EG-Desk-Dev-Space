@@ -18,6 +18,222 @@ occurrence identities, nested selected-reference/direct-child rectangles,
 and typed reference edges. See [the rendering contract](./ONTOLOGY_CANVAS_RENDERING.md)
 and [seed schema](../../../ontology/schema.md).
 
+## Development wiki reader
+
+The bridge reads a separate development profile for `GET /ontology/wiki-reader`.
+The host pins `EGDESK_DEV_WIKI_READER_ROOT`, `EGDESK_DEV_WIKI_ONTOLOGY_DIR`
+and `EGDESK_DEV_WIKI_ONTOLOGY_PROFILE`. The reader checks the private file,
+the public graph and the checkout before showing any snapshots.
+
+To include local activity, the host can also pin `EGDESK_DEV_WIKI_READER_INDEX`
+to the absolute path of `agent-wiki/.egdesk-dev-wiki.t3-index.sqlite`.
+The reader combines common and Antigravity hook counts for the same canonical
+checkout and exact ontology path over the last 14 UTC dates. It shows the
+query time in Korea Standard Time. Moving the timeline leaves this period fixed.
+
+Drag `활성` onto `승인` to compare counts and reveal the activity folder.
+It counts guidance preparation, directive replacements, delegation checks
+and conflict warnings. Compare two sheets in the bundle for prompt preparation,
+open an envelope for selection methods or pull the strip for requests that
+reached `PreToolUse`. Direct tests can contribute. Totals cannot identify
+a particular hook or conversation or establish delivery, execution or
+compliance. Missing counts stay unknown. An unavailable index leaves the
+public snapshots readable.
+
+To save an interactive HTML file, run one command from `apps/firefox-ui-demo`
+with the project Node runtime. Set `OUT` to an existing directory's absolute
+path. Each command requires a new filename.
+
+```sh
+node scripts/egdesk-ontology-reader-export.mjs "$OUT/reader.html"
+node scripts/egdesk-ontology-reader-export.mjs --demo "$OUT/practice.html"
+node scripts/egdesk-ontology-reader-export.mjs --demo-plan "$OUT/plan.html"
+node scripts/egdesk-ontology-reader-export.mjs --this-mac "$OUT/this-mac.html"
+```
+
+Open the file offline in a browser. Moving items leaves the store unchanged.
+
+- The first command uses the three checkout and profile settings above to
+  save visible public records. `저장 당시` means the time of capture. The saved
+  file and the personal graph both omit local activity totals.
+- `--this-mac` reads the local Mac model code (`hw.model`) and macOS
+  product version once. The physical host and its virtual OS share one
+  in-memory snapshot. Only the HTML file persists. The probe skips device
+  names, serial numbers, account data and saved profiles. Two Macs can
+  report identical values, so each run stands alone. Unsupported model
+  formats or missing readings produce no file.
+- `--demo` and `--demo-plan` read no profile or index. All records, times and counts are
+  examples. Select a hint to focus the next control or `처음 자리로` to reset
+  the exercise.
+
+Drag the time slider or use the arrow keys. When available, select
+`수신` or `인용` to compare the event time with the
+activation check. Choose `위 블록을 그때로` to visit the latest recorded setup
+at or before that event, then `보던 기록으로` to return. A tie or missing
+record leaves the setup unresolved. Timing alone cannot show which device
+or settings the response used or whether it followed the guidance.
+
+With the comparison area empty, look for the six-dot handles. Each shows
+its own hint until you complete that comparison. Use the device handle to
+compare observations across time, or the Codex handle to compare settings
+with Antigravity in the same setup.
+
+Tap the handle, then tap a highlighted point on the time slider or the
+highlighted setting. You can also drag the handle. A tag showing the
+source observation time follows your pointer and snaps to an eligible
+destination. Release there to compare. With the keyboard, focus the source
+block, press Space, choose a destination with the arrow keys and press
+Space again. Escape cancels.
+
+The finding appears beside the destination. Choose `자세히 보기` for details.
+Repeat the gesture to replace the pair. To undo, pull the tags out of the
+note or choose `되돌리기` in either view to return to the source block.
+Your settings stay unchanged.
+
+An observation can predate the setup that includes it. When two setups
+reuse one device observation, the note shows its time once. Matching
+times alone cannot link separate records or prove device continuity.
+
+## Capability evidence
+
+`GET /ontology/capabilities` reads public records for the bridge checkout
+under the existing loopback, profile and token checks. The response contains
+`graphHash`, `records` and `conflicts`. Use that revision for a write.
+Send exactly one of these JSON objects to `POST /ontology/capabilities`.
+
+- `{ "expectedGraphHash": "…", "inspectHooks": "antigravity" }` checks the
+  local declaration in the development wiki. Other providers are `claude`
+  and `codex`. The probe reads a fixed file and executes no hook. A matching
+  command establishes a declaration only. Installation, trust, provider
+  support and execution each require their own evidence.
+- `{ "expectedGraphHash": "…", "record": { … } }` records a definition,
+  a document claim or a plan. A client cannot submit an observation through
+  this path. Host instruments can record explicitly measured state through
+  `OntologyStore.recordCapability`.
+
+The `record` fields are `feature`, `target`, `provider`, `version`,
+`environment`, `aspect`, `layer`, `kind`, `source`, `state`, `at`,
+`sourceHash` and `timeSlice`. Use public product identifiers only. `at`
+is the evidence time in UTC with milliseconds, including when recording
+a future plan. `sourceHash` identifies the evidence bytes. Keep the original
+source separately. `state` is `yes`, `no` or `unknown`.
+For physical device presence measured on the device, use `unversioned`
+when a release number is inapplicable. The target can name a public
+hardware model. Never record a serial number or a user's machine name.
+
+A canonical feature concept can have many subjects. Checkout, target,
+provider, version, environment, aspect and physical or virtual layer scope
+each subject. A source statement has no occurrence. Observations and plans
+use a composite snapshot and its root occurrence. Replacing a record keeps
+the previous one as past. Read time and status from the current rows.
+Only opposite, known document and observation states for the same current
+subject produce a conflict. A past document and a future plan can coexist
+with a current observation.
+
+For a current manifest observation the reader compares the file with the
+original bytes and the declared state. A current README claim about the
+`egdesk-dev-wiki` checkout uses the digest of `plugins/egdesk-dev-wiki/README.md`.
+Manual, README and release note revisions have independent histories.
+A changed or unavailable local source sets
+`stale` to `true`. The record remains available for audit and drops out of
+current conflict checks. The development wiki repeats the check when a hook
+or explicit lookup requests evidence. Neither reader executes a command.
+
+A host can call `recordCapabilitySnapshot` to group positive observations
+or positive plans into one explicitly identified system. Supply
+`{ subject, concept, layer, timeSlice, parts, expectedGraphHash }`. The
+workspace and stable `subject` key identify the system across versions.
+`concept` names a reusable concept. The separate, more specific identity
+of each measurement still governs conflicts. Use compact public tokens
+for subject, concept and part keys.
+
+To reuse an existing proof, pass `{ key, parentKey, evidenceId }` for the part.
+For an observation of the present or a completed historical measurement, a host instrument may instead pass
+`{ key, parentKey, observation }`. Use the same typed record as in
+`recordCapability`. The two forms can appear in the same composition.
+Each part must use exactly one form. All new observations and the snapshot
+share a revision check, database transaction and undo entry. A failure in
+any part leaves the preceding evidence and composition intact. Repeating
+one measurement in two roles reuses its proof and creates two occurrences.
+The HTTP endpoint continues to accept only its listed inputs.
+
+All inline observations must have the same time slice as the composition.
+Adding an earlier observation never replaces a current one. A host can record
+the results of an isolated developer wiki test using two scoped aspects.
+`receipt` describes the wiki context attached to a completed turn.
+`citation` describes reuse of two distinct wiki titles in that turn's answer.
+Both belong to the past, with feature `hooks`, target `wiki-hook-delivery`,
+source `runtime`, environment `session`, and layer `virtual`. Neither proves
+that the answer was correct or that any other session received context.
+The host passes measurements in process. `bindHostObservation` binds a
+measurement to its checkout before insertion. JSON reports are for inspection
+and do not carry the binding. For a `wiki-turn-evidence` composition, use
+the virtual `dev-wiki` concept with a `receipt` role and an optional
+`citation` role, both at the root. The two roles must have the same provider,
+version and measurement digest, in chronological order.
+The [developer wiki instructions](../../../plugins/egdesk-dev-wiki/README.md#codex-세션에서-확인하기)
+describe how to measure these independently of configuration and trust.
+
+The key names a role in the system. The parent is an earlier part key
+or null for the root.
+Different roles may refer to the same concept. Each occurrence points
+to the supporting observation or plan through a `refers_to` edge.
+Missing, negative, simulated, private and document-only evidence cannot
+supply a measured part. The composition records the time of its newest
+supporting evidence. A newer present preserves the previous composition
+as a past snapshot. The recorded basis of a plan stays attached to its
+original snapshot. When backfilling history, pass an explicit
+`continuesFrom` snapshot ID to connect the first present to an older
+record of that same subject. No missing time slice is filled in.
+
+These writes run on the host inside the store's verified transaction.
+A local caller may supply a second argument `{root}` to bind the records
+to a particular checkout. The HTTP endpoint accepts no workspace override.
+When a new composition confirms a revised observation, another public
+system that still depends on the superseded proof retains its old
+composition in history. A fresh composition for that system requires
+separate evidence. An explicit `continuesFrom` can reconnect it to its
+previous snapshot. Undo refuses to restore a second current snapshot or
+a second open plan for the same subject.
+
+The development wiki validates the original occurrence, proof, visibility
+and source when it reads the composition. It drops a composition whose
+required evidence is no longer available.
+
+With `EGDESK_ONTOLOGY_MAP_V2` enabled, the graph GET route also supplies
+validated evidence for the reader. If the bound store is a schema 1
+development wiki with `wikiWorkspaces`, the bridge selects its own checkout
+and returns a read-only schema 3 view. A checkout missing from the store
+has an empty view. This does not open a second database, copy developer
+data into the user's store, migrate the source, or change the saved graph.
+The reader shows only complete public compositions and independently
+verified observations. It displays declaration records separately from a
+session's hook list. Neither one establishes that a hook ran.
+
+The list view follows explicit time links between occurrences. A shared
+concept can have several locations, and a record on only one side of a
+comparison cannot establish when an item was added or removed. Partial
+search results cannot establish continuity across the full composition.
+
+Undoing a report preserves a feature concept if another report refers to
+it. Withdrawing the sole report that introduced a concept removes both.
+If an existing current report is restricted or incomplete, the store refuses
+to replace it through this public interface.
+
+An ordinary plan cancellation retains the typed plan as cancelled history.
+To revise that plan, submit a new plan record. To establish a result, record
+the observed state separately. A general free-text completion cannot promote
+a capability plan to an observation or displace an existing observation.
+The generic snapshot editor also refuses new snapshots on a capability
+subject. Undoing a cancellation returns `ONTOLOGY_CHANGED_SINCE` if a newer
+plan for that subject would remain open. The newer plan can be withdrawn
+first. Undoing a replacement in one change restores its predecessor directly.
+
+Shell hooks resolve relative paths against the tool's explicit working
+directory. Missing or conflicting directories suppress the lookup. For a
+queued Antigravity topic, delivery still requires a matching checkout and
+profile at the next invocation.
+
 ## Runtime and profile scope
 
 The project pins Node in `apps/firefox-ui-demo/.node-version`; the current pin
@@ -257,7 +473,7 @@ Exit codes: 0 no difference / applied, 1 preview shows differences (nothing writ
 One place for the round l pieces that have no section of their own above. Historical flag and copy ledgers (`ROUND_L_FLAGS.md`, `ROUND_L_NEW_TEXTS.md`) are preserved in Git history.
 
 - **Seed scope (L100, `EGDESK_ONTOLOGY_SEED_SCOPE=system`).** Only the first import of a profile reads it. `system` imports the system explanation layers and leaves out the work subjects (snapshot documents, everything in the graph's snapshots, occurrences and reference edges, and the concepts only they use). The split is by kind and snapshot membership, never by a name list. Any other value means the whole seed.
-- **Agent scope (L104, `EGDESK_ONTOLOGY_AGENT_SCOPE`).** An Agent-only record is an ordinary concept node whose `scope` property is `{ agentProfileId, agentLabel }`; a node without `scope` is common. A turn's candidates are the common layer plus that turn's own Agent's records. The filter fails closed (a malformed `scope` belongs to nobody). The Agent comes from the run's binding, never from the message. A proposal made in an Agent's conversation is written as that Agent's own record; the confirmation line's 'promote' writes to the common layer instead. The seed import tool leaves scoped nodes alone.
+- **Agent scope (L104, `EGDESK_ONTOLOGY_AGENT_SCOPE`).** An Agent-only record is an ordinary concept node whose `scope` property is `{ agentProfileId, agentLabel }`; a node without `scope` is common. A turn's candidates are the common layer plus that turn's own Agent's records. The filter fails closed (a malformed `scope` belongs to nobody). The Agent comes from the run's binding, never from the message. A proposal made in an Agent's conversation is written as that Agent's own record; the confirmation line's 'promote' writes to the common layer instead. The seed import tool leaves scoped nodes alone. With `EGDESK_MEMBRAIN_AUTO` also on in a 1:1 Agent conversation (never in a multi-agent Board room), forgetting or cancelling an Agent-only fact that has standing identical values in the common layer (`sameCommonFactIds`, matched by subject id/name/alias and normalized value) removes only the Agent's record first and asks `"모두가 읽는 기억에도 있습니다. 거기서도 지울까요?"`; common-only facts are still left untouched. Pending confirmation lives only in memory for 10 minutes without storing the fact value (`pendingSharedForbid`, cleared on conversation delete) and removes all standing matching common copies (`scope: null`, `sharedForbidConfirmed: true`) only when the asking reply finished cleanly with that final question (`askedSharedForbid`) and the person's very next turn to that Agent clearly confirms (`delete_common`).
 - **Window log (L109, L118, `EGDESK_ONTOLOGY_WINDOW_LOG`).** The confirmation path adds the room's name and a short piece of the message (each at most 40 characters) to the change record's provenance. The window lists `membrainLog` entries, marks what a conversation just created, lists the Boards where the selected concept was discussed (from the `discussed_at` edges), and shows a plan's time line, a concept's facts and a scope view. Revert from the window goes through `revertChange` and only for the newest entry not yet reverted; refusals are `changed_since`, `not_latest`, `already_reverted`, `unknown`, `bad_request`, `store_unavailable`, `revert_failed`.
 - **Plan time and past state (L112, L117, `EGDESK_MEMBRAIN_PLAN_TIME`, `EGDESK_MEMBRAIN_PAST`).** The decision model reads the time expression, its base (sent-at, another event, unknown) and its counting; code does Asia/Seoul calendar arithmetic only for a sent-at base with a fully chosen counting. Anything else keeps the person's words and leaves the dates empty. A past state is written as an earlier composition of the same subject, and the present snapshot continues from it unless it already continues from another past record.
 - **Round trip tools (L105, L122).** See 'Seed export and semantic comparison' and 'Seed import into a live database' above. Neither is app behaviour.

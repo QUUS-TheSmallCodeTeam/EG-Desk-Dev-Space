@@ -25,6 +25,10 @@ const BEGIN = '/* EGD-DESIGN-V9-MEMUSED-BEGIN */', END = '/* EGD-DESIGN-V9-MEMUS
 const JS_BEGIN = '  // EGD-DESIGN-V9-MEMUSED-JS-BEGIN', JS_END = '  // EGD-DESIGN-V9-MEMUSED-JS-END\n';
 const FIELD_HOOK = "          ...(typeof bridgeMemoryUsedField === 'function' ? bridgeMemoryUsedField(bridgeState) : {}), // EGDESK_MEMORY_USED_MARK (default off): no key without the capability\n";
 const DRAW_HOOK = "            if (typeof memUsedMark === 'function') memUsedMark(meta, message, activeThread, body); // EGDESK_MEMORY_USED_MARK (default off): the newest answer that received memory rows says so at the end of its time line\n";
+const LIVE_DRAW_HOOK = "              if (typeof memUsedMark === 'function') memUsedMark(meta, message, thread, body); // EGDESK_MEMORY_USED_MARK (default off): the newest answer that received memory rows says so at the end of its time line\n";
+// EGDESK_MEMORY_USED_FACTS adds two places: the line of a room of several stays under the words, and the older line about the memory steps aside while the new one is there.
+const UNDER_HOOK = "              if (typeof memUsedUnder === 'function') memUsedUnder(messageStack, meta, thread); // EGDESK_MEMORY_USED_FACTS (default off): a read of the time line only\n";
+const ASIDE_HOOK = " || state.codex?.memoryUsedFactsUi === true || !messageStack || message?.role !== 'assistant' || !message.answerId || !run) return receiptBlock; // EGDESK_MEMORY_USED_FACTS: the line in the time row says it\n";
 const READ_HOOK = "      readMemoryUsed(threadId, answerId) { return typeof memUsedRead === 'function' ? memUsedRead(threadId, answerId, fetchJson, emit) : false; }, // EGDESK_MEMORY_USED_MARK (default off): one state read per finished answer\n";
 const CAP_LINE = "        ...(isDefaultOnFlag(process.env.EGDESK_MEMORY_USED_MARK) ? { memoryUsedMark: true } : {}),\n";
 const LANE_CAP_LINE = "        ...(process.env.EGDESK_MEMORY_USED_MARK === 'on' ? { memoryUsedMark: true } : {}),\n";
@@ -45,15 +49,15 @@ function harness({ capability = true, stateReply = () => ({ captures: [], rows: 
   const world = { routeAllowed: true };
   const MemoryEvidence = { ...Evidence, evidenceRoute: (t, codex) => (world.routeAllowed && t && codex === state.codex ? { clientThreadId: 'binding', conversationId: t.conversationId, expectedProfileId: 'hana' } : null) };
   const fetchJson = async (url, options) => { calls.fetch.push([url, JSON.parse(options.body)]); return stateReply(); };
-  const codexBridge = {
+  state.codexBridge = {
     canOpenMemoryEvidence: t => !!MemoryEvidence.evidenceRoute(t, state.codex),
     openMemoryEvidence: (threadId, body) => { calls.opened.push([threadId, body]); },
     readMemoryUsed: (threadId, answerId) => fns.memUsedRead(threadId, answerId, fetchJson, () => { calls.redraw += 1; }),
   };
   const ChromeUtils = { importESModule: () => M };
-  const fns = new Function('ChromeUtils', 'TAG', 'state', 'MemoryEvidence', 'getCodexThreadById', 'codexBridge', 'el',
+  const fns = new Function('ChromeUtils', 'TAG', 'state', 'MemoryEvidence', 'getCodexThreadById', 'el',
     `${section(js)}\nreturn { bridgeMemoryUsedField, memUsedRead, memUsedMark };`)(ChromeUtils, 'test', state, MemoryEvidence,
-    (codex, id) => codex.threads.find(t => t.id === id) || null, codexBridge, el);
+    (codex, id) => codex.threads.find(t => t.id === id) || null, el);
   Object.assign(state.codex, fns.bridgeMemoryUsedField({ capabilities: capability ? { memoryUsedMark: true } : {} }));
   const body = { name: 'body' };
   // One draw of the conversation: every message gets its time line, as the surface does.
@@ -151,15 +155,16 @@ test('the words are the panel own words; the section has no timer and no loop; h
   const panel = read('overlay/resources/EGDeskMemoryEvidence.sys.mjs');
   assert.equal(panel.split(`button('read-latest', '${M.MEMORY_USED_LABEL}',`).length - 1, 1, 'the panel shows the same words for the same fact');
   assert.equal(M.memoryUsedName(2), '직전 답에 전달된 근거 2');
-  const mod = read('overlay/resources/EGDeskMemoryUsed.sys.mjs').replace(/^\s*\/\/.*$/gm, '');
+  const whole = read('overlay/resources/EGDeskMemoryUsed.sys.mjs'), mod = whole.slice(0, whole.indexOf('\n// Flag EGDESK_MEMORY_USED_FACTS')).replace(/^\s*\/\/.*$/gm, '');
   assert.deepEqual([...new Set(mod.match(/[가-힣]+(?: [가-힣]+)*/g))], ['직전 답에 전달된 근거'], 'no new words');
   assert.doesNotMatch(mod, /document|querySelector|setTimeout|setInterval|requestAnimationFrame|fetch|\u2014/);
   assert.equal(js.split(JS_BEGIN).length - 1, 1); const part = section(js), code = part.replace(/^\s*\/\/.*$/gm, '');
   assert.doesNotMatch(code, /setTimeout|setInterval|requestAnimationFrame|MutationObserver|addEventListener\(|while \(|for \(|[가-힣]|\u2014/);
   assert.equal(code.split("request('state')").length - 1, 1); assert.match(code, /MemoryEvidence\.scopedEvidenceRequest\(\{ fetchJson, route, signal: gate\.signal, current \}\)/);
   assert.match(code, /codexBridge\.openMemoryEvidence\(thread\.id, body\)/);
-  assert.equal(js.split(FIELD_HOOK).length - 1, 2); assert.equal(js.split(DRAW_HOOK).length - 1, 1); assert.equal(js.split(READ_HOOK).length - 1, 1);
-  const rest = (js.slice(0, js.indexOf(JS_BEGIN)) + js.slice(js.indexOf(JS_END) + JS_END.length)).split(FIELD_HOOK).join('').replace(DRAW_HOOK, '').replace(READ_HOOK, '');
+  assert.equal(js.split(FIELD_HOOK).length - 1, 2); assert.equal(js.split(LIVE_DRAW_HOOK).length - 1, 1); assert.equal(js.split(READ_HOOK).length - 1, 1);
+  assert.equal(js.split(UNDER_HOOK).length - 1, 1); assert.equal(js.split(ASIDE_HOOK).length - 1, 1);
+  const rest = (js.slice(0, js.indexOf(JS_BEGIN)) + js.slice(js.indexOf(JS_END) + JS_END.length)).split(FIELD_HOOK).join('').replace(LIVE_DRAW_HOOK, '').replace(READ_HOOK, '').replace(UNDER_HOOK, '').replace(ASIDE_HOOK, '');
   assert.equal(/memUsed|MemoryUsed|MEMUSED|memoryUsed|MEMORY_USED/.test(rest), false, 'nothing of the lane outside its section and its hook lines');
 });
 

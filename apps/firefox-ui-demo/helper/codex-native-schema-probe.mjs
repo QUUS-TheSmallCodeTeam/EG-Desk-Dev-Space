@@ -163,6 +163,17 @@ export function verifyDynamicToolCallResponseSchema(toolOut) {
     || (toolOut.additionalProperties !== false && Array.isArray(toolOut.anyOf) && toolOut.anyOf.some(isContentItemsBranch))
 }
 
+// What EG-Desk sends, field by field. A build that asks for one more in a request would refuse the whole conversation, which is worse than having no tools:
+// a build nobody has looked at is opened by its spec alone only without such a request (egdesk-native-capabilities, EGDESK_CODEX_TOOLS_BY_SPEC).
+const asksNothingNew = get => {
+  const start = get('v2/ThreadStartParams.json'), turn = get('v2/TurnStartParams.json')
+  // A definition that is not found (another name in that build) is one whose demands are not known.
+  const only = (schema, ...keys) => schema != null && (schema.required ?? []).every(key => keys.includes(key))
+  return only(start) && only(get('v2/ThreadResumeParams.json'), 'threadId') && only(turn, 'threadId', 'input') && only(get('v2/ConfigReadParams.json')) && only(get('v2/ListMcpServerStatusParams.json')) &&
+    only(start?.definitions?.DynamicToolSpec?.oneOf?.find(item => item.title === 'FunctionDynamicToolSpec'), 'name', 'inputSchema', 'description', 'type') &&
+    only(turn?.definitions?.UserInput?.oneOf?.find(item => item.title === 'TextUserInput'), 'type', 'text') && only(turn?.definitions?.AdditionalContextEntry, 'kind', 'value')
+}
+
 export function verifyNativeSchemaDirectory(directory) {
   const schemas = new Map(), digest = createHash('sha256')
   try {
@@ -210,7 +221,7 @@ export function verifyNativeSchemaDirectory(directory) {
     start?.definitions?.AskForApproval?.oneOf?.some(item => item.enum?.includes('never')) &&
     readOnly(turn)?.properties?.type?.enum?.includes('readOnly') &&
     readOnly(turn)?.properties?.networkAccess?.type === 'boolean')
-  return { contextContract, qaContract, schemaFingerprint: digest.digest('hex'), boardPeerSchemaFingerprint: optionalBoardPeerFingerprint(directory),
+  return { contextContract, qaContract, asksNothingNew: asksNothingNew(get), schemaFingerprint: digest.digest('hex'), boardPeerSchemaFingerprint: optionalBoardPeerFingerprint(directory),
     threadDeleteSchemaFingerprint: optionalThreadDeleteFingerprint(directory), turnSteerSchemaFingerprint: optionalTurnSteerFingerprint(directory) }
 }
 
@@ -485,7 +496,7 @@ export async function verifyNativeSchemaDirectoryAsync(directory) {
     readOnly(turn)?.properties?.type?.enum?.includes('readOnly') &&
     readOnly(turn)?.properties?.networkAccess?.type === 'boolean')
   return {
-    contextContract, qaContract, schemaFingerprint: digest.digest('hex'),
+    contextContract, qaContract, asksNothingNew: asksNothingNew(get), schemaFingerprint: digest.digest('hex'),
     boardPeerSchemaFingerprint: await optionalBoardPeerFingerprintAsync(directory),
     threadDeleteSchemaFingerprint: await optionalThreadDeleteFingerprintAsync(directory),
     turnSteerSchemaFingerprint: await optionalTurnSteerFingerprintAsync(directory),

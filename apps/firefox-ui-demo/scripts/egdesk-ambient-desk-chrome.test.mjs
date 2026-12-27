@@ -324,6 +324,22 @@ test('W5 clearance pan clears focused cards covered by left rail, top bar, dock,
   assert.deepEqual(panZoom, { x: 0, y: -31 });
 });
 
+test('a pressed card brought down from under the top bar stops below the row its own bar opens in, when all of it still fits', () => {
+  const nudge = (rect, barRow = true) => {
+    const r = createRuntime({ virtualOn: true, activeEntityId: 'card-memo-12' });
+    Object.assign(r.state.codex, r.api.bridgeAmbientDeskChromeField({ capabilities: { ambientDeskChrome: true } }));
+    if (barRow) r.root.setAttribute('data-egd-edge-context-bar', '1');
+    r.card.setRect({ ...rect, width: rect.right - rect.left, height: rect.bottom - rect.top });
+    r.api.ambientChromeEnsureCardClearance(r.card);
+    return r.panCalls.at(-1) ?? null;
+  };
+  const under = { left: 200, top: -100, right: 500, bottom: 160 };
+  assert.deepEqual(nudge(under), { x: 0, y: 206 }, 'top bar 52 + its row 42 + 12');
+  assert.deepEqual(nudge(under, false), { x: 0, y: 164 }, 'no such bar: right under the top bar');
+  assert.deepEqual(nudge({ ...under, bottom: 480 }), { x: 0, y: 164 }, 'too tall for the smaller space: as before');
+  assert.equal(nudge({ left: 200, top: 70, right: 500, bottom: 300 }), null, 'a card already clear of the top bar is left where it is');
+});
+
 // ---- B. Static, rules, CSS token, and hygiene guards ----
 
 test('static guards: BRIDGE_COMPOSITION, capability, V9 hook scope, designVirtualWatch, copy constant, CSS tokens and hygiene', () => {

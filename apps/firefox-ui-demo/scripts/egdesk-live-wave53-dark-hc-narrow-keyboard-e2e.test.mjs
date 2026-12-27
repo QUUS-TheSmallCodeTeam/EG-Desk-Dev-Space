@@ -273,7 +273,7 @@ function buildIsolatedBridgeEnv({ dataDir, bridgePort, appServerPort, firefoxPro
   env.EGDESK_APP_SERVER_PORT = String(appServerPort)
   env.EGDESK_CODEX_BIN = '/nonexistent/egdesk-wave53-codex'
   env.EGDESK_CLAUDE_BIN = '/nonexistent/egdesk-wave53-claude'
-  env.EGDESK_ANTIGRAVITY = 'off'
+  env.EGDESK_ENGINE_ANTIGRAVITY = 'off'
   env.EGDESK_GRACEFUL_EXIT = 'on'
   env.EGDESK_PERF_FAST_BRIDGE_BOOT = 'on'
   env.EGDESK_DESK_TOOLS = '1'

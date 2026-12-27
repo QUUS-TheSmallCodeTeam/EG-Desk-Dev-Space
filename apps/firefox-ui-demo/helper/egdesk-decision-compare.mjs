@@ -41,8 +41,12 @@ export function retryingClient(inner, { rpm = Infinity, retryWaits = RETRY_WAITS
     async decide(request) {
       for (let attempt = 0; ; attempt++) {
         if (Number.isFinite(rpm)) {
-          while (sentAt.length && now() - sentAt[0] >= 60_000) sentAt.shift()
-          if (sentAt.length >= rpm) { const wait = sentAt[0] + 60_000 - now(); if (wait > 0) await sleep(wait); while (sentAt.length && now() - sentAt[0] >= 60_000) sentAt.shift() }
+          while (true) {
+            while (sentAt.length && now() - sentAt[0] >= 60_000) sentAt.shift()
+            if (sentAt.length < rpm) break
+            const wait = sentAt[0] + 60_000 - now()
+            await sleep(wait > 0 ? wait : 1)
+          }
           sentAt.push(now())
         }
         try {

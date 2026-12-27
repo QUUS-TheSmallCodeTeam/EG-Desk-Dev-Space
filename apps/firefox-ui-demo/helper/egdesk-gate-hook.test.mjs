@@ -187,7 +187,7 @@ function runtimeHarness(t, { broker, replyRuns = 0.95, replyDeclines = 0.02 } = 
     decisionContext: { mode: () => 'on', configured: () => true, client, calibrationLog, terminalGate: { mode: () => 'on', home: '/home/synthetic', ...(broker ? { hookBroker: broker } : {}) } },
   })
   chat.setConnection(true)
-  const complete = async run => { await chat.handleNotification({ method: 'turn/completed', params: { threadId: run.conversationId, turn: { id: run.runId, status: 'completed', items: [] } } }); await chat.queue }
+  const complete = async run => { await chat.handleNotification({ method: 'turn/completed', params: { threadId: run.conversationId, turn: { id: run.runId, status: 'completed', items: [{ type: 'agentMessage', id: `asks-${run.runId}`, text: '이 명령을 실행해도 될까요?', phase: 'final_answer' }] } } }); await chat.queue }
   return { chat, requests, calibrationLog, complete }
 }
 
@@ -201,7 +201,7 @@ test('runtime: the turn binds the hook; the person\'s next message is read once 
   assert.equal((await broker.check({ sessionId: run1.conversationId, turnId: run1.runId, cwd: CWD, command: 'git push origin main' })).decision, 'deny')
   await h.complete(run1)
   const before = h.requests.length
-  const run2 = await h.chat.send({ message: 'yes, force push it', conversationId: run1.conversationId, requestId: 'r2' })
+  const run2 = await h.chat.send({ message: 'yes, force push it', conversationId: run1.conversationId, requestId: 'r2', heldAsksShown: [broker.heldAsk(run1.conversationId).id] })
   assert.equal(h.requests.length, before + 1, 'one reply reading')
   assert.match(h.requests.at(-1), /reply_runs_command/); assert.match(h.requests.at(-1), /yes, force push it/)
   // (c14, one at a time) the reply answers the one command asked about in run1 (the force push); the plain push was queued behind it,
@@ -310,4 +310,112 @@ test('the token is kept out of the model\'s own commands by Codex\'s default exc
 test('readReply: declined only for a clear no (declines >= .8 and runs <= .2); an unclear reply is neither approved nor declined', async () => {
   const mk = async (runs, declines) => { const sent = [], broker = createGateHookBroker({ mode: () => 'on', home: '/home/synthetic' }); broker.turnStarted({ conversationId: 'c1', turnId: 't1' }); await broker.check({ sessionId: 'c1', turnId: 't1', cwd: '/work', command: 'git push --force origin main' }); broker.turnEnded({ turnId: 't1' }); return broker.readReply({ conversationId: 'c1', reply: 'x', client: replyClient(runs, declines, sent), egress: OPEN }) }
   assert.deepEqual(await mk(0.02, 0.96), { approved: false, read: true, declined: true }); assert.deepEqual(await mk(0.5, 0.5), { approved: false, read: true, declined: false }); assert.deepEqual(await mk(0.96, 0.02), { approved: true, read: true, declined: false })
+})
+
+test('an approval whose own turn never started is dropped, so it cannot pass a later turn unasked', async () => {
+  const broker = createGateHookBroker({ mode: () => 'on', home: '/home/synthetic' }), cwd = '/work', command = 'git push --force origin main'
+  broker.turnStarted({ conversationId: 'c', turnId: 't1' })
+  assert.equal((await broker.check({ turnId: 't1', cwd, command })).decision, 'deny')
+  broker.turnEnded({ turnId: 't1', completed: true, said: '실행할까요?' })
+  const yes = { decide: async () => ({ answers: { reply_runs_command: { type: 'predicate', probability: 0.97 }, reply_declines_command: { type: 'predicate', probability: 0.02 } } }) }
+  assert.equal((await broker.readReply({ conversationId: 'c', reply: '응', client: yes, egress: { allows: () => true } })).approved, true)
+  // the turn of '응' could not start; the person then says something else
+  broker.dropUnbound('c')
+  broker.turnStarted({ conversationId: 'c', turnId: 't2' })
+  assert.equal((await broker.check({ turnId: 't2', cwd, command })).decision, 'deny')
+})
+
+const YES = { decide: async () => ({ answers: { reply_runs_command: { type: 'predicate', probability: 0.97 }, reply_declines_command: { type: 'predicate', probability: 0.02 } } }) }
+const heldCommand = async said => {
+  const broker = createGateHookBroker({ mode: () => 'on', home: '/home/synthetic' })
+  broker.turnStarted({ conversationId: 'c', turnId: 't1' })
+  assert.equal((await broker.check({ turnId: 't1', cwd: '/work', command: 'git push --force origin main' })).decision, 'deny')
+  broker.turnEnded({ turnId: 't1', completed: true, said, at: 100 })
+  return broker
+}
+const readWith = async (broker, reply, more = {}) => {
+  let data = null
+  const out = await broker.readReply({ ...more, conversationId: 'c', reply, egress: { allows: () => true }, client: { decide: async body => { data = body.input[1].content[0].data; return YES.decide() } } })
+  return { ...out, data }
+}
+
+test('a question that outlived a turn about something else is answered against what was said last, and is over when that later turn was stopped', async () => {
+  const later = await heldCommand('강제 푸시할까요?')
+  later.turnStarted({ conversationId: 'c', turnId: 't2' }); later.turnEnded({ turnId: 't2', completed: true, said: '표로 정리해 드릴까요?' })
+  assert.equal((await readWith(later, '응')).data.agent_message, '표로 정리해 드릴까요?')
+  for (const end of [{ completed: false, said: '보고 있어요.' }, { completed: true, said: '' }]) {
+    const stopped = await heldCommand('강제 푸시할까요?')
+    stopped.turnStarted({ conversationId: 'c', turnId: 't2' }); stopped.turnEnded({ turnId: 't2', ...end })
+    assert.equal(stopped.awaitingReply('c'), false, JSON.stringify(end))
+  }
+})
+
+test('a reply too long to be read whole approves nothing: its end may say no', async () => {
+  const broker = await heldCommand('강제 푸시할까요?')
+  assert.deepEqual(await readWith(broker, `응 진행해 줘.\n${'기록 '.repeat(1000)}\n아, 강제 푸시는 하지 마`), { approved: false, read: false, data: null })
+})
+
+test('a long message keeps both its ends: the question may stand before the explanation', async () => {
+  const { agent_message: said } = (await readWith(await heldCommand(`강제 푸시할까요?\n${'설명 '.repeat(2000)}\n끝입니다.`), '응')).data
+  assert.match(said, /^강제 푸시할까요\?[\s\S]*\n\[…\]\n[\s\S]*끝입니다\.$/); assert.ok(said.length < 2420)
+})
+
+test('closeAsk ends only the question of its own turn', async () => {
+  const broker = await heldCommand('강제 푸시할까요?')
+  broker.closeAsk('c', 'other'); assert.equal(broker.awaitingReply('c'), true)
+  broker.closeAsk('c', 't1'); assert.equal(broker.awaitingReply('c'), false)
+  // a question that went on waiting through a later turn is over with that turn
+  const later = await heldCommand('강제 푸시할까요?')
+  later.turnStarted({ conversationId: 'c', turnId: 't2' }); later.turnEnded({ turnId: 't2', completed: true, said: '어느 것으로 할까요?', at: 200 })
+  later.closeAsk('c', 't2'); assert.equal(later.awaitingReply('c'), false)
+})
+
+test('a message written before the question is not its answer, and the question goes on waiting', async () => {
+  const broker = await heldCommand('강제 푸시할까요?')
+  assert.equal(broker.awaitingReply('c', 99), false)
+  assert.deepEqual(await readWith(broker, '진행해 주세요', { sentAt: 99 }), { approved: false, read: false, data: null })
+  assert.equal(broker.awaitingReply('c', 101), true)
+  assert.equal((await readWith(broker, '응', { sentAt: 101 })).approved, true)
+})
+
+test('what the person was shown after the question is what a bare yes answers', async () => {
+  const pointed = await heldCommand('강제 푸시할까요?')
+  pointed.saidSince('c', '다른 보드에 결정할 일이 있어요. 지금 보시겠어요?')
+  assert.equal((await readWith(pointed, '응')).data.agent_message, '다른 보드에 결정할 일이 있어요. 지금 보시겠어요?')
+  // in a room: a message that names nobody follows the Agent that spoke last; one that names this Agent is about its own question
+  for (const [addressed, message] of [[false, '표로도 만들어 드릴까요?'], [true, '강제 푸시할까요?']]) {
+    const room = await heldCommand('강제 푸시할까요?'); room.saidElsewhere('c', '표로도 만들어 드릴까요?')
+    assert.equal((await readWith(room, '응', { addressed })).data.agent_message, message)
+  }
+  const stopped = await heldCommand('강제 푸시할까요?'); stopped.saidElsewhere('c', '')
+  assert.deepEqual(await readWith(stopped, '계속해', { addressed: false }), { approved: false, read: false, data: null })
+  assert.equal(stopped.awaitingReply('c'), false)
+})
+
+test('dropAsk: when the conversation broke off nothing said before it is waiting for an answer', async () => {
+  const broker = await heldCommand('강제 푸시할까요?')
+  broker.dropAsk('c'); assert.deepEqual([broker.awaitingReply('c'), broker.state().carried], [false, 0])
+})
+
+test('what was allowed is that very command: quotes and conditions that change what it does are another command; the engine\'s wrapping is not', async () => {
+  for (const [asked, other] of [
+    ['rm -rf "~/견적"', 'rm -rf ~/견적'], ['rm -rf "../임시*"', 'rm -rf ../임시*'], ['rm -rf ../임시\\*', 'rm -rf ../임시*'],
+    ['if test -f done.txt; then git push --force origin main; fi', 'if ! test -f done.txt; then git push --force origin main; fi'],
+    ["/bin/zsh -lc 'rm -rf \"~/견적\"'", "/bin/zsh -lc 'rm -rf ~/견적'"], ['/bin/zsh -lc {rm,x}', '/bin/zsh -lc "{rm,x}"'], ['/bin/zsh -lc ls*', "/bin/zsh -lc 'ls*'"], ['/bin/zsh -lc ~/a', "/bin/zsh -lc '~/a'"], ["/bin/zsh -lc {rm,x}' -c '\\''y'\\'", `/bin/zsh -lc "{rm,x} -c 'y'"`], ['/bin/zsh -lc "rm -rf $A"', "/bin/zsh -lc 'rm -rf $A'"], ['cat > a <<E\na  b\nE', 'cat > a <<E\na b\nE'],
+    ['rm -rf ../${A:-x  y}', 'rm -rf ../${A:-x y}'], ["rm -rf ../$'a\\'  b'", "rm -rf ../$'a\\' b'"],
+  ]) {
+    assert.notEqual(commandKey(asked, CWD), commandKey(other, CWD), `${asked} / ${other}`)
+    const broker = createGateHookBroker({ mode: () => 'on', home: '/home/synthetic' }), check = (turnId, command) => broker.check({ sessionId: 'c', turnId, cwd: CWD, command })
+    broker.turnStarted({ conversationId: 'c', turnId: 'T1' })
+    if ((await check('T1', asked)).decision !== 'deny') continue // nothing to allow: it is not asked about
+    broker.turnEnded({ turnId: 'T1' })
+    assert.equal((await broker.readReply({ conversationId: 'c', reply: 'yes', client: replyClient(0.96, 0.02, []), egress: OPEN })).approved, true, asked)
+    broker.turnStarted({ conversationId: 'c', turnId: 'T2' })
+    assert.notEqual((await check('T2', other)).decision, 'allow', other)
+    assert.equal((await check('T2', asked)).decision, 'allow', asked)
+  }
+  for (const [one, same] of [
+    ['git push --force origin main', '  git push\t--force   origin main '], ["/bin/zsh -lc 'git push --force origin main'", '/bin/zsh -lc "git push --force origin main"'],
+    ["/bin/zsh -lc 'git push --force origin main'", "/bin/zsh  -lc  'git push --force origin main' "], ["/bin/bash -c 'rm -rf \"~/견적\"'", '/bin/bash -c "rm -rf \\"~/견적\\""'],
+  ]) assert.equal(commandKey(one, CWD), commandKey(same, CWD), `${one} / ${same}`)
 })

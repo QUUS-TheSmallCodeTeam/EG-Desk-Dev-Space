@@ -323,4 +323,7 @@ test('production wiring mounts all four actions', () => {
   assert.match(source, /createBoardAgentAskService\(\{[\s\S]*?selectContext: selectBoardAgentContext/)
   assert.match(source, /if \(await handleBoardAgentAskHttp\(req, res, url\)\) return/)
   assert.match(source, /boardAgentAsk\.available\(\) \? \['boardAgentAsk'\]/)
+  // The preview names one company, so only that company is asked: never the other one, even with the fallback on.
+  assert.match(source, /const decisionNamedClient = recordDecisionCalls\(decisionMainClient, decisionCallLog\)/)
+  assert.match(source, /return \{ mode, model: decisionNamedClient\.model, client: decisionNamedClient, bindingId \}/)
 })

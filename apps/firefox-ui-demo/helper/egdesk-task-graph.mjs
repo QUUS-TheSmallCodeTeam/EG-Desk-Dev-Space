@@ -548,6 +548,7 @@ function applyEvent({ graphs, requestKeys, receiptIds, retryIds }, event, index)
       task.approvalRequested = false;
       task.approvalReceipt = null;
       task.uncertain = false;
+      task.approvalDeliveryUncertain = false;
       break;
     default:
       throw error('E_TASK_JOURNAL', `unknown task event: ${event.type}`);
@@ -834,6 +835,16 @@ class TaskGraphRuntime {
   getGraph(graphId) {
     const graph = this.#projection.graphs.get(graphId);
     return graph ? visibleGraph(graph, this.#recoveryHolds.has(graphId), this.#queueReasons.get(graphId)) : null;
+  }
+
+  /** Tasks running or about to start. A graph held since the last start does nothing until the person goes on with it. */
+  runningTasks() {
+    let count = 0;
+    for (const [graphId, graph] of this.#projection.graphs) {
+      if (!graph.activated || this.#recoveryHolds.has(graphId)) continue;
+      for (const task of graph.tasks.values()) if (['running', 'ready'].includes(taskStatus(graph, task))) count++;
+    }
+    return count;
   }
 
   #scope(input) {

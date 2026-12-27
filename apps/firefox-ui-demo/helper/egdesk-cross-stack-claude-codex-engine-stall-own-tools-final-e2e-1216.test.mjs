@@ -293,7 +293,7 @@ test('Stack 2: claude-engine-auth validates NaN timeout/maxBytes, backwards/faul
   clock = 50_000
   const snap2 = await status.refresh({ force: true })
   assert.equal(probes, 2)
-  assert.equal(snap2.installed, null)
+  assert.deepEqual([snap2.installed, snap2.auth.status], [true, 'signedIn'], 'a check without an answer keeps what was last known (r1224)')
 
   const badClockStatus = claudeAuth.createClaudeEngineStatus({
     now: () => { throw new Error('clock-fault') },

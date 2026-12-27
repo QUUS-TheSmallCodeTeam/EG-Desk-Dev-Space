@@ -55,6 +55,13 @@ export function createConnectedRootWatcher(options = {}) {
     }
   }
 
+  // What was already seen is told before a folder or a handle goes, not thrown away with the timer.
+  function tellSeen(folder, entry) {
+    if (!entry?.pending.size) return
+    if (entry.timer) clearTimer(entry.timer)
+    flush(folder, entry)
+  }
+
   function observe(folder, entry, eventType, filename) {
     if (closed || folders.get(folder) !== entry || filename == null) return
     const raw = Buffer.isBuffer(filename) ? filename.toString('utf8') : typeof filename === 'string' ? filename : ''
@@ -74,6 +81,7 @@ export function createConnectedRootWatcher(options = {}) {
   function stopFolder(folder, expected = null) {
     const entry = folders.get(folder)
     if (!entry || (expected && entry !== expected)) return
+    tellSeen(folder, entry)
     folders.delete(folder)
     if (entry.timer) clearTimer(entry.timer)
     entry.timer = null
@@ -105,6 +113,7 @@ export function createConnectedRootWatcher(options = {}) {
         existing.rootIds.add(rootId)
         folderOfRoot.set(rootId, folder)
         // The same folder picked many times keeps only its newest handles.
+        if (existing.rootIds.size > maxRootIdsPerFolder) tellSeen(folder, existing)
         while (existing.rootIds.size > maxRootIdsPerFolder) {
           const oldest = existing.rootIds.values().next().value
           existing.rootIds.delete(oldest)
@@ -136,6 +145,7 @@ export function createConnectedRootWatcher(options = {}) {
     const folder = folderOfRoot.get(rootId)
     if (!folder) return false
     const entry = folders.get(folder)
+    tellSeen(folder, entry)
     folderOfRoot.delete(rootId)
     entry?.rootIds.delete(rootId)
     if (entry && !entry.rootIds.size) stopFolder(folder)
@@ -145,6 +155,6 @@ export function createConnectedRootWatcher(options = {}) {
   return {
     watchRoot, unwatchRoot,
     snapshot: () => ({ watchedRoots: folders.size, maxWatchedRoots: maxRoots, refusedRoots: refused, droppedFileEvents: dropped }),
-    close() { closed = true; for (const folder of [...folders.keys()]) stopFolder(folder) },
+    close() { for (const folder of [...folders.keys()]) stopFolder(folder); closed = true },
   }
 }

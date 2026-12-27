@@ -430,6 +430,19 @@ export function dreamReportedScopes(rows, turns, operations = []) {
   }
   return scopes
 }
+// Marks of the person only: an imported seed fact, a DREAM record or an automatic one without them stays replaceable, as before.
+// The change log keeps its last 200 rows. A fact whose own row has left it may have been the person's, so it stays too.
+const markedByPerson = (graph, node) => {
+  if (node.humanDecision === true || node.protectedByHuman === true || ['person', 'human', 'user'].includes(String(node.decisionOwner ?? '').trim().toLowerCase())) return true
+  const rows = (graph.membrainLog ?? []).filter((row) => !row.revertedAt && row.added?.some((item) => item.collection === 'nodes' && item.key === node.id))
+  if (!rows.length) return String(node.path ?? '').startsWith('ontology/facts/')
+  return rows.some(
+    ({ kind, provenance }) =>
+      provenance?.confirmedByPerson === true ||
+      ['person_record', 'person_edit', 'conflict_resolve'].includes(kind) ||
+      (Boolean(provenance?.confirmationId) && provenance.auto !== true && !String(kind).startsWith('dream_')),
+  )
+}
 export function compileDream({
   graph,
   op,
@@ -441,6 +454,7 @@ export function compileDream({
   at,
   reportedScopes = [],
   factSplit = false,
+  protectPerson = false, // flag EGDESK_MEMORY_UPKEEP: what the person decided, wrote or confirmed is never replaced from here
 }) {
   requireFit(
     op && typeof op === 'object' && Array.isArray(op.evidence) && op.evidence.length > 0 && op.evidence.length <= 12,
@@ -613,6 +627,7 @@ export function compileDream({
     })
   const supersede = (old) => {
     requireFit(!old.supersededBy && (old.scope?.agentProfileId ?? null) === profile, 'prior_scope_or_stale')
+    requireFit(!(protectPerson === true && markedByPerson(graph, old)), 'protected_by_person')
     link(id, 'supersedes', old.id)
     entry.changes.push({
       collection: 'nodes',

@@ -351,15 +351,15 @@ const shows = (text, ...needles) => typeof text === 'string' && needles.every(ne
 // Read-only control/state observation. Typed values never cross back: only whether a field is filled.
 async function questionCard(harness) {
   return chrome(harness, () => {
-    const cards = [...document.querySelectorAll('[data-testid="chat-user-input"]')];
+    const cards = [...document.querySelectorAll('.egd-codex-messages [data-testid="chat-user-input"]')];
     const card = cards[0];
     if (!card) return { count: 0 };
     const field = node => ({ type: node.type, disabled: node.disabled, filled: (node.value || '').length > 0,
       autocomplete: node.getAttribute('autocomplete'), spellcheck: node.spellcheck });
-    const button = node => ({ disabled: node.disabled, text: node.textContent.trim() });
+    const button = node => ({ disabled: node.disabled, hidden: node.hidden, text: node.textContent.trim() });
     return { count: cards.length, content: card.textContent.replace(/\s+/g, ' ').trim(),
       alerts: card.querySelectorAll('[role="alert"]').length + (card.getAttribute('role') === 'alert' ? 1 : 0),
-      radios: [...card.querySelectorAll('[data-testid="chat-user-input-option"]')].map(node => ({ type: node.type, disabled: node.disabled, checked: node.checked })),
+      choices: [...card.querySelectorAll('[data-testid="chat-user-input-option"]')].map(node => ({ type: node.type, disabled: node.disabled, pressed: node.getAttribute('aria-pressed') })),
       other: [...card.querySelectorAll('[data-testid="chat-user-input-other"]')].map(field),
       freeText: [...card.querySelectorAll('[data-testid="chat-user-input-text"]')].map(field),
       submit: [...card.querySelectorAll('[data-testid="chat-user-input-submit"]')].map(button),
@@ -367,17 +367,17 @@ async function questionCard(harness) {
   });
 }
 
-// Native clicks need one exact element; derive it from the radio's own label and attributes.
+// Native clicks need one exact element; derive it from the choice's own label and attributes.
 async function questionOptionSelector(harness, label) {
   const selector = await chrome(harness, (label) => {
-    const base = '[data-testid="chat-user-input-option"]';
+    const base = '.egd-codex-messages [data-testid="chat-user-input-option"]';
     const labelOf = node => [[...(node.labels || [])].map(item => item.textContent).join(' '), node.getAttribute('aria-label'),
-      node.dataset.label, node.closest('label')?.textContent].find(text => text && text.trim()) || '';
-    const matches = [...document.querySelectorAll(`[data-testid="chat-user-input"] ${base}`)].filter(node => labelOf(node).includes(label));
+      node.dataset.label, node.closest('label')?.textContent, node.textContent].find(text => text && text.trim()) || '';
+    const matches = [...document.querySelectorAll(base)].filter(node => labelOf(node).includes(label));
     if (matches.length !== 1) return null;
     // CSS.escape, not JSON: CSS reads JSON's backslash-n as a plain "n". Control-character values are skipped.
     const exact = base + [...matches[0].attributes]
-      .filter(attr => !['class', 'style', 'checked', 'data-testid'].includes(attr.name) && !/[\u0000-\u001f]/.test(attr.value))
+      .filter(attr => !['class', 'style', 'aria-pressed', 'data-testid'].includes(attr.name) && !/[\u0000-\u001f]/.test(attr.value))
       .map(attr => `[${CSS.escape(attr.name)}="${CSS.escape(attr.value)}"]`).join('');
     return document.querySelectorAll(exact).length === 1 ? exact : null;
   }, label);
@@ -638,8 +638,10 @@ export async function runChatFixtureFlow(env = process.env) {
   const stopRun = fixture.runs.findLast((run) => run.clientThreadId === threadB.wireClientThreadId);
   await control('/__qa/history', { partial: true });
   await harness.click('[data-testid="chat-activity-open"]');
-  await harness.click('[aria-label="활동 상태 다시 확인"]');
+  // The record offers its own button only once the partial history is known, so the first read is asked for directly.
+  await chrome(harness, () => { void window.__egdesk.state.codexBridge.refreshConversation(); });
   await visible(harness, '[data-testid="chat-history-status"][data-complete="false"]');
+  await visible(harness, '[aria-label="활동 상태 다시 확인"]');
   await control('/__qa/delta', { runId: stopRun.runId, delta: ' QA-RESUMED-DELTA' });
   await waitUntil(() => messages(harness), rows => rows.some(row => row.runId === stopRun.runId && row.text.includes('QA-RESUMED-DELTA')));
   check('resumed active message accepts later deltas without duplication',
@@ -686,7 +688,7 @@ export async function runChatFixtureFlow(env = process.env) {
   await harness.click('[aria-label="활동 기록 닫기"]');
   await waitUntil(() => harness.inspect('[data-testid="chat-run-status"]'), (nodes) => nodes[0]?.dataset.status === 'completed');
 
-  // Agent question: shown in the activity record, answered only by explicit native input.
+  // Agent question: asked in the conversation itself, answered only by explicit native input.
   const threadQ = await newQaThread(harness, `QA question ${nonce}`);
   const privateAnswer = `QA-PRIVATE-${nonce}-${randomUUID().slice(0, 8)}`;
   const sendsBeforeQuestion = (await fixtureState()).observed.sends.length;
@@ -700,32 +702,31 @@ export async function runChatFixtureFlow(env = process.env) {
   await waitUntil(() => harness.inspect('[data-testid="chat-run-status"]'), (nodes) => shows(nodes[0]?.text, '답변 대기'));
   check('parent run status reads waiting for an answer', true);
   check('activity button counts the pending question', shows((await harness.inspect('[data-testid="chat-activity-open"]'))[0]?.text, '질문 1건'));
-  await harness.click('[data-testid="chat-activity-open"]');
-  await visible(harness, '[data-testid="chat-user-input"]');
+  await visible(harness, '.egd-codex-messages [data-testid="chat-user-input"]');
   await new Promise(resolve => setTimeout(resolve, 500));
   let card = await questionCard(harness);
   check('question is not answered or skipped automatically', (await fixtureState()).observed.userInputs.length === 0 && card.count === 1);
   check('question card shows the blocking notice, every header, question, option and description',
-    ['Agent 질문', '답변할 때까지 작업이 멈춰 있습니다.', '기타(직접 입력)', choiceQuestion.header, choiceQuestion.question,
+    ['Agent 질문', '답변할 때까지 작업이 멈춰 있습니다.', choiceQuestion.header, choiceQuestion.question,
       privateQuestion.header, privateQuestion.question, ...choiceQuestion.options.flatMap(item => [item.label, item.description])]
       .every(text => shows(card.content, text)));
-  check('choice question renders radios and its other-text stays disabled until chosen',
-    card.radios.length >= choiceQuestion.options.length && card.radios.every(item => item.type === 'radio') &&
-    card.other.length === 1 && card.other[0].disabled);
+  check('choice question renders one button per choice and one line for other words',
+    card.choices.length === choiceQuestion.options.length && card.choices.every(item => item.type === 'button' && item.pressed === 'false') &&
+    card.other.length === 1 && !card.other[0].disabled);
   check('private free-text answer is a password field without autocomplete or spellcheck',
     card.freeText.length === 1 && card.freeText[0].type === 'password' && card.freeText[0].autocomplete === 'off' &&
     card.freeText[0].spellcheck === false && !card.freeText[0].disabled);
   check('send stays disabled until every question has an answer while skip is offered',
-    card.submit.length === 1 && shows(card.submit[0].text, '답변 보내기') && card.submit[0].disabled &&
+    card.submit.length === 1 && shows(card.submit[0].text, '답변 보내기') && card.submit[0].disabled && card.submit[0].hidden &&
     card.skip.length === 1 && shows(card.skip[0].text, '건너뛰기') && !card.skip[0].disabled && card.alerts === 0);
   const chosenOption = choiceQuestion.options[1];
   const optionSelector = await questionOptionSelector(harness, chosenOption.label);
   await harness.click(optionSelector);
-  await waitUntil(() => chrome(harness, (selector) => document.querySelector(selector)?.checked === true, optionSelector), Boolean);
+  await waitUntil(() => chrome(harness, (selector) => document.querySelector(selector)?.getAttribute('aria-pressed') === 'true', optionSelector), Boolean);
   check('one chosen option alone does not enable send', (await questionCard(harness)).submit[0].disabled);
   await harness.fill('[data-testid="chat-user-input-text"]', privateAnswer);
   card = await waitUntil(() => questionCard(harness), (value) => value.submit?.[0] && !value.submit[0].disabled);
-  check('answering every question enables send without submitting', (await fixtureState()).observed.userInputs.length === 0 && card.other[0].disabled);
+  check('answering every question enables send without submitting', (await fixtureState()).observed.userInputs.length === 0 && !card.submit[0].hidden);
   const draftTrace = await privateAnswerTrace(harness, privateAnswer);
   check('private draft lives only in its field, not in app state, attributes, text or storage',
     !draftTrace.state && !draftTrace.attributes && !draftTrace.text && !draftTrace.storage &&
@@ -739,10 +740,8 @@ export async function runChatFixtureFlow(env = process.env) {
     reply.answers[1].questionId === privateQuestion.questionId &&
     reply.answers[1].textDigest === createHmac('sha256', token).update(privateAnswer).digest('hex'));
   card = await waitUntil(() => questionCard(harness), (value) => value.count === 1 && shows(value.content, '답변 전달됨 · 작업 상태 확인 중'));
-  check('replySent disables every control and marks the private answer as delivered without echoing it',
-    shows(card.content, '비공개 답변 전달됨') && card.radios.every(item => item.disabled) &&
-    [...card.other, ...card.freeText].every(item => item.disabled && !item.filled) &&
-    [...card.submit, ...card.skip].every(item => item.disabled) &&
+  check('replySent leaves no control and marks the private answer as delivered without echoing it',
+    shows(card.content, '비공개 답변 전달됨') && [card.choices, card.other, card.freeText, card.submit, card.skip].every(controls => controls.length === 0) &&
     (await fixtureState()).runs.find((run) => run.runId === questionRun.runId).status === 'running');
   const sentTrace = await privateAnswerTrace(harness, privateAnswer);
   check('submitted private answer is cleared from fields, state, attributes, text and storage',

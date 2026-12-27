@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createPrivateQaTempDirectory } from './egdesk-qa-platform.mjs';
 import { bootstrapQaProfile, canonicalTempRoot, LOADER_FILES } from './egdesk-chat-qa-profile.mjs';
-import { prepareQaFirefox, qaFirefoxPreferences, qaAutomationPorts } from './run-firefox-mcp-target.mjs';
+import { copyOverlay, prepareQaFirefox, qaFirefoxPreferences, qaAutomationPorts } from './run-firefox-mcp-target.mjs';
 import { validateQaFixtureIsolation, QA_ISOLATION_MANIFEST } from './egdesk-qa-fixture-isolation.mjs';
 
 function remove(root, prefix) {
@@ -118,4 +118,79 @@ test('fixture preparation fails before writes for bad ports, and normal QA remai
   assert.equal(validateQaFixtureIsolation(profile, { env }).port, 39220);
   assert.notDeepEqual(fs.readFileSync(file), original);
   assert.deepEqual(fs.readFileSync(new URL('../overlay/JS/eg-desk-surface.uc.js', import.meta.url)), original);
+});
+
+// Relative path -> [mode, bytes] for every file and directory below root.
+function tree(root) {
+  const out = {};
+  for (const entry of fs.readdirSync(root, { recursive: true, withFileTypes: true })) {
+    const file = path.join(entry.parentPath, entry.name), info = fs.lstatSync(file);
+    out[path.relative(root, file)] = [info.mode, info.isFile() ? fs.readFileSync(file, 'base64') : info.isDirectory()];
+  }
+  return out;
+}
+
+for (const clone of process.platform === 'darwin' ? [true, false] : [false]) {
+  test(`overlay ${clone ? 'clone' : 'plain copy'} matches the source, stays separate from it and refuses links`, t => {
+    const root = createPrivateQaTempDirectory('egdesk-overlay-copy-');
+    t.after(() => remove(root, 'egdesk-overlay-copy-'));
+    const overlay = path.join(root, 'overlay'), profile = path.join(root, 'profile'), chrome = path.join(profile, 'chrome');
+    for (const name of ['JS', 'CSS', 'resources/icons']) fs.mkdirSync(path.join(overlay, name), { recursive: true });
+    fs.mkdirSync(chrome, { recursive: true });
+    fs.writeFileSync(path.join(overlay, 'JS/a.uc.js'), 'shipped script\n');
+    fs.writeFileSync(path.join(overlay, 'JS/run.sh'), '#!/bin/sh\n', { mode: 0o755 });
+    fs.writeFileSync(path.join(overlay, 'CSS/a.uc.css'), '');
+    fs.writeFileSync(path.join(overlay, 'resources/icons/한글 이름.svg'), '<svg/>');
+    const shipped = tree(overlay);
+    const copy = () => copyOverlay(overlay, chrome, profile, { clone });
+
+    assert.equal(copy(), clone);
+    assert.deepEqual(tree(chrome), shipped);
+
+    // Appending, truncating and replacing in the profile must never reach the overlay.
+    fs.appendFileSync(path.join(chrome, 'JS/a.uc.js'), 'profile edit');
+    fs.writeFileSync(path.join(chrome, 'JS/run.sh'), 'x');
+    fs.rmSync(path.join(chrome, 'resources/icons'), { recursive: true });
+    fs.writeFileSync(path.join(chrome, 'JS/local-only.js'), 'kept');
+    assert.deepEqual(tree(overlay), shipped);
+
+    // Preparing the same profile again restores shipped files and keeps the others.
+    assert.equal(copy(), clone);
+    assert.equal(fs.readFileSync(path.join(chrome, 'JS/local-only.js'), 'utf8'), 'kept');
+    fs.unlinkSync(path.join(chrome, 'JS/local-only.js'));
+    assert.deepEqual(tree(chrome), shipped);
+
+    // A linked destination is refused and what it points to stays as it was.
+    const outside = path.join(root, 'outside');
+    fs.writeFileSync(outside, 'unchanged');
+    const nested = path.join(chrome, 'resources/icons/한글 이름.svg');
+    for (const link of process.platform === 'win32' ? [fs.linkSync] : [fs.symlinkSync, fs.linkSync]) {
+      fs.unlinkSync(nested);
+      link(outside, nested);
+      assert.throws(copy, /Linked QA destination refused/);
+      assert.equal(fs.readFileSync(outside, 'utf8'), 'unchanged');
+    }
+    fs.unlinkSync(nested);
+    if (process.platform !== 'win32') {
+      fs.symlinkSync(outside, path.join(overlay, 'resources/linked'));
+      assert.throws(copy, /Linked overlay source refused/);
+      assert.equal(fs.existsSync(path.join(chrome, 'resources/linked')), false);
+    }
+  });
+}
+
+test('a prepared profile holds the shipped overlay byte for byte and preparing never changes the overlay', t => {
+  const source = createPrivateQaTempDirectory('egdesk-loader-launcher-');
+  t.after(() => remove(source, 'egdesk-loader-launcher-'));
+  for (const name of LOADER_FILES) fs.writeFileSync(path.join(source, name), `public fixture: ${name}`);
+  const { profile } = bootstrapQaProfile({ loaderSource: source });
+  t.after(() => remove(profile, 'egdesk-chat-test-'));
+  const overlay = new URL('../overlay/', import.meta.url), dirs = ['JS', 'CSS', 'resources'];
+  const shipped = dirs.map(name => tree(new URL(name, overlay).pathname));
+  prepareQaFirefox(profile, { env: {}, marionette: 2829, remote: 6001 });
+  assert.deepEqual(dirs.map(name => tree(path.join(profile, 'chrome', name))), shipped);
+  prepareQaFirefox(profile, { env: { EGDESK_QA_FIXTURE_TRANSPORT: '1', EGDESK_QA_FIXTURE_PORT: '39220' },
+    marionette: 2829, remote: 6001 });
+  assert.notDeepEqual(dirs.map(name => tree(path.join(profile, 'chrome', name))), shipped);
+  assert.deepEqual(dirs.map(name => tree(new URL(name, overlay).pathname)), shipped);
 });

@@ -390,11 +390,11 @@ test('memo 답 기다리는 중: the pending row shows the elapsed time and [Cha
   };
   const open = Function(...Object.keys(scope), `${surfaceFunction('memoAgentThread')}\n${surfaceFunction('openMemoAskInChat')}\nreturn openMemoAskInChat;`)(...Object.values(scope));
   assert.equal(open({ askId: 'a1', agentId: 'rio', threadId: 'thread-asked' }), true);
-  assert.deepEqual(opened, [['thread-asked', { openConversation: true }], ['focus', 'chat-card'], ['reveal', 'chat-card']]);
+  assert.deepEqual(opened, [['thread-asked', { openConversation: true, beside: true }], ['focus', 'chat-card'], ['reveal', 'chat-card']]);
   assert.equal(scope.state.codex.hudView, 'conversation');
   opened.length = 0;
   assert.equal(open({ askId: 'a2', agentId: 'rio', threadId: 'thread-deleted' }), true);
-  assert.deepEqual(opened[0], ['thread-dm', { openConversation: true }], 'falls back to that Agent\'s current room');
+  assert.deepEqual(opened[0], ['thread-dm', { openConversation: true, beside: true }], 'falls back to that Agent\'s current room');
   opened.length = 0;
   assert.equal(open({ askId: 'a3', agentId: 'mina' }), false);
   assert.deepEqual([opened, notices], [[], ['이 질문을 보낸 대화를 찾을 수 없습니다. 대화방이 지워졌을 수 있습니다.']]);

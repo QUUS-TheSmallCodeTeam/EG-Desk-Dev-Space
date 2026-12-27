@@ -144,7 +144,8 @@ test('off identity: the engine note and the other helpers keep the base text; ad
   let base = null
   try { base = execGitSyncCached(['show', '38dd025c:apps/firefox-ui-demo/helper/egdesk-talk-note.mjs'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }) } catch { /* no history in this copy */ }
   if (!base) return t.skip('base commit not in this checkout')
-  const now = readFileSync(new URL('./egdesk-talk-note.mjs', import.meta.url), 'utf8')
+  // e5eb44002: the note is told whether the engine takes effort levels (Antigravity does not); that one parameter is put back to the base line
+  const now = readFileSync(new URL('./egdesk-talk-note.mjs', import.meta.url), 'utf8').replace('usable = true, efforts = true }', 'usable = true }')
   assert.deepEqual(base.split('\n').filter(line => !now.split('\n').includes(line)), []) // only additions
   for (const file of ['egdesk-board-open-talk.mjs', '../overlay/resources/EGDeskBoardOpenTalk.sys.mjs']) {
     const text = readFileSync(new URL(file, import.meta.url), 'utf8')

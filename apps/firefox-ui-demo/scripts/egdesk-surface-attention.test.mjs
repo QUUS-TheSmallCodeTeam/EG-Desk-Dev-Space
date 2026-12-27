@@ -66,6 +66,19 @@ test('UX-06 attention: Agent name from the run, room members or room profile; to
   assert.match(surfaceJs, /node\.style\.top = `\$\{SurfaceAttention\.attentionNoticeTop\(document\.getElementById\('egd-desk-rail'\)\?\.getBoundingClientRect\(\)\)\}px`/);
 });
 
+test('what the notice speaks of last is where a press goes; what else waits stays on it', () => {
+  let model = Attention.emptyAttention();
+  assert.equal(Attention.nextAttention(model), null);
+  model = Attention.noteChatEvent(model, ev('approval.required', 'r1'), { agentName: '도윤', roomId: 'room-1' });
+  model = Attention.noteChatEvent(model, ev('run.completed', 'r2', { status: 'failed' }), { agentName: '서연', roomId: 'room-2' });
+  const last = Attention.nextAttention(model);
+  assert.deepEqual([last.roomId, last.runId, last.asks], ['room-2', 'r2', false]);
+  const before = Attention.nextAttention(last.rest);
+  assert.deepEqual([before.roomId, before.runId, before.asks, before.rest.items.length], ['room-1', 'r1', true, 0]);
+  assert.equal(model.items.length, 2);
+  assert.equal(Attention.nextAttention(Attention.noteChatEvent(model, ev('userInput.required', 'r3'), {})), null, 'a run of no known talk');
+});
+
 import { test as attentionScopeTest } from 'node:test';
 import attentionScopeAssert from 'node:assert/strict';
 import { readFileSync as attentionScopeRead } from 'node:fs';
@@ -75,4 +88,13 @@ attentionScopeTest('attention notice never calls the escape-layer-scoped byId he
   attentionScopeAssert.ok(start > 0 && hook > start, 'attention notice block');
   const block = surface.slice(start - 600, hook + 1500);
   attentionScopeAssert.doesNotMatch(block, /(^|[^\w.])byId\(/m, 'byId exists only inside installEscapeLayers; chat.event would throw');
+});
+
+test('stopping a run that waits takes its question off the notice, for every engine', () => {
+  const ask = { event: 'approval.required', runId: 'run-a', engineId: 'codex', details: { approvalId: 'one' } };
+  const other = { event: 'userInput.required', runId: 'run-b', engineId: 'codex', details: {} };
+  let model = Attention.noteChatEvent(Attention.noteChatEvent(Attention.emptyAttention(), ask, { chatVisible: true }), other, { chatVisible: true });
+  model = Attention.noteChatEvent(model, { event: 'run.completed', runId: 'run-a', engineId: 'codex', details: { status: 'interrupted' } }, { chatVisible: true });
+  assert.deepEqual(model.items.map(item => item.runId), ['run-b'], 'only the run that ended leaves');
+  assert.equal(Attention.noteChatEvent(model, { event: 'run.unavailable', runId: 'run-b', engineId: 'codex' }, {}), model, 'a lost connection is not an answer');
 });

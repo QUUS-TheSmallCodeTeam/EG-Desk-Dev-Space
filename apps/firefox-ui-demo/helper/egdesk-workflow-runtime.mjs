@@ -60,12 +60,40 @@ export async function openWorkflowRuntime({
   // L1 c25 (U11, only passed with the room-account flag on): ownerKeyFor(slot) = the raw account key of an Agent profile slot; roomSlotOf(origin) = the slot a
   // plan's room runs on; roomKeyed() = flag on. Without them every plan, source and step uses the default sign-in, as before.
   ownerKeyFor = null, roomSlotOf = null, roomKeyed = () => false,
+  // rootInUse(rootId): something outside the task graph (a file a conversation carries) still listens to this folder.
+  rootInUse = () => false,
 } = {}) {
   if (typeof ensureAuth !== 'function' || typeof getOwnerKey !== 'function') throw new TypeError('ensureAuth and getOwnerKey are required')
   const bus = createWorkflowEventBus()
   const unsubscribeSse = bus.subscribe({ owner }, event => broadcast({ type: 'workflow.event', v: 1, event, ts: Date.now() }))
   const files = createConnectedRootWatcher({ bus, owner, ...(watch ? { watch } : {}) })
   const handleEvents = createWorkflowEventHttpHandler({ bus, owner, port })
+
+  // Folders nobody shows any more. One is watched only while a task or a conversation waits for its files, also when that begins later.
+  const releasedRoots = new Map() // rootId -> { root, watched }
+  // Folders in use that were refused because every place was taken. The first one gets the first place that comes free.
+  const waitingRoots = new Map() // rootId -> root
+  const placeFree = () => { const { watchedRoots, maxWatchedRoots } = files.snapshot(); return watchedRoots < maxWatchedRoots }
+  function settleReleasedRoots() {
+    if (releasedRoots.size) {
+      let gated
+      try { gated = new Set((graph?.openGates() ?? []).filter(({ gate }) => gate.kind === 'file').map(({ gate }) => gate.root)) } catch { return }
+      const wanted = []
+      for (const [rootId, entry] of releasedRoots) {
+        let used = true
+        try { used = gated.has(rootId) || rootInUse(rootId) } catch {}
+        if (used === entry.watched) continue
+        if (used) wanted.push(entry)
+        else { files.unwatchRoot(rootId); entry.watched = false }
+      }
+      // After the places above came free.
+      for (const entry of wanted) entry.watched = files.watchRoot(entry.root)
+    }
+    for (const [rootId, root] of waitingRoots) {
+      if (!placeFree()) break
+      if (files.watchRoot(root)) waitingRoots.delete(rootId)
+    }
+  }
 
   // Account changes are compared in memory only; events carry signedIn alone.
   let authKey = 'false:'
@@ -173,6 +201,7 @@ export async function openWorkflowRuntime({
       ...(typeof roomSlotOf === 'function' ? { slotOf: roomSlotOf } : {}),
       broadcast: frame => broadcast(frame), onBlocked: holdRetry })
     unsubscribeGraph = graph.subscribe(journalEvent => {
+      settleReleasedRoots()
       const graphId = journalEvent.graphId ?? journalEvent.graph?.graphId
       if (!graphId) return
       broadcast({ type: 'task.graph', v: 1, graphId, change: journalEvent.type, graph: publicGraph(graph.getGraph(graphId)), ts: Date.now() })
@@ -228,7 +257,7 @@ export async function openWorkflowRuntime({
   async function continueGate({ graphId, taskId, gateId, boardId, answer }) {
     if (answer === undefined) {
       bus.publish({ topic: 'user.action', owner, payload: { graphId, taskId, gateId } })
-      await bus.flush()
+      await bus.flush({ postponed: false })
       return
     }
     const journaled = answer.text === undefined ? { choice: answer.choice }
@@ -236,7 +265,7 @@ export async function openWorkflowRuntime({
     const event = bus.publish({ topic: 'user.action', owner, payload: { graphId, taskId, gateId } })
     await graph.satisfyGate({ graphId, taskId, gateId, evidence: { eventId: event?.id ?? `wfe-${randomUUID()}`,
       topic: 'user.action', at: event?.at ?? new Date().toISOString(), answer: journaled } })
-    await bus.flush()
+    await bus.flush({ postponed: false })
   }
 
   async function handle(req, res, url) {
@@ -274,7 +303,22 @@ export async function openWorkflowRuntime({
     get workflowStore() { return stores?.workflowStore ?? null },
     handle,
     observeAuth,
-    watchRoot: root => files.watchRoot(root),
+    watchRoot(root) {
+      releasedRoots.delete(root?.rootId)
+      settleReleasedRoots()
+      const watched = files.watchRoot(root)
+      if (watched) waitingRoots.delete(root.rootId)
+      else if (root?.rootId && !placeFree()) waitingRoots.set(root.rootId, root)
+      if (waitingRoots.size > 256) waitingRoots.delete(waitingRoots.keys().next().value)
+      return watched
+    },
+    // What uses a folder changed outside the task graph.
+    settleRoots() { settleReleasedRoots() },
+    releaseRoot(root) {
+      releasedRoots.set(root.rootId, { root, watched: !waitingRoots.delete(root.rootId) })
+      settleReleasedRoots()
+      for (const [rootId, entry] of releasedRoots) if (releasedRoots.size > 256 && !entry.watched) releasedRoots.delete(rootId)
+    },
     publishTerminalExit({ sessionId, exitCode = null, signal = null } = {}) {
       try { bus.publish({ topic: 'terminal.exit', owner, payload: { sessionId, exitCode, signal } }) } catch {}
     },
@@ -285,6 +329,7 @@ export async function openWorkflowRuntime({
       if (['run.completed', 'run.unavailable', 'run.reconciled'].includes(event?.event)) kick()
       try { return adapter.onChatEvent(event).catch(() => ({ matched: false })) } catch { return null }
     },
+    runningTasks: () => graph ? graph.runningTasks() : 0,
     snapshot() {
       const { seq, dropped } = bus.stats()
       return { tasks: graph ? 'ready' : 'unavailable', taskError: tasksError, maxConcurrency, eventSeq: seq, droppedEvents: dropped, ...files.snapshot() }
@@ -301,7 +346,9 @@ export async function openWorkflowRuntime({
       unsubscribeSse()
       files.close()
       // The router and SSE are detached; only remaining observers receive accepted events.
-      const events = bus.close({ drain: true })
+      const events = bus.close({ drain: true }).then(left => {
+        if (left) console.error(`[egdesk-codex-bridge] ${left} workflow events were not handed over before shutdown`)
+      })
       // A slow observer must not extend the writable lifetime of the task store,
       // but allow one microtask tick for taskChat.close() rejections to queue their ledger rollback before closing SQLite.
       const tasks = Promise.resolve()

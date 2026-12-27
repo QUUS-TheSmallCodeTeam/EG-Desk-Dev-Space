@@ -19,7 +19,7 @@ const req = (method, url, body) => { const r = Readable.from(body === undefined 
   r.headers = { host: '127.0.0.1:39218', ...(body === undefined ? {} : { 'content-type': 'application/json' }) }; r.socket = { remoteAddress: '127.0.0.1' }; return r }
 const resp = () => ({ status: null, body: '', writeHead(s) { this.status = s }, end(b) { this.body = b ?? '' } })
 
-function world(t, { fileKey = false, fallbackFlag = true, main = 'gemini', ui = true, verdict = 'verified' } = {}) {
+function world(t, { fileKey = false, fallbackFlag = true, main = 'gemini', ui = true, verdict = 'verified', named = false } = {}) {
   const root = createPrivateQaTempDirectory('egdesk-l121-'); t.after(() => rmSync(root, { recursive: true, force: true }))
   const dataDir = path.join(root, 'settings'), logs = []
   const keyFile = path.join(root, 'gemini-decision-key.txt')
@@ -36,7 +36,7 @@ function world(t, { fileKey = false, fallbackFlag = true, main = 'gemini', ui = 
   let mainFail = null
   const fb = fallbackFlag ? createFallbackDecisionClient({ main: side(main, () => (mainFail ? mainFail() : null)), other: side(main === 'gemini' ? 'openai' : 'gemini'), now }) : null
   const providerUi = createDecisionProviderUi({ main, stores, verifiers, fallback: fb?.fallback ?? null, now })
-  const handler = createDecisionHttpHandler({ store: stores[main], verifyKey: verifiers[main], model: 'm', ...(ui ? { providerUi } : {}) })
+  const handler = createDecisionHttpHandler({ store: stores[main], verifyKey: verifiers[main], model: 'm', ...(named ? { provider: main } : {}), ...(ui ? { providerUi } : {}) })
   const call = async (method, url, body) => { const res = resp(); await handler(req(method, url, body), res, new URL(url, 'http://127.0.0.1:39218')); return { status: res.status, raw: res.body, data: res.body ? JSON.parse(res.body) : null } }
   return { root, dataDir, keyFile, stores, verified, call, logs, fb, setMainFail: f => { mainFail = f }, tick: ms => { clock += ms }, now, calls }
 }
@@ -97,6 +97,32 @@ test('a rejected Gemini key is not saved; a bad provider word is refused; a bad 
   assert.equal((await w.call('POST', '/decision/credential', { apiKey: GKEY, provider: 'claude' })).data.code, 'DECISION_PROVIDER_INVALID')
   assert.equal((await w.call('POST', '/decision/credential', { apiKey: 'short', provider: 'gemini' })).data.code, 'DECISION_KEY_INVALID')
   assert.equal(w.verified.length, 1)
+})
+
+test('a key that is plainly another company\'s is not sent for a check and not saved; the answer says whose it looks like', async t => {
+  const AUTHKEY = ['AQ', 'SyntheticAuthKey-0123456789abcdef'].join('.'), CLAUDEKEY = ['sk', 'ant', 'synthetic-0123456789abcdef'].join('-')
+  const w = world(t)
+  for (const [apiKey, provider, code] of [[GKEY, 'openai', 'DECISION_KEY_IS_GEMINI'], [AUTHKEY, 'openai', 'DECISION_KEY_IS_GEMINI'], [OKEY, 'gemini', 'DECISION_KEY_IS_OPENAI'],
+    [OKEY, undefined, 'DECISION_KEY_IS_OPENAI'], [CLAUDEKEY, 'openai', 'DECISION_KEY_IS_OTHER'], [CLAUDEKEY, 'gemini', 'DECISION_KEY_IS_OTHER']]) {
+    const r = await w.call('POST', '/decision/credential', { apiKey, ...(provider ? { provider } : {}) })
+    assert.equal(r.status, 400); assert.equal(r.data.code, code); assert.ok(!r.raw.includes(apiKey))
+  }
+  assert.deepEqual(w.verified, [], 'no company received a key'); assert.deepEqual([w.stores.gemini.getApiKey(), w.stores.openai.getApiKey()], [null, null])
+  assert.ok(!JSON.stringify(w.logs).includes('Synthetic'))
+  // the right field, and a key whose shape says nothing, are checked by the company as before
+  const plain = 'synthetic-key-of-an-unknown-shape-0123'
+  for (const [apiKey, provider] of [[AUTHKEY, 'gemini'], [OKEY, 'openai'], [plain, 'openai'], [plain, 'gemini']]) assert.equal((await w.call('POST', '/decision/credential', { apiKey, provider })).status, 200)
+  assert.deepEqual(w.verified, [['gemini', AUTHKEY], ['openai', OKEY], ['openai', plain], ['gemini', plain]])
+})
+
+test('one key field only: the field belongs to the company in use, and a plainly different key is not sent there', async t => {
+  for (const [main, wrong, code] of [['openai', GKEY, 'DECISION_KEY_IS_GEMINI'], ['gemini', OKEY, 'DECISION_KEY_IS_OPENAI']]) {
+    const w = world(t, { ui: false, main, named: true })
+    const r = await w.call('POST', '/decision/credential', { apiKey: wrong })
+    assert.deepEqual([r.status, r.data.code], [400, code]); assert.deepEqual(w.verified, []); assert.equal(w.stores[main].getApiKey(), null)
+  }
+  const bridge = readFileSync(new URL('./codex-bridge-server.mjs', import.meta.url), 'utf8')
+  assert.match(bridge, /createDecisionHttpHandler\(\{ store: decisionCredentials, provider: decisionProvider, /)
 })
 
 test('a Gemini key file wins and is never overwritten or removed; a saved key does not beat it', async t => {

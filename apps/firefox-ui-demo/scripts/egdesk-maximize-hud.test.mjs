@@ -233,9 +233,10 @@ test('surface: the right edge strip is not offered when Chat lives on the Canvas
   assert.match(functionBody('syncMaximizeHudPinControl'), /syncMaximizeHudEdge\(\);/);
   assert.match(functionBody('openMaximizeHudPeek'), /if \(!maximizeHudPeekAvailable\(\)\) return false;/);
   assert.match(css, /#egd-maximize-hud-edge\[hidden\] \{ display: none !important; \}/);
-  // Browser window menu: Korean names for both modes (leaving focus view has its own always-visible button).
-  assert.match(surfaceSource, /item\(isCardFullscreen\(card\) \? '원래 크기로' : '크게 보기',/);
-  assert.match(surfaceSource, /item\('집중 보기', '상단 바와 Dock을 숨기고 화면 전체로 봅니다', \(\) => enterCardFocusView\(card\)\)/);
+  // Browser window menu: one entry for the one view every maximize control opens, named for what a press does now.
+  assert.match(surfaceSource, /item\(isCardFullscreen\(card\) \? '집중 보기 종료' : '집중 보기',\s*isCardFullscreen\(card\) \? '카드를 원래 크기와 자리로 되돌립니다' : '상단 바와 Dock을 숨기고 화면 전체로 봅니다', \(\) => toggleCardFullscreen\(card\)\)/);
+  assert.match(functionBody('toggleCardFullscreen'), /if \(isCardFullscreen\(card\)\) exitCardFullscreen\(card\);\s*else if \(typeof enterCardFocusView === 'function'\) enterCardFocusView\(card\);/);
+  assert.doesNotMatch(surfaceSource, /'크게 보기'|'카드 최대화'|'원래 크기로'/, 'one name for one view');
   assert.doesNotMatch(surfaceSource, /Desk Window 최대화 전환|'창 복귀'/, 'no developer wording left on the maximize entry');
   assert.match(functionBody('isCardFocusView'), /isCardFullscreen\(card\) && state\.cardFullscreen\.mode === 'focus'/);
 });

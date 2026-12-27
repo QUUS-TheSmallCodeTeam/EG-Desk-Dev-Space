@@ -31,12 +31,12 @@ const byClass = (node, name) => descendants(node).find(child => (child.props.cla
 const text = node => typeof node === 'string' ? node : node.children.map(text).join('');
 
 function threadSection(thread, profile = { label: 'Codex', name: 'Codex' }) {
-  const block = between('      const renderThreadSection = ', "\n\n      if (mode === 'hud')");
+  const block = between('      const renderThreadSection = ', '\n\n      threadRail.appendChild(renderThreadSection(');
   const keys = ['el', 'codex', 'activeThread', 'codexBridge', 'codexThreadRowLabel', 'bindChatRoomRowKeys',
     'openRoomFromKeyboard', 'formatRelativeTime', 'codexThreadKindMeta', 'codexThreadAgentProfile', 'ChatState',
     'engineContext', 'codexThreadSessionKey', 'buildCodexSessionBadge', 'renderEngineBadge', 'stripMarkdown', 'codexThreadPreview', 'renderThreadMenu', 'query', 'ThreadRouting',
     'buildCodexThreadKindBadge'];
-  // A42: the production kind badge, so the row shows the real 'Agent DM' / 'Board Thread' words.
+  // A42: the production kind badge, so the row shows the real '대화' / '보드 스레드' words.
   const kindBadge = compileFunction(`${between('  function buildCodexThreadKindBadge(thread) {', '\n  }\n')}\n  }\nreturn buildCodexThreadKindBadge;`, ['el', 'ChatHistoryView'])(el, ChatHistoryView);
   const context = { auth: { isLoggedIn: true }, engines: [{ id: 'claude', label: 'Claude', status: 'ready' }] };
   const values = [el, { threadMenu: null }, thread, { selectThread() {} }, t => t.title, () => {}, () => {},
@@ -50,14 +50,14 @@ function threadSection(thread, profile = { label: 'Codex', name: 'Codex' }) {
 
 function chromeState(codex, activeEngine) {
   const block = between('      const bridgeNotice = codexBridgeNotice(codex);', '\n      const authCardNeeded =');
-  const keys = ['codexBridgeNotice', 'codex', 'activeEngine', 'buildCodexBridgeNotice', 'codexBridge', 'el', 'codexAccessRow', 'codexAccessActions'];
+  const keys = ['codexBridgeNotice', 'codex', 'activeEngine', 'buildCodexBridgeNotice', 'codexBridge', 'el', 'codexAccessRow', 'codexAccessActions', 'isHudListView', 'activeThread'];
   const bridge = { startLogin() {}, refreshAuthStatus() {}, signOut() {} };
   const state = codex.connected ? 'online' : 'offline';
   // SUB-14 account access chip and its recovery chips, from their production definitions in mountCodexHUD.
   const accessRow = compileFunction(`${between('    const ACCESS_STATE_VALUES = ', "    // Recovery is the user's pick")}\nreturn codexAccessRow;`, [])();
   const accessActions = compileFunction(`${between('    let accessWaitKey = null;', '    const onMessageScrollGesture = ')}\nreturn codexAccessActions;`, ['codexBridge', 'el'])(bridge, el);
   return compileFunction(`${block}\nreturn { chromeRow, connectionNotice };`, keys)(
-    () => ({ state }), codex, activeEngine, () => state === 'online' ? null : el('div', {}, '연결 확인'), bridge, el, accessRow, accessActions);
+    () => ({ state }), codex, activeEngine, () => state === 'online' ? null : el('div', {}, '연결 확인'), bridge, el, accessRow, accessActions, true, null);
 }
 
 test('room row prioritizes title, latest message and time without duplicate Codex labels', () => {
@@ -73,7 +73,7 @@ test('room row prioritizes title, latest message and time without duplicate Code
   // A42: the kind sits beside the title, so a plain room stays two lines tall.
   assert.deepEqual(byClass(row, 'egd-codex-thread-item-top').children.map(child => child.props.class),
     ['egd-codex-thread-title', 'egd-codex-thread-kind egd-codex-thread-kind-dm', 'egd-codex-thread-time']);
-  assert.equal(text(byClass(row, 'egd-codex-thread-kind')), 'Agent DM');
+  assert.equal(text(byClass(row, 'egd-codex-thread-kind')), '대화');
   assert.equal(byClass(row, 'egd-codex-thread-meta-row'), undefined);
   assert.equal(byClass(row, 'egd-codex-engine-badge'), undefined);
   assert.equal(byClass(row, 'egd-codex-agent-profile-chip'), undefined);
@@ -113,7 +113,7 @@ test('plain local-only rooms retain their important binding status without an Ag
     engineId: 'codex', messages: [{ content: '메시지', createdAt: 1 }] };
   const row = threadSection(thread);
   assert.equal(text(byClass(row, 'egd-codex-session-badge')), '로컬 기록');
-  assert.equal(text(byClass(row, 'egd-codex-thread-kind')), 'Agent DM');
+  assert.equal(text(byClass(row, 'egd-codex-thread-kind')), '대화');
   assert.equal(byClass(row, 'egd-codex-engine-badge'), undefined);
 });
 
@@ -142,9 +142,9 @@ test('operational notices retain original details and never turn uncertainty int
 test('old failed requests do not relabel later stop or history errors; unconfirmed stays separate', () => {
   const block = between('        const threadRequests = Object.values(codex.chatProtocol.requests)', '\n        const status =');
   const select = compileFunction(`${block}\nreturn pending;`, ['codex', 'ChatState', 'activeThread']);
-  const noticeBlock = between('        if (activeThread.sendError) {', '\n        const noticeIds =');
+  const noticeBlock = between('        const operateBlocked = activeThread.sendError', "\n        if (typeof settleChatNotices === 'function')");
   const renderNotice = compileFunction(`${noticeBlock}\nreturn conversation;`,
-    ['activeThread', 'ChatState', 'conversation', 'el', 'sendNoticeDetailsThreadId', 'memoManualSendNotices', 'chatEditedDraftNotices']);
+    ['activeThread', 'ChatState', 'conversation', 'el', 'sendNoticeDetailsThreadId', 'memoManualSendNotices', 'chatEditedDraftNotices', 'codex']);
   const memoManualSendNotices = new Map();
   const chatEditedDraftNotices = new Map();
   const room = { id: 'room' };
@@ -171,9 +171,9 @@ test('old failed requests do not relabel later stop or history errors; unconfirm
 });
 
 test('a current memo-send notice stays distinct from the original room error', () => {
-  const block = between('        if (activeThread.sendError) {', '\n        const noticeIds =');
+  const block = between('        const operateBlocked = activeThread.sendError', "\n        if (typeof settleChatNotices === 'function')");
   const render = compileFunction(`${block}\nreturn conversation;`,
-    ['activeThread', 'ChatState', 'conversation', 'el', 'sendNoticeDetailsThreadId', 'memoManualSendNotices', 'chatEditedDraftNotices']);
+    ['activeThread', 'ChatState', 'conversation', 'el', 'sendNoticeDetailsThreadId', 'memoManualSendNotices', 'chatEditedDraftNotices', 'codex']);
   const error = 'Error: history refresh failed\nprovider detail';
   const room = { id: 'room', sendError: error };
   const chatEditedDraftNotices = new Map();
@@ -242,9 +242,9 @@ function editedDraftNoticeFixture() {
     defaults.set(room.id, { binding: room.clientBindingId, scope: scope(), status: 'ready', value: result });
     return result;
   };
-  const renderBlock = between('        if (activeThread.sendError) {', '\n        const noticeIds =');
+  const renderBlock = between('        const operateBlocked = activeThread.sendError', "\n        if (typeof settleChatNotices === 'function')");
   const render = compileFunction(`${renderBlock}\nreturn conversation;`,
-    ['activeThread', 'ChatState', 'conversation', 'el', 'sendNoticeDetailsThreadId', 'memoManualSendNotices', 'chatEditedDraftNotices']);
+    ['activeThread', 'ChatState', 'conversation', 'el', 'sendNoticeDetailsThreadId', 'memoManualSendNotices', 'chatEditedDraftNotices', 'codex']);
   return { state, room, other, error, flags, timers, watches, memoManualSendNotices, chatEditedDraftNotices,
     reads: () => reads, emissions: () => emissions, editedCallbacks: () => onEdited,
     start: () => bridge.prepareRoomProjectSend(room.id, null, () => flags.owner,
@@ -306,34 +306,39 @@ test('only a current text-only project recheck creates an edited-draft notice', 
   });
 });
 
-test('the actual notice region groups the edited-draft status with independent memo and error notices', () => {
-  // This tiny tree implements DOM-style reparenting for the production region.
-  const make = (tag, props = {}, ...children) => {
-    const node = { tag, props, dataset: props.data || {}, children: [], parent: null,
-      appendChild(child) {
-        if (child && typeof child === 'object') {
-          if (child.parent) child.parent.children = child.parent.children.filter(item => item !== child);
-          child.parent = this;
-        }
-        this.children.push(child); return child;
-      } };
-    for (const child of children.filter(child => child != null)) node.appendChild(child);
-    return node;
-  };
-  const block = between('        if (activeThread.sendError) {', '\n        if (!activeThread.messages.some');
+// A tiny tree with DOM-style reparenting, enough for the production notice code.
+const treeNode = (tag, props = {}, ...children) => {
+  const node = { tag, props, dataset: { ...(props?.data || {}) }, children: [], parent: null,
+    get firstChild() { return this.children[0] || null; },
+    get nextSibling() { return this.parent?.children[this.parent.children.indexOf(this) + 1] || null; },
+    remove() { if (this.parent) { this.parent.children = this.parent.children.filter(item => item !== this); this.parent = null; } },
+    insertBefore(child, before) {
+      if (child && typeof child === 'object') { child.remove?.(); child.parent = this; }
+      const at = before ? this.children.indexOf(before) : this.children.length;
+      this.children.splice(at, 0, child); return child;
+    },
+    appendChild(child) { return this.insertBefore(child, null); } };
+  for (const child of children.filter(child => child != null)) node.appendChild(child);
+  return node;
+};
+const settleNotices = compileFunction(`${between('  const CHAT_NOTICES_TOP = ', "\n  // '응답 완료 / 활동 기록'")}\nreturn settleChatNotices;`,
+  ['codexRequestOfRun'])((thread, run) => thread.messages.find(message => message.requestId === run.requestId));
+const chatRow = (id, role, more = {}) => treeNode('div', { data: { testid: 'chat-message', messageId: id, role, ...more } });
+const order = log => log.children.map(node => node.dataset.messageId || node.dataset.testid);
+
+test('the edited-draft status stands beside independent memo and error notices, each readable without a box', () => {
+  const block = between('        const operateBlocked = activeThread.sendError', "\n        if (typeof settleChatNotices === 'function')");
   const render = compileFunction(`${block}\nreturn conversation;`,
-    ['activeThread', 'ChatState', 'conversation', 'el', 'sendNoticeDetailsThreadId', 'memoManualSendNotices', 'chatEditedDraftNotices']);
-  const room = { id: 'room', sendError: 'Error: original detail' }, current = { current: () => true };
-  const result = render(room, ChatState, make('div'), make, null, new Map([['room', current]]), new Map([['room', current]]));
-  assert.equal(result.children.length, 1);
-  const region = result.children[0];
-  assert.equal(region.props.role, 'region'); assert.equal(region.props.tabindex, '0');
-  assert.equal(region.dataset.threadId, 'room'); assert.match(region.props['aria-label'], /알림 3개/);
-  const notices = region.children.filter(node => node.dataset.testid);
-  assert.deepEqual(notices.map(node => [node.dataset.testid, node.props.role]),
-    [['chat-send-notice', 'alert'], ['chat-memo-send-blocked', 'status'], ['chat-edited-draft-notice', 'status']]);
-  assert.match(text(notices[0]), /Error: original detail/);
-  assert.match(text(notices[1]), /메모 질문/); assert.match(text(notices[2]), /입력이 바뀌어/);
+    ['activeThread', 'ChatState', 'conversation', 'el', 'sendNoticeDetailsThreadId', 'memoManualSendNotices', 'chatEditedDraftNotices', 'codex']);
+  const room = { id: 'room', sendError: 'Error: original detail', messages: [] }, current = { current: () => true };
+  const result = render(room, ChatState, treeNode('div'), treeNode, null, new Map([['room', current]]), new Map([['room', current]]));
+  const log = treeNode('div'); settleNotices(result, log, { thread: room });
+  assert.equal(result.children.length, 0, 'nothing is left in a box outside the log');
+  const notices = new Map(log.children.map(node => [node.dataset.testid, node]));
+  assert.deepEqual([...notices].map(([id, node]) => [id, node.props.role]).sort(),
+    [['chat-edited-draft-notice', 'status'], ['chat-memo-send-blocked', 'status'], ['chat-send-notice', 'alert']]);
+  assert.match(text(notices.get('chat-send-notice')), /Error: original detail/);
+  assert.match(text(notices.get('chat-memo-send-blocked')), /메모 질문/); assert.match(text(notices.get('chat-edited-draft-notice')), /입력이 바뀌어/);
 });
 
 test('filters, history warnings, activity and expandable error details remain separately wired', () => {
@@ -348,26 +353,94 @@ test('filters, history warnings, activity and expandable error details remain se
   assert.match(css, /\.egd-codex-notice-details\[open\][^{]*\{[^}]*overflow:\s*auto/);
 });
 
-test('the actual notice region keeps independent alerts and actions reachable', () => {
-  const block = between('        const noticeIds = new Set(', '\n        if (!activeThread.messages.some');
-  const ids = ['chat-local-history-coverage', 'chat-local-history-error', 'chat-run-error', 'chat-reconcile', 'chat-send-notice'];
-  const conversation = { children: ids.map(id => ({ dataset: { testid: id } })), appendChild(node) { this.children.push(node); } };
-  const make = (tag, props, ...children) => ({ tag, props, children: children.filter(Boolean), appendChild(child) {
-    conversation.children = conversation.children.filter(item => item !== child);
-    this.children.push(child);
-  } });
-  compileFunction(block, ['conversation', 'activeThread', 'el'])(conversation, { id: 'room' }, make);
-  const region = conversation.children.at(-1);
-  assert.equal(region.props.role, 'region');
-  assert.equal(region.props.tabindex, '0');
-  assert.match(region.props['aria-label'], /알림 5개/);
-  assert.deepEqual(region.children.slice(1).map(child => child.dataset.testid), ids);
-  assert.match(source, /currentNotices\.scrollTop = noticeScroll\.top/);
+test('each notice stands where it belongs: missing history on top, a failure under its own message, the room at the end', () => {
+  const notice = (id, more = {}) => treeNode('div', { data: { testid: id, ...more } });
+  const thread = { id: 'room', messages: [{ id: 'q1', role: 'user', status: 'accepted', requestId: 'r1' }, { id: 'a1', role: 'assistant' },
+    { id: 'q2', role: 'user', status: 'accepted', requestId: 'r2' }] };
+  const make = () => treeNode('div', {}, chatRow('q1', 'user'), chatRow('a1', 'assistant', { runId: 'run1', conversationId: 'c' }), chatRow('q2', 'user'));
+  const log = make(), pane = treeNode('div', {}, notice('chat-local-history-coverage'), notice('chat-run-error'), notice('chat-binding-held'), notice('chat-run-status', { status: 'failed' }));
+  settleNotices(pane, log, { thread, run: { runId: 'run1', conversationId: 'c', requestId: 'r1' } });
+  assert.deepEqual(order(log), ['chat-local-history-coverage', 'q1', 'a1', 'chat-run-status', 'chat-run-error', 'q2', 'chat-binding-held']);
+  assert.equal(pane.children.length, 0);
+  // With no failure to explain, the state of the room stands at the end.
+  const calm = make(); settleNotices(treeNode('div', {}, notice('chat-run-status', { status: 'waiting-approval' })), calm, { thread, run: { runId: 'run1', conversationId: 'c' } });
+  assert.deepEqual(order(calm), ['q1', 'a1', 'q2', 'chat-run-status']);
+  // A run that failed before any answer explains itself under the request.
+  const early = make(); settleNotices(treeNode('div', {}, notice('chat-run-error')), early, { thread, run: { runId: 'run2', conversationId: 'c', requestId: 'r2' } });
+  assert.deepEqual(order(early), ['q1', 'a1', 'q2', 'chat-run-error']); assert.equal(early.children[3].dataset.chatNotice, 'message');
+  // An unconfirmed request keeps its check button right under the words it is about.
+  for (const status of ['unconfirmed', 'failed']) {
+    const asked = { id: 'room', messages: [...thread.messages.slice(0, 2), { id: 'q2', role: 'user', status }] }, own = make();
+    settleNotices(treeNode('div', {}, notice('chat-binding-held'), notice('chat-reconcile'), notice('chat-send-notice')), own, { thread: asked });
+    assert.deepEqual(order(own), ['q1', 'a1', 'q2', 'chat-reconcile', 'chat-send-notice', 'chat-binding-held'], status);
+  }
+  // A new request nobody can vouch for says so under its own words; the failure before it keeps only its reason.
+  const doubt = { id: 'room', messages: [...thread.messages.slice(0, 2), { id: 'q2', role: 'user', status: 'unconfirmed' }] }, both = make();
+  settleNotices(treeNode('div', {}, notice('chat-run-error'), notice('chat-run-status', { status: 'unconfirmed' }), notice('chat-reconcile')), both, { thread: doubt, run: { runId: 'run1', conversationId: 'c', requestId: 'r1' } });
+  assert.deepEqual(order(both), ['q1', 'a1', 'chat-run-error', 'q2', 'chat-run-status', 'chat-reconcile']);
+  // No message to stand under: still shown, at the end. No known notice is dropped.
+  const lost = make(); settleNotices(treeNode('div', {}, notice('chat-run-error'), notice('chat-send-notice')), lost, { thread, run: { runId: 'gone', requestId: 'gone' } });
+  assert.deepEqual(order(lost).slice(3).sort(), ['chat-run-error', 'chat-send-notice']);
+  // The short states keep their band under the log.
+  for (const status of ['restoring', 'submitting', 'preparing-input']) {
+    const band = treeNode('div', {}, notice('chat-run-status', { status })); settleNotices(band, make(), { thread }); assert.equal(band.children.length, 1, status);
+  }
+  for (const id of ['board-chat-route-outcome', 'chat-edited-draft-notice', 'chat-local-history-coverage', 'chat-local-history-error', 'chat-board-member-history-partial', 'chat-binding-held',
+    'chat-agent-unavailable', 'chat-run-rate-limit', 'chat-run-error', 'chat-reconcile', 'chat-send-notice', 'chat-memo-send-blocked']) {
+    const all = make(); settleNotices(treeNode('div', {}, notice(id)), all, { thread }); assert.ok(order(all).includes(id), id);
+  }
+});
+
+test('a failure is said once: the way into the record joins its reason, and the line that only said it failed is gone', () => {
+  const thread = { id: 'room', messages: [{ id: 'q1', role: 'user', status: 'accepted', requestId: 'r1' }] };
+  const draw = ({ status = 'failed', why = 'chat-run-error', level, code, scope = false } = {}) => {
+    const record = treeNode('button', { data: { testid: 'chat-activity-open' } });
+    const line = treeNode('div', { data: { testid: 'chat-run-status', status } }, record);
+    line.querySelector = sel => (sel.includes('chat-activity-open') ? record : scope && sel.includes('chat-run-scope') ? {} : null);
+    const reason = why ? treeNode('div', { data: { testid: why, ...(level ? { level } : {}) } }) : null, log = treeNode('div', {}, chatRow('q1', 'user'));
+    settleNotices(treeNode('div', {}, line, reason), log, { thread, run: { runId: 'run1', conversationId: 'c', requestId: 'r1', ...(code ? { error: { code } } : {}) } });
+    return { rows: order(log), joined: reason?.children.includes(record) === true };
+  };
+  assert.deepEqual(draw(), { rows: ['q1', 'chat-run-error'], joined: true });
+  assert.deepEqual(draw({ why: 'chat-run-rate-limit', level: 'limit' }), { rows: ['q1', 'chat-run-rate-limit'], joined: true });
+  // Where the line says something the reason does not, both stay: no reason, only a warning, a lost connection, work that came back in part, another state.
+  assert.deepEqual(draw({ why: null }), { rows: ['q1', 'chat-run-status'], joined: false });
+  for (const more of [{ why: 'chat-run-rate-limit', level: 'warning' }, { code: 'RUNTIME_LOST' }, { scope: true }, { status: 'interrupted' }]) {
+    const kept = draw(more); assert.equal(kept.joined, false, JSON.stringify(more)); assert.ok(kept.rows.includes('chat-run-status'), JSON.stringify(more));
+  }
+});
+
+test('the names the bridge gives its own rows in the record are read in Korean, also in records already saved', () => {
+  assert.equal(ChatState.activityTitle({ kind: 'fileChange', title: 'File changes (3)' }), '파일 변경 3건');
+  assert.equal(ChatState.activityTitle({ kind: 'summary', title: 'Summary' }), '요약');
+  assert.equal(ChatState.activityTitle({ kind: 'plan', title: 'Plan' }), '계획');
+  // What the Agent ran, and any other name, is shown as it is.
+  assert.equal(ChatState.activityTitle({ kind: 'commandExecution', title: 'ls "File changes (1)"' }), 'ls "File changes (1)"');
+  assert.equal(ChatState.activityTitle({ kind: 'mcpToolCall', title: 'docs / Plan' }), 'docs / Plan');
+  assert.equal(ChatState.activityTitle(null), '');
+});
+
+test('work that waits for an approval stands under its answer while that is the last word, and over the composer once more is said', () => {
+  const waits = open => treeNode('div', { data: { testid: 'chat-task-board', open: String(open), line: 'true' } }, treeNode('button', { data: { testid: 'chat-task-approve' } }));
+  const place = (rows, { open = false, taskRuns = ['run1'] } = {}) => {
+    const log = treeNode('div', {}, ...rows), board = waits(open), pane = treeNode('div', {}, log, board);
+    settleNotices(pane, log, { thread: { id: 'room', messages: [] }, taskRuns });
+    assert.equal(board.children.length, 1, 'its button comes along');
+    return board.parent === log ? order(log) : board.parent === pane && pane.children.at(-1) === board ? 'over the composer' : 'lost';
+  };
+  const q1 = () => chatRow('q1', 'user', { runId: 'run1' }), a1 = () => chatRow('a1', 'assistant', { runId: 'run1' }), q2 = () => chatRow('q2', 'user', { runId: 'run2' }), a2 = () => chatRow('a2', 'assistant', { runId: 'run2' });
+  assert.deepEqual(place([q1(), a1()]), ['q1', 'a1', 'chat-task-board']);
+  assert.equal(place([q1(), a1(), q2()]), 'over the composer', 'one more question was asked');
+  assert.equal(place([q1(), a1(), q2(), a2()]), 'over the composer', 'and answered');
+  assert.deepEqual(place([q1(), a1(), q2(), a2()], { taskRuns: ['run1', 'run2'] }), ['q1', 'a1', 'q2', 'a2', 'chat-task-board'], 'the last word waits as well');
+  assert.equal(place([q2(), a2()]), 'over the composer', 'the answer it came from is not in this part of the conversation');
+  assert.equal(place([q1(), a1()], { open: true }), 'over the composer', 'the unfolded list has one place');
+  assert.deepEqual(place([]), ['chat-task-board'], 'no words yet: still shown');
 });
 
 test('DM label names the real recipient, including a long saved name, while Board does not point at one agent', () => {
   const src = between('  function chatConversationIdentity(', '\n  function usageMeter(');
-  const identity = compileFunction(`${src}\nreturn chatConversationIdentity;`, [])();
+  const identity = compileFunction(`${src}\nreturn chatConversationIdentity;`, ['ChatState'])(ChatState);
   const title = '전시회 준비'.repeat(20);
   const name = '자료 정리 담당'.repeat(20);
   const dm = identity({ type: 'dm', title }, { name }, { label: 'Claude' });
@@ -389,7 +462,7 @@ test('the DM composer responds to its pane width, keeping scope and controls on 
 
 
 test('DM login has exactly one recovery control in either the empty prompt or the active auth card', () => {
-  const card = between('      const authCard = authCardNeeded', '\n      const sortThreads');
+  const card = between('      const authCard = authCardNeeded', "\n      const query = (codex.threadQuery");
   const render = compileFunction(card+'\nreturn authCard;', ['el','authCardNeeded','authUsesDeviceCode','authLaunchUrl','isHudConversationView','activeThread','codexBridge']);
   let refreshed = 0;
   const active = render(el, true, false, null, true, { type: 'dm' }, { refreshAuthStatus: () => refreshed++ });

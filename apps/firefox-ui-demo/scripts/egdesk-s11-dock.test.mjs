@@ -41,7 +41,12 @@ test('fixed implementation vs base: no runtime changes outside S11', t => {
 
 // Run the production dock builder, S11 surface hooks, keyboard handlers and full
 // stylesheet in an isolated renderer. No running EG-Desk or bridge is contacted.
-function probe(route) {
+function probe(route, chosen) {
+  // '닫기' (trash) stands beside the dock only while several are chosen.
+  for (let i = 0; i < chosen; i += 1) {
+    const mark = document.createElement('div'); mark.className = 'egd-entity-selected'; mark.style.display = 'none';
+    document.body.append(mark);
+  }
   const dock = buildDock();
   document.body.append(dock);
   syncRovingGroupsWithin(dock);
@@ -62,8 +67,8 @@ function probe(route) {
   const offChanges = observe.takeRecords().length;
   observe.disconnect();
   const offIds = visible();
-  const samples = [];
-  const sample = () => samples.push({ ids: visible(), boxes: boxes() });
+  const samples = [], beside = dock.querySelector('.egd-dock-right');
+  const sample = () => samples.push({ ids: visible(), boxes: boxes(), beside: beside.getBoundingClientRect().width });
   bridgeProgressiveDisclosureField(on);
   sample();
   const item = id => dock.querySelector(`[data-id="${id}"]`);
@@ -92,7 +97,7 @@ function probe(route) {
   return { offIds, offChanges, initial, samples, wrapped, earlyStops, middleFocus, finalFocus };
 }
 
-function fixture(route) {
+function fixture(route, chosen) {
   const source = readFileSync(new URL(js, app), 'utf8');
   const module = (name, file) => `import * as ${name} from ${JSON.stringify(new URL(`overlay/resources/${file}.mjs`, app).href)};`;
   return [module('DockLayout', 'EGDeskDockLayout.sys'), module('PD', 'EGDeskProgressiveDisclosure.sys'),
@@ -106,7 +111,7 @@ function fixture(route) {
     section(source, '  const DOCK_LEFT = ', '  // ============ Left: Desk rail'),
     section(source, '  const PROGRESSIVE_DISCLOSURE_ROOT_CLASS', '  // EGD-DESIGN-V9-PROGRESSIVEDISCLOSURE-JS-END'),
     section(source, '  const ARROW_ROW_ROOTS', '  // DSN-04: the control'),
-    `try { document.querySelector('output').textContent = JSON.stringify((${probe})(${JSON.stringify(route)})); }
+    `try { document.querySelector('output').textContent = JSON.stringify((${probe})(${JSON.stringify(route)}, ${chosen})); }
      catch (error) { document.querySelector('output').textContent = JSON.stringify({ error: String(error.stack) }); }`,
   ].join('\n');
 }
@@ -115,23 +120,25 @@ function fixture(route) {
 // The first version of this test checked zero-shift boxes across every state because a slot hidden by progressive disclosure stayed in the layout.
 // c4f91d46 ("collapse progressive-disclosure hidden Bottom Dock slots with display:none instead of leaving a 42px blank gap") took hidden slots
 // out of the layout on purpose. Now: with every slot shown the boxes match the initial state exactly; a hidden slot is [0, 0, 0, 0]; remaining
-// slots keep their size and row while the dock narrows around them, still centred in the window. The two collapsed layouts below are pinned by
+// slots keep their size and row while the dock narrows around them, still centred in the window. The collapsed layouts below are pinned by
 // their boxes ([x, y, width, height] of [dock, chat, memo, browser, terminal, select, hand, create, trash]) as this Gecko draws them.
 const COLLAPSED_BOXES = {
   1080: {
-    'chat,memo,browser,create': [[454, 742, 172, 46], [464, 749, 32, 32], [502, 749, 32, 32], [540, 749, 32, 32], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [578, 749, 32, 32], [0, 0, 0, 0]],
-    'chat,memo,browser,select,hand,create,trash': [[387, 742, 306, 46], [397, 749, 32, 32], [435, 749, 32, 32], [473, 749, 32, 32], [0, 0, 0, 0], [524, 749, 32, 32], [562, 749, 32, 32], [600, 749, 32, 32], [651, 749, 32, 32]],
+    'chat,memo,browser,create': [[457, 742, 166, 46], [467, 749, 32, 32], [505, 749, 32, 32], [543, 749, 32, 32], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [581, 749, 32, 32], [0, 0, 0, 0]],
+    'chat,memo,browser,select,hand,create': [[412.5, 742, 255, 46], [422.5, 749, 32, 32], [460.5, 749, 32, 32], [498.5, 749, 32, 32], [0, 0, 0, 0], [549.5, 749, 32, 32], [587.5, 749, 32, 32], [625.5, 749, 32, 32], [0, 0, 0, 0]],
+    'chat,memo,browser,select,hand,create,trash': [[412.5, 742, 255, 46], [422.5, 749, 32, 32], [460.5, 749, 32, 32], [498.5, 749, 32, 32], [0, 0, 0, 0], [549.5, 749, 32, 32], [587.5, 749, 32, 32], [625.5, 749, 32, 32], [678.5, 749, 32, 32]],
   },
   600: {
-    'chat,memo,browser,create': [[230, 742, 140, 46], [237, 750, 29, 30], [268, 750, 29, 30], [299, 750, 29, 30], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [331, 750, 29, 30], [0, 0, 0, 0]],
-    'chat,memo,browser,select,hand,create,trash': [[174.5, 742, 251, 46], [181.5, 750, 29, 30], [212.5, 750, 29, 30], [243.5, 750, 29, 30], [0, 0, 0, 0], [285.5, 750, 29, 30], [316.5, 750, 29, 30], [347.5, 750, 29, 30], [389.5, 750, 29, 30]],
+    'chat,memo,browser,create': [[231.5, 742, 137, 46], [238.5, 750, 29, 30], [269.5, 750, 29, 30], [300.5, 750, 29, 30], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [332.5, 750, 29, 30], [0, 0, 0, 0]],
+    'chat,memo,browser,select,hand,create': [[195.5, 742, 209, 46], [202.5, 750, 29, 30], [233.5, 750, 29, 30], [264.5, 750, 29, 30], [0, 0, 0, 0], [306.5, 750, 29, 30], [337.5, 750, 29, 30], [368.5, 750, 29, 30], [0, 0, 0, 0]],
+    'chat,memo,browser,select,hand,create,trash': [[195.5, 742, 209, 46], [202.5, 750, 29, 30], [233.5, 750, 29, 30], [264.5, 750, 29, 30], [0, 0, 0, 0], [306.5, 750, 29, 30], [337.5, 750, 29, 30], [368.5, 750, 29, 30], [415.5, 750, 29, 30]],
   },
 };
 
-for (const [width, route] of [[1080, 'cards'], [600, 'chat']]) test(`rendered dock at ${width}px: ${route}, escape, arrow order, pinned collapsed-slot boxes and cold-off mutations`, async t => {
+for (const [width, route] of [[1080, 'cards'], [600, 'chat']]) for (const chosen of [0, 2]) test(`rendered dock at ${width}px: ${route}, ${chosen ? 'two chosen' : 'nothing chosen'}, escape, arrow order, pinned collapsed-slot boxes and cold-off mutations`, async t => {
   const temp = mkdtempSync(join(tmpdir(), 'dock-'));
   try {
-    writeFileSync(join(temp, 'probe.mjs'), fixture(route));
+    writeFileSync(join(temp, 'probe.mjs'), fixture(route, chosen));
     const html = join(temp, 'probe.html');
     writeFileSync(html, `<!doctype html><html class="egd-design-virtual"><meta charset="utf-8"><link rel="stylesheet" href="${new URL(css, app).href}"><body><output></output><script type="module" src="probe.mjs"></script>`);
     const output = await withHeadlessGecko(
@@ -142,13 +149,18 @@ for (const [width, route] of [[1080, 'cards'], [600, 'chat']]) test(`rendered do
     assert.ifError(result.error && new Error(result.error));
     const all = ['chat', 'memo', 'browser', 'terminal', 'select', 'hand', 'create', 'trash'];
     const core = ['chat', 'memo', 'browser', 'create'];
-    assert.deepEqual(result.offIds, all);
+    const seen = chosen ? all : all.filter(id => id !== 'trash');
+    assert.deepEqual(result.offIds, seen);
     assert.equal(result.offChanges, 0);
-    assert.deepEqual(result.samples.map(row => row.ids), [core, all, core, core, all.filter(id => id !== 'terminal'), all, all]);
-    assert.ok(result.initial.every(([, , w, h]) => w > 0 && h > 0));
+    assert.deepEqual(result.samples.map(row => row.ids), [core, seen, core, core, seen.filter(id => id !== 'terminal'), seen, seen]);
+    result.initial.slice(1).forEach(([x, , w, h], index) => {
+      if (seen.includes(all[index])) assert.ok(w > 0 && h > 0 && x >= 0 && x + w <= width, `${all[index]} is drawn inside the window`);
+      else assert.deepEqual([w, h], [0, 0], `${all[index]} takes no room`);
+    });
     for (const row of result.samples) {
+      assert.equal(row.beside > 0, row.ids.includes('trash'), `no empty piece beside the dock without its button, at ${width}px with ${row.ids.join(',')}`);
       const label = `at ${width}px with ${row.ids.join(',')}`;
-      if (row.ids.length === all.length) { assert.deepEqual(row.boxes, result.initial, `every slot shown: the first boxes exactly, ${label}`); continue; }
+      if (row.ids.length === seen.length) { assert.deepEqual(row.boxes, result.initial, `every slot shown: the first boxes exactly, ${label}`); continue; }
       const [dock, ...slots] = row.boxes, [dockFirst, ...slotsFirst] = result.initial;
       assert.deepEqual([dock[1], dock[3]], [dockFirst[1], dockFirst[3]], `the dock stays on its row and height, ${label}`);
       assert.equal(dock[0] * 2 + dock[2], width, `the dock stays centred, ${label}`);

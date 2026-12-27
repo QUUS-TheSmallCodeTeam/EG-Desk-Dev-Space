@@ -1,6 +1,6 @@
 // Round p lane MEMUSED2 (philosophy gap V14; flag EGDESK_MEMORY_USED_FACTS, capability memoryUsedFacts, default off). Holds: (1) flag off: no capability, no state key, no
-// element, and outside the lane's lines the narrowed places equal the base commit; (2) the count comes from the run record's decisionContext row only (attached, ontology fact items);
-// (3) activating the mark opens the Ontology window with those fact ids and moves nothing else; (4) the window finds the facts in its own graph, selects their concept, centres its own camera
+// element, and outside the lane's lines the narrowed places equal the base commit; (2) the count comes from the run record's decisionContext rows only (attached), said in words (egdesk-memory-used-line.test.mjs holds the words and the list);
+// (3) the last row of the line's unfolded list opens the Ontology window with those fact ids and moves nothing else; (4) the window finds the facts in its own graph, selects their concept, centres its own camera
 // and rings them once; (5) the evidence-only mark behaves as before. No window, no bridge, no model.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -25,7 +25,7 @@ const ONT_HOOK = "    if (localState.pendingFactIds && typeof memFactsFocusApply
 const section = (text, a, b) => text.slice(text.indexOf(a), text.indexOf(b) + b.length);
 const wait = () => new Promise(resolve => setImmediate(resolve));
 
-const el = (tag, props = {}, ...children) => ({ tag, props, children, isConnected: true, appendChild(node) { this.children.push(node); },
+const el = (tag, props = {}, ...children) => ({ tag, props, children, isConnected: true, dataset: props.data || {}, setAttribute(k, v) { this.props[k] = v; }, appendChild(node) { this.children.push(node); node.parentNode = this; return node; },
   get text() { return this.children.map(c => typeof c === 'string' ? c : c.text).join(''); } });
 const answer = (n, extra = {}) => ({ id: `m${n}`, role: 'assistant', answerId: `a${n}`, runId: `r${n}`, status: 'complete', conversationId: 'conv', ...extra });
 const item = (id, source) => ({ id, time: '현재', title: id, ...(source ? { source } : {}) });
@@ -39,14 +39,14 @@ function harness({ capability = true, facts = true, runs = [], evidence = true }
   const calls = { fetch: [], opened: [], ontology: [], defined: [], rendered: 0, evidenceOpened: [] };
   const MemoryEvidence = { ...Evidence, evidenceRoute: (t, codex) => (t && codex === state.codex ? { clientThreadId: 'binding', conversationId: t.conversationId, expectedProfileId: 'hana' } : null) };
   const fetchJson = async (url, options) => { calls.fetch.push(url); return evidence ? { rows: [{ id: 'r1', label: '장부', automatic: true }], recentId: 'r1' } : { rows: [], recentId: '' }; };
-  const codexBridge = { canOpenMemoryEvidence: t => !!MemoryEvidence.evidenceRoute(t, state.codex), openMemoryEvidence: (id, body) => calls.evidenceOpened.push([id, body]),
+  state.codexBridge = { canOpenMemoryEvidence: t => !!MemoryEvidence.evidenceRoute(t, state.codex), openMemoryEvidence: (id, body) => calls.evidenceOpened.push([id, body]),
     readMemoryUsed: (threadId, answerId) => fns.memUsedRead(threadId, answerId, fetchJson, () => {}) };
   const card = { _ontologyState: { selectedConceptId: 'x' }, _ontologyRender() { calls.rendered += 1; } };
   const names = { codexRuns: () => runs, recordChatCard: () => null, recordWindowPlacement: () => null, spawnOntologyMapCard: (...args) => { calls.ontology.push(args); return card; },
     ontologyRecordLinks: { module: () => ({ recordCardShown: () => true }) }, persistentEntityGeometry: () => ({}), safeViewportWorldRect: () => ({}), revealOpenCanvasCard: () => { calls.ontology.push('reveal'); }, document: { querySelectorAll: () => [] } };
-  const fns = new Function('ChromeUtils', 'TAG', 'state', 'MemoryEvidence', 'getCodexThreadById', 'codexBridge', 'el', ...Object.keys(names),
+  const fns = new Function('ChromeUtils', 'TAG', 'state', 'MemoryEvidence', 'getCodexThreadById', 'el', ...Object.keys(names),
     `${section(js, JS_BEGIN, JS_END)}\nreturn { bridgeMemoryUsedField, memUsedRead, memUsedMark };`)({ importESModule: () => M }, 't', state, MemoryEvidence,
-    (codex, id) => codex.threads.find(t => t.id === id) || null, codexBridge, el, ...Object.values(names));
+    (codex, id) => codex.threads.find(t => t.id === id) || null, el, ...Object.values(names));
   Object.assign(state.codex, fns.bridgeMemoryUsedField({ capabilities: { ...(capability ? { memoryUsedMark: true } : {}), ...(facts ? { memoryUsedFacts: true } : {}) } }));
   const draw = () => thread.messages.map(message => { const meta = el('div', {}); fns.memUsedMark(meta, message, thread, { name: 'body' }); return { message, meta }; });
   return { thread, state, calls, fns, draw, card, marks: drawn => drawn.flatMap(r => r.meta.children) };
@@ -67,42 +67,44 @@ test('flag off: the bridge adds no key, the screen no state key and no element; 
   on.draw(); await wait(); assert.deepEqual(on.marks(on.draw()).map(b => b.props.data.testid), ['chat-answer-memory-used']);
 });
 
-test('the count comes from the run record: attached decisionContext row, ontology fact items only, each once, the last row', () => {
+test('the count comes from the run record: attached decisionContext rows, ontology fact items only, each once', () => {
   assert.deepEqual(M.factIdsOfRun(run(1, [row([factItem('f1'), factItem('f2'), factItem('f1')])])), ['f1', 'f2']);
   // a concept, a snapshot, a place, a document that is not a fact, an item without a source: not facts
   assert.deepEqual(M.factIdsOfRun(run(1, [row([item('ontology:c1', 'ontology/concepts/c1.md'), item('ontology-snapshot:s', 'x'), item('place:b1'), item('memrow:1'), item('ontology:nosource'), item('ontology:'), factItem('f9')])])), ['f9']);
   // recorded only (advisory) or not attached: nothing was given to the turn
   assert.deepEqual(M.factIdsOfRun(run(1, [row([factItem('f1')], { attached: false })])), []);
   assert.deepEqual(M.factIdsOfRun(run(1, [{ ...row([factItem('f1')]), detail: { items: [factItem('f1')], mode: 'advisory' } }])), []);
-  assert.deepEqual(M.factIdsOfRun(run(1, [row([factItem('a')]), { kind: 'plan' }, row([factItem('b')])])), ['b']);
+  assert.deepEqual(M.factIdsOfRun(run(1, [row([factItem('a')]), { kind: 'plan' }, row([factItem('b'), factItem('a')])])), ['a', 'b'], 'every row that rode with the turn');
   for (const bad of [undefined, null, {}, { activities: 'x' }, run(1, [null, { kind: 'decisionContext' }, row('x')])]) assert.deepEqual(M.factIdsOfRun(bad), []);
   assert.equal(M.factIdsOfRun(run(1, [row(Array.from({ length: 300 }, (_, i) => factItem(`f${i}`)))])).length, M.FACT_ID_MAX);
 });
 
-test('the newest answer shows the facts count with the same quiet look; evidence rows and facts are two numbers of the same mark; another answer or run gets none', async () => {
+test('the newest answer says in words what it was given; the evidence rows stay beside it, in their own words; another answer or run gets none', async () => {
+  const line = h => h.marks(h.draw()).filter(b => b.props.data?.testid === 'chat-answer-used');
   const h = harness({ evidence: false, runs: [run(1, [row([factItem('f1'), factItem('f2')])])] });
   h.draw(); await wait();
-  const [only] = h.marks(h.draw());
-  assert.equal(only.props.class, 'egd-codex-message-memused'); assert.equal(only.props.data.testid, 'chat-answer-memory-used-facts'); assert.equal(only.text, `${M.MEMORY_USED_GLYPH}2`);
-  assert.equal(only.props['aria-label'], '직전 답에 전달된 근거 2'); assert.equal(h.marks(h.draw()).length, 1);
+  const drawn = h.marks(h.draw()); assert.equal(drawn.length, 1); assert.equal(drawn[0].props.class, M.USED_LINE_CLASS); assert.equal(drawn[0].text, '기억 2개를 보고 답했습니다');
   const both = harness({ evidence: true, runs: [run(1, [row([factItem('f1')])])] }); both.draw(); await wait();
-  assert.deepEqual(both.marks(both.draw()).map(b => [b.props.data.testid, b.text]), [['chat-answer-memory-used', `${M.MEMORY_USED_GLYPH}1`], ['chat-answer-memory-used-facts', `${M.MEMORY_USED_GLYPH}1`]]);
-  // the run of another answer or conversation does not count; an older answer keeps none
+  assert.deepEqual(both.marks(both.draw()).map(b => [b.props.data.testid, b.text]), [['chat-answer-used', '기억 1개를 보고 답했습니다'], ['chat-answer-memory-used', '직전 답에 전달된 근거 1']]);
+  // the run of another answer or conversation does not count
   const other = harness({ evidence: false, runs: [run(2, [row([factItem('f1')])]), { ...run(1, [row([factItem('f1')])]), conversationId: 'elsewhere' }, { ...run(1, [row([factItem('f1')])]), runId: 'r9' }] }); other.draw(); await wait();
   assert.deepEqual(other.marks(other.draw()), []);
+  // an older answer keeps its own line and says it is not the newest: the screen shows it with the hand
   const older = harness({ evidence: false, runs: [run(1, [row([factItem('f1')])])] }); older.thread.messages.push({ id: 'u2', role: 'user', status: 'complete' }, answer(2)); older.draw(); await wait();
-  assert.deepEqual(older.draw().filter(r => r.meta.children.length).map(r => r.message.id), [], 'the older answer never keeps the mark; the newest has no facts');
+  assert.deepEqual(line(older).map(b => [b.props.data.answerId, b.props.data.latest]), [['a1', 'false']]);
   const none = harness({ evidence: false, runs: [run(1, [row([])])] }); none.draw(); await wait(); assert.deepEqual(none.marks(none.draw()), []);
 });
 
-test('activating the facts mark opens the Ontology window with the fact ids and nothing else; the evidence mark still opens its panel', async () => {
+test('the last row of the list opens the Ontology window with the fact ids and nothing else; the evidence rows still open their panel', async () => {
   const h = harness({ runs: [run(1, [row([factItem('f1'), factItem('f2')])])] }); h.draw(); await wait();
-  const [evidenceMark, factsMark] = h.marks(h.draw()); let stopped = 0;
-  factsMark.props.onclick({ stopPropagation: () => { stopped += 1; }, currentTarget: factsMark });
-  assert.equal(stopped, 1); assert.deepEqual(h.calls.ontology, [[{}, null]]); assert.deepEqual(h.card._ontologyState.pendingFactIds, ['f1', 'f2']); assert.equal(h.calls.rendered, 1);
+  const drawn = h.draw(), [line, evidenceMark] = h.marks(drawn), meta = drawn.at(-1).meta; let stopped = 0;
+  const ev = target => ({ stopPropagation: () => { stopped += 1; }, currentTarget: target });
+  line.props.onclick(ev(line)); assert.equal(stopped, 1); assert.deepEqual(h.calls.ontology, [], 'unfolding opens nothing');
+  const all = node => [node, ...(node?.children || []).flatMap(c => (c && typeof c === 'object' ? all(c) : []))], map = all(meta).find(n => n.dataset?.testid === 'chat-answer-used-map');
+  map.props.onclick(ev(map));
+  assert.equal(stopped, 2); assert.deepEqual(h.calls.ontology, [[{}, null]]); assert.deepEqual(h.card._ontologyState.pendingFactIds, ['f1', 'f2']); assert.equal(h.calls.rendered, 1);
   assert.equal(Object.keys(h.card._ontologyState).includes('pendingFactIds'), false, 'not saved with the window'); assert.deepEqual(h.calls.evidenceOpened, []);
-  factsMark.props.onclick({ stopPropagation() {}, currentTarget: { isConnected: false } }); assert.equal(h.calls.ontology.length, 1);
-  evidenceMark.props.onclick({ stopPropagation() {}, currentTarget: evidenceMark }); assert.equal(h.calls.evidenceOpened.length, 1); assert.equal(h.calls.ontology.length, 1);
+  evidenceMark.props.onclick(ev(evidenceMark)); assert.equal(h.calls.evidenceOpened.length, 1); assert.equal(h.calls.ontology.length, 1);
   assert.match(section(js, JS_BEGIN, JS_END), /spawnOntologyMapCard\(\{\}, chatCard \? \{ \.\.\.\(placement \? \{ placement \} : \{\}\), reveal: \{ opener: chatCard, kind: 'ontology' \} \} : null\)/, 'the existing reveal rule for opening the window, no camera call of its own');
   assert.doesNotMatch(section(js, JS_BEGIN, JS_END), /setCanvasPanTarget|panTarget|moveCard|setCardPosition|\.style\.(left|top)/);
 });
@@ -136,7 +138,7 @@ test('hooks are single guarded lines; sections have no timer, no loop, no new wo
   const code = [section(ont, ONT_BEGIN, ONT_END), section(js, JS_BEGIN, JS_END)].join('\n').replace(/^\s*\/\/.*$/gm, '');
   assert.doesNotMatch(code, /setTimeout|setInterval|requestAnimationFrame|MutationObserver|while \(|for \(|[가-힣]|\u2014/);
   const mod = read(MOD_REL).replace(/^\s*\/\/.*$/gm, '');
-  assert.deepEqual([...new Set(mod.match(/[가-힣]+(?: [가-힣]+)*/g))], ['직전 답에 전달된 근거'], 'no new words');
+  assert.equal(mod.split("'직전 답에 전달된 근거'").length, 2, 'the mark keeps the panel words; what the line says is held by egdesk-memory-used-line.test.mjs');
   assert.doesNotMatch(mod, /document|querySelector|setTimeout|fetch|\u2014/);
   assert.equal(/memFacts|memUsedFacts|memUsedOpenFacts|memoryUsedFacts/.test(ont.replace(section(ont, ONT_BEGIN, ONT_END), '').replace(ONT_HOOK, '').replace(/^.*memoryUsedFacts.*$/gm, '')), false);
 });

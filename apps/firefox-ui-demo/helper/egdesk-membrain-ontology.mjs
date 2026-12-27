@@ -1,13 +1,14 @@
 import { normalizeSubjectKey } from './egdesk-ontology-lint.mjs'
 import { createHash, randomUUID } from 'node:crypto'
 import { candidatesFromOntologyGraph, planTimelineTransition } from './egdesk-context-setup.mjs'
-import { AGENT_SCOPE_TEXT, graphForAgent, scopeAgentOf } from './egdesk-ontology-agent-scope.mjs'
+import { AGENT_SCOPE_TEXT, graphForAgent, sameCommonFactIds, scopeAgentOf, standingCommonFactIds } from './egdesk-ontology-agent-scope.mjs'
 import { MEMBRAIN_FACT_TEXT, MEMBRAIN_GUIDE_TEXT, MEMBRAIN_NEW_THING_TEXT, guideConfirmText, guideNamePrompt, askRememberPrev, cleanPrev, factConfirmText, factStatementPrompt, multiFactConfirmText, MULTI_THING_TEXT, multiThingPrompt, recordedFactNames, cleanFactRecent, newFactConfirmText, newThingNamePrompt, planFact, prevFactConfirmText, readFactStatement, readMultiThings, withPreviousAnswer } from './egdesk-membrain-facts.mjs'
 import { planTimeSuffix } from './egdesk-membrain-plan-time.mjs'
 import { MEMBRAIN_PAST_TEXT, partWithBelow, readChangeTime, checkCreateDraft, conceptPool, createConfirmText, createPrompt, cleanRecent, createWrite, planCreate, subjectsOfGraph } from './egdesk-membrain-create.mjs'
 import { branchDescription, branchView, insideOptions, INSIDE_QUESTION_PART } from './egdesk-membrain-branch.mjs'
 import { buildSplitBatch, createProbeClient, createReplayClient } from './egdesk-membrain-split-batch.mjs'
-import { AUTO_CANCEL, AUTO_CORRECT, AUTO_CORRECTION_TURNS, AUTO_FORBID_DO_NOT_RECORD, MEMBRAIN_AUTO_TEXT, askCorrection, askMemoryForbid, autoSummary, judgedOf, memoryActionResultBlock, recordDetail, recordSummary, recordValue, recordTarget } from './egdesk-membrain-auto.mjs'
+import { correctionsForTurn, createCorrectionLog, recordedCorrections } from './egdesk-membrain-correction-first.mjs'
+import { AUTO_CANCEL, AUTO_CORRECT, AUTO_CORRECTION_TURNS, AUTO_FORBID, AUTO_FORBID_DO_NOT_RECORD, AUTO_KEEP, MEMBRAIN_AUTO_TEXT, SHARED_FORBID_DELETE, SHARED_FORBID_KEEP, SHARED_FORBID_OTHER, askCorrection, askForbidIntent, askMemoryForbid, askSharedForbidFollowup, askedSharedForbid, autoSummary, judgedOf, memoryActionResultBlock, recordDetail, recordSummary, recordValue, recordTarget } from './egdesk-membrain-auto.mjs'
 import { CONFLICT_MODES, conflictReceiptText, planConflict } from './egdesk-membrain-conflict.mjs'
 import { windowLogProvenance } from './egdesk-ontology-window-log.mjs'
 import { choiceQuestion, compactText, decisionInput, decisionThresholds, readChoice, RECENT_ONLY_THIS, uniqueOptions } from './egdesk-decision-questions.mjs'
@@ -23,6 +24,9 @@ import { choiceQuestion, compactText, decisionInput, decisionThresholds, readCho
 
 export const PROPOSAL_TTL_MS = 30 * 60 * 1000
 export const JOB_TIMEOUT_MS = 90_000
+// How long the question whether a forgotten value also goes from the memory everyone reads waits for its answer (the next message of that conversation).
+export const SHARED_FORBID_TTL_MS = 10 * 60_000
+const SHARED_ANSWERS = new Map([['shared_forbid_kept', 'shared_kept'], ['shared_forbid_gone', 'shared_gone']]) // the reason kept with such an answer → what the engine is told
 // Round m (L194, flag EGDESK_MEMBRAIN_SPLIT, default off): sentence pieces of a mixed message (structure only; the decision model judges each piece).
 export const SPLIT_MIN_CHARS = 8
 export const SPLIT_MAX_PIECES = 3
@@ -333,7 +337,7 @@ export async function planCompleteTarget({ graph, snapshotId, planTitle, message
 /** Round m (L222): how long after a log row another conversation's identical message still counts as the same Board report. */
 export const BOARD_REPORT_WINDOW_MS = 10 * 60 * 1000
 
-export function createMembrainOntology({ enabled, dreamFor = null, dreamQuestions = null, createEnabled = false, planTime = false, planNoParts = false, factsEnabled = false, factSplit = false, past = false, store, client, writeText, now = Date.now, thresholds, timeoutMs = JOB_TIMEOUT_MS, fallbackActive = null, agentScope = false, agentOf = null, windowLog = false, roomOf = null, recentOf = null, recentContext = false, completeCheck = false, planSummary = false, planQuestion = false, factTargets = false, replace = false, structureQuestion = false, subjectDetail = false, partialStep = false, changeFact = false, newThing = false, factRecent = false, multiThing = false, rememberPrev = false, prevOf = null, split = false, guide = false, splitBatch = false, research = false, auto = false, unsure = false, failLine = false, failLog = null, conflict = false, receiptValue = false } = {}) {
+export function createMembrainOntology({ enabled, dreamFor = null, oneTimeOf = null, dreamQuestions = null, createEnabled = false, planTime = false, planNoParts = false, factsEnabled = false, factSplit = false, past = false, store, client, writeText, now = Date.now, thresholds, timeoutMs = JOB_TIMEOUT_MS, fallbackActive = null, agentScope = false, agentOf = null, windowLog = false, roomOf = null, recentOf = null, recentContext = false, completeCheck = false, planSummary = false, planQuestion = false, factTargets = false, replace = false, structureQuestion = false, subjectDetail = false, partialStep = false, changeFact = false, newThing = false, factRecent = false, multiThing = false, rememberPrev = false, prevOf = null, split = false, guide = false, splitBatch = false, research = false, auto = false, unsure = false, failLine = false, failLog = null, conflict = false, receiptValue = false, correctionFirst = false, runsOf = null } = {}) {
   // Round l (L102, EGDESK_DECISION_FALLBACK): true while the other decision provider is the one answering. Its bars are stricter and plan
   // changes are rested for it, so nothing is proposed meanwhile. Absent (flag off): never.
   const resting = () => { try { return typeof fallbackActive === 'function' && fallbackActive() === true } catch { return false } }
@@ -408,7 +412,7 @@ export function createMembrainOntology({ enabled, dreamFor = null, dreamQuestion
     if (!clean) return false
     const hit = autoAnswers.get(`${conversationId}/${sha(clean)}`)
     const status = hit?.answer?.status
-    return status === 'reverted' || status === 'revert_failed' || status === 'forbid_failed' || hit?.answer?.reason === 'forbid_do_not_record'
+    return status === 'reverted' || status === 'revert_failed' || status === 'forbid_failed' || hit?.answer?.reason === 'forbid_do_not_record' || SHARED_ANSWERS.has(hit?.answer?.reason)
   }
   const earlierOf = async (turn, self = '') => { if (typeof recentOf !== 'function') return []; const cid = turnOf(turn).conversationId; try { return cleanRecent((await recentOf(turn) ?? []).filter(item => typeof item !== 'string' || (item.trim() !== self && !isMemoryControlEarlier(cid, item)))) } catch { return [] } }
   // a sentence piece is judged with the whole message as the last piece of context (L194); without a whole message this is exactly earlierOf
@@ -556,12 +560,17 @@ export function createMembrainOntology({ enabled, dreamFor = null, dreamQuestion
     const withPrev = receipt => (rememberReceipt && receipt ? { ...receipt, rememberPrev: rememberReceipt } : receipt)
     if (plan.status !== 'proposal' && factsOn() && ['none', 'uncertain', 'skipped'].includes(plan.status)) {
       // Round l (L114): not a report on an open plan. Is it a concrete fact about a listed thing? The Agent's turn reads the common layer and its own records only. Nothing is written here.
-      const noted = log.find(row => sameSay(row) && row?.kind === 'fact_note')
+      // Said once more in the same conversation after it was corrected, the same sentence is a new statement, not a repeat of the old record (EGDESK_MEMBRAIN_CORRECTED_VALUES only).
+      const replaced = row => conflictOn() && graph.correctedValues?.on === true && asked.conversationId && row.provenance?.turn?.conversationId === asked.conversationId
+        && (row.added ?? []).some(item => item?.record?.type === 'fact' && graph.nodes.find(node => node?.id === item.key)?.supersededBy)
+      const noted = log.find(row => sameSay(row) && row?.kind === 'fact_note' && !replaced(row))
       if (noted) return { status: 'applied', changeId: noted.changeId }
       const stateChangeFact = changeFactOn() && (newThingOn() || (autoOn() && partialStepOn() && completeCheckOn()))
       const broadFact = conflictOn() || stateChangeFact
       const found = await planFact({ graph: graphForAgent(graph, agent?.profileId ?? null), message: judged, client: askClient, thresholds, recent: await factEarlierWith(turn, text, whole), ...(whole && factRecentOn() ? { whole } : {}), ...(factTargetsOn() ? { focus: true } : {}), ...(changeFactOn() ? { changeFact: true } : {}), ...(stateChangeFact ? { stateChange: true } : {}), ...(broadFact ? { broadFact: true } : {}), ...(newThingOn() ? { newThing: true } : {}), ...(factRecentOn() ? { factRecent: true } : {}), ...(multiThingOn() ? { multiThing: true } : {}), ...(guideOn() ? { guide: true } : {}), ...(researchOn() ? { research: true } : {}) })
       if (resting()) return { status: 'skipped', reason: 'provider_fallback' }
+      // a fact was stated but could not be placed, or nobody could tell: its words may still correct something the memory holds
+      if (correctionFirstOn() && (found.status === 'fallback' || (found.status === 'uncertain' && found.receipt?.kind?.state === 'accepted'))) correctionLog.unclear(asked.conversationId, whole ?? text)
       if (checked?.status === 'fact' && (found.status !== 'fact' || !['changed', 'fact'].includes(found.receipt?.kind?.value) || found.receipt.kind.state !== 'accepted')) return { status: 'uncertain', reason: checked.forChange ? 'change_or_fact' : 'completion_or_fact', receipt: plan.receipt }
       if (found.status === 'fact' || found.status === 'new_fact' || found.status === 'new_facts') {
         const isMulti = found.status === 'new_facts'
@@ -614,10 +623,18 @@ export function createMembrainOntology({ enabled, dreamFor = null, dreamQuestion
   }
 
   const scoped = (sentence, agent) => (agent ? `${sentence} ${AGENT_SCOPE_TEXT.privateNote}` : sentence)
-  const finishJob = (job, patch) => { Object.assign(job, patch, { finishedAt: now() }); return job }
+  const finishJob = (job, patch) => {
+    if (job.status !== 'running') return job // as it ended first: one that was taken back stays so when its engine answers
+    delete job.offer
+    return Object.assign(job, patch, { finishedAt: now() })
+  }
   const fail = (job, reason) => {
+    if (job.status !== 'running') return job
     if (reason === 'memory_prohibited') { try { (failLog ?? console.info)('[qa-membrain] ' + JSON.stringify({ reason })) } catch { /* diagnostic only */ } }
-    return finishJob(job, { status: 'failed', reason })
+    // MBUNSURE: a record that failed gives its offer back in the same step, so '기록하기' can be pressed again. What must not be remembered or was taken back is not offered again.
+    const again = job.offer && reason !== 'memory_prohibited' && reason !== 'taken_back' ? job.offer : null
+    if (again) holdOffer(again.token, again)
+    return finishJob(job, { status: 'failed', reason, ...(again ? { retry: true } : {}) })
   }
 
   async function run(job, entry, turn) {
@@ -632,6 +649,8 @@ export function createMembrainOntology({ enabled, dreamFor = null, dreamQuestion
       try { const row = target.changeLog().find(item => item?.changeId === patch.changeId); if (row) { const liveGraph = target.readGraph(); line = conflictReceiptText(row, summaryOfRow(row, liveGraph)) ?? MEMBRAIN_AUTO_TEXT.recorded(summaryOfRow(row, liveGraph)); detail = recordDetail(row, { graph: liveGraph }); if (receiptValueOn() && !row.revertedAt) shownValue = recordValue(row, { summary: line }) } } catch { line = null }
       return finishJob(doneJob, line ? { ...patch, receiptText: line, ...(detail ? { receiptDetail: detail } : {}), ...(shownValue ? { receiptValue: shownValue } : {}) } : patch)
     }
+    // The one way into the store: a record the person took back while it was being made (maybeCorrect) is not written any more.
+    const write = (how, input) => { if (job.status !== 'running') throw Object.assign(new Error('Taken back before it was written'), { code: 'TAKEN_BACK' }); return target[how](input) }
     let graph
     try { graph = target.readGraph() } catch { return fail(job, 'store_unreadable') }
     if (!graph) return fail(job, 'no_ontology')
@@ -698,9 +717,9 @@ export function createMembrainOntology({ enabled, dreamFor = null, dreamQuestion
         }
         try {
           refreshIfObservationOnly()
-          const done = target.applyFactNotes({ things: items, ...(privateTo ? { scope: { agentProfileId: privateTo.profileId, agentLabel: privateTo.label } } : {}), provenance, expectedGraphHash })
+          const done = write('applyFactNotes', { things: items, said: entry.message, ...(privateTo ? { scope: { agentProfileId: privateTo.profileId, agentLabel: privateTo.label } } : {}), provenance, expectedGraphHash })
           const created = Number.isInteger(done.createdCount) ? done.createdCount : 0
-          return finish(job, { status: 'done', changeId: done.changeId, doneText: MULTI_THING_TEXT.done(created, Math.max(0, items.length - created)), ...(privateTo ? { scope: 'agent' } : {}) })
+          return finish(job, { status: 'done', changeId: done.changeId, doneText: MULTI_THING_TEXT.done(created, Math.max(0, items.length - created - (done.skippedCount ?? 0))), ...(privateTo ? { scope: 'agent' } : {}) })
         } catch (error) { return fail(job, typeof error?.code === 'string' ? error.code.toLowerCase().slice(0, 60) : 'write_failed') }
       }
       let aboutId = entry.aboutConceptId, newConcept
@@ -748,10 +767,11 @@ export function createMembrainOntology({ enabled, dreamFor = null, dreamQuestion
         const planned = conflictOn() && entry.auto === true && !newConcept && aboutId ? await planConflict({ graph, aboutId, scope: privateTo, message: entry.message, client, thresholds, timeoutMs }) : null
         if (entry.valueCorrection && planned?.receipt && (planned.receipt.state !== 'accepted' || !['add', ...CONFLICT_MODES].includes(planned.receipt.value))) return fail(job, 'uncertain')
         const marked = planned && CONFLICT_MODES.includes(planned.mode) && Array.isArray(planned.priors) && planned.priors.length > 0
+        if (marked && planned.mode === 'replace' && correctionFirstOn()) correctionLog.replaces(turn.conversationId, entry.message.trim(), planned.priors.map(item => item.id)) // should the write below fail, what it replaces is known
         const baseWritten = judged ? { ...provenance, judged } : provenance
         const written = splitEvidence ? { ...baseWritten, evidence: splitEvidence } : baseWritten
         refreshIfObservationOnly()
-        const done = target.applyFactNote({ ...(newConcept ? { newConcept } : { aboutConceptId: aboutId }), label, text: entry.message, ...(splitDisplayFact ? { displayFact: splitDisplayFact } : {}), ...(privateTo ? { scope: { agentProfileId: privateTo.profileId, agentLabel: privateTo.label } } : {}), provenance: marked ? { ...written, conflict: planned.mode } : written, expectedGraphHash,
+        const done = write('applyFactNote', { ...(newConcept ? { newConcept } : { aboutConceptId: aboutId }), label, text: entry.message, said: entry.message, ...(splitDisplayFact ? { displayFact: splitDisplayFact } : {}), ...(privateTo ? { scope: { agentProfileId: privateTo.profileId, agentLabel: privateTo.label } } : {}), provenance: marked ? { ...written, conflict: planned.mode } : written, expectedGraphHash,
           ...(marked ? { conflict: { mode: planned.mode, priors: planned.priors.map(item => ({ id: item.id, source: item.source })) } } : {}) })
         return finish(job, { status: 'done', changeId: done.changeId, ...(privateTo ? { scope: 'agent' } : {}) })
       } catch (error) { return fail(job, typeof error?.code === 'string' ? error.code.toLowerCase().slice(0, 60) : 'write_failed') }
@@ -791,7 +811,7 @@ export function createMembrainOntology({ enabled, dreamFor = null, dreamQuestion
         return fail(job, checked.reason)
       }
       try {
-        const done = target.applySnapshotCreate({ ...createWrite({ mode: entry.mode, subjectId: entry.subjectId, subjectLabel: entry.subjectLabel, draft: checked.draft, plannedTime: withTime && entry.mode === 'plan' ? entry.plannedTime : null, pastTime: withTime && entry.mode === 'past' ? entry.pastTime : null, ...(removed.length ? { drop: entry.drop } : {}) }), provenance, expectedGraphHash: entry.graphHash })
+        const done = write('applySnapshotCreate', { ...createWrite({ mode: entry.mode, subjectId: entry.subjectId, subjectLabel: entry.subjectLabel, draft: checked.draft, plannedTime: withTime && entry.mode === 'plan' ? entry.plannedTime : null, pastTime: withTime && entry.mode === 'past' ? entry.pastTime : null, ...(removed.length ? { drop: entry.drop } : {}) }), provenance, expectedGraphHash: entry.graphHash })
         return finish(job, { status: 'done', changeId: done.changeId })
       } catch (error) { return fail(job, typeof error?.code === 'string' ? error.code.toLowerCase().slice(0, 60) : 'write_failed') }
     }
@@ -826,11 +846,11 @@ export function createMembrainOntology({ enabled, dreamFor = null, dreamQuestion
         const plan = graph.snapshots.find(item => item.snapshotId === entry.snapshotId)
         if (!plan) return fail(job, 'snapshot_missing')
         const name = privateTo.label ?? AGENT_SCOPE_TEXT.unknownAgent
-        const noted = target.applyAgentNote({ agentProfileId: privateTo.profileId, agentLabel: privateTo.label, snapshotId: entry.snapshotId, kind: entry.kind,
+        const noted = write('applyAgentNote', { agentProfileId: privateTo.profileId, agentLabel: privateTo.label, snapshotId: entry.snapshotId, kind: entry.kind,
           label: AGENT_SCOPE_TEXT.noteLabel(entry.title, name), body: body ?? AGENT_SCOPE_TEXT.cancelBody(entry.title), provenance, expectedGraphHash: entry.graphHash })
         return finish(job, { status: 'done', changeId: noted.changeId, scope: 'agent' })
       }
-      const done = target.applySnapshotTransition({ kind: entry.kind, snapshotId: entry.snapshotId, ...(structureWrite ? { structure: structureWrite } : {}), ...(planTimeOn() && entry.kind === 'change' && entry.plannedTime ? { plannedTime: entry.plannedTime } : {}), ...(body !== undefined ? { body } : {}), provenance, expectedGraphHash: entry.graphHash })
+      const done = write('applySnapshotTransition', { kind: entry.kind, snapshotId: entry.snapshotId, ...(structureWrite ? { structure: structureWrite } : {}), ...(planTimeOn() && entry.kind === 'change' && entry.plannedTime ? { plannedTime: entry.plannedTime } : {}), ...(body !== undefined ? { body } : {}), provenance, expectedGraphHash: entry.graphHash })
       return finish(job, { status: 'done', changeId: done.changeId })
     } catch (error) { return fail(job, typeof error?.code === 'string' ? error.code.toLowerCase().slice(0, 60) : 'write_failed') }
   }
@@ -840,11 +860,12 @@ export function createMembrainOntology({ enabled, dreamFor = null, dreamQuestion
     if (!on()) return { status: 'disabled' }
     const entry = pending.get(proposalId)
     if (!entry) return { status: 'unknown_proposal' }
+    // Review (round j): a confirmation for another conversation than the one the proposal came from does not run that conversation's engine or expose its jobId.
+    const given = turnOf(turn)
+    const ownerConvId = entry.turn.conversationId || entry.turnUsed?.conversationId || ''
+    if (given.conversationId && ownerConvId && given.conversationId !== ownerConvId) return { status: 'turn_mismatch' }
     if (entry.confirmedJob) return { status: 'running', jobId: entry.confirmedJob }
     if (now() - entry.createdAt > PROPOSAL_TTL_MS) { pending.delete(proposalId); return { status: 'expired' } }
-    // Review (round j): a confirmation for another conversation than the one the proposal came from does not run that conversation's engine.
-    const given = turnOf(turn)
-    if (given.conversationId && entry.turn.conversationId && given.conversationId !== entry.turn.conversationId) return { status: 'turn_mismatch' }
     const jobId = `job-${randomUUID()}`
     const job = { jobId, status: 'running', proposalId, kind: entry.kind, confirmationId: `conf-${randomUUID()}`, startedAt: new Date(now()).toISOString() }
     entry.confirmedJob = jobId
@@ -864,15 +885,19 @@ export function createMembrainOntology({ enabled, dreamFor = null, dreamQuestion
   const autoOn = () => { try { return on() && (typeof auto === 'function' ? auto() : auto) === true } catch { return false } }
   // Round o (lane ONTOCONFLICT, flag EGDESK_MEMBRAIN_CONFLICT, default off; only with the AUTO flag): an automatic fact about a thing that already has a recorded value asks one question (replace / add / conflict).
   const conflictOn = () => { try { return autoOn() && (typeof conflict === 'function' ? conflict() : conflict) === true } catch { return false } }
+  // Flag EGDESK_MEMBRAIN_CORRECTION_FIRST (default off; only with the AUTO flag): the messages of each conversation whose record is not finished, so the next answer can start from the person's words.
+  const correctionFirstOn = () => { try { return autoOn() && (typeof correctionFirst === 'function' ? correctionFirst() : correctionFirst) === true } catch { return false } }
+  const correctionLog = createCorrectionLog({ now: () => { const at = Number(now()); return Number.isFinite(at) ? at : Date.now() } })
   const jobPromises = new Map() // jobId → in-flight run promise (awaited briefly on immediate cancel)
   const autoLog = new Map() // conversationId → { jobId, title, kind, message, hash, seen: Set, turns }
   const autoAnswers = new Map() // `${conversationId}/${hash}` → the answer already given to a cancelling/forbidding message (a reload asks again)
   const pendingCorrections = new Map() // `${conversationId}/${hash}` → AUTO_CORRECT revert executed pre-turn, waiting for proposeBase
+  const pendingSharedForbid = new Map() // conversationId → the question about the memory everyone reads that waits for the next message: { factIds, aboutLabel, agentProfileId, requestId, hash, expiresAt }. Never the value.
   const forbidSeen = new Map() // `${conversationId || ''}/${hash}` → true once membrain_forbid_intent was already judged for this turn
-  async function waitJobReady(jobId) {
+  async function waitJobReady(jobId, from = performance.now()) { // from: when the wait counts from
     const inflight = jobPromises.get(jobId)
     if (!inflight) return
-    const waitMs = Math.min(Number.isFinite(timeoutMs) ? timeoutMs : 1500, 1500)
+    const waitMs = Math.max(0, Math.min(Number.isFinite(timeoutMs) ? timeoutMs : 1500, 1500) - (performance.now() - from))
     let timer = null
     try {
       await Promise.race([inflight, new Promise(resolve => { timer = setTimeout(resolve, waitMs); timer.unref?.() })])
@@ -919,7 +944,88 @@ export function createMembrainOntology({ enabled, dreamFor = null, dreamQuestion
     if (!entry || (retryFailed && requestId && entry.requestId && entry.requestId !== requestId)) return null
     return entry.answer
   }
-  async function maybeCorrect(args, { retryFailed = false } = {}) {
+  // The runs of this conversation. None when they cannot be read: then no answer is known to have asked anything.
+  const runsIn = conversationId => { try { const runs = runsOf?.(conversationId); return Array.isArray(runs) ? runs : [] } catch { return [] } }
+  // An Agent's own memory was forgotten or taken back, and the memory everyone reads holds the same value on its own: that one stays, and the person is asked. Only the reading before the
+  // turn asks (after the answer nobody could), and only their very next message to that Agent answers; whatever else it says, the question is over.
+  function askAboutShared(args, { factIds, aboutLabel, hash }) {
+    const conversationId = turnOf(args.turn).conversationId
+    if (!conversationId && typeof args.onBound !== 'function') return false
+    const entry = { factIds, aboutLabel, agentProfileId: args.agent.profileId, requestId: args.requestId ?? null, askedBy: args.requestId ?? null, hash, expiresAt: now() + SHARED_FORBID_TTL_MS } // askedBy: the message whose answer asks
+    const save = id => { pendingSharedForbid.delete(id); pendingSharedForbid.set(id, entry); trim(pendingSharedForbid, MAX_PENDING) }
+    if (conversationId) save(conversationId); else args.onBound(save)
+    return true
+  }
+  function takeSharedForbid(args) {
+    for (const [id, entry] of pendingSharedForbid) if (entry.expiresAt <= now()) pendingSharedForbid.delete(id)
+    const conversationId = turnOf(args.turn).conversationId, waiting = pendingSharedForbid.get(conversationId)
+    if (!waiting) return null
+    // the request itself again, sent or typed to the same Agent (its answer may never have come): not a yes, the person is asked again, by the answer to this one
+    if (waiting.hash === sha(String(args.message ?? '').trim()) && args.agent?.profileId === waiting.agentProfileId) {
+      waiting.expiresAt = now() + SHARED_FORBID_TTL_MS
+      if (args.requestId) waiting.askedBy = args.requestId
+      return { ...waiting, again: true }
+    }
+    pendingSharedForbid.delete(conversationId)
+    return waiting
+  }
+  // null: not an answer (the message is read as any other). { unclear }: it may have been one, nothing was done. When the answer before did not ask (it failed, was stopped, left the question out),
+  // a yes removes nothing and is told so; any other message had nothing to do with a question the person never saw.
+  async function maybeSharedForbidFollowup(args, waiting) {
+    if (!waiting || waiting.again || !scopeOn() || args.agent?.profileId !== waiting.agentProfileId) return null
+    const asked = resting() ? { status: 'fallback' } : await askSharedForbidFollowup({ message: args.message, aboutLabel: waiting.aboutLabel, client, thresholds })
+    const out = { action: 'forbid', summary: waiting.aboutLabel, receipt: asked.receipt }
+    const wasAsked = Boolean(waiting.askedBy) && runsIn(turnOf(args.turn).conversationId).some(run => run?.requestId === waiting.askedBy && askedSharedForbid(run))
+    if (!wasAsked) return asked.status === SHARED_FORBID_DELETE ? { ...out, unclear: true } : null
+    if (asked.status === SHARED_FORBID_OTHER) return null
+    if (asked.status === SHARED_FORBID_KEEP) return { ...out, verdict: 'shared_kept' }
+    if (asked.status !== SHARED_FORBID_DELETE) return { ...out, unclear: true }
+    const target = await activeStore()
+    if (!target || typeof target.applyMemoryForbid !== 'function') return { ...out, verdict: 'forbid_failed', reason: 'store_unavailable' }
+    try {
+      let done = null
+      // Removed or corrected since it was asked: not what the person said yes to any more. Read once: the first one forgotten hides another of the same words from the readers, and that one must go too.
+      for (const factId of standingCommonFactIds(target.readGraph(), waiting.factIds)) {
+        done = target.applyMemoryForbid({ factId, scope: null, provenance: { turn: turnOf(args.turn), confirmedByPerson: true, sharedForbidConfirmed: true } })
+      }
+      return done ? { ...out, verdict: 'forbidden', changeId: done.changeId, targetId: done.targetId } : { ...out, verdict: 'shared_gone' }
+    } catch (error) {
+      return { ...out, verdict: 'forbid_failed', reason: typeof error?.code === 'string' ? error.code.toLowerCase().slice(0, 60) : 'forbid_failed' }
+    }
+  }
+  // "네" is said again and again: what it did stands for that one message only, not for a later one with the same words.
+  // The reading after the answer knows only its run: the run says which message it answered. (Without runsOf the first run that asks is taken for it.)
+  function dropOldSharedAnswer(conversationId, hash, { requestId = null, runId = null }) {
+    const key = `${conversationId}/${hash}`, entry = autoAnswers.get(key)
+    if (!entry?.shared) return
+    const known = typeof runsOf === 'function', of = requestId ?? (known && runId !== null ? runsIn(conversationId).find(run => run?.runId === runId)?.requestId : null)
+    if (of ? entry.requestId !== of : known || runId === null || (entry.runId ??= runId) !== runId) autoAnswers.delete(key)
+  }
+  // Before the answer, right after a record this message could take back: whether the message asks to forget is read beside the question about that record, and the record goes on being written
+  // meanwhile. An ordinary message then waits for one reading instead of one after another; each has its whole time, and only a message that takes something back waits for the record (ready, counted from here). null: nothing to put side by side.
+  // The question about forgetting is not cut off when the record is taken back first: it was sent and is paid for either way, nothing reads its answer, and it ends by itself; cutting it would only close a connection the next questions can use again.
+  function readBeside(args, hash, correctId) { // correctId: the message maybeCorrect is asked as
+    const conversationId = turnOf(args.turn).conversationId, key = `${conversationId}/${hash}`, record = autoLog.get(conversationId)
+    if (!client || !record || record.hash === hash || record.seen.has(hash) || resting() || pendingCorrections.has(key) || forbidWasRead(key, args.requestId ?? null, true)) return null
+    if ([args.requestId, correctId].some(id => cachedMemoryAnswer(conversationId, hash, { requestId: id ?? null, retryFailed: true }))) return null
+    const from = performance.now()
+    return { intent: askForbidIntent({ message: args.message, client, thresholds }), ready: () => waitJobReady(record.jobId, from) }
+  }
+  const forbidWasRead = (key, reqId, retryFailed) => { const seen = forbidSeen.get(key); return Boolean(seen) && (!retryFailed || !reqId || seen === reqId) }
+  // A correction is not a cancellation. With fact replacement enabled, preserve the source
+  // until the fact target and relation are judged; this also preserves it on uncertainty.
+  const takesBack = (verdict, record) => verdict.status === AUTO_CANCEL || (verdict.status === AUTO_CORRECT && !(record.kind === 'fact' && factsOn() && changeFactOn() && conflictOn()))
+  // Whoever writes memories later from the same turns (egdesk-memory-upkeep.mjs) is told which ones the person settled: taken back, asked to forget or not to remember. Nobody listens unless the bridge connects it.
+  let turnSettled = null
+  const settled = turn => { try { turnSettled?.(turn) } catch { /* what the person asked is done either way */ } }
+  // The message that asked for it. Before the answer its turn has no id of its own yet: there it is known by its request, and in a new conversation only once that one has its id.
+  const askSettled = args => {
+    if (!turnSettled) return
+    const { conversationId, runId } = turnOf(args.turn), tell = id => settled({ conversationId: id, ...(args.requestId ? { requestId: args.requestId } : { runId }) })
+    if (conversationId) tell(conversationId); else args.onBound?.(tell)
+  }
+  const stillCommon = async ids => { try { return standingCommonFactIds((await activeStore())?.readGraph(), ids) } catch { return [] } }
+  async function maybeCorrect(args, { retryFailed = false, askShared = false, beside = null } = {}) {
     const conversationId = turnOf(args.turn).conversationId
     const text = typeof args.message === 'string' ? args.message.trim() : ''
     if (!text || text.length > 4000) return null
@@ -936,27 +1042,47 @@ export function createMembrainOntology({ enabled, dreamFor = null, dreamQuestion
     const record = autoLog.get(conversationId)
     if (!record || hash === record.hash) return null
     if (record.seen.has(hash)) return null
-    let job = jobs.get(record.jobId)
-    if (job?.status === 'running') { await waitJobReady(record.jobId); job = jobs.get(record.jobId) }
+    let early = null
+    const writing = () => jobs.get(record.jobId)?.status === 'running'
+    if (writing() && !beside) await waitJobReady(record.jobId)
+    if (writing()) { // asked while it is being written, on the words it is made of; what was not clear before the answer is asked again after it
+      if (resting() || record.turns >= AUTO_CORRECTION_TURNS) return null
+      early = await askCorrection({ record, message: text, client, thresholds })
+      if (!takesBack(early, record)) {
+        if (early.status === AUTO_KEEP || early.status === AUTO_CORRECT) { record.seen.add(hash); record.turns += 1 }
+        return null
+      }
+      await beside?.ready()
+      if (writing()) { // Its engine may take up to JOB_TIMEOUT_MS. It is stopped here, so that the words are carried out now and are never taken for something older (maybeForbid), before the answer or after it.
+        finishJob(jobs.get(record.jobId), { status: 'failed', reason: 'taken_back' }); settled(record.turn)
+        autoLog.delete(conversationId); correctionLog.settled(conversationId, record.message)
+        return { verdict: early.status, action: 'revert', summary: record.title ?? '', receipt: early.receipt }
+      }
+    }
+    const job = jobs.get(record.jobId)
     if (job?.status === 'failed') { autoLog.delete(conversationId); return null }
     if (!job || job.status !== 'done' || !job.changeId || resting()) return null
     record.seen.add(hash); record.turns += 1
     if (record.turns > AUTO_CORRECTION_TURNS) { autoLog.delete(conversationId); return null }
     const details = await resolveRecordDetails(record, job.changeId)
     const askRecord = details.title && !record.title ? { ...record, title: details.title } : record
-    const verdict = await askCorrection({ record: askRecord, message: text, client, thresholds })
-    if (verdict.status !== AUTO_CANCEL && verdict.status !== AUTO_CORRECT) return null
-    // A correction is not a cancellation. With fact replacement enabled, preserve the source
-    // until the fact target and relation are judged; this also preserves it on uncertainty.
-    if (verdict.status === AUTO_CORRECT && record.kind === 'fact' && factsOn() && changeFactOn() && conflictOn()) return null
+    const verdict = early ?? await askCorrection({ record: askRecord, message: text, client, thresholds })
+    if (!takesBack(verdict, record)) return null
+    let sharedIds = []
+    if (askShared && verdict.status === AUTO_CANCEL && scopeOn() && args.agent?.profileId) {
+      try {
+        const graph = (await activeStore())?.readGraph(), row = graph?.membrainLog?.find(item => item?.changeId === job.changeId)
+        sharedIds = sameCommonFactIds(graphForAgent(graph, args.agent.profileId), (row?.added ?? []).map(item => item?.key))
+      } catch { /* nothing is asked */ }
+    }
     const reverted = await revertById(job.changeId)
     if (!reverted.ok) {
       return { verdict: 'revert_failed', action: 'revert', changeId: job.changeId, reason: reverted.reason, summary: details.summary, receipt: verdict.receipt }
     }
-    autoLog.delete(conversationId)
-    return { verdict: verdict.status, action: 'revert', changeId: job.changeId, summary: details.summary, receipt: verdict.receipt }
+    settled(record.turn); autoLog.delete(conversationId)
+    return { verdict: verdict.status, action: 'revert', changeId: job.changeId, summary: details.summary, receipt: verdict.receipt, ...(sharedIds.length ? { shared: { factIds: await stillCommon(sharedIds), aboutLabel: details.title ?? '' } } : {}) }
   }
-  async function maybeForbid(args, { retryFailed = false } = {}) {
+  async function maybeForbid(args, { retryFailed = false, onNotAsked = null, askShared = false, beside = null } = {}) {
     const conversationId = turnOf(args.turn).conversationId
     const text = typeof args.message === 'string' ? args.message.trim() : ''
     if (!text || text.length > 4000 || resting()) return null
@@ -964,9 +1090,8 @@ export function createMembrainOntology({ enabled, dreamFor = null, dreamQuestion
     const reqId = args.requestId ?? null
     const answered = cachedMemoryAnswer(conversationId, hash, { requestId: reqId, retryFailed })
     if (answered) return { answered }
-    const seenKey = `${conversationId || ''}/${hash}`
-    const prevSeen = conversationId && forbidSeen.get(seenKey)
-    if (prevSeen && (!retryFailed || !reqId || prevSeen === reqId)) return null
+    if (conversationId && forbidWasRead(`${conversationId}/${hash}`, reqId, retryFailed)) return null
+    if (beside && (await beside.intent).status === AUTO_FORBID) await beside.ready() // what is being written may be what is to be forgotten
     const target = await activeStore()
     let graph = null
     try { graph = target ? target.readGraph() : null } catch { graph = null }
@@ -988,7 +1113,8 @@ export function createMembrainOntology({ enabled, dreamFor = null, dreamQuestion
           rawText: typeof node.value === 'string' ? node.value.trim() : '',
         }
       })
-    const verdict = await askMemoryForbid({ message: text, facts, client, thresholds })
+    const verdict = await askMemoryForbid({ message: text, facts, client, thresholds, ...(beside ? { intent: beside.intent } : {}) })
+    if (verdict.status === 'none') onNotAsked?.()
     const mark = id => { forbidSeen.set(`${id}/${hash}`, reqId || true); trim(forbidSeen, MAX_PENDING * 2) }
     if (conversationId) mark(conversationId); else args.onBound?.(mark)
     if (verdict.status === AUTO_FORBID_DO_NOT_RECORD) {
@@ -1002,6 +1128,7 @@ export function createMembrainOntology({ enabled, dreamFor = null, dreamQuestion
         return { verdict: 'forbid_failed', action: 'forbid', targetId: verdict.target.id, reason: 'store_unavailable', summary, receipt: verdict.receipt }
       }
       try {
+        const sharedIds = askShared && owner ? sameCommonFactIds(scopedGraph, [verdict.target.id]) : []
         const done = target.applyMemoryForbid({
           factId: verdict.target.id,
           // With scoping off, keep the original common and private choices for an explicit turn Agent.
@@ -1013,7 +1140,7 @@ export function createMembrainOntology({ enabled, dreamFor = null, dreamQuestion
           const recJob = rec ? jobs.get(rec.jobId) : null
           if (recJob?.changeId === done.revertedChangeId) autoLog.delete(conversationId)
         }
-        return { verdict: 'forbidden', action: 'forbid', changeId: done.changeId, targetId: verdict.target.id, summary, receipt: verdict.receipt }
+        return { verdict: 'forbidden', action: 'forbid', changeId: done.changeId, targetId: verdict.target.id, summary, receipt: verdict.receipt, ...(sharedIds.length ? { shared: { factIds: await stillCommon(sharedIds), aboutLabel: summary } } : {}) }
       } catch (error) {
         return { verdict: 'forbid_failed', action: 'forbid', targetId: verdict.target.id, reason: typeof error?.code === 'string' ? error.code.toLowerCase().slice(0, 60) : 'forbid_failed', summary, receipt: verdict.receipt }
       }
@@ -1023,7 +1150,10 @@ export function createMembrainOntology({ enabled, dreamFor = null, dreamQuestion
     }
     return null
   }
+  // args.onForgetRead (only the caller with EGDESK_AGENT_PROJECTS gives it; the answer is the same with and without it): what this message was read as, told once.
+  // A reason: the person asked to forget or not to remember, and the memory has nothing that says so. null: they did not ask, or it was carried out. Not told at all: nothing judged the message.
   async function handlePreTurn(args = {}) {
+    const waiting = takeSharedForbid(args) // whatever becomes of this message below, it was the next one
     if (dreamFor?.(args.turn) || !autoOn()) return null
     args = await resolveAutoAgent(args)
     if (!args) return null
@@ -1032,19 +1162,41 @@ export function createMembrainOntology({ enabled, dreamFor = null, dreamQuestion
     if (!text || text.length > 4000) return null
     const hash = sha(text)
     const reqId = args.requestId ?? null
-    const fixed = (await maybeCorrect(args, { retryFailed: true })) ?? (await maybeForbid(args, { retryFailed: true }))
+    let notAsked = false
+    const askShared = args.boardTurn !== true // in a Board room the next message may be meant for another Agent: there only the Agent's own memory goes, as ever, and nothing is asked
+    dropOldSharedAnswer(conversationId, hash, { requestId: reqId })
+    const followup = await maybeSharedForbidFollowup(args, waiting)
+    const cache = answer => { if (fixed !== followup) return cacheMemoryAnswer(conversationId, hash, answer, reqId, args.onBound); autoAnswers.set(`${conversationId}/${hash}`, { answer, requestId: reqId, shared: true }); trim(autoAnswers, MAX_PENDING) }
+    const beside = followup?.verdict ? null : readBeside(args, hash, waiting?.again ? waiting.requestId : args.requestId)
+    const fixed = followup?.verdict ? followup : (await maybeCorrect(waiting?.again ? { ...args, requestId: waiting.requestId } : args, { retryFailed: true, askShared, beside })) ?? (await maybeForbid(args, { retryFailed: true, onNotAsked: () => { notAsked = true }, askShared, beside }))
+    if (fixed && fixed.verdict !== AUTO_CORRECT) askSettled(args)
+    if (fixed || notAsked) {
+      const read = fixed?.answered?.reason === 'forbid_do_not_record' ? 'do_not_record' : fixed?.verdict ?? fixed?.answered?.status
+      args.onForgetRead?.(['do_not_record', 'forbid_failed', 'revert_failed'].includes(read) ? read : null)
+    }
+    if (correctionFirstOn()) {
+      if (!fixed || fixed.verdict === AUTO_CORRECT) {
+        const note = id => correctionLog.sent(id, text, { requestId: reqId })
+        if (conversationId) note(conversationId); else args.onBound?.(note)
+      } else if (fixed.answered?.reason !== 'forbid_do_not_record' && fixed.verdict !== 'shared_kept' && fixed.answered?.reason !== 'shared_forbid_kept') correctionLog.clearAll() // asked to forget or to undo, done or not
+    }
     if (!fixed || fixed.answered) {
       const prev = fixed?.answered
-      if (!prev) return null
-      const status = prev.forbidden ? 'forbidden' : prev.status
+      if (!prev) return followup?.unclear ? { status: 'shared_unclear', action: 'forbid', summary: followup.summary, contextBlock: memoryActionResultBlock({ status: 'shared_unclear', summary: followup.summary }) } : null
+      const status = prev.forbidden ? 'forbidden' : SHARED_ANSWERS.get(prev.reason) ?? prev.status
       const action = prev.action || (prev.forbidden ? 'forbid' : 'revert')
-      const block = memoryActionResultBlock({ status, action, summary: prev.summary || '', reason: prev.reason || '' })
+      const block = memoryActionResultBlock({ status, action, summary: prev.summary || '', reason: prev.reason || '', sharedPending: prev.sharedPending })
       return block ? { ...prev, status, action, contextBlock: block } : null
     }
+    if (fixed.verdict === 'shared_kept' || fixed.verdict === 'shared_gone') {
+      cache({ status: 'none', reason: fixed.verdict === 'shared_kept' ? 'shared_forbid_kept' : 'shared_forbid_gone', receipt: fixed.receipt })
+      return { status: fixed.verdict, action: 'forbid', summary: fixed.summary, contextBlock: memoryActionResultBlock({ status: fixed.verdict, summary: fixed.summary }) }
+    }
+    const sharedPending = fixed.shared?.factIds.length && askAboutShared(args, { ...fixed.shared, hash }) ? { sharedPending: true } : {}
     if (fixed.verdict === AUTO_CANCEL) {
-      const answer = { status: 'reverted', changeId: fixed.changeId, receiptText: MEMBRAIN_AUTO_TEXT.reverted, receipt: fixed.receipt }
+      const answer = { status: 'reverted', changeId: fixed.changeId, receiptText: MEMBRAIN_AUTO_TEXT.reverted, receipt: fixed.receipt, ...sharedPending }
       cacheMemoryAnswer(conversationId, hash, answer, reqId, args.onBound)
-      return { status: 'reverted', action: 'revert', changeId: fixed.changeId, summary: fixed.summary || '', contextBlock: memoryActionResultBlock({ status: 'reverted', action: 'revert', summary: fixed.summary || '' }) }
+      return { status: 'reverted', action: 'revert', changeId: fixed.changeId, summary: fixed.summary || '', contextBlock: memoryActionResultBlock({ status: 'reverted', action: 'revert', summary: fixed.summary || '', ...sharedPending }) }
     }
     if (fixed.verdict === AUTO_CORRECT) {
       if (conversationId) {
@@ -1054,13 +1206,13 @@ export function createMembrainOntology({ enabled, dreamFor = null, dreamQuestion
       return { status: 'reverted', action: 'revert', changeId: fixed.changeId, summary: fixed.summary || '', contextBlock: memoryActionResultBlock({ status: 'reverted', action: 'revert', summary: fixed.summary || '' }) }
     }
     if (fixed.verdict === 'forbidden') {
-      const answer = { status: 'reverted', forbidden: true, changeId: fixed.changeId, targetId: fixed.targetId, receiptText: MEMBRAIN_AUTO_TEXT.reverted, receipt: fixed.receipt }
-      cacheMemoryAnswer(conversationId, hash, answer, reqId, args.onBound)
-      return { status: 'forbidden', action: 'forbid', changeId: fixed.changeId, targetId: fixed.targetId, summary: fixed.summary || '', contextBlock: memoryActionResultBlock({ status: 'forbidden', action: 'forbid', summary: fixed.summary || '' }) }
+      const answer = { status: 'reverted', forbidden: true, changeId: fixed.changeId, targetId: fixed.targetId, receiptText: MEMBRAIN_AUTO_TEXT.reverted, receipt: fixed.receipt, ...sharedPending }
+      cache(answer)
+      return { status: 'forbidden', action: 'forbid', changeId: fixed.changeId, targetId: fixed.targetId, summary: fixed.summary || '', contextBlock: memoryActionResultBlock({ status: 'forbidden', action: 'forbid', summary: fixed.summary || '', ...sharedPending }) }
     }
     if (fixed.verdict === 'revert_failed' || fixed.verdict === 'forbid_failed') {
       const answer = { status: fixed.verdict, action: fixed.action, reason: fixed.reason, ...(fixed.changeId ? { changeId: fixed.changeId } : {}), ...(fixed.targetId ? { targetId: fixed.targetId } : {}), receipt: fixed.receipt }
-      cacheMemoryAnswer(conversationId, hash, answer, reqId, args.onBound)
+      cache(answer)
       return { ...answer, summary: fixed.summary || '', contextBlock: memoryActionResultBlock({ status: fixed.verdict, action: fixed.action, summary: fixed.summary || '', reason: fixed.reason || '' }) }
     }
     return null
@@ -1077,6 +1229,12 @@ export function createMembrainOntology({ enabled, dreamFor = null, dreamQuestion
     const at = now()
     for (const [token, offer] of offers) if (offer.expires <= at) dropOffer(token)
   }
+  function holdOffer(token, offer) {
+    if (offers.size >= 50) dropOffer(offers.keys().next().value)
+    const timer = setTimeout(() => offers.delete(token), Math.max(0, offer.expires - now())); timer.unref()
+    offers.set(token, { ...offer, timer })
+  }
+  // One press at a time: the offer is away while its record is being made. When nothing was recorded it is held again for the rest of its 30 minutes, and the answer says so (retry).
   async function keep({ token } = {}) {
     if (!unsureOn()) return null
     pruneOffers()
@@ -1092,12 +1250,41 @@ export function createMembrainOntology({ enabled, dreamFor = null, dreamQuestion
       const result = questions.length ? await client.decide({ ...request, questions }) : { usage: null }
       return { ...result, answers: { ...result.answers, statement: { type: 'choice', choice: value, confidence: 1, probabilities: [{ value, probability: 1 }] } } }
     } }
-    const result = await proposeOne({ message, turn, via })
+    let result = null
+    try { result = await proposeOne({ message, turn, via }) } finally { if (!['proposal', 'applied'].includes(result?.status)) holdOffer(token, offer) }
     // A changed graph or another judgment cannot substitute a different record for the one offered.
-    if (!forced || result.kind !== 'create' || result.status !== 'proposal') return { status: 'failed' }
-    return autoRecord(result, { message, turn }, true)
+    if (!forced || result.kind !== 'create' || result.status !== 'proposal') return { status: 'failed', ...(offers.has(token) ? { retry: true } : {}) }
+    const out = autoRecord(result, { message, turn }, true), job = jobs.get(out.jobId)
+    if (job?.status === 'running') job.offer = { ...offer, token }
+    return out
   }
+  // The words of this message stand in for its record until the record ends (flag EGDESK_MEMBRAIN_CORRECTION_FIRST); one that states nothing to remember ends at once.
   async function propose(args = {}) {
+    if (!correctionFirstOn() || oneTimeOf?.(args.turn) || dreamFor?.(args.turn)) return proposeTurn(args)
+    const asked = turnOf(args.turn), text = typeof args.message === 'string' ? args.message.trim() : ''
+    correctionLog.heard(asked.conversationId, text, asked)
+    const end = keep => correctionLog.settled(asked.conversationId, text, keep)
+    let out
+    try { out = await proposeTurn(args) } catch (error) { end(true); throw error }
+    const job = out?.auto === true && out.jobId ? jobPromises.get(out.jobId) : null
+    if (job) void job.then(() => end(jobs.get(out.jobId)?.status !== 'done'))
+    else if (out?.jobId) end(jobs.get(out.jobId)?.status !== 'done')
+    else end(out?.status === 'fallback' || out?.reason === 'provider_fallback' || correctionLog.isUnclear(asked.conversationId, text))
+    return out
+  }
+  // What the next answer of this conversation starts from: the words whose record is not finished and the facts a message of this conversation put in the place of another. null while the flag is off.
+  async function corrections({ conversationId, message } = {}) {
+    if (!correctionFirstOn()) return null
+    const id = typeof conversationId === 'string' ? conversationId : ''
+    if (!id) return []
+    const waiting = correctionLog.open(id, typeof message === 'string' ? message.trim() : '') // before the graph: a record that ends in between is told twice, never missed
+    let graph = null
+    try { graph = (await activeStore())?.readGraph() ?? null } catch { graph = null }
+    return correctionsForTurn({ waiting, recorded: recordedCorrections(graph, id) })
+  }
+  async function proposeTurn(args = {}) {
+    // A conversation started without saved history: its text goes to no judge of memory, and the screen says nothing about it.
+    if (oneTimeOf?.(args.turn)) return { status: 'skipped', reason: 'one_time' }
     if (dreamFor?.(args.turn)) return { status: 'rest' }
     if (!autoOn()) return proposeBase(args)
     args = await resolveAutoAgent(args)
@@ -1105,8 +1292,12 @@ export function createMembrainOntology({ enabled, dreamFor = null, dreamQuestion
     const conversationId = turnOf(args.turn).conversationId
     const text = typeof args.message === 'string' ? args.message.trim() : ''
     const hash = text ? sha(text) : ''
+    if (pendingSharedForbid.has(conversationId) && pendingSharedForbid.get(conversationId).hash !== hash) pendingSharedForbid.delete(conversationId) // another message was answered in between without a reading before it
+    dropOldSharedAnswer(conversationId, hash, { runId: turnOf(args.turn).runId })
     const fixed = (await maybeCorrect(args)) ?? (await maybeForbid(args))
+    if (fixed && fixed.verdict !== AUTO_CORRECT) askSettled({ ...args, requestId: null })
     if (fixed?.answered) return fixed.answered
+    if (fixed && fixed.verdict !== AUTO_CORRECT) correctionLog.clearAll()
     if (fixed?.verdict === AUTO_CANCEL) {
       const answer = { status: 'reverted', changeId: fixed.changeId, receiptText: MEMBRAIN_AUTO_TEXT.reverted, receipt: fixed.receipt }
       cacheMemoryAnswer(conversationId, hash, answer)
@@ -1139,9 +1330,7 @@ export function createMembrainOntology({ enabled, dreamFor = null, dreamQuestion
     if (unsureOn() && out.status === 'uncertain' && out.receipt?.useCase === 'membrain.create' && ['plan', 'present', ...(pastOn() ? ['past'] : [])].includes(value)) {
       pruneOffers()
       const token = randomUUID()
-      if (offers.size >= 50) dropOffer(offers.keys().next().value)
-      const timer = setTimeout(() => offers.delete(token), offerLifetime); timer.unref()
-      offers.set(token, { message: args.message, turn: turnOf(args.turn), value, expires: now() + offerLifetime, timer })
+      holdOffer(token, { message: args.message, turn: turnOf(args.turn), value, expires: now() + offerLifetime })
       return { ...out, unsure: { token, value } }
     }
     return out
@@ -1158,7 +1347,7 @@ export function createMembrainOntology({ enabled, dreamFor = null, dreamQuestion
       const started = confirm({ proposalId: result.proposalId, turn: args.turn })
       if (started.status === 'running' && started.jobId) {
         const text = String(args.message).trim()
-        if (conversationId) autoLog.set(conversationId, { jobId: started.jobId, title: entry?.title ?? null, kind: entry?.kind, message: entry?.message ?? text, hash: sha(text), seen: new Set(), turns: 0 })
+        if (conversationId) autoLog.set(conversationId, { jobId: started.jobId, title: entry?.title ?? null, kind: entry?.kind, message: entry?.message ?? text, hash: sha(text), seen: new Set(), turns: 0, turn: turnOf(args.turn) })
         out = { ...result, auto: true, jobId: started.jobId, receiptText: MEMBRAIN_AUTO_TEXT.recorded(autoSummary({ title: entry?.title ?? null, kind: entry?.kind, message: entry?.message ?? text })) }
       }
     }
@@ -1195,10 +1384,11 @@ export function createMembrainOntology({ enabled, dreamFor = null, dreamQuestion
   }
 
   return {
-    propose, confirm, receipts, unsureOn, keep, handlePreTurn,
+    onTurnSettled: listener => { turnSettled = typeof listener === 'function' ? listener : null }, // flag EGDESK_MEMORY_UPKEEP
+    propose, confirm, receipts, unsureOn, keep, handlePreTurn, corrections, forgetConversation: id => { correctionLog.clear(id); pendingSharedForbid.delete(id) }, forgetWaiting: () => correctionLog.clearAll(),
     // Lane ONTOLINK: while AUTO is on the graph the window reads is marked, so a log row may link back to the answer that recorded it (provenance.turn, already stored)
     recordLinks: () => autoOn(),
-    job: jobId => { const job = jobs.get(jobId); return job ? { jobId: job.jobId, status: job.status, kind: job.kind, ...(job.reason ? { reason: job.reason } : {}), ...(job.reasonDetail ? { reasonDetail: job.reasonDetail } : {}), ...(job.changeId ? { changeId: job.changeId } : {}), ...(job.doneText ? { doneText: job.doneText } : {}), ...(job.scope ? { scope: job.scope } : {}), ...(job.receiptText ? { receiptText: job.receiptText } : {}), ...(job.receiptDetail ? { receiptDetail: job.receiptDetail } : {}), ...(job.receiptValue ? { receiptValue: job.receiptValue } : {}) } : null },
+    job: jobId => { const job = jobs.get(jobId); return job ? { jobId: job.jobId, status: job.status, kind: job.kind, ...(job.reason ? { reason: job.reason } : {}), ...(job.reasonDetail ? { reasonDetail: job.reasonDetail } : {}), ...(job.retry ? { retry: true } : {}), ...(job.changeId ? { changeId: job.changeId } : {}), ...(job.doneText ? { doneText: job.doneText } : {}), ...(job.scope ? { scope: job.scope } : {}), ...(job.receiptText ? { receiptText: job.receiptText } : {}), ...(job.receiptDetail ? { receiptDetail: job.receiptDetail } : {}), ...(job.receiptValue ? { receiptValue: job.receiptValue } : {}) } : null },
     async revert({ changeId } = {}) {
       if (!on()) return { status: 'disabled' }
       const target = await activeStore()

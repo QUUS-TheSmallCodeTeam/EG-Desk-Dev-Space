@@ -154,6 +154,8 @@ Codex 연결이 유효하면 작성기에 바로 입력할 수 있다. Agent를 
 설정하는 절차는 첫 요청의 필수 단계가 아니다. 기본 Codex에는 사용자 생성 Agent의
 인격체 설정이나 생각 버블을 먼저 붙이지 않으며, 일반 대화·진행·결과 표시를 제공한다.
 연결이 만료됐으면 같은 화면에 `[Codex 다시 연결]`과 전송 제한 이유를 표시한다.
+스위치 ON 기준 오른쪽 Agent 대화·프로젝트 맡기기 설계 정본은
+[오른쪽에서 Agent에게 말 걸기](../../apps/firefox-ui-demo/docs/design/EGDESK_SIDE_AGENT_CHAT.md)를 따른다(기본 꺼짐 상태에서는 기존 왼쪽/캔버스 채팅 흐름을 유지한다).
 
 사용자가 Agent를 만들면 이름·역할·personality를 가진 담당자 방과 생각 공간이 추가된다.
 `[방 목록]`에서 기본 Codex와 만든 Agent의 방을 구별해 고른다. Agent 생성 자체는
@@ -893,7 +895,7 @@ Firefox 로딩/오류 상태 및 사용 가능한 페이지가 서로 일치한�
 
 **기술 참조**: [Context assembly](./EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md#tech-context-assembly), [Chat·Canvas Answer](./EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md#tech-answer-projection)
 
-**제품 전제**: 기본 Codex 대화와 선택한 Agent의 담당자 방을 구분한다. 담당자 방의 Profile revision은 별도 실행 설정이며 교체해도 방·기억·업무를 합치지 않는다. 공유 대화는 별도 identity·참여자·공유 범위를 갖고 원본 방 전체를 자동 공유하지 않는다.
+**제품 전제**: 기본 Codex 대화와 선택한 Agent의 담당자 방을 구분한다. 담당자 방의 Profile revision은 별도 실행 설정이며 교체해도 방·기억·업무를 합치지 않는다. 공유 대화는 별도 identity·참여자·공유 범위를 갖고 원본 방 전체를 자동 공유하지 않는다. 스위치 ON 기준 오른쪽 Agent 대화·프로젝트 맡기기 설계 정본은 [오른쪽에서 Agent에게 말 걸기](../../apps/firefox-ui-demo/docs/design/EGDESK_SIDE_AGENT_CHAT.md)를 따른다.
 **명세 상태**: 상세 조작·기술 설계 있음; 남은 정책은 연결된 사용자 선택에 따름
 **시작 상태**: Chat에 접근할 수 있고 기존 대화가 전혀 없거나 하나 이상 존재할 수 있다.
 Chat이나 대화를 열었다는 이유만으로 Agent 작업이 시작되지는 않는다.

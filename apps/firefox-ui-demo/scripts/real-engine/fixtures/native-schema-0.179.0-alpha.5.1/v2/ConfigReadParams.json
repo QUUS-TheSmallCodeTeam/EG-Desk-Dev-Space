@@ -1,0 +1,16 @@
+{
+ "$schema": "http://json-schema.org/draft-07/schema#",
+ "properties": {
+  "cwd": {
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "includeLayers": {
+   "type": "boolean"
+  }
+ },
+ "title": "ConfigReadParams",
+ "type": "object"
+}

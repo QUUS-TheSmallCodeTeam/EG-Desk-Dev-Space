@@ -108,7 +108,7 @@ export function waitingAskCount(runs) {
     let total = 0;
     for (const run of Array.isArray(runs) ? runs : []) {
       try {
-        if (run && run.localHistory !== true) total += liveApprovals(run).length + liveQuestions(run).length;
+        if (run && run.localHistory !== true) total += liveApprovals(run).length + liveQuestions(run).length + (run.heldAsk?.state === 'waiting' ? 1 : 0);
       } catch { /* skip unreadable run */ }
     }
     return total;

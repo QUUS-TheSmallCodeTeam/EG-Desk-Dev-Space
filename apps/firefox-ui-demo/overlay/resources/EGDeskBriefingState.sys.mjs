@@ -640,9 +640,26 @@ export function addBriefingCommentRef(refs = [], draft) {
 export function briefingDraftWithout(draft, inserted) {
   const text = typeof draft === 'string' ? draft : '';
   if (typeof inserted !== 'string' || !inserted || !text.includes(inserted)) return text;
-  for (const block of [`\n\n${inserted}`, `${inserted}\n\n`, inserted]) {
-    const at = text.indexOf(block);
-    if (at >= 0) return text.slice(0, at) + text.slice(at + block.length);
+  // Prefer the last boundary-aligned occurrence (preceded by start or \n\n and
+  // followed by end or \n\n) so earlier user-quoted text and edited blocks stay intact.
+  let searchFrom = text.length;
+  while (searchFrom >= 0) {
+    const at = text.lastIndexOf(inserted, searchFrom);
+    if (at < 0) break;
+    const beforeOk = at === 0 || text.slice(at - 2, at) === '\n\n';
+    const afterPos = at + inserted.length;
+    const afterOk = afterPos === text.length || text.slice(afterPos, afterPos + 2) === '\n\n';
+    if (beforeOk && afterOk) {
+      if (at >= 2 && text.slice(at - 2, at) === '\n\n') {
+        const rest = text.slice(afterPos);
+        return at === 2 && rest.startsWith('\n\n') ? rest.slice(2) : text.slice(0, at - 2) + rest;
+      }
+      if (afterPos + 2 <= text.length && text.slice(afterPos, afterPos + 2) === '\n\n') {
+        return text.slice(0, at) + text.slice(afterPos + 2);
+      }
+      return text.slice(0, at) + text.slice(afterPos);
+    }
+    searchFrom = at - 1;
   }
   return text;
 }
@@ -651,12 +668,24 @@ export function removeBriefingCommentRef(refs = [], commentId) {
 }
 // Pinned evidence stays in the draft only while a remaining comment's step
 // points at it (the send path requires every pinned input to have one).
-export function briefingInputsForRefs(inputs = [], refs = [], messages = []) {
+export function briefingInputsForRefs(inputs = [], refs = [], messages = [], { commentSourcesById = null } = {}) {
   const needed = new Set();
   for (const ref of Array.isArray(refs) ? refs : []) {
     const answer = (Array.isArray(messages) ? messages : []).find(item => item?.role === 'assistant' && item.briefing?.id === ref?.briefingId);
     const step = answer?.briefing?.steps?.find(item => item?.id === ref.stepId);
-    for (const target of briefingStepTargets(step)) if (target.sourceId) needed.add(target.sourceId);
+    const stepSourceIds = new Set(briefingStepTargets(step).map(target => target.sourceId).filter(Boolean));
+    const hasSourceMap = Boolean(commentSourcesById && typeof commentSourcesById.has === 'function' && typeof commentSourcesById.get === 'function');
+    const mapSources = hasSourceMap && ref?.commentId && commentSourcesById.has(ref.commentId)
+      ? commentSourcesById.get(ref.commentId)
+      : null;
+    const explicitSources = Array.isArray(mapSources)
+      ? mapSources
+      : (Array.isArray(ref?.sourceIds) ? ref.sourceIds : null);
+    if (Array.isArray(explicitSources)) {
+      for (const id of explicitSources) if (typeof id === 'string' && stepSourceIds.has(id)) needed.add(id);
+    } else {
+      for (const id of stepSourceIds) needed.add(id);
+    }
   }
   return (Array.isArray(inputs) ? inputs : []).filter(reference => needed.has(reference?.sourceId)).map(copy);
 }
@@ -732,6 +761,8 @@ export function createBriefingComments({ session, record, request, current, incl
   const anchor = JSON.stringify([origin.briefing.id, origin.briefing.conversationId, origin.briefing.runId, origin.briefing.answerId, origin.index, step]);
   const unknownMessage = '이전 의견의 저장 여부를 확인하지 못했습니다. 같은 의견으로 저장을 다시 시도할 수 있습니다.';
   let disposed = false, reading = null, listState = 'idle', phase = record.attempt?.phase || 'idle';
+  let mutationEpoch = 0;
+  const resolvedEpochs = new Map();
   let message = phase === 'unknown' ? record.attempt.anchor === anchor ? unknownMessage : '이전 의견의 원래 단계·근거 연결을 확인하지 못해 다시 저장할 수 없습니다.'
     : phase === 'saved' ? `의견 #${record.attempt.receipt.seq}이 저장되어 있습니다.`
     : phase === 'failed' ? '이전 의견을 저장하지 못했습니다. 입력과 연결을 확인해 주세요.' : '';
@@ -741,7 +772,7 @@ export function createBriefingComments({ session, record, request, current, incl
   // request and evidence); a lower one is an older read and never wins. A list
   // read never drops a comment this window knows: one deleted elsewhere leaves
   // when the helper says so for it (BRIEFING_COMMENT_DELETED), or on reopen.
-  const merge = rows => {
+  const merge = (rows, { startedEpoch = null } = {}) => {
     const deleted = record.deletedIds ||= [];
     const combined = new Map((record.comments || []).map(row => [row.id, row]));
     for (const row of rows) {
@@ -751,6 +782,11 @@ export function createBriefingComments({ session, record, request, current, incl
           || !sameSources(prior.sourceIds, row.sourceIds)
           || commentRevision(prior) === commentRevision(row) && prior.text !== row.text)) throw commentFailure();
       if (prior && commentRevision(prior) > commentRevision(row)) continue;
+      if (prior && startedEpoch !== null && (resolvedEpochs.get(row.id) || 0) > startedEpoch
+          && commentRevision(prior) === commentRevision(row)) {
+        combined.set(row.id, { ...row, resolved: prior.resolved, ...(prior.updatedAt !== undefined ? { updatedAt: prior.updatedAt } : {}) });
+        continue;
+      }
       combined.set(row.id, row);
     }
     record.comments = verifiedBriefingComments({ briefingId: origin.briefing.id, comments: [...combined.values()] }, origin);
@@ -780,6 +816,8 @@ export function createBriefingComments({ session, record, request, current, incl
       if (!live()) return false;
       const saved = verifiedBriefingComment(response?.comment, origin);
       if (saved.id !== id || saved.resolved !== resolved) throw commentFailure();
+      mutationEpoch += 1;
+      resolvedEpochs.set(id, mutationEpoch);
       merge([saved]);
       return true;
     } catch (error) {
@@ -815,6 +853,7 @@ export function createBriefingComments({ session, record, request, current, incl
     if (reading) return reading;
     listState = 'loading'; notify();
     reading = (async () => {
+      const startedEpoch = mutationEpoch;
       try {
         const response = await request('GET');
         if (!live()) return false;
@@ -822,7 +861,7 @@ export function createBriefingComments({ session, record, request, current, incl
         const attempt = record.attempt;
         const saved = attempt && rows.find(row => row.clientRequestId === attempt.body.clientRequestId);
         if (saved) verifiedBriefingComment(saved, origin, attempt.body);
-        merge(rows); listState = 'ready';
+        merge(rows, { startedEpoch }); listState = 'ready';
         if (saved && attempt.phase === 'unknown') {
           attempt.phase = 'saved'; attempt.receipt = saved; attempt.recovered = true;
           phase = 'saved'; message = `의견 #${saved.seq} 저장을 확인했습니다. 아래에서 대화 초안에 포함할 수 있습니다.`;
@@ -906,10 +945,15 @@ export function createBriefingComments({ session, record, request, current, incl
   // changes only after the helper's own receipt for this comment. A comment
   // already put in the Chat draft is taken back out first (its old text would
   // otherwise be sent); nothing is sent or re-added automatically.
-  const change = async (id, kind, payload) => {
+  const change = async (id, kind, payload, { expectedRevision = null } = {}) => {
     if (!live()) return false;
     const row = record.comments?.find(item => item.id === id && item.stepId === step.id);
     if (!row || (ownProp(record.resolving, id) && record.resolving[id]) || (ownProp(record.changing, id) && record.changing[id])) return false;
+    if (Number.isSafeInteger(expectedRevision) && expectedRevision > 0 && commentRevision(row) !== expectedRevision) {
+      ensureNullDict(record, 'stateErrors')[id] = '다른 곳에서 먼저 바뀌었습니다. 저장된 의견을 다시 확인해 주세요.';
+      notify();
+      return false;
+    }
     ensureNullDict(record, 'changing')[id] = kind;
     if (record.stateErrors && ownProp(record.stateErrors, id)) delete record.stateErrors[id];
     notify();
@@ -952,18 +996,27 @@ export function createBriefingComments({ session, record, request, current, incl
   const forget = id => {
     record.comments = (record.comments || []).filter(row => row.id !== id);
     (record.deletedIds ||= []).push(id);
+    if (record.attempt?.receipt?.id === id) record.attempt = null;
     if (record.draftErrors && ownProp(record.draftErrors, id)) delete record.draftErrors[id];
   };
-  const editComment = (id, text) => {
+  const editComment = (id, text, options = {}) => {
     const row = record.comments?.find(item => item.id === id && item.stepId === step.id);
     if (!row) return Promise.resolve(false);
+    const expectedRevision = options?.expectedRevision ?? null;
+    if (Number.isSafeInteger(expectedRevision) && expectedRevision > 0 && commentRevision(row) !== expectedRevision) {
+      if (live()) {
+        ensureNullDict(record, 'stateErrors')[id] = '다른 곳에서 먼저 바뀌었습니다. 저장된 의견을 다시 확인해 주세요.';
+        notify();
+      }
+      return Promise.resolve(false);
+    }
     const cleaned = safeBriefingStr(text).trim();
     if (!cleaned || cleaned.length > BRIEFING_COMMENT_MAX) {
       if (live()) { ensureNullDict(record, 'stateErrors')[id] = !cleaned ? '고친 의견을 입력해 주세요.' : `단계 의견은 ${BRIEFING_COMMENT_MAX}자까지 남길 수 있습니다.`; notify(); }
       return Promise.resolve(false);
     }
     if (row.text === cleaned) return Promise.resolve(true);
-    return change(id, 'edit', { text: cleaned });
+    return change(id, 'edit', { text: cleaned }, { expectedRevision });
   };
   // Take a comment already put in the Chat draft back out (draft only; the
   // saved comment stays).
@@ -990,7 +1043,7 @@ export function createBriefingComments({ session, record, request, current, incl
     notify(); return true;
   };
   return { view, refresh, submit, retry, include: attach, setResolved, notify,
-    editComment, deleteComment: id => change(id, 'delete', {}), discardDraft, exclude: excludeRow,
+    editComment, deleteComment: (id, options = {}) => change(id, 'delete', {}, options), discardDraft, exclude: excludeRow,
     edit(text) { const next = safeBriefingStr(text); if (live() && record.text !== next) { record.text = next; record.editRevision = (record.editRevision || 0) + 1; } },
     dispose() { if (disposed) return; disposed = true; if (record.attempt?.phase === 'saving') { record.attempt.phase = 'unknown'; record.attempt.recoveryVisible = true; } },
   };

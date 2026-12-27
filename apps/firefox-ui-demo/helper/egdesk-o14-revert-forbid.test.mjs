@@ -959,3 +959,53 @@ test('Z-MB-P4-fix (MB7): UI card/layout undo exclusion keeps model-only routing 
   assert.equal(post.status, 'none')
   assert.equal(JSON.stringify(fx.store.readGraph()), beforeGraph)
 })
+
+// Forgetting takes the row away; the words must not stay behind in the file either (free space of the database, its write-ahead log). No flag.
+test('a forgotten value is not left in the files of the ontology store, open or closed', t => {
+  const { dir, store } = fixture(t), about = SEED.nodes.find(node => node.type === 'concept_handle' && node.snapshotId == null && node.timeSlice == null).id
+  const words = ['금고 번호는 가나다 4821이야', '금고 번호를 가나다 4821로 다시 적어 줘'], files = () => ['ontology.sqlite', 'ontology.sqlite-wal'].map(name => { try { return readFileSync(path.join(dir, name)) } catch { return Buffer.alloc(0) } })
+  const left = () => files().some(bytes => bytes.includes(Buffer.from('4821')))
+  const facts = words.map((text, i) => store.applyFactNote({ aboutConceptId: about, label: '금고 · 사실', text, provenance: { confirmationId: `z${i}`, auto: true, source: 'membrain' } }))
+  for (let i = 0; i < 5; i++) store.applyFactNote({ aboutConceptId: about, label: '메모 · 사실', text: `메모 ${i} ${'가'.repeat(900)}`, provenance: { confirmationId: `y${i}` } })
+  assert.equal(left(), true)
+  for (const fact of facts) store.applyMemoryForbid({ factId: fact.nodeId })
+  assert.equal(left(), false, 'while the store is open'); assert.equal(store.integrity().ok, true)
+  store.close(); assert.equal(left(), false, 'after it is closed')
+})
+
+test('what the message was read as is told once to the caller that asks (onForgetRead): the answer of handlePreTurn is the same with and without it, and nothing judged is not told', async t => {
+  const FORBID_MISSING = '창고 비밀번호 기억은 지워 줘', DO_NOT = '점검 코드는 9981인데 이건 기억하지 마'
+  const rows = [
+    { message: FORBID_MISSING, intent: 'forbid', read: ['forbid_failed'], status: 'forbid_failed' },
+    { message: DO_NOT, intent: AUTO_FORBID_DO_NOT_RECORD, read: ['do_not_record'], status: undefined },
+    { message: '오늘 일정 알려 줘', intent: 'none', read: [null], status: undefined },
+    { message: FORBID_MISSING, intent: 'unsure', read: [], status: undefined },
+    { message: FORBID_MISSING, intent: 'forbid', auto: false, read: [], status: undefined },
+  ]
+  for (const { message, intent, auto = true, read, status } of rows) {
+    const answers = []
+    for (const ask of [false, true]) {
+      const fx = fixture(t), told = []
+      const client = makeClient({ membrain_forbid_intent: () => intent === 'unsure' ? choice('none', 0.3) : choice(intent), membrain_forbid_target: () => choice('목록에 없음') })
+      const m = createMembrainOntology({ enabled: () => true, factsEnabled: () => true, auto: () => auto, store: () => fx.store, client })
+      answers.push(await m.handlePreTurn({ message, turn: turnN(1), requestId: 'req-1', ...(ask ? { onForgetRead: value => told.push(value) } : {}) }))
+      if (ask) assert.deepEqual(told, read, `${message} / ${intent}`)
+    }
+    assert.deepEqual(answers[1], answers[0]); assert.equal(answers[0]?.status, status, `${message} / ${intent}`)
+  }
+  // undone by talk: carried out is null (the memory says so itself), failed is told
+  for (const blocked of [false, true]) {
+    const fx = fixture(t), told = []
+    const store = new Proxy(fx.store, { get(target, prop) {
+      if (prop === 'revertChange' && blocked) return () => { throw Object.assign(new Error('changed since'), { code: 'ONTOLOGY_CHANGED_SINCE' }) }
+      return typeof target[prop] === 'function' ? target[prop].bind(target) : target[prop]
+    } })
+    const m = createMembrainOntology({ enabled: () => true, factsEnabled: () => true, newThing: () => true, auto: () => true, store: () => store, writeText: printerWriter(), client: makeClient({
+      membrain_fact_kind: (_q, req) => choice(req.input.includes(PRINTER_RECORD_MSG) ? 'fact' : 'other'), membrain_fact_target: () => choice('목록에 없음'), membrain_fact_new_thing: () => choice('real'),
+      membrain_correction: (_q, req) => choice(req.input.includes(PRINTER_CANCEL_MSG) ? 'cancel' : 'keep'), statement: () => choice('neither'),
+    }) })
+    await recordPrinterFact(m)
+    const pre = await m.handlePreTurn({ message: PRINTER_CANCEL_MSG, turn: turnN(2), requestId: 'req-2', onForgetRead: value => told.push(value) })
+    assert.equal(pre.status, blocked ? 'revert_failed' : 'reverted'); assert.deepEqual(told, [blocked ? 'revert_failed' : null])
+  }
+})

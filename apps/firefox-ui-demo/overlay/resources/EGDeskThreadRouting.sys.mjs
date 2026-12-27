@@ -81,6 +81,7 @@ export function boardThreadChoices(threads, fromThread) {
 // sharedIn: copies brought here [{ shareId, seq, ts, fromClientThreadId,
 //   localMessageIds (the DM's ids), messages: [{ localMessageId, role, text }] }]
 // sharedOut: this room's saved ids that were sent on { localMessageId → { shareId, toClientThreadId, ts } }
+// unnamed: who got a message that named nobody { requestId → [{ profileId, label }] } (absent until there is one)
 export const emptyRouting = () => ({ sharedIn: [], sharedOut: {} });
 
 const orderShares = shares => [...shares].sort((a, b) => {
@@ -114,11 +115,20 @@ function withSharedOut(routing, { shareId, toClientThreadId, localMessageIds, ts
   return { ...base, sharedOut };
 }
 
+// A message that named nobody went to the room's Lead: only the send itself knows who that was. A named Agent can be read in the message.
+function withUnnamed(routing, requestId, recipients) {
+  const unnamed = (Array.isArray(recipients) ? recipients : []).filter(row => row?.reason === 'lead' && row.status === 'started' && idText(row.profileId))
+    .map(row => ({ profileId: row.profileId, label: idText(row.label) }));
+  if (!idText(requestId) || !unnamed.length) return routing;
+  return { ...routing, unnamed: Object.fromEntries([...Object.entries(routing.unnamed || {}), [requestId, unnamed]]) };
+}
+
 // Local history pages arrive in order; each page's share events join the view.
 export function routingWithEvents(routing, events) {
   let next = routing || emptyRouting();
   for (const event of Array.isArray(events) ? events : []) {
     const details = event?.details;
+    if (event?.event === 'board.routed') next = withUnnamed(next, details?.requestId, details?.recipients);
     const shareId = idText(details?.shareId);
     if (!shareId) continue;
     if (event.event === 'messages.shared.in') {

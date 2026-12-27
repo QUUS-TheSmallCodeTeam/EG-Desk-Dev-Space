@@ -134,7 +134,7 @@ test('the write gate skips a value it already wrote', () => {
 });
 
 // ---- the gadget as the Desk draws it ----
-function gadgetHarness() {
+function gadgetHarness({ SurfaceState } = {}) {
   const start = surfaceSource.indexOf('  const ResourceReadout = ChromeUtils.importESModule(');
   const end = surfaceSource.indexOf('  // ============ Top: Viewport Agenda Rail ============', start);
   assert.ok(start > 0 && end > start, 'resource gadget block is present');
@@ -165,10 +165,11 @@ function gadgetHarness() {
   };
   const fetch = async () => ({ ok: true, json: async () => responses.shift() });
   const ChromeUtils = { importESModule: () => readoutModule };
-  const build = new Function('el', 'document', 'window', 'fetch', 'performance', 'ChromeUtils', 'AbortController', 'bridgeUrl',
-    `${block}\nreturn buildResourceGadget;`)(el, document, window, fetch, { now: () => 0 }, ChromeUtils, AbortController, url => url);
+  const build = new Function('el', 'document', 'window', 'fetch', 'performance', 'ChromeUtils', 'AbortController', 'bridgeUrl', 'SurfaceState',
+    `${block}\nreturn buildResourceGadget;`)(el, document, window, fetch, { now: () => 0 }, ChromeUtils, AbortController, url => url, SurfaceState);
   return { build, responses, timers, made };
 }
+import * as SurfaceState from '../overlay/resources/EGDeskSurfaceState.sys.mjs';
 import * as readoutModule from '../overlay/resources/EGDeskResourceReadout.sys.mjs';
 
 const snapshotAt = (overrides = {}) => ({
@@ -233,6 +234,51 @@ test('a new sample changes text in place: no row or ring is rebuilt, an equal sa
   // cpu: title, aria-label, ring fill, overview number, detail number, detail interval;
   // network: title, aria-label, overview number + unit.
   assert.equal(everything() - before, 10);
+});
+
+test('the popup shows the pressed ring alone; the heading opens the rest, and closing puts them away', async () => {
+  const { build, responses } = gadgetHarness();
+  responses.push(snapshotAt());
+  const gadget = build();
+  await settle();
+  const button = gadget.children.find(child => child.tag === 'button');
+  const detail = gadget.children.find(child => child.tag === 'section');
+  const press = node => node.onclick({ stopPropagation() {} });
+  const heading = detail.children.find(child => child.className === 'egd-resource-overview-title');
+  const overview = detail.children.find(child => child.className === 'egd-resource-overview');
+  press(button);
+  assert.deepEqual([detail.hidden, overview.hidden, heading.attributes.get('aria-expanded')], [false, true, 'false']);
+  press(heading);
+  assert.deepEqual([overview.hidden, heading.attributes.get('aria-expanded')], [false, 'true']);
+  assert.equal(overview.children.length, 4, 'the way to the others is still there');
+  press(button);
+  press(button);
+  assert.deepEqual([detail.hidden, overview.hidden, heading.attributes.get('aria-expanded')], [false, true, 'false']);
+  const folded = `.egd-resource-detail:has(> .egd-resource-overview-title[aria-expanded="false"]) > .egd-resource-utilization-row { display: none; }`;
+  assert.ok(surfaceCss.includes(folded), 'subscription limits are not the business of one ring: they open with the rest');
+});
+
+test('an alert marks only the ring it is about, and the mark leaves with the alert', async () => {
+  const { build, responses, timers } = gadgetHarness({ SurfaceState });
+  const first = snapshotAt();
+  responses.push(first);
+  const gadget = build();
+  await settle();
+  const marks = () => gadget.children.filter(child => child.tag === 'button').map(button => button.attributes.get('data-egd-resource-alert'));
+  assert.deepEqual(marks(), ['false', 'false', 'false', 'false']);
+  const next = async overrides => { responses.push(snapshotAt(overrides)); await timers.pop()(); await settle(); };
+  await next({ cpu: { ...first.cpu, percent: 97 } });
+  assert.deepEqual(marks(), ['true', 'false', 'false', 'false']);
+  await next({ diskIo: { status: 'error' }, network: { status: 'error' } });
+  assert.deepEqual(marks(), ['false', 'false', 'true', 'true'], 'a drive that cannot be read speaks through the drive ring');
+  await next({});
+  assert.deepEqual(marks(), ['false', 'false', 'false', 'false']);
+  const shown = `.egd-resource-gadget:has(> .egd-resource-button:is([data-egd-resource-alert="true"], [aria-expanded="true"]))`;
+  assert.ok(surfaceCss.includes(`${shown} { border-color: transparent; background: transparent; }`), 'no frame stands around the places of rings that are away');
+  assert.ok(surfaceCss.includes(`${shown} > .egd-resource-button:not([data-egd-resource-alert="true"], [aria-expanded="true"], :focus-visible) { visibility: hidden; }`),
+    'the others keep their place, so the ring under the pointer never moves; with no ring to point at, every ring shows as before');
+  const arrows = surfaceSource.slice(surfaceSource.indexOf('  function arrowRowItems(root) {'), surfaceSource.indexOf('  function syncRovingGroup('));
+  assert.match(arrows, /matches\('\.egd-dock-btn, \.egd-resource-button'\) \|\| window\.getComputedStyle\(item\)\.visibility === 'visible'/, 'arrow keys pass over a ring that is not shown');
 });
 
 test('the bar and the popup are drawn without rebuilding the popup on every sample', () => {

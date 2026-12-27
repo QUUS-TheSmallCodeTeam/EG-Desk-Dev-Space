@@ -5,6 +5,7 @@
 // server requests into EG-Desk's Codex-shaped internal vocabulary so
 // CodexChatRuntime keeps every sanitizer, approval flow, and durable projection
 // unchanged. Never logs or forwards raw thinking text, file bodies, or secrets.
+import { MAX_SHOWN_FILES } from './codex-approval-facts.mjs'
 import { MAX_TEXT, publicText, safeSlice } from './codex-chat-values.mjs'
 import { extractErrorText } from './egdesk-error-text.mjs'
 import { TURN_READ_TOOL } from './egdesk-ontology-turn-read.mjs'
@@ -14,7 +15,7 @@ export const ANTIGRAVITY_TRANSLATE_LIMITS = Object.freeze({
   maxDelta: MAX_TEXT,
   maxCommand: 2000,
   maxPath: 4096,
-  maxChanges: 30,
+  maxChanges: MAX_SHOWN_FILES + 1, // one more than can be shown, so that the runtime sees that some are missing
   maxPlanSteps: 40,
   maxPendingPermissions: 100,
   maxDeniedLog: 64,
@@ -24,6 +25,8 @@ export const ANTIGRAVITY_USER_MESSAGES = Object.freeze({
   permissionDeclined: '권한 요청이 거부되어 작업을 실행하지 않았습니다.',
   permissionAutoDenied: '허용되지 않은 도구 권한 요청이 자동으로 거부되어 작업을 실행하지 않았습니다.',
   interrupted: 'Antigravity response was interrupted.',
+  imageRejected: 'Antigravity가 이 그림을 받지 않았습니다. 그림의 크기나 형식을 바꿔 다시 보내 주세요.',
+  messageTooLarge: '보낼 내용이 너무 커서 Antigravity에 보내지 못했습니다. 글이나 첨부를 줄여 다시 보내 주세요.',
   liveBrowserObserveOnly: 'Antigravity는 읽기 전용(관찰) 브라우저 카드만 허용합니다.',
 })
 
@@ -42,12 +45,15 @@ const AUTH_PATTERN = /\b(?:unauthenticated|unauthorized|not (?:logged|signed) in
 const QUOTA_PATTERN = /\b(?:quota|rate.?limit|resource_exhausted|too many requests|usage limit|capacity exhausted)\b|\b(?:http(?:\/\d(?:\.\d)?)?(?:\s+status)?|status(?:[_\s-]?code)?)\s*[:=]?\s*429\b|\b429\s+too\s+many\s+requests\b/i
 const MODEL_PATTERN = /\b(?:model not found|invalid model|unknown model|unsupported model|model unavailable)\b/i
 const PERMISSION_PATTERN = /\b(?:permission denied|forbidden|access denied)\b|\b(?:http(?:\/\d(?:\.\d)?)?(?:\s+status)?|status(?:[_\s-]?code)?)\s*[:=]?\s*403\b|\b403\s+forbidden\b/i
+// Said only of a message that carried a picture: the same words about a message of text mean something else.
+const IMAGE_PATTERN = /\b(?:payload|request|request entity|message|content) (?:is )?too large\b|\b(?:unsupported|invalid|corrupt(?:ed)?|undecodable) (?:inline )?image\b|\bimages? (?:(?:type|format|data|input)s? )?(?:is |are )?(?:not supported|unsupported|invalid|too large)\b/i
 
 /**
  * Classifies an ACP RPC / transport error into EG-Desk's public error shape
  * ({ message, code, kind, origin: 'antigravity', codexErrorInfo? }).
+ * pictures: the message that failed carried a picture.
  */
-export function classifyAntigravityError(error) {
+export function classifyAntigravityError(error, { pictures = false } = {}) {
   const code = error?.code
   const raw = extractErrorText(error)
   const stderr = typeof error?.stderrTail === 'string' ? error.stderrTail : ''
@@ -78,6 +84,24 @@ export function classifyAntigravityError(error) {
       codexErrorInfo: 'serverOverloaded',
       origin: 'antigravity',
       message: 'Antigravity 프로세스가 종료되어 응답을 완료하지 못했습니다.',
+    }
+  }
+  if (code === 'ACP_WRITE_TOO_LARGE' && pictures !== true) {
+    return {
+      kind: 'input',
+      code: 'ANTIGRAVITY_INPUT_TOO_LARGE',
+      codexErrorInfo: 'badRequest',
+      origin: 'antigravity',
+      message: ANTIGRAVITY_USER_MESSAGES.messageTooLarge,
+    }
+  }
+  if (code === 'ACP_WRITE_TOO_LARGE' || (pictures === true && IMAGE_PATTERN.test(combined))) {
+    return {
+      kind: 'input',
+      code: 'ANTIGRAVITY_IMAGE_REJECTED',
+      codexErrorInfo: 'badRequest',
+      origin: 'antigravity',
+      message: ANTIGRAVITY_USER_MESSAGES.imageRejected,
     }
   }
   if (code === 'MODEL_UNAVAILABLE' || MODEL_PATTERN.test(combined)) {
@@ -128,17 +152,57 @@ function mapPlanStatus(status) {
   return 'pending'
 }
 
+// A move is said to be one, without its other place: ACP does not tell which of its places that is, so the runtime does not let it be allowed.
+const changeTypeOf = kind => kind === 'delete' || kind === 'move' ? kind : 'update'
+
 function toolLocationsToChanges(locations, kind, L) {
-  const changeType = kind === 'delete' ? 'delete' : 'update'
+  const changeType = changeTypeOf(kind)
   const out = []
   for (const loc of Array.isArray(locations) ? locations : []) {
     const filePath = typeof loc === 'string' ? loc : typeof loc?.path === 'string' ? loc.path : null
-    if (!filePath) continue
-    out.push({ path: filePath.slice(0, L.maxPath), kind: { type: changeType } })
+    // A place without a path, or with one too long, stays in the list: the runtime counts it as not shown.
+    out.push({ path: (filePath || '').slice(0, L.maxPath + 1), kind: { type: changeType } })
     if (out.length >= L.maxChanges) break
   }
   return out
 }
+
+// Every file a change names: its places, its changes (a hunk each) and its own input. The runtime refuses a change without any.
+function namedChanges(update, rawInput, kind, L) {
+  const changes = toolLocationsToChanges(update.locations, kind, L), seen = new Set(changes.map(change => change.path))
+  const diffs = Array.isArray(update.content) ? update.content.filter(block => block?.type === 'diff').map(block => block.path) : []
+  for (const filePath of [...diffs, rawInput.path, rawInput.TargetFile]) {
+    if (typeof filePath !== 'string' || !filePath || seen.has(filePath) || changes.length >= L.maxChanges) continue
+    seen.add(filePath)
+    changes.push({ path: filePath.slice(0, L.maxPath + 1), kind: { type: changeTypeOf(kind) } })
+  }
+  return changes
+}
+
+// The files said so far, and those only other words about the same call name (a notice carries just what changed, and a request may carry just its id).
+const withFilesOf = (changes, said, kind, L) => said
+  ? [...changes, ...namedChanges(said, plainObject(said.rawInput) || {}, kind, L).filter(change => !changes.some(known => known.path === change.path))] : changes
+
+/**
+ * What an 'execute' call would run, from its own input: agy's run_command names it CommandLine (and Cwd), its call_mcp_tool ServerName, ToolName and
+ * Arguments. null when the input does not say it or says two different things: a title is a description, never the command.
+ */
+function executedCommand(toolCall, rawInput) {
+  // Arguments beside the command would run with it, and a list of them cannot be told from the rest of the command.
+  if ([toolCall.args, rawInput.args].some(value => value != null && !plainObject(value) && !(Array.isArray(value) && !value.length))) return null
+  const args = plainObject(toolCall.args) || {}
+  const said = [rawInput.command, rawInput.CommandLine, args.command, args.CommandLine].filter(value => value != null && value !== '')
+  if (said.length) return said.every(value => typeof value === 'string' && value === said[0]) && said[0].trim() ? said[0] : null
+  const { ServerName, ToolName, ...input } = rawInput
+  if (!idText(ServerName) || !idText(ToolName)) return null
+  if (toolCall.args !== undefined && JSON.stringify(toolCall.args) !== JSON.stringify(rawInput)) return null
+  return `연결된 도구 ${ToolName} (${ServerName})\n${JSON.stringify(input.Arguments !== undefined && Object.keys(input).length === 1 ? input.Arguments : input, null, 2)}`
+}
+// What else came with a command, but for the parts EG-Desk shows or that only say how long to wait: [name, value], said as they came (requestExtras).
+const KNOWN_INPUT = new Set(['command', 'CommandLine', 'Cwd', 'BypassSandbox', 'WaitMsBeforeAsync', 'Blocking', 'explanation'])
+const otherInput = (toolCall, rawInput) => idText(rawInput.ServerName) && idText(rawInput.ToolName) ? []
+  : [rawInput, plainObject(toolCall.args) || {}].flatMap(Object.entries).filter(([name, value]) => !KNOWN_INPUT.has(name) && value != null && value !== '' && value !== false && !(Array.isArray(value) && !value.length))
+const executedIn = (toolCall, rawInput, cwd) => [rawInput.Cwd, plainObject(toolCall.args)?.Cwd, cwd].find(value => typeof value === 'string' && value) ?? null
 
 function safeToolItem(update, cwd, L) {
   const id = idText(update.toolCallId)
@@ -147,15 +211,11 @@ function safeToolItem(update, cwd, L) {
   const status = mapToolStatus(update.status)
   const rawInput = plainObject(update.rawInput) || {}
   if (kind === 'execute') {
-    const command = shortText(rawInput.command || update.title, L.maxCommand) || 'command'
-    return { id, type: 'commandExecution', status, command, cwd: typeof cwd === 'string' ? cwd : null, exitCode: null, durationMs: null }
+    const command = shortText(executedCommand(update, rawInput) || update.title, L.maxCommand) || 'command'
+    return { id, type: 'commandExecution', status, command, cwd: executedIn(update, rawInput, cwd), exitCode: null, durationMs: null }
   }
   if (kind === 'edit' || kind === 'delete' || kind === 'move') {
-    const changes = toolLocationsToChanges(update.locations, kind, L)
-    if (!changes.length && typeof rawInput.path === 'string') {
-      changes.push({ path: rawInput.path.slice(0, L.maxPath), kind: { type: kind === 'delete' ? 'delete' : 'update' } })
-    }
-    return { id, type: 'fileChange', status, changes }
+    return { id, type: 'fileChange', status, changes: namedChanges(update, rawInput, kind, L) }
   }
   const tool = shortText(update.title || kind, 120) || 'tool'
   return { id, type: 'dynamicToolCall', status, tool }
@@ -175,6 +235,15 @@ export function createAntigravityTranslator({ threadId, cwd = null, limits = {} 
   let openMessage = null // { itemId, text }
   let hasAssistantText = false
   const tools = new Map() // toolCallId → safeItem
+  // toolCallId → what its notices said it does, each part in its newest words: a permission request may name the call only by its id
+  const toolInputs = new Map()
+  const noteInput = update => {
+    if (!idText(update.toolCallId)) return
+    const diffs = Array.isArray(update.content) ? update.content.filter(block => block?.type === 'diff').map(({ type, path }) => ({ type, path })) : []
+    const said = { ...(typeof update.kind === 'string' ? { kind: update.kind } : {}), ...(plainObject(update.rawInput) ? { rawInput: update.rawInput, args: update.args } : update.args != null ? { args: update.args } : {}),
+      ...(Array.isArray(update.locations) ? { locations: update.locations } : {}), ...(diffs.length ? { content: diffs } : {}) }
+    if (Object.keys(said).length) toolInputs.set(update.toolCallId, { ...toolInputs.get(update.toolCallId), ...said })
+  }
   const stats = {
     updates: 0,
     withheld: { thoughtChunks: 0 },
@@ -253,6 +322,7 @@ export function createAntigravityTranslator({ threadId, cwd = null, limits = {} 
         case 'tool_call': {
           const item = safeToolItem(update, cwd, L)
           if (!item) return []
+          noteInput(update)
           const events = flushMessage('commentary')
           tools.set(item.id, item)
           events.push(n('item/started', { item }))
@@ -262,9 +332,10 @@ export function createAntigravityTranslator({ threadId, cwd = null, limits = {} 
         case 'tool_call_update': {
           const id = idText(update.toolCallId)
           if (!id) return []
+          noteInput(update)
           const prev = tools.get(id)
           const item = prev
-            ? { ...prev, status: update.status ? mapToolStatus(update.status) : prev.status }
+            ? { ...prev, status: update.status ? mapToolStatus(update.status) : prev.status, ...(prev.type === 'fileChange' ? { changes: withFilesOf(prev.changes, toolInputs.get(id), toolInputs.get(id)?.kind, L) } : {}) }
             : safeToolItem(update, cwd, L)
           if (!item) return []
           tools.set(id, item)
@@ -295,6 +366,12 @@ export function createAntigravityTranslator({ threadId, cwd = null, limits = {} 
       }
     },
 
+    toolInput: toolCallId => toolInputs.get(toolCallId) ?? null,
+    /** What a call said it does, for a permission request that names the call only by its id. */
+    toolName: toolCallId => { const item = tools.get(toolCallId); return item?.tool ?? item?.command ?? null },
+    /** True once this turn has words of its own: then `finishTurn` adds no `fallbackMessage`. */
+    hasSaid: () => hasAssistantText,
+
     finishTurn({ status = 'completed', error = null, fallbackMessage = null } = {}) {
       if (!currentTurn) return []
       const turnId = currentTurn
@@ -323,6 +400,7 @@ export function createAntigravityTranslator({ threadId, cwd = null, limits = {} 
       currentTurn = null
       hasAssistantText = false
       tools.clear()
+      toolInputs.clear()
       return events
     },
 
@@ -444,7 +522,7 @@ export function createAntigravityPermissionBroker({
   }
 
   return {
-    request(acpReqId, params, { turnId = null, cwd = null } = {}) {
+    request(acpReqId, params, { turnId = null, cwd = null, noted = null } = {}) {
       const p = plainObject(params)
       const toolCall = plainObject(p?.toolCall)
       const options = Array.isArray(p?.options) ? p.options.filter(plainObject) : []
@@ -477,15 +555,25 @@ export function createAntigravityPermissionBroker({
         }
       }
       if (kind === 'execute') {
-        const command = shortText(rawInput.command || toolCall.title, L.maxCommand)
-        if (!command) {
+        // The whole command goes to the runtime, which shows it whole or keeps it from being allowed. Only a title: it is said as the reason, and the
+        // runtime does not allow a command nobody has seen.
+        const call = toolCall.rawInput === undefined && toolCall.args === undefined && noted ? { rawInput: plainObject(noted.rawInput) || {}, args: noted.args } : { rawInput, args: toolCall.args }
+        // As it came: the runtime masks what it keeps and must know that it did.
+        const command = executedCommand(call, call.rawInput)
+        if (!command && !shortText(toolCall.title, 1000)) {
           recordDenial('missing_command', toolCall)
           return { response: safeDenyResponse(rejectOnce?.optionId || null), denied: true, reason: 'missing_command' }
         }
         method = 'item/commandExecution/requestApproval'
-        extraParams = { command, cwd: typeof cwd === 'string' ? cwd : null }
+        extraParams = {
+          command, ...(command ? {} : { commandUnknown: true }), cwd: executedIn(call, call.rawInput, cwd),
+          ...([call.rawInput, plainObject(call.args)].some(input => input && input.BypassSandbox != null && input.BypassSandbox !== false) ? { outsideSandbox: true } : {}),
+          ...(command && otherInput(call, call.rawInput).length ? { otherInput: otherInput(call, call.rawInput) } : {}),
+        }
       } else if (kind === 'edit' || kind === 'delete' || kind === 'move') {
         method = 'item/fileChange/requestApproval'
+        // The files are said with the request too: it may come without a tool_call update before it, or leave out those a later update added.
+        extraParams = { changes: withFilesOf(safeToolItem(toolCall, null, L).changes, noted, kind, L) }
       } else if (isReadOnlyEgdeskMcpPermission(toolCall, kind, rawInput, {
         allowCardTools: allowReadOnlyMcpTools === true,
         allowTurnOntologyRead: turnOntologyAllowed(),

@@ -39,7 +39,9 @@ function world({ flag = 'on', defaultAuth = signedIn('a@example.test') } = {}) {
     ${decl('browserToolRoomKeyFor')}
     ${line('  const browserToolRoomKeyOf =')}
     ${decl('revokeBrowserToolGrants')}
+    ${decl('browserToolGrantHolds')}
     ${decl('browserToolGrantFor')}
+    ${decl('browserToolSelectionStands')}
     ${decl('registerBrowserToolSelection')}
     ${decl('browserToolRefreshSelection')}
     ${decl('browserToolSelectedSources')}

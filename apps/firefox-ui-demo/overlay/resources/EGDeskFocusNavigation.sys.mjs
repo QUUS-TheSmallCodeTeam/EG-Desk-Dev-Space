@@ -264,10 +264,12 @@ const pendingRestore = new Map();
 const isTrue = value => value === 'true';
 const isNativeDisabled = el => el.disabled === true || el.hasAttribute?.('disabled') === true;
 const isAriaDisabled = el => isTrue(el.getAttribute?.('aria-disabled'));
-const isHidden = el => el.hidden === true || el.hasAttribute?.('hidden') === true || (el.tagName === 'INPUT' && el.type === 'hidden');
-const isTextInput = el => (el.tagName === 'INPUT' && !['button', 'checkbox', 'radio', 'submit', 'reset', 'image', 'range', 'color', 'file'].includes(el.type))
-  || el.tagName === 'TEXTAREA';
-const isNativeActivator = el => el.tagName === 'BUTTON' || (el.tagName === 'INPUT' && ['button', 'submit', 'reset', 'checkbox', 'radio'].includes(el.type));
+// The desk is an XHTML document: tag names stay lower case there.
+const tagOf = el => String(el.localName || el.tagName || '').toLowerCase();
+const isHidden = el => el.hidden === true || el.hasAttribute?.('hidden') === true || (tagOf(el) === 'input' && el.type === 'hidden');
+const isTextInput = el => (tagOf(el) === 'input' && !['button', 'checkbox', 'radio', 'submit', 'reset', 'image', 'range', 'color', 'file'].includes(el.type))
+  || tagOf(el) === 'textarea';
+const isNativeActivator = el => tagOf(el) === 'button' || (tagOf(el) === 'input' && ['button', 'submit', 'reset', 'checkbox', 'radio'].includes(el.type));
 
 function itemFrom(items, target) {
   const seen = new Set();
@@ -410,10 +412,11 @@ export function bindComposite(root, rawOptions) {
     }
     const intent = compositeKeyIntent(event.key, { orientation: orientation(), direction: config.direction });
     if (!intent) return;
-    if (isTextInput(el) && textInputKeepsKey({
+    // A held arrow runs to the end of the text and stops there.
+    if (isTextInput(el) && (event.repeat === true || textInputKeepsKey({
       intent, selectionStart: el.selectionStart, selectionEnd: el.selectionEnd,
       valueLength: String(el.value ?? '').length, shiftKey: event.shiftKey,
-    })) return;
+    }))) return;
     const next = nextCompositeIndex({ count: items.length, current, intent, isSkipped: skipped(items), loop: config.loop });
     event.preventDefault();
     event.stopPropagation();

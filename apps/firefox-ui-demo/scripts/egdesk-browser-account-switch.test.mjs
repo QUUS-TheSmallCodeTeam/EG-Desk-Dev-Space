@@ -61,6 +61,7 @@ function harness({ windowGlobal = { hasBeforeUnload: false, hasUserInteraction: 
       return { version: 1, userContextId, profileScopeId: SCOPE, browserIdentityKey: key, containerName: name };
     },
     boardNotice: message => log.notices.push(message),
+    boardDoneNotice: message => log.notices.push(message), // bc1148374: the same words, leaving by themselves
     ErrorText,
     window: { confirm: message => { log.confirms.push(message); return confirm; }, setTimeout() {}, addEventListener() {}, removeEventListener() {} },
     state: { boards: { projections: { p1: projection } } },

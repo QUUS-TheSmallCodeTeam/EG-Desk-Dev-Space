@@ -238,6 +238,8 @@ test('session rule coverage is code over the floor probes; the rule contents nev
   const h = claudeHarness(t, { flag: 'on' })
   const run = await h.send()
   const card = await h.ask(run, 'git status', ['zeta-rule-content:*'])
+  // The screen can ask what the session choice would allow; the answer goes only to it.
+  assert.deepEqual(h.chat.sessionAllows({ ...run, approvalId: card.approvalId }).lines, ['이렇게 시작하는 모든 명령: zeta-rule-content'])
   await h.chat.replyApproval({ ...run, approvalId: card.approvalId, decision: 'decline' })
   assert.doesNotMatch(JSON.stringify(h.events), /zeta-rule-content/); assert.doesNotMatch(JSON.stringify(h.chat.snapshot()), /zeta-rule-content/)
   assert.doesNotMatch(JSON.stringify(h.calibrationLog.entries()), /zeta-rule-content/)

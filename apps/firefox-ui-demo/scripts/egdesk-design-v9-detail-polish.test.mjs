@@ -39,6 +39,20 @@ const V4_BLOCK_NAMES = ['ONTOLOGYDARK'];
 const V5_BLOCK_NAMES = ['ACTIVEPOLISH'];
 const V6_BLOCK_NAMES = ['FOCUSCRAFT', 'CHATMARKDOWN', 'ONTOLOGYV2', 'LIVEQAFIX', 'WAVE3CRAFT', 'WAVE4CRAFT', 'WAVE5CRAFT', 'WAVE6HC', 'WAVE7CRAFT', 'WAVE8AUTH', 'WAVE9MENTION', 'SIDEDOCKFOCUS', 'ONTOV2AGENCY', 'VISUALBRIEF', 'PHASE3CRAFT', 'PHASE4CRAFT', 'PHASE5CRAFT', 'PHASE6CRAFT', 'PHASE8CRAFT', 'PHASE9CRAFT', 'PHASE10CRAFT', 'STUDIOCRAFT', 'WAVE2CRAFT', 'WAVE34CRAFT', 'EVEMESSYCRAFT'];
 const EXTRA_STRIP_BLOCK_NAMES = ['P0FIXES', 'OVERLAYHYGIENE', 'KEYCAST', 'M5CRAFT', 'PASSC', 'CANVASTOOLS', 'DESKTAIL', 'RECCAM', 'CAMFOCUS', 'CHROMELAYER', 'RECBUTTON', 'DESKCODEWRAP', 'SCREENLABELS', 'CHROMEOVERLAYS', 'CHROMEBROWSER', 'SBPREF', 'N4FIX', 'RAILRESIZE', 'N3OPTD', 'N6CORNER', 'DESKWIDETABLE', 'BACKBARDIM', 'TOPCLAMP', 'ACTIVEBAR', 'PERFXLATE', 'CHROMESUBBAR', 'WIDGETC', 'FOCUSLABEL', 'CHROMEPILL', 'CHROMESUBBARB', 'CHROMEPILLLAYER', 'VISQAFIX', 'CARDEDGE']; // 임시 이름: DESKTAIL·RECCAM·CHROMEBROWSER(라운드 20261215 CSS 위치 정리), CHROMEOVERLAYS(라운드 20261215), DESKCODEWRAP(레인 D5A), SBPREF(레인 SBPREF), N4FIX(레인 N4FIX), RAILRESIZE(레인 RAILRESIZE), N3OPTD(레인 N3OPT 안 D), N6CORNER(레인 N6CORNER), DESKWIDETABLE(레인 D5C) // 임시 이름: DESKTAIL·RECCAM·CHROMEBROWSER(라운드 20261215 CSS 위치 정리), CHROMEOVERLAYS(라운드 20261215), DESKCODEWRAP(레인 D5A), SBPREF(레인 SBPREF), N4FIX(레인 N4FIX), RAILRESIZE(레인 RAILRESIZE), N3OPTD(레인 N3OPT 안 D), N6CORNER(레인 N6CORNER), BACKBARDIM(레인 BACKBARDIM), TOPCLAMP(레인 TOPCLAMP) // 임시 이름: DESKTAIL·RECCAM·CHROMEBROWSER(라운드 20261215 CSS 위치 정리), CHROMEOVERLAYS(라운드 20261215), DESKCODEWRAP(레인 D5A), SBPREF(레인 SBPREF), N4FIX(레인 N4FIX), RAILRESIZE(레인 RAILRESIZE), N3OPTD(레인 N3OPT 안 D), N6CORNER(레인 N6CORNER), DESKWIDETABLE(레인 D5C), ACTIVEBAR(레인 ACTIVEBAR 결정 16번 대안 (나)), PERFXLATE(레인 PERFXLATE), CHROMESUBBAR(레인 P7CHROME-A), WIDGETC(레인 WIDGETC) // 임시 이름: DESKTAIL·RECCAM·CHROMEBROWSER(라운드 20261215 CSS 위치 정리), CHROMEOVERLAYS(라운드 20261215), DESKCODEWRAP(레인 D5A), SBPREF(레인 SBPREF), N4FIX(레인 N4FIX), RAILRESIZE(레인 RAILRESIZE), N3OPTD(레인 N3OPT 안 D), N6CORNER(레인 N6CORNER), DESKWIDETABLE(레인 D5C) // 임시 이름: DESKTAIL·RECCAM·CHROMEBROWSER(라운드 20261215 CSS 위치 정리), CHROMEOVERLAYS(라운드 20261215), DESKCODEWRAP(레인 D5A), SBPREF(레인 SBPREF), N4FIX(레인 N4FIX), RAILRESIZE(레인 RAILRESIZE), N3OPTD(레인 N3OPT 안 D), N6CORNER(레인 N6CORNER), BACKBARDIM(레인 BACKBARDIM), TOPCLAMP(레인 TOPCLAMP) // 임시 이름: DESKTAIL·RECCAM·CHROMEBROWSER(라운드 20261215 CSS 위치 정리), CHROMEOVERLAYS(라운드 20261215), DESKCODEWRAP(레인 D5A), SBPREF(레인 SBPREF), N4FIX(레인 N4FIX), RAILRESIZE(레인 RAILRESIZE), N3OPTD(레인 N3OPT 안 D), N6CORNER(레인 N6CORNER), DESKWIDETABLE(레인 D5C), ACTIVEBAR(레인 ACTIVEBAR 결정 16번 대안 (나)), PERFXLATE(레인 PERFXLATE), CHROMESUBBAR(레인 P7CHROME-A), FOCUSLABEL(레인 FOCUSLABEL), CHROMEPILL(레인 P7CHROME-D) // 임시 이름: DESKTAIL·RECCAM·CHROMEBROWSER(라운드 20261215 CSS 위치 정리), CHROMEOVERLAYS(라운드 20261215), DESKCODEWRAP(레인 D5A), SBPREF(레인 SBPREF), N4FIX(레인 N4FIX), RAILRESIZE(레인 RAILRESIZE), N3OPTD(레인 N3OPT 안 D), N6CORNER(레인 N6CORNER), DESKWIDETABLE(레인 D5C) // 임시 이름: DESKTAIL·RECCAM·CHROMEBROWSER(라운드 20261215 CSS 위치 정리), CHROMEOVERLAYS(라운드 20261215), DESKCODEWRAP(레인 D5A), SBPREF(레인 SBPREF), N4FIX(레인 N4FIX), RAILRESIZE(레인 RAILRESIZE), N3OPTD(레인 N3OPT 안 D), N6CORNER(레인 N6CORNER), BACKBARDIM(레인 BACKBARDIM), TOPCLAMP(레인 TOPCLAMP) // 임시 이름: DESKTAIL·RECCAM·CHROMEBROWSER(라운드 20261215 CSS 위치 정리), CHROMEOVERLAYS(라운드 20261215), DESKCODEWRAP(레인 D5A), SBPREF(레인 SBPREF), N4FIX(레인 N4FIX), RAILRESIZE(레인 RAILRESIZE), N3OPTD(레인 N3OPT 안 D), N6CORNER(레인 N6CORNER), DESKWIDETABLE(레인 D5C), ACTIVEBAR(레인 ACTIVEBAR 결정 16번 대안 (나)), PERFXLATE(레인 PERFXLATE), CHROMESUBBAR(레인 P7CHROME-A), WIDGETC(레인 WIDGETC) // 임시 이름: DESKTAIL·RECCAM·CHROMEBROWSER(라운드 20261215 CSS 위치 정리), CHROMEOVERLAYS(라운드 20261215), DESKCODEWRAP(레인 D5A), SBPREF(레인 SBPREF), N4FIX(레인 N4FIX), RAILRESIZE(레인 RAILRESIZE), N3OPTD(레인 N3OPT 안 D), N6CORNER(레인 N6CORNER), DESKWIDETABLE(레인 D5C) // 임시 이름: DESKTAIL·RECCAM·CHROMEBROWSER(라운드 20261215 CSS 위치 정리), CHROMEOVERLAYS(라운드 20261215), DESKCODEWRAP(레인 D5A), SBPREF(레인 SBPREF), N4FIX(레인 N4FIX), RAILRESIZE(레인 RAILRESIZE), N3OPTD(레인 N3OPT 안 D), N6CORNER(레인 N6CORNER), BACKBARDIM(레인 BACKBARDIM), TOPCLAMP(레인 TOPCLAMP) // 임시 이름: DESKTAIL·RECCAM·CHROMEBROWSER(라운드 20261215 CSS 위치 정리), CHROMEOVERLAYS(라운드 20261215), DESKCODEWRAP(레인 D5A), SBPREF(레인 SBPREF), N4FIX(레인 N4FIX), RAILRESIZE(레인 RAILRESIZE), N3OPTD(레인 N3OPT 안 D), N6CORNER(레인 N6CORNER), DESKWIDETABLE(레인 D5C), ACTIVEBAR(레인 ACTIVEBAR 결정 16번 대안 (나)), PERFXLATE(레인 PERFXLATE), CHROMESUBBAR(레인 P7CHROME-A), FOCUSLABEL(레인 FOCUSLABEL), CARDEDGE(레인 P7CHROME-C), CHROMEPILLLAYER(레인 P7CHROME-E)
+// Round 20261222 (7a4c853fd) gave the look three weights. Four rules inside blocks the baselines already have changed with it: each is put back
+// before the comparison, by its selector, so any other byte that differs in an older block still fails.
+const WEIGHTS_20261222 = [
+  [':root.egd-design-virtual[data-egd-multi-agent-conflict="1"] .egd-multi-agent-conflict > .egd-multi-agent-conflict-badge', 700],
+  [':root.egd-design-virtual #egd-memory-evidence > header > strong', 650],
+  [':root.egd-design-virtual #egd-memory-evidence section > h3', 650],
+  [':root.egd-design-virtual #egd-agenda-switcher .egd-agenda-switch-filters > button.egd-agenda-switch-filter:is(.egd-agenda-switch-filter-active, [aria-pressed="true"]):hover', 700],
+];
+// 20261223: one selector of the base look is written another way. It means the same and weighs the same; the engine finds it by class instead of
+// going through the cards one by one (a change of the chat list took 1.2 s on a Desk with 131 rooms). [as it is now, as the baselines have it]
+const HAS_20261223 = [
+  ':has(> .egd-chat-card-body .egd-codex-conversation-hud-head, > .egd-chat-card-body .egd-codex-thread-active-head)',
+  ':has(> .egd-chat-card-body :is(.egd-codex-conversation-hud-head, .egd-codex-thread-active-head))',
+];
 const BLOCK_NAMES = [...V1_BLOCK_NAMES, ...V2_BLOCK_NAMES, ...V3_BLOCK_NAMES, ...V4_BLOCK_NAMES, ...V5_BLOCK_NAMES, ...V6_BLOCK_NAMES];
 const SCOPED = /^(?::root\.egd-design-virtual|:where\(:root\.egd-design-virtual\))(?![\w-])/;
 const CONTRAST_MEDIA = '(prefers-contrast: more), (forced-colors: active)';
@@ -689,16 +703,26 @@ test('8. Off-path byte-identity: stripping V9 polish blocks reproduces V1, V2, V
     return;
   }
 
-  let strippedAll = css;
-  for (const name of [...BLOCK_NAMES, ...EXTRA_STRIP_BLOCK_NAMES]) {
+  // The blocks of lanes that came after a baseline: the names listed above, and every other block name the sheet has.
+  // A block the baseline has stays in and is compared.
+  const laterNames = (base) => [...new Set([...EXTRA_STRIP_BLOCK_NAMES, ...[...css.matchAll(/\n\/\* EGD-DESIGN-V9-([A-Z0-9-]+)-BEGIN \*\/\n/g)].map((m) => m[1])])]
+    .filter((name) => !base.includes(`/* EGD-DESIGN-V9-${name}-BEGIN */`));
+  const cssBefore = WEIGHTS_20261222.reduce((text, [selector, was]) => {
+    const at = text.indexOf(`\n${selector} {\n`), end = text.indexOf('}', at), rule = text.slice(at, end);
+    assert.ok(at > 0 && rule.includes('\n  font-weight: 600;'), selector);
+    return text.slice(0, at) + rule.replace('\n  font-weight: 600;', `\n  font-weight: ${was};`) + text.slice(end);
+  }, css.replaceAll(...HAS_20261223));
+  assert.ok(css.includes(HAS_20261223[0]) && !css.includes(HAS_20261223[1]), 'the selector is written one way everywhere');
+  let strippedAll = cssBefore;
+  for (const name of [...BLOCK_NAMES, ...laterNames(baseCss)]) {
     const re = new RegExp(`\n\\/\\* EGD-DESIGN-V9-${name}-BEGIN \\*\\/[\\s\\S]*?\\/\\* EGD-DESIGN-V9-${name}-END \\*\\/\n`, 'g');
     strippedAll = strippedAll.replace(re, '');
   }
   assert.equal(strippedAll, baseCss, 'removing all V9 polish blocks reproduces V1 baseline CSS byte for byte');
 
   if (v2BaseCss !== null) {
-    let strippedV2Up = css;
-    for (const name of [...V2_BLOCK_NAMES, ...V3_BLOCK_NAMES, ...V4_BLOCK_NAMES, ...V5_BLOCK_NAMES, ...V6_BLOCK_NAMES, ...EXTRA_STRIP_BLOCK_NAMES]) {
+    let strippedV2Up = cssBefore;
+    for (const name of [...V2_BLOCK_NAMES, ...V3_BLOCK_NAMES, ...V4_BLOCK_NAMES, ...V5_BLOCK_NAMES, ...V6_BLOCK_NAMES, ...laterNames(v2BaseCss)]) {
       const re = new RegExp(`\n\\/\\* EGD-DESIGN-V9-${name}-BEGIN \\*\\/[\\s\\S]*?\\/\\* EGD-DESIGN-V9-${name}-END \\*\\/\n`, 'g');
       strippedV2Up = strippedV2Up.replace(re, '');
     }
@@ -706,8 +730,8 @@ test('8. Off-path byte-identity: stripping V9 polish blocks reproduces V1, V2, V
   }
 
   if (v3BaseCss !== null) {
-    let strippedV3Up = css;
-    for (const name of [...V3_BLOCK_NAMES, ...V4_BLOCK_NAMES, ...V5_BLOCK_NAMES, ...V6_BLOCK_NAMES, ...EXTRA_STRIP_BLOCK_NAMES]) {
+    let strippedV3Up = cssBefore;
+    for (const name of [...V3_BLOCK_NAMES, ...V4_BLOCK_NAMES, ...V5_BLOCK_NAMES, ...V6_BLOCK_NAMES, ...laterNames(v3BaseCss)]) {
       const re = new RegExp(`\n\\/\\* EGD-DESIGN-V9-${name}-BEGIN \\*\\/[\\s\\S]*?\\/\\* EGD-DESIGN-V9-${name}-END \\*\\/\n`, 'g');
       strippedV3Up = strippedV3Up.replace(re, '');
     }
@@ -715,8 +739,8 @@ test('8. Off-path byte-identity: stripping V9 polish blocks reproduces V1, V2, V
   }
 
   if (v4BaseCss !== null) {
-    let strippedV4Up = css;
-    for (const name of [...V4_BLOCK_NAMES, ...V5_BLOCK_NAMES, ...V6_BLOCK_NAMES, ...EXTRA_STRIP_BLOCK_NAMES]) {
+    let strippedV4Up = cssBefore;
+    for (const name of [...V4_BLOCK_NAMES, ...V5_BLOCK_NAMES, ...V6_BLOCK_NAMES, ...laterNames(v4BaseCss)]) {
       const re = new RegExp(`\n\\/\\* EGD-DESIGN-V9-${name}-BEGIN \\*\\/[\\s\\S]*?\\/\\* EGD-DESIGN-V9-${name}-END \\*\\/\n`, 'g');
       strippedV4Up = strippedV4Up.replace(re, '');
     }
@@ -724,8 +748,8 @@ test('8. Off-path byte-identity: stripping V9 polish blocks reproduces V1, V2, V
   }
 
   if (v5BaseCss !== null) {
-    let strippedV5Up = css;
-    for (const name of [...V5_BLOCK_NAMES, ...V6_BLOCK_NAMES, ...EXTRA_STRIP_BLOCK_NAMES]) {
+    let strippedV5Up = cssBefore;
+    for (const name of [...V5_BLOCK_NAMES, ...V6_BLOCK_NAMES, ...laterNames(v5BaseCss)]) {
       const re = new RegExp(`\n\\/\\* EGD-DESIGN-V9-${name}-BEGIN \\*\\/[\\s\\S]*?\\/\\* EGD-DESIGN-V9-${name}-END \\*\\/\n`, 'g');
       strippedV5Up = strippedV5Up.replace(re, '');
     }
@@ -738,8 +762,8 @@ test('8. Off-path byte-identity: stripping V9 polish blocks reproduces V1, V2, V
   }
 
   if (v6BaseCss !== null) {
-    let strippedV6 = css;
-    for (const name of [...V6_BLOCK_NAMES, ...EXTRA_STRIP_BLOCK_NAMES]) {
+    let strippedV6 = cssBefore;
+    for (const name of [...V6_BLOCK_NAMES, ...laterNames(v6BaseCss)]) {
       const re = new RegExp(`\n\\/\\* EGD-DESIGN-V9-${name}-BEGIN \\*\\/[\\s\\S]*?\\/\\* EGD-DESIGN-V9-${name}-END \\*\\/\n`, 'g');
       strippedV6 = strippedV6.replace(re, '');
     }
@@ -753,7 +777,7 @@ test('9. V9-HUDCRAFT prevents Korean label clipping in 410px single-line chat he
   const contrast = rules.filter((r) => r.media.includes(CONTRAST_MEDIA));
   const findPlain = (pred) => plain.find((r) => r.selectors.some(pred));
 
-  const chBase = declMap(findPlain((s) => s.includes('data-egd-chat-header-single-line="1"') && !s.includes('data-owned="none"') && s.endsWith('))')));
+  const chBase = declMap(findPlain((s) => s.includes('data-egd-chat-header-single-line="1"') && !s.includes('data-owned="none"') && s.endsWith('> .egd-chat-card-body .egd-codex-thread-active-head)')));
   assert.equal(chBase['--egdv-ch1-pad-start'], '72px');
   assert.equal(chBase['--egdv-ch1-pad-end'], '86px');
 

@@ -28,7 +28,7 @@ async function world(t) {
   const store = new MemoryEvidenceStore({ dataDir: dir, captures }); t.after(async () => { store.close(); await rm(dir, { recursive: true, force: true }) })
   const w = { scope: { ...SCOPE }, current: true, auth: true, authCalls: [], resolved: [], seen: [], list: [], captures, store, dir, mode: 'advisory' }
   w.evidence = { list: s => { assert.deepEqual(s, w.scope); return w.list }, bind: (s, b) => store.bind(s, b), read: (s, id) => store.read(s, id), isActive: (s, id) => store.isActive(s, id), revoke: (s, id) => store.revoke(s, id) }
-  w.handler = createMemoryEvidenceHttpHandler({ port: PORT, captures, getEvidence: () => w.evidence, getMode: () => w.mode,
+  w.handler = createMemoryEvidenceHttpHandler({ port: PORT, captures, getEvidence: () => w.evidence, getMode: () => w.mode, getModel: () => w.model,
     ensureAuth: async (...args) => { w.authCalls.push(args); if (!w.auth) throw new Error('/private/fixture-auth') },
     resolveDm: async r => { w.resolved.push(r); if (w.dmDenied) return null; return { scope: w.scope, assertCurrent() { if (!w.current) throw Error('fixture owner changed') },
       topicRecipient: w.topicRecipient, topicStartSeq: () => 7, topicAdjacent: w.topicAdjacent, validateCapture: async m => { w.seen.push(m.sourceId); if (m.engine?.engineId === 'denied') throw Error('private attachment'); await w.validate?.(m) } } },
@@ -76,6 +76,13 @@ test('state lists verified current DM manifests only; complete, verified blobs, 
   assert.deepEqual(Object.keys(r.body.rows[0]).sort(), ['automatic', 'id', 'label']); assert.doesNotMatch(JSON.stringify(r.body), /private|absolute|sentinel|broken blob|clipped|foreign/i)
   assert.deepEqual(w.authCalls, [[{ clientThreadId: ROUTE.clientThreadId, conversationId: ROUTE.conversationId }]]); assert.deepEqual(w.resolved, [ROUTE])
   w.mode = { private: true }; assert.equal((await w.req('state')).body.decisionMode, 'off')
+})
+
+test('state names the decision model that is asked, as a model word only, so the window can say which company it is', async t => {
+  const w = await world(t)
+  assert.equal(Object.hasOwn((await w.req('state')).body, 'decisionModel'), false, 'unknown: nothing is said')
+  w.model = 'gemini-decision-2'; assert.equal((await w.req('state')).body.decisionModel, 'gemini-decision-2')
+  for (const bad of [{ private: true }, '', 'a b', 'x'.repeat(90), '/private/fx']) { w.model = bad; assert.equal(Object.hasOwn((await w.req('state')).body, 'decisionModel'), false) }
 })
 
 test('preview only delivers selected sanitized projected lines, denies substitutes, foreign scopes and unavailable or invalid lines', async t => {

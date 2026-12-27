@@ -3,6 +3,8 @@ import { ownEditFact } from './egdesk-own-edit-evidence.mjs' // c30b
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { noFolderBody } from './egdesk-no-folder.mjs'
+import { readText, writeText } from './egdesk-file-encoding.mjs'
+import { cutText, fitToolResponse, runEngineId, toolResultSize } from './egdesk-tool-result-size.mjs'
 
 // EG-Desk's own file tools (c18 prototype, flag default off): read, search and edit, offered to the engine as dynamic tools, so that
 // with the pure-engine switch (egdesk-command-executor.mjs pureEngineThreadOverrides) every file the model reads or changes goes
@@ -22,7 +24,7 @@ import { noFolderBody } from './egdesk-no-folder.mjs'
 // the rest of the file stays. Reads and searches never ask.
 //
 // Undo (c19): every edit that wrote something leaves one record (the file before it, the hash after it), kept with the run and its
-// conversation, bounded per conversation (UNDO_LIMITS). One record undoes one edit, newest first unless an editId is named, and only
+// conversation, bounded per conversation (UNDO_LIMITS). The file before it is kept as its bytes, whatever they are. One record undoes one edit, newest first unless an editId is named, and only
 // while the file still is what that edit left (otherwise 'undo_conflict': a later change is never overwritten). Undo never asks: it
 // puts back what EG-Desk itself replaced.
 export const FILE_TOOLS_PROVIDER_ID = 'egdesk-files' // provisional
@@ -130,6 +132,12 @@ async function atomicWriteFile(target, content, mode) {
 }
 
 const isBinary = buffer => buffer.subarray(0, 8192).includes(0)
+// A file is changed in the encoding it was saved in (egdesk-file-encoding.mjs); one that is exactly neither UTF-8 nor Korean CP949 can be shown, never written back: that loses every byte that did not fit.
+const encodingOf = read => (read === null ? { encoding: 'unknown' } : read.encoding === 'utf-8' ? {} : { encoding: read.encoding }) // UTF-8 goes without saying
+const UNREADABLE_LETTERS_NOTE = 'This file is neither UTF-8 nor Korean CP949 text. Its letters outside plain ASCII could not be read and show as broken ones.'
+const UNKNOWN_ENCODING_NOTE = 'This file is neither UTF-8 nor Korean CP949 text, so changing one place would damage the rest of it. Nothing was changed. Tell the person that the file is saved in another encoding, and that it can be changed here once it is saved as UTF-8.'
+const MISSING_CHARACTER_NOTE = 'This file is saved as Korean CP949, which does not have this character. Nothing was changed. Write it another way, or tell the person that the file has to be saved as UTF-8 to hold it.'
+const CHANGED_NOTE = 'The file changed after you read its earlier lines, so what you read and the line numbers may no longer match. Read it again from line 1.'
 const cutLine = (line, max) => (line.length > max ? `${line.slice(0, max)}… (line cut at ${max} chars)` : line)
 
 /** A bounded unified diff of two texts: common head and tail kept, the changed middle as one hunk (enough for a preview). */
@@ -144,7 +152,7 @@ export function previewDiff(relative, before, after, maxBytes = FILE_TOOL_LIMITS
     `@@ -${from + 1},${toA - from} +${from + 1},${toB - from} @@`,
     ...a.slice(from, start).map(l => ` ${l}`), ...a.slice(start, endA).map(l => `-${l}`), ...b.slice(start, endB).map(l => `+${l}`), ...a.slice(endA, toA).map(l => ` ${l}`)]
   const text = lines.join('\n')
-  return Buffer.byteLength(text) > maxBytes ? { diff: text.slice(0, maxBytes), truncated: true } : { diff: text, truncated: false }
+  return Buffer.byteLength(text) > maxBytes ? { diff: cutText(text, maxBytes, Buffer.byteLength), truncated: true } : { diff: text, truncated: false }
 }
 
 /** Apply a unified diff of one file strictly: every hunk's old lines (context and removed) must appear exactly once. */
@@ -193,12 +201,16 @@ export function applyUnifiedDiff(source, diff) {
  * createFileToolsProvider({ mode, ledger, workspaceOf, inspect?, onFileChange?, limits? })
  *   inspect({ cwd, paths }) → { targets: { [abs]: { exists, trackedFiles, ignored } }, git } (the terminal gate's interface), or absent
  */
-export function createFileToolsProvider({ mode = () => 'off', ledger = null, workspaceOf = () => null, inspect = null, onFileChange = () => {}, onEdit = () => {}, limits = {} } = {}) {
+export function createFileToolsProvider({ mode = () => 'off', ledger = null, workspaceOf = () => null, lastProjectOf = () => null, inspect = null, onFileChange = () => {}, onEdit = () => {}, limits = {} } = {}) {
   const L = { ...FILE_TOOL_LIMITS, ...limits }
   const on = () => { try { return mode() === 'on' } catch { return false } }
   const calls = new Map()
   const undo = new Map() // conversationId → [{ editId, runKey, root, relative, kind, before, afterSha, bytes }] newest last
   let editSeq = 0
+  // How far a conversation has read a file from its first line, and what those lines were: pages of two different states of a file must not be put together.
+  const readTo = new Map() // conversationId, folder, path → { end, sha }
+  const readKey = (conversation, r) => (conversation === null ? null : JSON.stringify([conversation, r.root, r.relative]))
+  const linesSha = (lines, end) => sha256(lines.slice(0, end).join('\n'))
   const convKey = run => {
     const raw = run?.conversationId || run?.answerId
     return typeof raw === 'string' && raw ? raw : null
@@ -231,7 +243,7 @@ export function createFileToolsProvider({ mode = () => 'off', ledger = null, wor
       const key = `${run?.answerId ?? run?.runId ?? ''}/${event?.callId ?? ''}`
       if (event?.callId && calls.has(key)) return calls.get(key)
       // c30b: what an edit tool call did, as facts from its own response (helper/egdesk-own-edit-evidence.mjs), for the check of the run's answer; advisory
-      const work = this.handle(run, event).catch(() => respond(false, { error: { code: 'FILE_TOOL_FAILED' } })).then(response => { try { const fact = ownEditFact(event?.tool, response); if (fact) onEdit(run, fact) } catch { /* advisory */ } return response })
+      const work = this.handle(run, event).catch(() => respond(false, { error: { code: 'FILE_TOOL_FAILED' } })).then(response => { try { const fact = ownEditFact(event?.tool, response); if (fact) onEdit(run, fact) } catch { /* advisory */ } return fitToolResponse(run, response) })
       if (event?.callId) { calls.set(key, work); while (calls.size > 256) calls.delete(calls.keys().next().value) }
       return work
     },
@@ -239,16 +251,17 @@ export function createFileToolsProvider({ mode = () => 'off', ledger = null, wor
       const name = event?.tool
       if (event?.namespace || !Object.values(FILE_TOOL_NAMES).includes(name)) return respond(false, { error: { code: 'FILE_TOOL_UNKNOWN' } })
       if (!on()) return respond(false, { error: { code: 'FILE_TOOLS_OFF' } })
-      if (run?.executionPolicy && (name === FILE_TOOL_NAMES.edit || name === FILE_TOOL_NAMES.undo)) return respond(false, { error: { code: 'FILE_EDIT_FORBIDDEN' } })
+      if ((run?.executionPolicy || run?.toolCeiling?.files === 'read') && (name === FILE_TOOL_NAMES.edit || name === FILE_TOOL_NAMES.undo)) return respond(false, { error: { code: 'FILE_EDIT_FORBIDDEN' } })
       const root = rootOf(run)
-      if (!root) return respond(true, noFolderBody('FILE_NO_FOLDER'))
+      if (!root) return respond(true, noFolderBody('FILE_NO_FOLDER', lastProjectOf(run)))
       const args = event.arguments && typeof event.arguments === 'object' ? event.arguments : {}
-      if (name === FILE_TOOL_NAMES.read) return this.read(root, args)
-      if (name === FILE_TOOL_NAMES.search) return this.search(root, args)
+      if (name === FILE_TOOL_NAMES.read) return this.read(root, args, runEngineId(run), convKey(run))
+      if (name === FILE_TOOL_NAMES.search) return this.search(root, args, runEngineId(run))
       if (name === FILE_TOOL_NAMES.undo) return this.undo(run, typeof args.editId === 'string' ? args.editId : null)
       return this.edit(run, root, args)
     },
-    async read(root, args) {
+    // A page ends where the engine's own limit on one tool result would cut it (egdesk-tool-result-size.mjs), so `next` always names the first line it did not get.
+    async read(root, args, engineId, conversation = null) {
       const r = await resolveTarget(root, args.path)
       if (r.error) return refused(r.error)
       if (!r.stat) return refused('FILE_NOT_FOUND')
@@ -260,21 +273,39 @@ export function createFileToolsProvider({ mode = () => 'off', ledger = null, wor
       if (st.size > L.fileBytes) return respond(true, { status: 'too_large', size: st.size, limit: L.fileBytes })
       const buffer = await fs.readFile(r.target)
       if (isBinary(buffer)) return respond(true, { status: 'binary', path: r.relative, size: buffer.length, sha256: sha256(buffer), headBase64: buffer.subarray(0, L.binaryHead).toString('base64') })
-      const lines = buffer.toString('utf8').split('\n')
+      const read = readText(buffer)
+      const lines = (read?.text ?? buffer.toString('utf8')).split('\n')
       const offset = Number.isSafeInteger(args.offset) && args.offset > 0 ? args.offset : 1
       const limit = Number.isSafeInteger(args.limit) && args.limit > 0 ? Math.min(args.limit, L.maxLines) : L.lines
-      const out = []
-      let bytes = 0, end = offset - 1
-      for (let n = offset - 1; n < lines.length && out.length < limit; n++) {
-        const line = `${n + 1}: ${cutLine(lines[n], L.lineChars)}`
-        bytes += Buffer.byteLength(line) + 1
-        if (bytes > L.readBytes) break
-        out.push(line); end = n + 1
+      const key = readKey(conversation, r), seen = readTo.get(key)
+      if (offset > 1 && seen && linesSha(lines, seen.end) !== seen.sha) {
+        readTo.delete(key) // said once
+        return respond(true, { status: 'stale', code: 'FILE_CHANGED_SINCE_READ', path: r.relative, sha256: sha256(buffer), totalLines: lines.length, next: 1, note: CHANGED_NOTE })
       }
-      return respond(true, { status: 'read', path: r.relative, sha256: sha256(buffer), totalLines: lines.length, startLine: offset, content: out.join('\n'),
-        ...(end < lines.length ? { next: end + 1 } : {}) })
+      const out = [], size = toolResultSize(engineId)
+      const page = { status: 'read', path: r.relative, sha256: sha256(buffer), ...encodingOf(read), ...(read ? {} : { note: UNREADABLE_LETTERS_NOTE }), totalLines: lines.length, startLine: offset }
+      let bytes = 0, end = offset - 1, full = false, room = size.limit - size.measure(JSON.stringify({ ...page, content: '', next: lines.length, stoppedBy: 'bytes' }))
+      for (let n = offset - 1; n < lines.length && out.length < limit; n++) {
+        let line = `${n + 1}: ${cutLine(lines[n], L.lineChars)}`
+        bytes += Buffer.byteLength(line) + 1
+        let cost = size.textCost(`${out.length ? '\n' : ''}${line}`)
+        if (bytes > L.readBytes || cost > room) {
+          full = true
+          if (out.length) break
+          if (cost > room) { const kept = cutText(line, room - 60, size.textCost); line = `${kept} … (line cut at ${kept.length} chars)`; cost = size.textCost(line) } // one line always comes, or `next` would never move
+        }
+        room -= cost
+        out.push(line); end = n + 1
+        if (full) break
+      }
+      if (key !== null && (offset === 1 || (seen && offset <= seen.end + 1))) {
+        const upTo = Math.min(Math.max(end, offset === 1 ? 0 : seen.end), lines.length - 1) // the last line may still grow
+        readTo.set(key, { end: upTo, sha: linesSha(lines, upTo) })
+        while (readTo.size > 256) readTo.delete(readTo.keys().next().value)
+      }
+      return respond(true, { ...page, content: out.join('\n'), ...(end < lines.length ? { next: end + 1, ...(full ? { stoppedBy: 'bytes' } : {}) } : {}) })
     },
-    async search(root, args) {
+    async search(root, args, engineId) {
       const pattern = typeof args.pattern === 'string' ? args.pattern : ''
       if (!pattern || pattern.length > L.patternChars) return refused('SEARCH_PATTERN_INVALID')
       let test
@@ -282,8 +313,9 @@ export function createFileToolsProvider({ mode = () => 'off', ledger = null, wor
       else test = line => line.includes(pattern)
       const start = await resolveTarget(root, typeof args.path === 'string' && args.path ? args.path : '.')
       if (start.error) return refused(start.error)
-      const began = Date.now(), matches = []
-      let files = 0, stoppedBy = null
+      const began = Date.now(), matches = [], size = toolResultSize(engineId)
+      const more = 'More lines match than fit in one answer. Search a smaller folder (path) or a longer pattern for the rest.'
+      let files = 0, stoppedBy = null, room = size.limit - size.measure(JSON.stringify({ status: 'searched', matches: [], filesScanned: L.searchFiles, stoppedBy: 'matches', note: more }))
       const walk = async dir => {
         let entries
         try { entries = await fs.readdir(dir, { withFileTypes: true }) } catch { return }
@@ -300,29 +332,45 @@ export function createFileToolsProvider({ mode = () => 'off', ledger = null, wor
           let buffer
           try { const st = await fs.stat(full); if (st.nlink > 1 || st.size > L.searchFileBytes) continue; buffer = await fs.readFile(full) } catch { continue }
           if (isBinary(buffer)) continue
-          const lines = buffer.toString('utf8').split('\n')
+          const lines = (readText(buffer)?.text ?? buffer.toString('utf8')).split('\n')
           for (let n = 0; n < lines.length; n++) {
             const line = lines[n].length > L.lineChars ? lines[n].slice(0, L.lineChars) : lines[n]
-            if (test(line)) { matches.push({ path: path.relative(start.root, full), line: n + 1, text: line }); if (matches.length >= L.searchMatches) { stoppedBy = 'matches'; return } }
+            if (!test(line)) continue
+            const match = { path: path.relative(start.root, full), line: n + 1, text: line }
+            const cost = size.jsonCost(`${JSON.stringify(match)},`)
+            if (cost > room) {
+              stoppedBy = 'bytes'
+              if (!matches.length) matches.push({ ...match, text: cutText(line, room - size.jsonCost(`${JSON.stringify({ ...match, text: '', cut: true })},`), size.textCost), cut: true })
+              return
+            }
+            room -= cost
+            matches.push(match)
+            if (matches.length >= L.searchMatches) { stoppedBy = 'matches'; return }
           }
         }
       }
       if (start.stat?.isDirectory()) await walk(start.target)
       else return refused('SEARCH_PATH_NOT_A_FOLDER')
-      return respond(true, { status: 'searched', matches, filesScanned: Math.min(files, L.searchFiles), ...(stoppedBy ? { stoppedBy } : {}) })
+      return respond(true, { status: 'searched', matches, filesScanned: Math.min(files, L.searchFiles), ...(stoppedBy ? { stoppedBy } : {}), ...(stoppedBy === 'bytes' ? { note: more } : {}) })
     },
     async edit(run, root, args) {
       const r = await resolveTarget(root, args.path, { write: true })
       if (r.error) return refused(r.error)
       if (r.stat && !r.stat.isFile()) return refused('FILE_NOT_A_FILE')
       if (r.stat && r.stat.nlink > 1) return refused('FILE_HARDLINK')
-      let before = null
+      let before = null, original = null, read = null, was = null // was: the bytes as they are; `before` is what they read as, where different old files can look the same
       if (r.stat) {
-        if (r.stat.size > L.editBytes) return refused('FILE_TOO_LARGE_TO_EDIT')
+        if (r.stat.size > L.editBytes) return respond(true, { status: 'refused', code: 'FILE_TOO_LARGE_TO_EDIT', size: r.stat.size, limit: L.editBytes, written: false })
         const buffer = await fs.readFile(r.target)
         if (isBinary(buffer)) return refused('FILE_BINARY')
-        before = buffer.toString('utf8')
-        if (typeof args.expectedSha256 === 'string' && args.expectedSha256 !== sha256(buffer)) return respond(true, { status: 'stale', code: 'FILE_CHANGED_SINCE_READ', sha256: sha256(buffer) })
+        original = buffer; was = sha256(buffer)
+        read = readText(buffer)
+        before = read?.text ?? buffer.toString('utf8') // the second is to show and to compare only: never written back
+        if (typeof args.expectedSha256 === 'string' && args.expectedSha256 !== was) return respond(true, { status: 'stale', code: 'FILE_CHANGED_SINCE_READ', sha256: was })
+      }
+      // said before looking for the text to change: in a file read wrongly it is not found, and "no match" would hide why
+      if (original && !read && (args.mode === 'replace' || (args.mode === 'diff' && applyUnifiedDiff('', args.diff).deleteFile !== true))) {
+        return respond(true, { status: 'refused', code: 'FILE_ENCODING_UNKNOWN', path: r.relative, written: false, note: UNKNOWN_ENCODING_NOTE })
       }
       let after, kind
       switch (args.mode) {
@@ -352,37 +400,49 @@ export function createFileToolsProvider({ mode = () => 'off', ledger = null, wor
           after = null; kind = 'delete'; break
         default: return refused('EDIT_MODE_INVALID')
       }
-      if (after !== null && Buffer.byteLength(after) > L.editBytes) return refused('EDIT_TOO_LARGE')
+      const saved = after === null ? {} : writeText(after, read?.encoding ?? 'utf-8'), encoding = after === null || !read ? {} : encodingOf(read)
+      if (saved.missing) return respond(true, { status: 'refused', code: 'EDIT_CHARACTER_NOT_IN_ENCODING', path: r.relative, ...encoding, character: saved.missing, written: false, note: MISSING_CHARACTER_NOTE })
+      if (after !== null && saved.bytes.length > L.editBytes) return respond(true, { status: 'refused', code: 'EDIT_TOO_LARGE', size: saved.bytes.length, limit: L.editBytes, written: false })
       const preview = previewDiff(r.relative, before, after)
       // deleting or replacing a whole file that is not generated goes to the approval ledger (code reasons; one-time approval)
       const asks = (kind === 'delete' || kind === 'overwrite') && !(await generated(r.root, r.target))
-      if (args.dryRun === true) return respond(true, { status: 'preview', kind, path: r.relative, ...preview, needsPerson: asks })
+      if (args.dryRun === true) return respond(true, { status: 'preview', kind, path: r.relative, ...encoding, ...preview, needsPerson: asks })
+      let came = () => {} // what became of a thing the person allowed
       if (asks) {
         if (!ledger?.check) return respond(false, { error: { code: 'FILE_GATE_UNAVAILABLE' } })
-        const decision = await ledger.check({ sessionId: run.conversationId, turnId: run.runId, cwd: r.root, command: `${kind} file ${r.relative}`,
-          floor: [await factsReason(r.root, r.target)], identity: `${kind}:${after === null ? 'none' : sha256(after)}` })
+        const target = { turnId: run.runId, cwd: r.root, command: `${kind} file ${r.relative}`,
+          identity: `${kind}:${was}:${after === null ? 'none' : sha256(after)}` } // what the file was when it was asked about: saved again since, it is asked about again
+        const decision = await ledger.check({ sessionId: run.conversationId, ...target, floor: [await factsReason(r.root, r.target)],
+          shown: { kind, path: r.relative, ...(kind === 'overwrite' ? { diff: preview.diff, truncated: preview.truncated } : {}) } }) // what the screen shows under the question
         if (decision?.decision === 'deny') {
           let gate = null
           try { gate = JSON.parse(decision.note).egdesk_command_gate } catch { gate = { status: 'needs_person' } }
           return respond(true, { ...gate, kind, path: r.relative, ...preview, written: false })
         }
         if (decision?.decision !== 'allow' && decision?.decision !== 'none') return respond(false, { error: { code: 'FILE_GATE_UNAVAILABLE' } })
+        if (decision.decision === 'allow') came = outcome => { try { ledger.came?.({ ...target, outcome }) } catch { /* shown only */ } }
       }
+      const notWritten = body => { came('unused'); return body }
       // Re-verify live authority after async inspect/ledger awaits so mid-flight demotion or workspace rebind cannot still write/delete.
-      if (!on()) return respond(false, { error: { code: 'FILE_TOOLS_OFF' } })
-      if (run?.executionPolicy) return respond(false, { error: { code: 'FILE_EDIT_FORBIDDEN' } })
+      if (!on()) return notWritten(respond(false, { error: { code: 'FILE_TOOLS_OFF' } }))
+      if (run?.executionPolicy) return notWritten(respond(false, { error: { code: 'FILE_EDIT_FORBIDDEN' } }))
       const liveRoot = rootOf(run)
-      if (!liveRoot) return respond(true, noFolderBody('FILE_NO_FOLDER'))
+      if (!liveRoot) return notWritten(respond(true, noFolderBody('FILE_NO_FOLDER', lastProjectOf(run))))
       let liveRealRoot = null
-      try { liveRealRoot = await fs.realpath(liveRoot) } catch { return refused('FILE_UNREADABLE') }
-      if (liveRealRoot !== r.root) return refused('FILE_OUTSIDE_FOLDER')
+      try { liveRealRoot = await fs.realpath(liveRoot) } catch { return notWritten(refused('FILE_UNREADABLE')) }
+      if (liveRealRoot !== r.root) return notWritten(refused('FILE_OUTSIDE_FOLDER'))
+      // Another program may have saved it since it was read above. Written over now, that would be lost without a word, for the undo too.
+      const now = await fs.readFile(r.target).then(sha256, error => (error?.code === 'ENOENT' ? null : undefined))
+      if (now !== was) return notWritten(respond(true, { status: 'stale', code: 'FILE_CHANGED_SINCE_READ', path: r.relative, ...(now ? { sha256: now } : {}), written: false }))
       if (after === null) await fs.unlink(r.target)
-      else await atomicWriteFile(r.target, after, r.stat ? r.stat.mode & 0o7777 : 0o644)
+      else await atomicWriteFile(r.target, saved.bytes, r.stat ? r.stat.mode & 0o7777 : 0o644)
+      came('done')
+      readTo.delete(readKey(convKey(run), r)) // the Agent knows its own change
       try { onFileChange(run, { path: r.relative, kind, diff: preview.diff }) } catch { /* the screen's change view is advisory */ }
       const editId = `edit-${++editSeq}`
-      remember(run, { editId, runKey: run?.answerId ?? null, root: r.root, relative: r.relative, kind, before, afterSha: after === null ? null : sha256(after),
-        bytes: before === null ? 0 : Buffer.byteLength(before) })
-      return respond(true, { status: 'edited', editId, kind, path: r.relative, ...(after === null ? {} : { sha256: sha256(after) }), ...preview })
+      remember(run, { editId, runKey: run?.answerId ?? null, root: r.root, relative: r.relative, kind, before: original, afterSha: after === null ? null : sha256(saved.bytes),
+        bytes: original === null ? 0 : original.length })
+      return respond(true, { status: 'edited', editId, kind, path: r.relative, ...(after === null ? {} : { sha256: sha256(saved.bytes) }), ...encoding, ...preview })
     },
     /** The undo records of a run's conversation (newest last), without file contents. */
     undoRecords(run) { const key = convKey(run); return (key ? undo.get(key) ?? [] : []).map(r => ({ editId: r.editId, runKey: r.runKey, path: r.relative, kind: r.kind })) },
@@ -390,7 +450,7 @@ export function createFileToolsProvider({ mode = () => 'off', ledger = null, wor
       if (!on()) return respond(false, { error: { code: 'FILE_TOOLS_OFF' } })
       if (run?.executionPolicy) return respond(false, { error: { code: 'FILE_EDIT_FORBIDDEN' } })
       const currentRoot = rootOf(run)
-      if (!currentRoot) return respond(true, noFolderBody('FILE_NO_FOLDER'))
+      if (!currentRoot) return respond(true, noFolderBody('FILE_NO_FOLDER', lastProjectOf(run)))
       let currentRealRoot = null
       try { currentRealRoot = await fs.realpath(currentRoot) } catch { return refused('FILE_UNREADABLE') }
       const key = convKey(run)
@@ -411,6 +471,7 @@ export function createFileToolsProvider({ mode = () => 'off', ledger = null, wor
       if (record.before === null) { if (r.stat) await fs.unlink(r.target) }
       else await atomicWriteFile(r.target, record.before, r.stat ? r.stat.mode & 0o7777 : 0o644)
       list.splice(index, 1)
+      readTo.delete(readKey(key, r))
       try { onFileChange(run, { path: record.relative, kind: 'undo', diff: '' }) } catch { /* advisory */ }
       return respond(true, { status: 'undone', editId: record.editId, path: record.relative, restored: record.before === null ? 'removed' : 'previous' })
     },

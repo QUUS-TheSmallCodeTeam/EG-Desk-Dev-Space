@@ -18,6 +18,8 @@ export const CAPTURE_GRACE_MS = 6000;   // a card whose first snapshot keeps fai
 export const SLEEP_DELAY_MS = 2000;
 export const WAKE_DELAY_MS = 300;
 export const TICK_MS = 500;
+export const RESIZE_WAKES = 3;            // this many cards at once wake for a new size; the rest keep their picture and follow
+export const CAPTURE_WAIT_MS = 3000;       // a page that has not given its picture by then no longer holds up the next card
 export const TOOL_GRACE_MS = 10000;
 export const FRAME_MAX_PIXELS = 1500000;   // snapshot budget per sleeping card
 export const FRAME_REMOVE_DELAY_MS = 150;  // keep the frame until the live page has repainted
@@ -132,6 +134,36 @@ export function setBrowserAwake(browser, awake) {
   } catch { return false; }
 }
 
+// A page held out of sight (EGDeskBrowserRuntimePool, flag EGDESK_BROWSER_BACKGROUND_LIVE): its sign-in, timers and downloads go on, nothing is painted.
+// Painting is turned off last, so it stays off even where waking the page turns it on. live false stops both, before the page is closed.
+export function setBrowserBackgroundLive(browser, live) {
+  if (!browser || typeof browser !== 'object') return false;
+  try {
+    if (typeof browser.docShellIsActive !== 'boolean') return false;
+    browser.docShellIsActive = Boolean(live);
+    browser.renderLayers = false;
+    return true;
+  } catch { return false; }
+}
+
+// Whether work goes on in a card's page that sleep would cut short. Only an exact true counts.
+export function isSleepExemptForActivity(signals = {}) {
+  return ['awaited', 'authLogin', 'activeDownload', 'backgroundLive', 'agentActive'].some(name => safeProp(signals, name) === true);
+}
+
+// Page px to frame px: the size the card has on screen now, within the pixel budget. Above 1 on a 2x screen, where the page has more device px than layout px. 0 = not measurable.
+function sleepFrameScale(browser, opts) {
+  const rawDpr = safeProp(opts, 'dpr');
+  const rawMaxPixels = safeProp(opts, 'maxPixels');
+  const dpr = typeof rawDpr === 'number' && Number.isFinite(rawDpr) && rawDpr > 0 ? Math.min(rawDpr, 16) : 1;
+  const maxPixels = typeof rawMaxPixels === 'number' && Number.isFinite(rawMaxPixels) && rawMaxPixels > 0 ? rawMaxPixels : FRAME_MAX_PIXELS;
+  const cw = browser.clientWidth, ch = browser.clientHeight;
+  const screenW = browser.getBoundingClientRect()?.width;
+  if (typeof screenW !== 'number' || !Number.isFinite(screenW) || !(screenW > 0)) return 0;
+  const scale = Math.min((screenW * dpr) / cw, Math.sqrt(maxPixels / (cw * ch)));
+  return Number.isFinite(scale) ? scale : 0;
+}
+
 // ---- last-frame snapshot shown while a card sleeps (no text, no UI). All browser/DOM access is injected or duck-typed, so it is testable. ----
 // Returns { bitmap, width, height } or { error: string } (then the card sleeps blank after CAPTURE_GRACE_MS of retries).
 // rect null = the currently visible viewport of the top document, in CSS px times scale (Gecko WindowGlobalParent.drawSnapshot(DOMRect? ...)).
@@ -139,11 +171,7 @@ export function setBrowserAwake(browser, awake) {
 export async function captureSleepFrame(browser, opts = {}) {
   try {
     const safeOpts = opts && typeof opts === 'object' ? opts : {};
-    const rawDpr = safeProp(safeOpts, 'dpr');
-    const rawMaxPixels = safeProp(safeOpts, 'maxPixels');
     const rawBackground = safeProp(safeOpts, 'background');
-    const dpr = typeof rawDpr === 'number' && Number.isFinite(rawDpr) && rawDpr > 0 ? Math.min(rawDpr, 16) : 1;
-    const maxPixels = typeof rawMaxPixels === 'number' && Number.isFinite(rawMaxPixels) && rawMaxPixels > 0 ? rawMaxPixels : FRAME_MAX_PIXELS;
     const background = rawBackground === undefined ? 'white' : rawBackground;
 
     const wgp = browser?.browsingContext?.currentWindowGlobal;
@@ -151,25 +179,37 @@ export async function captureSleepFrame(browser, opts = {}) {
     if (!wgp || typeof wgp.drawSnapshot !== 'function') return { error: 'no-window-global' };
     if (typeof cw !== 'number' || typeof ch !== 'number' || !Number.isFinite(cw) || !Number.isFinite(ch) || !(cw > 0) || !(ch > 0)) return { error: 'no-size' };
     if (browser.webProgress?.isLoadingDocument === true) return { error: 'loading' };
-    const onScreen = browser.getBoundingClientRect();
-    const screenW = onScreen?.width;
-    if (typeof screenW !== 'number' || !Number.isFinite(screenW) || !(screenW > 0)) return { error: 'scale-too-small' };
-    let scale = Math.min(1, (screenW * dpr) / cw);
-    scale = Math.min(scale, Math.sqrt(maxPixels / (cw * ch)));
-    if (!Number.isFinite(scale) || !(scale > 0.02)) return { error: 'scale-too-small' };
+    const scale = sleepFrameScale(browser, safeOpts);
+    if (!(scale > 0.02)) return { error: 'scale-too-small' };
     const bg = typeof background === 'string' && background.trim() ? background.trim() : 'white';
-    const bitmap = await wgp.drawSnapshot(null, scale, bg);
+    // For the app's own start page, which runs in this process, null means the whole window: name the page box instead.
+    const Rect = wgp.isInProcess === true ? browser.ownerDocument?.defaultView?.DOMRect : null;
+    const bitmap = await wgp.drawSnapshot(Rect ? new Rect(0, 0, cw, ch) : null, scale, bg);
     if (!bitmap) return { error: 'empty-bitmap' };
     if (!Number.isFinite(bitmap.width) || !Number.isFinite(bitmap.height) || !(bitmap.width > 0) || !(bitmap.height > 0)) {
       try { bitmap.close?.(); } catch {}
       return { error: 'empty-bitmap' };
     }
-    return { bitmap, width: bitmap.width, height: bitmap.height };
+    return { bitmap, width: bitmap.width, height: bitmap.height, scale };
   } catch (error) {
     const errName = redactErrMsg(safeProp(error, 'name')) || 'Error';
     const errMsg = redactErrMsg(safeProp(error, 'message') ?? error) || 'unknown';
     return { error: `${errName}: ${errMsg}` };
   }
+}
+
+// A frame has whole px and the page on screen seldom does. Stretched over that last part of a px it was soft from top to bottom, so it goes
+// down px for px, with its last row and column once more under the part that is left. Returns the size it is shown at, in layout px.
+function paintSleepFrame(canvas, ctx, frame, width, height) {
+  const { bitmap, scale } = frame;
+  const near = (size, px) => scale > 0 && Math.abs(size * scale - px) <= 1;
+  const exact = near(width, frame.width) && near(height, frame.height);
+  const whole = (size, px) => exact ? Math.max(px, Math.ceil(size * scale - 0.01)) : px;
+  canvas.width = whole(width, frame.width); canvas.height = whole(height, frame.height);
+  ctx.drawImage(bitmap, 0, 0);
+  if (canvas.width > frame.width) ctx.drawImage(bitmap, frame.width - 1, 0, 1, frame.height, frame.width, 0, 1, frame.height);
+  if (canvas.height > frame.height) ctx.drawImage(canvas, 0, frame.height - 1, canvas.width, 1, 0, frame.height, canvas.width, 1);
+  return exact ? { width: canvas.width / scale, height: canvas.height / scale } : { width, height };
 }
 
 export function showSleepFrame(browser, frame) {
@@ -181,18 +221,17 @@ export function showSleepFrame(browser, frame) {
     if (!doc || typeof doc.createElementNS !== 'function' || !browser.parentNode?.appendChild) return false;
     removeSleepFrame(browser);
     canvas = doc.createElementNS('http://www.w3.org/1999/xhtml', 'canvas');
-    canvas.width = frame.width; canvas.height = frame.height;
     const ctx = canvas.getContext('2d');
     if (!ctx) throw new Error('no-2d-context');
-    ctx.drawImage(frame.bitmap, 0, 0);
-    try { frame.bitmap.close?.(); } catch {}
     canvas.setAttribute('data-egd-sleep-frame', '');
     const ol = Number.isFinite(browser.offsetLeft) ? browser.offsetLeft : 0;
     const ot = Number.isFinite(browser.offsetTop) ? browser.offsetTop : 0;
     const ow = Number.isFinite(browser.offsetWidth) && browser.offsetWidth >= 0 ? browser.offsetWidth : 0;
     const oh = Number.isFinite(browser.offsetHeight) && browser.offsetHeight >= 0 ? browser.offsetHeight : 0;
+    const shown = paintSleepFrame(canvas, ctx, frame, ow, oh);
+    try { frame.bitmap.close?.(); } catch {}
     canvas.style.cssText = 'position:absolute;pointer-events:none;z-index:2;'
-      + 'left:' + ol + 'px;top:' + ot + 'px;width:' + ow + 'px;height:' + oh + 'px;';
+      + 'left:' + ol + 'px;top:' + ot + 'px;width:' + shown.width + 'px;height:' + shown.height + 'px;';
     browser.parentNode.appendChild(canvas);
     browser._egdSleepFrame = canvas;
     return true;
@@ -218,10 +257,36 @@ export function removeSleepFrame(browser) {
   }
 }
 
+// A frame taken while the card was small is stretched once the card is large again: retake it at the present size. The page stays asleep.
+// Drawn into the same canvas, so a wake that is already waiting to drop that canvas still drops it.
+export async function refreshSleepFrame(browser, opts = {}) {
+  try {
+    const canvas = safeProp(browser, '_egdSleepFrame');
+    if (!canvas) return { framed: false, error: 'no-frame' };
+    if (canvas.width >= browser.clientWidth * sleepFrameScale(browser, opts) * 0.98) return { framed: true };
+    const frame = await captureSleepFrame(browser, opts);
+    if (!frame.bitmap) return { framed: false, error: frame.error || 'unknown' };
+    try {
+      if (safeProp(browser, '_egdSleepFrame') !== canvas) return { framed: false, error: 'woken' };
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return { framed: false, error: 'no-2d-context' };
+      const shown = paintSleepFrame(canvas, ctx, frame, browser.offsetWidth, browser.offsetHeight);
+      if (shown.width > 0 && shown.height > 0) { canvas.style.width = shown.width + 'px'; canvas.style.height = shown.height + 'px'; }
+      return { framed: true };
+    } finally { try { frame.bitmap.close?.(); } catch {} }
+  } catch (error) {
+    return { framed: false, error: redactErrMsg(safeProp(error, 'message') ?? error) || 'unknown' };
+  }
+}
+
 // Sleep = capture, show the frame, then deactivate. Wake = activate, then drop the frame after the page repainted.
 export async function sleepBrowserWithFrame(browser, opts = {}) {
   const frame = await captureSleepFrame(browser, opts);
   if (frame.bitmap) {
+    if (typeof opts?.wanted === 'function' && !opts.wanted()) { // came too late: the card is in use again or has a newer picture
+      try { frame.bitmap.close?.(); } catch {}
+      return { framed: false, error: 'late' };
+    }
     if (showSleepFrame(browser, frame)) {
       if (browser && typeof browser === 'object') { try { browser._egdSleepError = ''; } catch {} }
       return { framed: true };
@@ -251,8 +316,14 @@ export function wakeBrowserWithFrame(browser, opts = {}) {
   try { setTimer(() => { if (safeProp(browser, '_egdSleepFrame') === canvas) removeSleepFrame(browser); }, safeDelay); } catch { removeSleepFrame(browser); }
 }
 
-// cards(): [{ id, rect, scale?(), excluded(): boolean, setAwake(boolean), prepareSleep?(): Promise }]
-// prepareSleep runs before the card is deactivated (snapshot); failure or a changed mind (woken/removed meanwhile) is handled here.
+// Optional, and no answer (missing, not exactly true, or thrown) leaves the card to the usual rules.
+const sleepExempt = card => { try { return typeof card.sleepExempt === 'function' && card.sleepExempt() === true; } catch { return false; } };
+
+// cards(): [{ id, rect, scale?(), size?(): string, excluded(): boolean, sleepExempt?(): boolean, setAwake(boolean), prepareSleep?(wanted): Promise, refreshFrame?(): Promise }]
+// prepareSleep(wanted) runs before the card is deactivated (snapshot); failure or a changed mind (woken/removed meanwhile) is handled here.
+// refreshFrame runs once for a sleeping card in view whose size on screen has come to rest, never while the zoom is still moving.
+// size is the page area in layout px, the same at every zoom. A sleeping page is not laid out again, so a new picture of it would still have the
+// old shape: once a card in view has rested at another size it wakes, and falls asleep again the usual way with a picture that fits.
 // onForget(id): a card that vanished while asleep (closed) -> release what was kept for it.
 export function createCardSleeper(opts = {}) {
   const { cards = () => [], viewport = () => null, now = () => Date.now(), onForget = null } = opts && typeof opts === 'object' ? opts : {};
@@ -261,7 +332,33 @@ export function createCardSleeper(opts = {}) {
     try { const t = typeof now === 'function' ? now() : Date.now(); return typeof t === 'number' && Number.isFinite(t) ? t : NaN; }
     catch { return NaN; }
   };
-  const wake = (id, entry, card) => { entry.token = (entry.token || 0) + 1; entry.preparing = false; entry.failedAt = 0; entry.sleptScale = null; if (entry.asleep) { entry.asleep = false; try { card.setAwake(true); } catch {} } entry.since = 0; entry.verdict = 'keep'; };
+  const wake = (id, entry, card) => { entry.token = (entry.token || 0) + 1; entry.preparing = false; entry.refreshing = null; entry.failedAt = 0; entry.sleptScale = null; entry.sharpWidth = 0; entry.resizing = false; entry.wokeFor = null; if (entry.asleep) { entry.asleep = false; try { card.setAwake(true); } catch {} } entry.since = 0; entry.verdict = 'keep'; };
+  const refreshAtRest = (entry, card, rect, vp, t) => {
+    if (entry.refreshing || typeof card.refreshFrame !== 'function' || !Number.isFinite(t)) return;
+    const seen = visibleSize(rect, vp), width = rect?.width;
+    if (!(seen.width > 0 && seen.height > 0 && width > 0)) return;
+    if (entry.restWidth !== width) { entry.restWidth = width; entry.restSince = t; return; }
+    if (entry.sharpWidth === width || t - entry.restSince < WAKE_DELAY_MS) return;
+    const asked = entry.refreshing = {};
+    const finish = (r) => {
+      if (entry.refreshing !== asked) return; // woken since
+      entry.refreshing = null;
+      if (r?.framed === true) entry.sharpWidth = entry.asleep ? width : 0;
+      else entry.restSince = t + SLEEP_DELAY_MS; // page not ready: try again later
+    };
+    let p; try { p = Promise.resolve(card.refreshFrame()); } catch { p = Promise.resolve(); }
+    p.then(finish, () => finish());
+  };
+  const resizedAtRest = (entry, size, rect, vp, t) => {
+    if (size != null && size === entry.sleptSize) entry.wokeFor = null; // at rest at its own size again: a later change counts anew
+    if (entry.sleptSize == null || size == null || size === entry.sleptSize || !Number.isFinite(t)) { entry.newSize = null; return false; }
+    const seen = visibleSize(rect, vp);
+    if (!(seen.width > 0 && seen.height > 0)) return false;
+    if (entry.newSize !== size || t < entry.newSizeSince) { entry.newSize = size; entry.newSizeSince = t; return false; }
+    // Woken for this very size and asleep again with another: waking once more would only go round.
+    if (entry.wokeFor === size || t - entry.newSizeSince < WAKE_DELAY_MS) return false;
+    return [...known.values()].filter(other => other.resizing).length < RESIZE_WAKES;
+  };
   return {
     tick() {
       let list = [], vp = null;
@@ -278,16 +375,20 @@ export function createCardSleeper(opts = {}) {
         const entry = known.get(cardId) || { asleep: false, since: 0, verdict: 'keep', sleptScale: null };
         known.set(cardId, entry);
         try {
-          if (typeof card.excluded === 'function' && card.excluded()) { wake(cardId, entry, card); continue; }
+          if ((typeof card.excluded === 'function' && card.excluded()) || sleepExempt(card)) { wake(cardId, entry, card); continue; }
           const scale = typeof card.scale === 'function' ? card.scale() : null;
           const rect = typeof card.rect === 'function' ? card.rect() : null;
           const verdict = sleepVerdict({ rect, viewport: vp, asleep: entry.asleep, scale, sleptScale: entry.sleptScale });
           if (entry.preparing) {
             if (verdict !== 'sleep') {
               entry.token = (entry.token || 0) + 1; entry.preparing = false; entry.failedAt = 0; entry.since = 0; entry.verdict = 'keep';
-            }
+            } else if (t - entry.preparingSince >= CAPTURE_WAIT_MS) entry.resizing = false; // still waiting, but the next card need not
             continue;
           }
+          const size = typeof card.size === 'function' ? card.size() : null;
+          if (verdict === 'keep' && entry.asleep && resizedAtRest(entry, size, rect, vp, t)) { wake(cardId, entry, card); entry.resizing = true; entry.wokeFor = size; continue; }
+          if (verdict === 'keep' && entry.asleep && entry.newSize == null) refreshAtRest(entry, card, rect, vp, t);
+          if (verdict === 'keep' && !entry.asleep) entry.resizing = false; // it stays awake: the next one need not wait for it
           if (verdict === 'keep') { entry.since = 0; entry.verdict = 'keep'; entry.failedAt = 0; continue; }
           if (!Number.isFinite(t)) continue;
           if (entry.verdict !== verdict || (entry.since !== -Infinity && t < entry.since)) { entry.verdict = verdict; entry.since = t; }
@@ -295,11 +396,12 @@ export function createCardSleeper(opts = {}) {
           if (entry.since !== -Infinity && t - entry.since < need) continue;
           if (verdict === 'sleep') {
             const sleepScale = typeof scale === 'number' && Number.isFinite(scale) && scale > 0 ? scale : null;
-            const doSleep = () => { entry.asleep = true; entry.sleptScale = sleepScale; try { card.setAwake(false); } catch {} };
+            const doSleep = () => { entry.asleep = true; entry.sleptScale = sleepScale; entry.sleptSize = size; entry.newSize = null; entry.resizing = false; if (entry.wokeFor === size) entry.wokeFor = null; try { card.setAwake(false); } catch {} };
             if (typeof card.prepareSleep === 'function') {
-              const token = entry.token = (entry.token || 0) + 1; entry.preparing = true;
+              const token = entry.token = (entry.token || 0) + 1; entry.preparing = true; entry.preparingSince = t;
+              const wanted = () => entry.token === token && known.get(cardId) === entry;
               const finish = (r) => {
-                if (entry.token !== token || known.get(cardId) !== entry) {
+                if (!wanted()) {
                   if (r && r.framed === true && known.get(cardId) === entry && !entry.asleep) {
                     try { card.setAwake(true); } catch {}
                   }
@@ -315,7 +417,7 @@ export function createCardSleeper(opts = {}) {
                 }
                 entry.failedAt = 0; doSleep();
               };
-              let p; try { p = Promise.resolve(card.prepareSleep()); } catch { p = Promise.resolve(); }
+              let p; try { p = Promise.resolve(card.prepareSleep(wanted)); } catch { p = Promise.resolve(); }
               p.then(finish, finish);
             } else doSleep();
           }

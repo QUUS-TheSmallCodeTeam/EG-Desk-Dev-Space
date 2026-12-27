@@ -373,7 +373,7 @@ export function createClaudeTranslator({ threadId, turnId = null, egdeskMcpServe
     }
     if (FILE_TOOLS.has(name)) {
       const target = input[FILE_TOOLS.get(name)]
-      const safePath = typeof target === 'string' ? target.toWellFormed().replace(/[\u0000-\u001f\u007f]/g, '').slice(0, L.maxPath).toWellFormed() : ''
+      const safePath = typeof target === 'string' ? target.toWellFormed().replace(/[\u0000-\u001f\u007f]/g, '').slice(0, L.maxPath + 1).toWellFormed() : ''
       // Path only. Write cannot tell a new file from an overwrite → update.
       return [n('item/started', { item: keep('item', {
         id, type: 'fileChange', status: 'inProgress',

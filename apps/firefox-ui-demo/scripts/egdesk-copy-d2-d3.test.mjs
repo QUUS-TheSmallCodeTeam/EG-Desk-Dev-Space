@@ -95,8 +95,8 @@ test('D2-3: 책상 unified across workspace labels, while app boundary keeps EG-
 
   const surface = read('overlay/JS/eg-desk-surface.uc.js');
   assert.ok(surface.includes("title: '책상 작업', 'aria-label': '책상 작업'"));
-  assert.ok(surface.includes("'aria-label': '책상 · 보드 목록'"));
-  assert.ok(surface.includes("deskIcon('desk'), el('span', {}, '책상')"));
+  assert.ok(surface.includes("class: 'egd-rail-switcher', title: '보드 목록', 'aria-label': '보드 목록'"));
+  assert.ok(!surface.includes("'aria-label': '책상 · 보드 목록'"));
 
   // Z-S1 conditional rule: product boundary outside-app control keeps EG-Desk
   assert.ok(surface.includes("el('strong', {}, 'EG-Desk 밖 조작')"));
@@ -148,7 +148,7 @@ test('D2-5, D2-6, D2-7: 대화/대화방/보드 스레드, 캔버스 (JSON Canva
   assert.equal(ThreadRouting.NEW_BOARD_THREAD_LABEL, '새 보드 스레드 만들기');
   assert.equal(ThreadRouting.SENT_TO_THREAD_TEXT, '보드 스레드로 보냄');
   assert.equal(ProcedureView.COPY.runSent, '실행 요청을 대화로 보냈습니다.');
-  assert.equal(ContextSuggestSettings.CONTEXT_SUGGEST_SETTINGS_TEXT.intro, "대화 입력칸 위 '이것도 붙일까요?'에 무엇을 보여 줄지 정합니다.");
+  assert.equal(ContextSuggestSettings.CONTEXT_SUGGEST_SETTINGS_TEXT.intro, '지금 보이는 자료 가운데 더 필요한 것이 있으면 Agent가 대화에서 묻습니다. 언제 물을지와 묻지 않을 곳을 정합니다.');
   assert.equal(MaximizeHud.pinControlCopy('pinned').title, '고정 해제 · 대화가 카드 위로 겹쳐 보입니다');
   assert.equal(MaximizeHud.pinControlCopy('peek').title, '대화를 옆에 고정 · 크게 보는 카드가 그만큼 좁아집니다');
   assert.equal(BROWSER_GRANT_PATHS.interact.item, '대화 조작 허용');
@@ -253,7 +253,7 @@ test('D3-1..D3-9: all 9 feature/screen names follow Option A and Z-S1 refinement
   assert.ok(surface.includes("title: '검색어 지우기 (찾기 범위는 유지)'"));
 
   // D3-9: W13 composer copy & Korean file shortcut root labels (데스크톱 fixed)
-  assert.equal(ChatFirstComposer.CHAT_FIRST_COMPOSER_COPY.toggleCloseTitle, '첨부 · 실행 프로젝트 접기 (Alt+.)');
+  assert.equal(ChatFirstComposer.CHAT_FIRST_COMPOSER_COPY.toggleCloseTitle, '자료 첨부 접기 (Alt+.)');
   assert.equal(ChatFirstComposer.CHAT_FIRST_COMPOSER_COPY.speechHintAttachAction, '자료 첨부');
   const rootsBlock = surface.slice(surface.indexOf('function railSearchFileRoots()'), surface.indexOf('const seen = new Set();', surface.indexOf('function railSearchFileRoots()')));
   assert.deepEqual(

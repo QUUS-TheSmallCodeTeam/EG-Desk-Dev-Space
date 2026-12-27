@@ -5,6 +5,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { BROWSER_GRANT_PATHS, grantHint } from './egdesk-browser-grant-path.mjs'
+import { formatAttachmentChipLabel } from '../overlay/resources/EGDeskChatComposer.sys.mjs'
 import { claudeContextSendErrorText } from '../overlay/resources/EGDeskChatState.sys.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
@@ -19,17 +20,24 @@ test('operating is granted in the Browser card\'s own menu: toolbar menu button,
   assert.ok(surface.includes(`'${P.interact.notice}'`) && surface.includes(`'${P.observe.notice}'`) && surface.includes(`'${P.revoke.notice}'`))
   // the order in the menu: read attach, operate, then the revoke (only with a standing grant)
   const at = text => surface.indexOf(text, surface.indexOf('const items = [\n        item(\'복제\''))
-  assert.ok(at(`item('${P.observe.item}'`) < at('interactItem,') && at('interactItem,') < at('...(revokeItem ? [revokeItem] : [])'))
+  assert.ok(at(`item('${P.observe.item}'`) < at('forTalk(interactItem),') && at('forTalk(interactItem),') < at('...(revokeItem ? [forTalk(revokeItem)] : [])'))
   // the chip after the grant (Wave 2 compact chip label keeps '조작 허용' visible and '미전송' in its accessible title)
   assert.ok(surface.includes("ChatComposer?.formatAttachmentChipLabel") && surface.includes("source.browserToolPermission === 'interact' ? ' · 조작 허용' : ''"))
   assert.ok(surface.includes("ChatComposer?.formatAttachmentChipTitle"))
 })
 
+test('a grant that is over is said on the chip, and "다시 조작 허용" beside the refused send gives it back by a press only', () => {
+  assert.equal(formatAttachmentChipLabel({ kind: 'browser', label: '가게', browserToolPermission: 'interact' }, '', { operateEnded: true }), `가게 · ${P.interact.ended}`)
+  assert.ok(surface.includes(`}, '${P.interact.again}') : null,`))
+  assert.equal([...surface.matchAll(/browserOperateAgain\(/g)].length, 2, 'the function and the press')
+  assert.equal([...surface.matchAll(/allowOperateAgain\(/g)].length, 2, 'the press and its button')
+})
+
 test('the attach window never grants operation: it registers a Browser pick as observe only and only shows "이번 Chat 조작 허용 중" for a Card the menu already granted; interact is registered only by the menu and by a Card the Agent opened', () => {
   assert.ok(surface.includes("registerBrowserToolSelection(threadId, source, 'observe')"), 'the attach window pick is read-only')
-  assert.ok(surface.includes("existingPermission === 'interact' ? el('small', {}, '이번 대화 조작 허용 중') : null"))
+  assert.ok(surface.includes("browserToolOperateStands(threadId, attached(source)) ? '이번 대화 조작 허용 중' : '조작 허용 끝남') : null"), 'and it says so only while that is so')
   const sites = [...surface.matchAll(/(?<!function )registerBrowserToolSelection\(([A-Za-z]+), source, ([^)]+)\)/g)].map(m => m[2])
-  assert.deepEqual(sites.sort(), ["'interact'", "'observe'", 'permission'].sort(), 'three call sites: the attach window (observe), the Agent-opened Card (interact), the menu (the permission it was given)')
+  assert.deepEqual(sites.sort(), ["'interact'", "'interact'", "'observe'", "'observe'", 'permission'].sort(), 'five call sites: the attach window (observe), a reading chip of the last session made again (observe), the Agent-opened Card (interact), the menu (the permission it was given), and the button beside a refused send (interact, what the person had allowed)')
   assert.ok(surface.includes("registerBrowserToolSelection(threadId, source, permission)") && surface.includes("registerBrowserToolSelection(localThreadId, source, 'interact')"))
 })
 

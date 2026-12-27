@@ -22,6 +22,7 @@ import { extractErrorText } from './egdesk-error-text.mjs'
 export const ACP_PROTOCOL_VERSION = 1
 export const ACP_CLIENT_LIMITS = Object.freeze({
   maxLineChars: 8 * 1024 * 1024,
+  maxOutgoingLineChars: Infinity,
   maxStderrChars: 4000,
   maxPendingOutgoing: 64,
 })
@@ -124,6 +125,9 @@ export function createAcpClient({
       throw Object.assign(new Error('ACP process is not running'), { code: 'ACP_NOT_RUNNING' })
     }
     const line = `${JSON.stringify(payload)}\n`
+    if (line.length > L.maxOutgoingLineChars) {
+      throw Object.assign(new Error(`Antigravity ACP message exceeded ${L.maxOutgoingLineChars} characters`), { code: 'ACP_WRITE_TOO_LARGE' })
+    }
     child.stdin.write(line, 'utf8')
   }
 
@@ -302,6 +306,7 @@ export function createAcpClient({
     const caps = initResult?.agentCapabilities && typeof initResult.agentCapabilities === 'object' ? initResult.agentCapabilities : {}
     const sessionCaps = caps.sessionCapabilities || caps.session_capabilities || {}
     const mcpCaps = caps.mcpCapabilities || caps.mcp_capabilities || {}
+    const promptCaps = caps.promptCapabilities || caps.prompt_capabilities || {}
     serverInfo = Object.freeze({
       protocolVersion: initResult?.protocolVersion ?? ACP_PROTOCOL_VERSION,
       agentInfo: initResult?.agentInfo && typeof initResult.agentInfo === 'object' ? { ...initResult.agentInfo } : null,
@@ -311,6 +316,8 @@ export function createAcpClient({
         http: mcpCaps?.http === true,
         sse: mcpCaps?.sse === true,
       }),
+      promptCapabilities: Object.freeze({ image: promptCaps?.image === true }),
+      supportsPromptImage: promptCaps?.image === true,
       authMethods: Array.isArray(initResult?.authMethods) ? initResult.authMethods.map(m => ({ id: m?.id ?? null, name: m?.name ?? null })) : [],
     })
     state = 'ready'

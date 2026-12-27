@@ -2,9 +2,10 @@ import { publicText } from './codex-chat-values.mjs'
 import { bindProcedureParams } from './egdesk-browser-procedure.mjs'
 import { isBrowserUserHold } from './egdesk-browser-tool-runtime.mjs'
 import { classifyAction } from './egdesk-browser-action-classifier.mjs'
-import { expectedTargetOf, hrefWords, isSensitiveLabel, navigationLanded, reflexActionArgs } from './egdesk-browser-reflex.mjs'
+import { buildReflexCandidates, decideReflexStep, expectedTargetOf, hrefWords, isSensitiveLabel, navigationLanded, reflexActionArgs } from './egdesk-browser-reflex.mjs'
 import { summarizeChange } from './egdesk-browser-change.mjs'
 import { taskStepEvent, withBrowserTaskActivity } from './egdesk-browser-task.mjs'
+import { siteOf } from './egdesk-browser-procedure-auto-store.mjs'
 
 // Round g (L60): the runner of a saved browser procedure (JSON v1, helper/egdesk-browser-procedure.mjs). It replays the steps on ONE Browser Card through the same guarded tools
 // the decision loop uses (tools.callTool = a run's reflexScope.callTool: run binding, Card grant, action gate, same-site navigation, receipts all still apply), and stops
@@ -69,14 +70,33 @@ export function matchTarget(elements, target) {
   return hits.length === 1 ? { element: hits[0] } : { candidates: hits }
 }
 
+/** The run's guarded Browser tools on one Card, for runProcedure: every call looks again whether the Card may still be operated. */
+export const procedureCallTool = (run, cardId, scope) => async (name, args) => {
+  const cards = Array.isArray(run?.browserBinding?.cards) ? run.browserBinding.cards : []
+  if (!cards.some(card => card?.cardId === cardId && card?.permission === 'interact')) throw Object.assign(new Error('Browser card interaction grant revoked mid-flight'), { code: 'BROWSER_INTERACTION_NOT_GRANTED' })
+  return scope.callTool(name, args)
+}
+/** runProcedure's `decide` over the run's decision client: one request for the element a step means, or null (no client: the runner then matches by name only). */
+export const procedureDecide = (scope, { today, thresholds, timeoutMs }) => (scope?.client ? async ({ goal, snapshot, change }) => {
+  const { options } = buildReflexCandidates(snapshot, { textComboboxes: true })
+  if (!options.length) return null
+  const out = await decideReflexStep({ goal, snapshot, options, today: today(), motion: null, ...(change ? { change } : {}), client: scope.client, thresholds, timeoutMs, authorizeDispatch: scope.authorizeDispatch })
+  return out?.kind === 'act' ? out.option.item.element.ref : null
+} : null)
+
 /**
  * runProcedure({ procedure, cardId, values?, fromStep?, confirmed?, tools, decide?, signal?, onStep?, run?, clock? })
  *   -> { status, stepId?, index?, code?, done: [stepIds], ... }
  *   tools.callTool(name, args): the guarded Browser tools of this run (reflexScope(run, event, cardId).callTool)
  *   decide({ step, goal, snapshot, elements, candidates, change }) -> a ref (or { ref }) of one of `elements`, or null: the decision model's one look at the page
  *   onStep(run, event): browser.task.step frames (taskStepEvent shape, plus the op 'activity' start/stop frames)
+ * Inside a browser task that is already at work on the Card (egdesk_browser_task with a saved procedure first; without these everything is as before):
+ *   taskId, seqStart: the frames go on in that task, and the result carries lastSeq      emitActivity: false, emitEnd: false: that task sends its own start, stop and end
+ *   stepExtra: { via: 'procedure', procedureId, procedureName } on every step frame      openStart: true: the start page is opened also from another page of the same site, when the first step's control is not here
+ *   sameSite (default: as openStart): the start page is opened also when the Card shows the same host by another scheme (http for https)
  */
-export async function runProcedure({ procedure, cardId, values = {}, fromStep = null, confirmed = [], tools, decide = null, signal = undefined, onStep = null, run = null, clock = Date.now } = {}) {
+export async function runProcedure({ procedure, cardId, values = {}, fromStep = null, confirmed = [], tools, decide = null, signal = undefined, onStep = null, run = null, clock = Date.now,
+  emitActivity = true, emitEnd = true, taskId = null, seqStart = 0, stepExtra = null, openStart = false, sameSite = openStart } = {}) {
   if (!record(procedure) || !Array.isArray(procedure.steps) || typeof cardId !== 'string' || !cardId || typeof tools?.callTool !== 'function') throw new TypeError('runProcedure needs a procedure, a cardId and tools.callTool')
   const safeClock = () => {
     try {
@@ -85,19 +105,19 @@ export async function runProcedure({ procedure, cardId, values = {}, fromStep = 
     } catch {}
     return Date.now()
   }
-  const task = { taskId: `${procedure.id}.r${++runCounter}`, cardId, eventSeq: 0 }
+  const task = { taskId: taskId ?? `${procedure.id}.r${++runCounter}`, cardId, eventSeq: seqStart }
   const done = []
   const confirmedIds = new Set(Array.isArray(confirmed) ? confirmed : [])
   const started = safeClock()
   const emit = (info, by = 'decision', status = null) => {
-    const event = taskStepEvent(task, info, { seq: task.eventSeq + 1, by, status })
+    const event = taskStepEvent(task, stepExtra ? { ...info, ...stepExtra } : info, { seq: task.eventSeq + 1, by, status })
     if (!event) return
     task.eventSeq = event.seq
     try { onStep?.(run, event) } catch { /* an observer never affects the run */ }
   }
   const finish = (status, extra = {}) => {
-    emit({ op: 'end', code: extra.code ?? (Object.hasOwn(WIRE_STATUS, status) ? WIRE_STATUS[status] : undefined), ok: status === 'done', stepMs: Math.max(0, safeClock() - started) }, 'decision', status)
-    return { status, ...extra, done }
+    if (emitEnd) emit({ op: 'end', code: extra.code ?? (Object.hasOwn(WIRE_STATUS, status) ? WIRE_STATUS[status] : undefined), ok: status === 'done', stepMs: Math.max(0, safeClock() - started) }, 'decision', status)
+    return { status, ...extra, done, ...(taskId === null ? {} : { lastSeq: task.eventSeq }) }
   }
   const call = (name, args) => tools.callTool(name, args)
   const observe = async () => {
@@ -143,7 +163,10 @@ export async function runProcedure({ procedure, cardId, values = {}, fromStep = 
     }
   }
 
-  // The start page: only when the Card is on another host than the procedure began on, through the normal guarded navigate (site policy applies; its refusal code is the answer).
+  // The start page: only when the Card is on another host than the procedure began on (openStart: also on another page of it, see above), through the normal guarded navigate (site policy applies; its refusal code is the answer).
+  // A first step with no control of its own (a scroll) says nothing of the page it was saved on; one that opens a page needs no other before it.
+  const firstControlHere = snapshot => { const [step] = procedure.steps; return step?.op === 'navigate' || (Boolean(step) && needsTarget(step) && Boolean(matchTarget(snapshot.interactiveElements, step.target).element)) }
+  const pageOf = url => { try { const u = new URL(url); return u.origin + u.pathname } catch { return null } }
   async function startPage() {
     const start = procedure.start
     if (!record(start) || typeof start.url !== 'string') return null
@@ -151,7 +174,7 @@ export async function runProcedure({ procedure, cardId, values = {}, fromStep = 
     if (signal?.aborted) return finish('cannot_proceed', { stepId: null, index: -1, code: 'aborted' })
     const first = await observe()
     if (signal?.aborted) return finish('cannot_proceed', { stepId: null, index: -1, code: 'aborted' })
-    if (hostOf(first.snapshot.url) === String(start.host ?? '').toLowerCase()) return null
+    if (hostOf(first.snapshot.url) === String(start.host ?? '').toLowerCase() && !(sameSite && siteOf(first.snapshot.url) !== siteOf(start.url)) && !(openStart && pageOf(first.snapshot.url) !== pageOf(start.url) && !firstControlHere(first.snapshot))) return null
     const t0 = safeClock()
     const meta = { op: 'open', target: start.host }
     try {
@@ -309,6 +332,6 @@ export async function runProcedure({ procedure, cardId, values = {}, fromStep = 
     return { op, ...(target ? { target } : {}), ...(step.value?.param ? { valueName: step.value.param } : {}), ...(shown !== null ? { displayValue: shown.slice(0, 60) } : {}) }
   }
 
-  return withBrowserTaskActivity(run, task, onStep, work)
+  return emitActivity ? withBrowserTaskActivity(run, task, onStep, work) : work()
 }
 let runCounter = 0

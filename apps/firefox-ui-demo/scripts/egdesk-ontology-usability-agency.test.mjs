@@ -499,7 +499,7 @@ test('Human Map UI: space-insensitive & quote search, search-empty clear button,
   await settled();
 
   // Header lens updated to clean Human Map copy (no legacy physical/virtual jargon)
-  assert.equal(identity.querySelector('.egd-ontology-header-lens')?.textContent, MapV2.ONTOLOGY_HUMAN_MAP_TEXT.headerLensHuman);
+  assert.equal(identity.querySelector('.egd-ontology-header-lens'), null, 'the head carries the name only');
 
   // Zero inline edit forms/inputs/textareas/selects (only search input allowed)
   const formNodes = body.find((n) => ['FORM', 'INPUT', 'TEXTAREA', 'SELECT'].includes(n.tagName)
@@ -1402,7 +1402,7 @@ test('Phase 6: buildOverviewVisualBrief + formatSubjectMemoryMarkdown + [요약 
     spawnDeskWindowShell: () => desk,
     svgEl: el,
     syncOntologyPresentationState() {},
-    ontologyRecordLinks: { mapV2Module: () => MapV2, mapV2On: () => true, humanMapOn: () => true, worldLoopOn: () => true, designOn: () => true, copyText: (txt) => copied.push(txt) },
+    ontologyRecordLinks: { mapV2Module: () => MapV2, mapV2On: () => true, humanMapOn: () => true, worldLoopOn: () => true, designOn: () => true, copyText: (txt) => { copied.push(txt); return true; } },
   });
   zone.spawnOntologyMapCard();
   await settled();
@@ -3523,7 +3523,7 @@ test('Phase 21 E2E: Provenance [복사] pill copies single fact cleanly & 3-way 
       humanMapOn: () => true,
       worldLoopOn: () => true,
       designOn: () => true,
-      copyText: (txt) => { copied.push(txt); },
+      copyText: (txt) => { copied.push(txt); return true; },
     },
   });
 

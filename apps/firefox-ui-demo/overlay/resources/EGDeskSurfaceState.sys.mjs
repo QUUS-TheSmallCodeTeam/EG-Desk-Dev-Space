@@ -721,7 +721,7 @@ export function boardSaveStatusTitle(dirty) {
 }
 
 const RAIL_SEARCH_SECTIONS = Object.freeze({
-  agenda: '보드', card: '카드', history: '방문 기록', file: CARD_KIND_LABELS.file, thread: CARD_KIND_LABELS.chat, web: '웹',
+  agenda: '보드', card: '카드', history: '저장한 보드', file: CARD_KIND_LABELS.file, thread: CARD_KIND_LABELS.chat, web: '웹',
 });
 export function railSearchSectionLabel(type) {
   return Object.hasOwn(RAIL_SEARCH_SECTIONS, type) ? RAIL_SEARCH_SECTIONS[type] : '기타';
@@ -807,7 +807,7 @@ export function bridgeConnectionNotice({
   }
   if (connected) return { state: 'online', text: '연결됨', action: null, details };
   if ((Number(failures) || 0) < quietAttempts) return { state: 'reconnecting', text: '다시 연결 중…', action: null, details };
-  return { state: 'offline', text: '연결이 끊겼습니다', action: COMMON_STATUS_COPY.retry, details };
+  return { state: 'offline', text: '연결이 끊겼습니다', action: '다시 연결', details };
 }
 
 // Browser card events for workflow gates (BRW-04; helper contract: POST
@@ -1163,6 +1163,23 @@ export function missingProjectionMembers(projection, existingIds) {
 // These are view-reference fields in Board payloads. Resource identity,
 // labels, URLs and arbitrary object keys are opaque, even when they equal a view ID.
 const VIEW_FIELDS = new Set(['cardId', 'sourceCardId', 'targetCardId', 'viewId', 'sourceViewId', 'targetViewId', 'entityId', 'cardIds', 'viewIds', 'memberCardIds']);
+function collectViewReferenceIds(value, out, field = '', seen = new WeakSet()) {
+  if (typeof value === 'string') {
+    if (value && VIEW_FIELDS.has(field)) out.add(value);
+    return;
+  }
+  if (!value || typeof value !== 'object' || seen.has(value)) return;
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) {
+      for (const item of value) collectViewReferenceIds(item, out, field, seen);
+      return;
+    }
+    for (const [key, item] of Object.entries(value)) collectViewReferenceIds(item, out, key, seen);
+  } finally {
+    seen.delete(value);
+  }
+}
 export function remapMemberReferences(value, ids, field = '', seen = new WeakSet()) {
   const map = ids && typeof ids === 'object' ? ids : null;
   if (typeof value === 'string') return map && VIEW_FIELDS.has(field) && Object.hasOwn(map, value) ? map[value] : value;
@@ -1292,8 +1309,20 @@ export function planBoardProjection(snapshot, projectionId) {
   // An anchor outside the saved membership stays missing in this opening,
   // even if another Board has a live card with that old ID. Keep its inverse
   // mapping for the next save, but never invent a target member to mount.
-  const absentAnchors = [...new Set(cards.filter(card => card.type === 'memo' && card.runtimeState?.anchor?.kind === 'card')
-    .map(card => card.runtimeState.anchor.cardId).filter(id => typeof id === 'string' && id && !Object.hasOwn(idMap, id)))];
+  const absentAnchorSet = new Set();
+  for (const card of cards) {
+    if (card.type === 'memo' && card.runtimeState?.anchor?.kind === 'card') {
+      const cid = card.runtimeState.anchor.cardId;
+      if (typeof cid === 'string' && cid && !Object.hasOwn(idMap, cid)) absentAnchorSet.add(cid);
+    } else if (card.type === 'widget' && card.runtimeState && typeof card.runtimeState === 'object') {
+      const refs = new Set();
+      collectViewReferenceIds(card.runtimeState, refs);
+      for (const cid of refs) {
+        if (!Object.hasOwn(idMap, cid)) absentAnchorSet.add(cid);
+      }
+    }
+  }
+  const absentAnchors = [...absentAnchorSet];
   for (const [index, id] of absentAnchors.entries()) {
     Object.defineProperty(idMap, id, { value: `${projectionId}-missing-anchor-${index}`, enumerable: true, writable: true, configurable: true });
   }
@@ -1325,9 +1354,10 @@ export function snapshotBoardProjection(projection, records, now = Date.now()) {
     const live = rawLive && typeof rawLive === 'object' ? rawLive : null;
     const fallback = member.record && typeof member.record === 'object' ? member.record : { id: member.sourceId, type: 'missing' };
     const record = copy(live || fallback);
-    // Fallback records already use saved source IDs; only live memo records
-    // need the inverse translation. Text, reply IDs and source refs are opaque.
-    if (live && record.type === 'memo') record.runtimeState = remapMemberReferences(record.runtimeState, inverse);
+    // Fallback records already use saved source IDs; only live memo/widget records
+    // and live annotations need the inverse translation. Text, reply IDs and source refs are opaque.
+    if (live && (record.type === 'memo' || record.type === 'widget')) record.runtimeState = remapMemberReferences(record.runtimeState, inverse);
+    if (live && Array.isArray(record.annotations)) record.annotations = remapMemberReferences(record.annotations, inverse);
     record.id = member.sourceId;
     (member.kind === 'shape' ? snapshot.shapes : snapshot.cards).push(record);
   }

@@ -31,6 +31,8 @@ export const MAX_ROOM_MEMBERS = 64
 const MEMBER_LABEL_CHARS = 80
 // Same rule as the profile store's Agent profile IDs (egdesk-profile-store.mjs PROFILE_ID).
 const PROFILE_ID = /^[a-z0-9][a-z0-9-]{0,79}$/
+const LEFT_BEHIND_KEY = 'talk-left-behind:'
+const TALK_LEFT_BEHIND_REASONS = Object.freeze(['forbid_failed', 'revert_failed', 'do_not_record', 'words'])
 const LINE_BAD = /[\u0000-\u001f\u007f\u2028\u2029]/
 
 function shape(value, keys) {
@@ -141,7 +143,7 @@ function bindingSession(row, details) {
       : null,
   }
 }
-function thread(row, session = { stateless: false, forkedFrom: null }) {
+function thread(row, session = { stateless: false, forkedFrom: null }, project = null) {
   if (!row) return null
   return {
     localConversationId: row.local_conversation_id, clientThreadId: row.client_thread_id,
@@ -152,6 +154,8 @@ function thread(row, session = { stateless: false, forkedFrom: null }) {
     stateless: session.stateless, forkedFrom: session.forkedFrom,
     // CHAT-01: the Agent picked for this room (not the engine account slot above).
     agent: row.agent_profile_id ? { profileId: row.agent_profile_id, revision: row.agent_profile_revision ?? null, setAt: row.agent_set_at ?? null } : null,
+    // Agent-project rooms (flag EGDESK_AGENT_PROJECTS): set once on creation/adoption and never changed; absent on older rooms.
+    ...(project ? { project } : {}),
   }
 }
 
@@ -408,7 +412,7 @@ function backupVersion(db, filename, version) {
 // only that conversation's rows go, from the tables the backup has, children first, overwritten (secure_delete), and the copy is rewritten
 // without free pages (VACUUM). Owner decision, L2 c18.
 const CONVERSATION_TABLES = ['event_refs', 'topic_answer_guards', 'events', 'messages', 'runs', 'run_project_origins', 'native_runs', 'native_messages', 'imports', 'room_members', 'requests', 'threads']
-const BACKUP_CONVERSATION_TABLES = [...CONVERSATION_TABLES, 'room_account_segments']
+const BACKUP_CONVERSATION_TABLES = [...CONVERSATION_TABLES, 'room_account_segments', 'room_projects']
 const BACKUP_VERSIONS = [1, 2, 3, 4]
 function scrubBackups(filename, clientThreadId, localConversationId) {
   const out = []
@@ -563,10 +567,16 @@ export function openChatStore(options = {}) {
     binding: db.prepare("SELECT details_json FROM events WHERE local_conversation_id=? AND event='native.thread.bound' AND json_extract(details_json, '$.conversationId')=? ORDER BY seq LIMIT 1"),
     native: db.prepare('SELECT * FROM threads WHERE conversation_id=? LIMIT 2'),
   }
+  const hasRoomProjects = () => Boolean(db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='room_projects'").get())
+  const roomProjectOf = localId => {
+    if (!hasRoomProjects()) return null
+    const rp = db.prepare('SELECT project_id, title, set_at FROM room_projects WHERE local_conversation_id=?').get(localId)
+    return rp ? { projectId: rp.project_id, title: rp.title, setAt: rp.set_at } : null
+  }
   const publicThread = row => {
     if (!row) return null
     const binding = row.conversation_id ? q.binding.get(row.local_conversation_id, row.conversation_id) : null
-    return thread(row, bindingSession(row, binding ? parse(binding.details_json) : null))
+    return thread(row, bindingSession(row, binding ? parse(binding.details_json) : null), roomProjectOf(row.local_conversation_id))
   }
   let closed = false
   const ensureOpen = () => { if (closed) fail('STORE_CLOSED', 'Chat store is closed', 500) }
@@ -588,16 +598,94 @@ export function openChatStore(options = {}) {
     const raw = publicJson(message, 'public message')
     const parsed = parse(raw)
     if (!parsed || Array.isArray(parsed) || typeof parsed !== 'object' || !['user', 'assistant'].includes(parsed.role) || typeof parsed.text !== 'string') fail('INVALID_CHAT_RECORD', 'A public user/assistant message with exact text is required')
-    if (own(parsed, 'localMessageId') && parsed.localMessageId !== localMessageId) fail('MESSAGE_CONFLICT', 'Public message local ID disagrees with storage ID', 409)
+    if (own(parsed, 'localMessageId') && parsed.localMessageId != null && parsed.localMessageId !== localMessageId) fail('MESSAGE_CONFLICT', 'Public message local ID disagrees with storage ID', 409)
     return { ...parsed, localMessageId, localRunId, requestId, seq }
   }
   const priorEventTs = (localId, seq) => q.eventSeq.get(localId, seq)?.ts ?? -1
+  // The newest 'talk.left_behind' of all conversations. One look at the event-key index of each conversation, never at its events.
+  const lastLeftBehind = () => {
+    const found = db.prepare(`SELECT e.local_conversation_id AS localId, e.ts, e.details_json FROM threads t CROSS JOIN events e
+      ON e.local_conversation_id=t.local_conversation_id AND e.event_key>=? AND e.event_key<? WHERE e.event='talk.left_behind' ORDER BY e.ts DESC LIMIT 1`).get(LEFT_BEHIND_KEY, `${LEFT_BEHIND_KEY}\uffff`)
+    return found ? { localId: found.localId, ts: found.ts, reason: parse(found.details_json)?.reason } : null
+  }
+  // Which messages of a room belong to a request that must stay behind (recentSpokenMessages). A message that names no request goes with its run, and an answer that names neither with the question before it.
+  // spans: a request asked before the end of one and still being answered at or after its start stays behind as well.
+  const requestsLeftBehind = (localId, { afterTs, runIds, spans = [] }) => {
+    const known = new Map()
+    const runsOf = db.prepare('SELECT local_run_id, run_id, request_id, first_seq FROM runs WHERE local_conversation_id=? AND (local_run_id=? OR request_id=?)')
+    const nativeOf = db.prepare('SELECT run_id FROM native_runs WHERE local_conversation_id=? AND local_run_id=?')
+    const partsOf = db.prepare('SELECT local_run_id, first_seq, last_seq, public_json FROM messages WHERE local_conversation_id=? AND (request_id=? OR (request_id IS NULL AND local_run_id=?))')
+    const askedBefore = db.prepare("SELECT request_id, local_run_id, first_seq FROM messages WHERE local_conversation_id=? AND first_seq<? AND json_extract(public_json, '$.role')='user' ORDER BY first_seq DESC LIMIT 1")
+    // An answer is stored from its first words on and again when it is done; the person's words were said when they were first stored.
+    const until = (item, role) => priorEventTs(localId, role === 'assistant' ? item.last_seq : item.first_seq)
+    const about = (item, role) => {
+      const key = JSON.stringify([item.request_id, item.local_run_id, item.request_id || item.local_run_id ? null : item.first_seq])
+      if (known.has(key)) return known.get(key)
+      const own = runsOf.all(localId, item.local_run_id, item.request_id)
+      const requestId = item.request_id ?? own.find(run => run.request_id)?.request_id ?? null
+      const parts = partsOf.all(localId, requestId, item.local_run_id)
+      const runs = [...own, ...(requestId === item.request_id ? [] : runsOf.all(localId, null, requestId))]
+      const localRuns = new Set([item.local_run_id, ...runs.map(run => run.local_run_id), ...parts.map(part => part.local_run_id)].filter(Boolean))
+      const named = [...localRuns, ...runs.map(run => run.run_id), ...[...localRuns].map(id => nativeOf.get(localId, id)?.run_id)]
+      const asked = parts.length ? parts : runs.length ? runs : [item]
+      const answer = {
+        named: named.some(id => runIds.has(id)),
+        askedAt: priorEventTs(localId, Math.min(item.first_seq, ...asked.map(part => part.first_seq))),
+        lastAt: Math.max(until(item, role), ...parts.map(part => until(part, parse(part.public_json).role))),
+      }
+      known.set(key, answer)
+      return answer
+    }
+    return (item, msg) => {
+      const { role } = msg
+      if (msg.phase === 'reminder') { // flag EGDESK_AGENT_REMINDERS: it answers no question before it. Its words are from when the reminder was agreed, however late they were said
+        const from = Number.isSafeInteger(msg.agreedAt) ? msg.agreedAt : priorEventTs(localId, item.first_seq)
+        return from <= afterTs || spans.some(span => from < span.toTs && from >= span.fromTs)
+      }
+      const question = item.request_id || item.local_run_id || role === 'user' ? null : askedBefore.get(localId, item.first_seq)
+      const { named, askedAt, lastAt } = question ? about(question, 'user') : about(item, role)
+      const doneAt = question ? Math.max(lastAt, until(item, role)) : lastAt
+      return named || askedAt <= afterTs || spans.some(span => askedAt < span.toTs && doneAt >= span.fromTs)
+    }
+  }
+  // The words of a stored message, or null when nobody said them (yet): a notice, a work note, an unfinished or failed answer, a message the engine refused.
+  const UNSAID = new Set(['streaming', 'submitting', 'unconfirmed', 'failed', 'error', 'interrupted', 'cancelled'])
+  const spokenWords = (localId, item) => {
+    const msg = parse(item.public_json)
+    if (!['user', 'assistant'].includes(msg.role) || typeof msg.text !== 'string' || !msg.text.trim()) return null
+    if (msg.presentation === 'notice' || msg.kind === 'workNote' || msg.phase === 'commentary' || UNSAID.has(msg.status)) return null
+    if (msg.role === 'user' && item.request_id) {
+      const req = q.request.get(localId, item.request_id)
+      const outcome = req?.outcome_json ? parse(req.outcome_json) : null
+      if (outcome?.dispatchStatus === 'rejected' && outcome?.accepted === false) return null
+    }
+    return msg
+  }
+  // The words of a stored message in full: a very long answer is kept cut (projectionTruncated), and the event that completed it still holds the rest.
+  const wholeText = (localId, item, msg) => {
+    if (msg.projectionTruncated !== true) return msg.text
+    const said = db.prepare("SELECT json_extract(details_json, '$.text') AS text FROM events WHERE local_conversation_id=? AND seq BETWEEN ? AND ? AND local_message_id=? AND event='message.completed' ORDER BY seq DESC LIMIT 1")
+      .get(localId, item.first_seq, item.last_seq, item.local_message_id)?.text
+    return typeof said === 'string' && said.startsWith(msg.text) ? said : msg.text
+  }
+  // The rooms of these rows that are a talk of the person with one Agent (or none): no Board, no one-time conversation, no branch.
+  const oneToOneRooms = rows => rows.flatMap(row => {
+    const localId = row.local_conversation_id
+    if (db.prepare('SELECT 1 FROM room_members WHERE local_conversation_id=? LIMIT 1').get(localId)) return []
+    if (db.prepare("SELECT 1 FROM events WHERE local_conversation_id=? AND event IN ('board.bound','board.routed','board.roster_empty') LIMIT 1").get(localId)) return []
+    const pub = publicThread(row)
+    return !pub || pub.stateless || pub.forkedFrom ? [] : [pub]
+  })
   const projectMessage = (localId, seq, localMessageId, localRunId, requestId, message) => {
     const existing = q.message.get(localId, localMessageId)
-    const projected = normalizedMessage(message, localMessageId, localRunId, requestId, seq)
+    const effectiveRequestId = existing?.request_id ?? requestId
     if (existing?.local_run_id && localRunId && existing.local_run_id !== localRunId) fail('MESSAGE_CONFLICT', 'Local message moved to a different run', 409)
+    const effectiveLocalRunId = existing?.local_run_id ?? localRunId
+    const projected = normalizedMessage(message, localMessageId, effectiveLocalRunId, effectiveRequestId, seq)
     if (existing) {
       const prior = parse(existing.public_json)
+      if (prior.role !== projected.role) fail('MESSAGE_CONFLICT', 'Local message role cannot change', 409)
+      if (prior.role === 'user' && prior.pictures && !projected.pictures) projected.pictures = prior.pictures // the engine says the words back without them
       if (priorEventTs(localId, existing.last_seq) > priorEventTs(localId, seq) ||
           (TERMINAL_MESSAGE.has(prior.status) && !TERMINAL_MESSAGE.has(projected.status)) ||
           (prior.completionConfirmed === true && projected.completionConfirmed !== true && projected.role === 'assistant')) return prior
@@ -607,23 +695,23 @@ export function openChatStore(options = {}) {
     const bound = db.prepare('SELECT message_id FROM native_messages WHERE local_conversation_id=? AND local_message_id=?').get(localId, localMessageId)
     const messageId = bound?.message_id ?? null
     const payload = publicJson(projected, 'saved message')
-    if (existing) db.prepare('UPDATE messages SET local_run_id=?, request_id=?, message_id=?, last_seq=?, public_json=? WHERE local_conversation_id=? AND local_message_id=?').run(localRunId ?? existing.local_run_id, requestId ?? existing.request_id, messageId ?? existing.message_id, seq, payload, localId, localMessageId)
+    if (existing) db.prepare('UPDATE messages SET local_run_id=?, request_id=?, message_id=?, last_seq=?, public_json=? WHERE local_conversation_id=? AND local_message_id=?').run(effectiveLocalRunId, effectiveRequestId, messageId ?? existing.message_id, seq, payload, localId, localMessageId)
     else db.prepare('INSERT INTO messages VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(localId, localMessageId, localRunId, requestId, messageId, seq, seq, payload)
     return projected
   }
-  const projectRun = (localId, seq, localRunId, requestId, run) => {
+  const projectRun = (localId, seq, localRunId, requestId, run, eventRunId = null) => {
     const parsed = parse(publicJson(run, 'public v2 run'))
     if (!parsed || Array.isArray(parsed) || typeof parsed !== 'object' || !Array.isArray(parsed.messages)) fail('INVALID_CHAT_RECORD', 'Run checkpoint requires the full public v2 run including messages')
-    if (own(parsed, 'localRunId') && parsed.localRunId !== localRunId) fail('RUN_CONFLICT', 'Public run local ID disagrees with storage ID', 409)
+    if (own(parsed, 'localRunId') && parsed.localRunId != null && parsed.localRunId !== localRunId) fail('RUN_CONFLICT', 'Public run local ID disagrees with storage ID', 409)
     const existing = q.run.get(localId, localRunId)
-    const runId = typeof parsed.runId === 'string' ? parsed.runId : null
+    const runId = typeof parsed.runId === 'string' ? parsed.runId : eventRunId ?? null
     if (existing && existing.run_id && runId && existing.run_id !== runId) fail('RUN_CONFLICT', 'Local run identity changed', 409)
     if (existing) {
       const prior = parse(existing.public_json)
       if (priorEventTs(localId, existing.last_seq) > priorEventTs(localId, seq) ||
           (TERMINAL_RUN.has(prior.status) && !TERMINAL_RUN.has(parsed.status))) return null
     }
-    const projected = { ...parsed, localRunId, requestId: requestId ?? parsed.requestId ?? existing?.request_id ?? null, firstSeq: existing?.first_seq ?? seq, lastSeq: seq }
+    const projected = { ...parsed, ...(runId ?? existing?.run_id ? { runId: runId ?? existing.run_id } : {}), localRunId, requestId: requestId ?? parsed.requestId ?? existing?.request_id ?? null, firstSeq: existing?.first_seq ?? seq, lastSeq: seq }
     const payload = publicJson(projected, 'saved run')
     // run.engine stays canonical in public_json; columns are an index copy.
     const engineText = (value, limit) => typeof value === 'string' && value && value.length <= limit ? value : null
@@ -633,7 +721,7 @@ export function openChatStore(options = {}) {
     return projected
   }
   function appendCore(row, value) {
-    const { eventKey, ts, event, requestId = null, localRunId = null, localMessageId = null, runId = null, messageId = null, details = {}, runCheckpoint = null, message = null, refs = references(), project = true } = value
+    const { eventKey, ts, event, requestId = null, localRunId = null, localMessageId = null, runId = null, messageId = null, details = {}, runCheckpoint = null, message = null, refs = references(), project = true, used = true } = value // used: false keeps when the conversation was last used, and so its place in every list
     const localId = row.local_conversation_id
     const publicDetails = message !== null ? { ...details, message } : runCheckpoint !== null ? { ...details, run: runCheckpoint } : details
     const canonical = { eventKey, ts, event, requestId, localRunId, localMessageId, runId, messageId, details: publicDetails, runCheckpoint, message, refs }
@@ -652,12 +740,12 @@ export function openChatStore(options = {}) {
       message === null ? null : publicJson(message, 'public message'),
     )
     insertRefs(localId, seq, refs)
-    const checkpointProjected = runCheckpoint !== null && project ? projectRun(localId, seq, localRunId, requestId, runCheckpoint) !== null : false
+    const checkpointProjected = runCheckpoint !== null && project ? projectRun(localId, seq, localRunId, requestId, runCheckpoint, runId) !== null : false
     if (message !== null && project) projectMessage(localId, seq, localMessageId, localRunId, requestId, message)
-    db.prepare('UPDATE threads SET last_seq=?, updated_at=MAX(updated_at, ?) WHERE local_conversation_id=?').run(seq, ts, localId)
+    db.prepare('UPDATE threads SET last_seq=?, updated_at=MAX(updated_at, ?) WHERE local_conversation_id=?').run(seq, used ? ts : 0, localId)
     return { record: savedEvent(q.eventSeq.get(localId, seq), db), inserted: true, checkpointProjected }
   }
-  function checkpointMessages(row, eventKey, ts, localRunId, requestId, runCheckpoint, project = true) {
+  function checkpointMessages(row, eventKey, ts, localRunId, requestId, runCheckpoint, project = true, eventRunId = null) {
     const messages = runCheckpoint.messages
     for (let index = 0; index < messages.length; index++) {
       const message = messages[index]
@@ -667,7 +755,7 @@ export function openChatStore(options = {}) {
         ? `lm-${digest(`${localRunId}\0${nativeKey}`).slice(0, 32)}`
         : identifier(message.localMessageId, 'localMessageId')
       const messageId = typeof message.messageId === 'string' && message.messageId.trim() && message.messageId.length <= 512 && !message.messageId.includes('\0') ? message.messageId : null
-      appendCore(row, { eventKey: `${eventKey}:message:${index}`, ts, event: 'message.checkpoint', requestId, localRunId, localMessageId, runId: optionalIdentifier(runCheckpoint.runId, 'runId'), messageId, details: {}, message, refs: references(message), project })
+      appendCore(row, { eventKey: `${eventKey}:message:${index}`, ts, event: 'message.checkpoint', requestId, localRunId, localMessageId, runId: optionalIdentifier(runCheckpoint.runId, 'runId') ?? eventRunId, messageId, details: {}, message, refs: references(message), project })
     }
   }
   function create(input) {
@@ -700,7 +788,8 @@ export function openChatStore(options = {}) {
     if (input.conversationId !== undefined) {
       const nativeId = identifier(input.conversationId, 'conversationId')
       if (row.conversation_id && row.conversation_id !== nativeId) fail('NATIVE_MAPPING_CONFLICT', 'Local conversation already has a different native thread', 409)
-      if (q.native.all(nativeId).some(owner => owner.local_conversation_id !== localId)) {
+      if (q.native.all(nativeId).some(owner => owner.local_conversation_id !== localId)
+        || (hasRoomAccountSegments() && db.prepare('SELECT 1 FROM room_account_segments WHERE conversation_id=? LIMIT 1').get(nativeId))) {
         fail('NATIVE_MAPPING_CONFLICT', 'Native thread already belongs to another local conversation', 409)
       }
       db.prepare('UPDATE threads SET conversation_id=? WHERE local_conversation_id=?').run(nativeId, localId)
@@ -756,7 +845,7 @@ export function openChatStore(options = {}) {
       const r = q.run.get(id, outcome.localRunId), run = r && parse(r.public_json)
       if (!run || run.runId !== outcome.runId || run.stateless || run.forkedFrom || run.board?.roomClientThreadId !== board.roomClientThreadId || run.board?.profileId !== agentId ||
           run.profileBinding?.profileId !== agentId || store.getRoomBoard(board.roomClientThreadId) !== board.boardId) return null
-      claudeRun = board.claude === true && run.engine?.id === 'claude'
+      claudeRun = (board.claude === true || board.allowNullPhase === true) && run.engine?.id === 'claude'
     }
     const m = parse(message.public_json)
     if (m.role !== role || typeof m.text !== 'string' || !m.text.trim() || m.text.length > maxChars || !m.text.isWellFormed()) return null
@@ -876,7 +965,9 @@ export function openChatStore(options = {}) {
           if (id === null) return { id, rows: 0 }
           const n = CONVERSATION_TABLES.reduce((count, table) => count + Number(db.prepare(`DELETE FROM ${table} WHERE local_conversation_id=?`).run(id).changes), 0)
           // L1 c22: the room's account segments go with it (the table exists only after a switch)
-          return { id, rows: n + (hasRoomAccountSegments() ? Number(db.prepare('DELETE FROM room_account_segments WHERE local_conversation_id=?').run(id).changes) : 0) }
+          const extra = (hasRoomAccountSegments() ? Number(db.prepare('DELETE FROM room_account_segments WHERE local_conversation_id=?').run(id).changes) : 0)
+            + (hasRoomProjects() ? Number(db.prepare('DELETE FROM room_projects WHERE local_conversation_id=?').run(id).changes) : 0)
+          return { id, rows: n + extra }
         })
         if (id === null) return { deleted: false, rows, backups: scrubBackups(filename, key, null) }
         try { db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get() } catch { /* a reader holds the WAL: it is truncated at the next checkpoint */ }
@@ -1007,19 +1098,29 @@ export function openChatStore(options = {}) {
           row.conversation_id !== input.conversationId || row.engine_id !== input.engineId || row.engine_profile_id !== input.engineProfileId) fail('PROJECT_ORIGIN_SCOPE_MISMATCH', 'Run origin belongs to another engine, account or conversation', 403)
       return record
     },
+    /** The project origin of the latest run of this conversation that has one, for this engine and account; null when there is none. */
+    getLastRunProjectOrigin(input) {
+      ensureOpen()
+      shape(input, ['clientThreadId', 'conversationId', 'accountOwnerHash', 'engineId', 'engineProfileId'])
+      const row = requireThread(input.clientThreadId)
+      for (const key of ['conversationId', 'accountOwnerHash', 'engineId', 'engineProfileId']) identifier(input[key], key)
+      const rows = db.prepare("SELECT private_json FROM run_project_origins WHERE local_conversation_id=? AND conversation_id=? ORDER BY json_extract(private_json,'$.recordedAt') DESC, rowid DESC").all(row.local_conversation_id, input.conversationId)
+      return rows.map(found => parse(found.private_json)).find(record => record.ownerScope === ownerScope && ['clientThreadId', 'accountOwnerHash', 'engineId', 'engineProfileId'].every(key => record[key] === input[key])) ?? null
+    },
     recordRequestOutcome(input) {
       ensureOpen(); shape(input, ['clientThreadId', 'requestId', 'ts', 'outcome'])
       const row = requireThread(input.clientThreadId)
       const requestId = identifier(input.requestId, 'requestId')
       const ts = time(input.ts)
       const outcomeJson = publicJson(input.outcome, 'public request outcome')
-      if (!input.outcome || Array.isArray(input.outcome) || typeof input.outcome !== 'object') fail('INVALID_CHAT_RECORD', 'Request outcome must be a public object')
+      const outcome = parse(outcomeJson)
+      if (!outcome || Array.isArray(outcome) || typeof outcome !== 'object') fail('INVALID_CHAT_RECORD', 'Request outcome must be a public object')
       return tx(() => {
         const prior = q.request.get(row.local_conversation_id, requestId)
         if (!prior) fail('REQUEST_NOT_FOUND', 'Accepted request does not exist', 404)
         if (prior.outcome_json === outcomeJson) return request(prior)
-        appendCore(row, { eventKey: `request:${requestId}:outcome:${digest(outcomeJson)}`, ts, event: 'request.outcome', requestId, details: parse(outcomeJson) })
-        db.prepare('UPDATE requests SET status=?, outcome_json=?, updated_at=? WHERE local_conversation_id=? AND request_id=?').run(typeof input.outcome.status === 'string' ? input.outcome.status : 'settled', outcomeJson, ts, row.local_conversation_id, requestId)
+        appendCore(row, { eventKey: `request:${requestId}:outcome:${digest(outcomeJson)}`, ts, event: 'request.outcome', requestId, details: outcome })
+        db.prepare('UPDATE requests SET status=?, outcome_json=?, updated_at=? WHERE local_conversation_id=? AND request_id=?').run(typeof outcome.status === 'string' ? outcome.status : 'settled', outcomeJson, ts, row.local_conversation_id, requestId)
         return request(q.request.get(row.local_conversation_id, requestId))
       })
     },
@@ -1058,7 +1159,7 @@ export function openChatStore(options = {}) {
       return tx(() => {
         const localRunId = resolveLocalRunId(row, input.localRunId, runId, requestId, checkpoint !== null)
         const result = appendCore(row, { eventKey, ts, event, details, requestId, localRunId, localMessageId, runId, messageId, runCheckpoint: checkpoint, refs: combineReferences(input, details, checkpoint) })
-        if (checkpoint && result.inserted) checkpointMessages(row, eventKey, ts, localRunId, requestId, checkpoint, result.checkpointProjected)
+        if (checkpoint && result.inserted) checkpointMessages(row, eventKey, ts, localRunId, requestId, checkpoint, result.checkpointProjected, runId)
         return result.record
       })
     },
@@ -1105,8 +1206,9 @@ export function openChatStore(options = {}) {
         const row = requireThread(clientThreadId), slot = identifier(engineProfileId, 'engineProfileId')
         db.exec('CREATE TABLE IF NOT EXISTS room_account_segments (local_conversation_id TEXT NOT NULL, seq INTEGER NOT NULL, conversation_id TEXT, engine_id TEXT, engine_profile_id TEXT, memory_owner_key TEXT, switched_at INTEGER NOT NULL, PRIMARY KEY (local_conversation_id, seq))')
         const n = db.prepare('SELECT COUNT(*) AS n FROM room_account_segments WHERE local_conversation_id=?').get(row.local_conversation_id).n
-        const first = n ? db.prepare('SELECT memory_owner_key FROM room_account_segments WHERE local_conversation_id=? ORDER BY seq LIMIT 1').get(row.local_conversation_id).memory_owner_key : null
-        const owner = first ?? (typeof memoryOwnerKey === 'string' && memoryOwnerKey ? safeSlice(memoryOwnerKey, 512) : null)
+        const first = n ? db.prepare("SELECT memory_owner_key FROM room_account_segments WHERE local_conversation_id=? AND memory_owner_key IS NOT NULL AND TRIM(memory_owner_key, char(9, 10, 11, 12, 13, 32)) != '' ORDER BY seq LIMIT 1").get(row.local_conversation_id)?.memory_owner_key ?? null : null
+        const trimmedOwner = typeof memoryOwnerKey === 'string' ? memoryOwnerKey.trim() : ''
+        const owner = first ?? (trimmedOwner ? safeSlice(trimmedOwner, 512) : null)
         db.prepare('INSERT INTO room_account_segments VALUES (?, ?, ?, ?, ?, ?, ?)').run(row.local_conversation_id, n + 1, row.conversation_id ?? null, row.engine_id ?? null, row.engine_profile_id ?? null, owner, Date.now())
         db.prepare('UPDATE threads SET conversation_id=NULL, engine_profile_id=? WHERE local_conversation_id=?').run(slot, row.local_conversation_id)
         return { clientThreadId: row.client_thread_id, engineProfileId: slot, previous: { conversationId: row.conversation_id ?? null, engineProfileId: row.engine_profile_id ?? null } }
@@ -1133,7 +1235,7 @@ export function openChatStore(options = {}) {
       ensureOpen()
       const row = requireThread(clientThreadId)
       if (!hasRoomAccountSegments()) return null
-      return db.prepare('SELECT memory_owner_key FROM room_account_segments WHERE local_conversation_id=? ORDER BY seq LIMIT 1').get(row.local_conversation_id)?.memory_owner_key ?? null
+      return db.prepare("SELECT memory_owner_key FROM room_account_segments WHERE local_conversation_id=? AND memory_owner_key IS NOT NULL AND TRIM(memory_owner_key, char(9, 10, 11, 12, 13, 32)) != '' ORDER BY seq LIMIT 1").get(row.local_conversation_id)?.memory_owner_key ?? null
     },
     bindNative(input) { ensureOpen(); shape(input, ['clientThreadId', 'conversationId', 'engineId', 'engineProfileId', 'localRunId', 'runId', 'localMessageId', 'messageId']); return tx(() => bind(requireThread(input.clientThreadId), input)) },
     /**
@@ -1162,6 +1264,217 @@ export function openChatStore(options = {}) {
       ensureOpen()
       const row = q.thread.get(identifier(clientThreadId, 'clientThreadId'))
       return row?.agent_set_at == null ? null : { profileId: row.agent_profile_id ?? null }
+    },
+    /**
+     * Agent-project rooms (flag EGDESK_AGENT_PROJECTS): record which project this room
+     * belongs to (projectId and its title at creation/adoption time). Set once and never
+     * changed, stored in a side table without a foreign key so older EG-Desk builds (v5)
+     * keep reading, writing and deleting rooms without touching it.
+     */
+    setRoomProject(input) {
+      ensureOpen(); shape(input, ['clientThreadId', 'projectId', 'title', 'ts'])
+      const row = requireThread(input.clientThreadId)
+      const projectId = identifier(input.projectId, 'projectId')
+      if (typeof input.title !== 'string') fail('INVALID_CHAT_RECORD', 'Project title must be text')
+      const title = input.title.toWellFormed().normalize('NFC').trim()
+      if (!title || title.length > 120 || LINE_BAD.test(title)) fail('INVALID_CHAT_RECORD', 'Project title must be a single line of 1–120 characters')
+      const setAt = stamp(input.ts)
+      return tx(() => {
+        db.exec('CREATE TABLE IF NOT EXISTS room_projects (local_conversation_id TEXT PRIMARY KEY, project_id TEXT NOT NULL, title TEXT NOT NULL, set_at INTEGER NOT NULL)')
+        const prior = db.prepare('SELECT project_id, title, set_at FROM room_projects WHERE local_conversation_id=?').get(row.local_conversation_id)
+        if (prior) {
+          if (prior.project_id === projectId && prior.title === title) {
+            return { clientThreadId: row.client_thread_id, project: { projectId: prior.project_id, title: prior.title, setAt: prior.set_at }, created: false }
+          }
+          fail('ROOM_PROJECT_IMMUTABLE', 'This room already belongs to a project and cannot be changed', 409)
+        }
+        db.prepare('INSERT INTO room_projects (local_conversation_id, project_id, title, set_at) VALUES (?, ?, ?, ?)').run(row.local_conversation_id, projectId, title, setAt)
+        return { clientThreadId: row.client_thread_id, project: { projectId, title, setAt }, created: true }
+      })
+    },
+    getRoomProject(clientThreadId) {
+      ensureOpen()
+      if (!hasRoomProjects()) return null
+      const row = q.thread.get(identifier(clientThreadId, 'clientThreadId'))
+      return row ? roomProjectOf(row.local_conversation_id) : null
+    },
+    /** All 1:1 non-stateless, non-forked, non-Board project rooms of one Agent, newest first. */
+    listAgentProjectRooms(agentId) {
+      ensureOpen()
+      if (typeof agentId !== 'string' || !PROFILE_ID.test(agentId)) fail('INVALID_CHAT_QUERY', 'agentId must be an Agent profile ID')
+      if (!hasRoomProjects()) return []
+      const rows = db.prepare(`SELECT t.* FROM threads t
+        JOIN room_projects rp ON rp.local_conversation_id = t.local_conversation_id
+        WHERE t.agent_profile_id = ?
+        ORDER BY t.updated_at DESC, t.created_at DESC, t.client_thread_id ASC`).all(agentId)
+      return oneToOneRooms(rows).filter(room => room.project)
+    },
+    /** Flag EGDESK_AGENT_MULTI_SEARCH: every 1:1 room of one Agent, with and without a project, newest first; null: the rooms without an Agent. */
+    listAgentTalkRooms(agentId) {
+      ensureOpen()
+      if (agentId !== null && (typeof agentId !== 'string' || !PROFILE_ID.test(agentId))) fail('INVALID_CHAT_QUERY', 'agentId must be an Agent profile ID or null')
+      return oneToOneRooms(db.prepare('SELECT * FROM threads WHERE agent_profile_id IS ? ORDER BY updated_at DESC, created_at DESC, client_thread_id ASC').all(agentId))
+    },
+    /**
+     * Flag EGDESK_AGENT_MULTI_SEARCH: where the messages of these rooms stand, newest first by when they were first stored: at most `limit` before the place `before` ({ ts, localConversationId, seq }, null: from the newest). A room that is gone is left out.
+     * talkWords reads what was said there; reading and comparing it can be split up, finding the places cannot.
+     */
+    talkPlaces({ rooms, before = null, limit }) {
+      ensureOpen()
+      if (!Array.isArray(rooms) || !Number.isInteger(limit) || limit < 1) fail('INVALID_CHAT_QUERY', 'Places of talk need their rooms and a limit')
+      const names = new Map(rooms.flatMap(id => { const row = q.thread.get(identifier(id, 'clientThreadId')); return row ? [[row.local_conversation_id, id]] : [] }))
+      const at = before ?? { ts: Number.MAX_SAFE_INTEGER, localConversationId: '', seq: 0 }
+      return db.prepare(`SELECT m.local_conversation_id, m.local_message_id, m.first_seq, f.ts
+        FROM json_each(?) room CROSS JOIN messages m ON m.local_conversation_id = room.value
+        CROSS JOIN events f ON f.local_conversation_id = m.local_conversation_id AND f.seq = m.first_seq
+        WHERE (f.ts, m.local_conversation_id, m.first_seq) < (?, ?, ?)
+        ORDER BY f.ts DESC, m.local_conversation_id DESC, m.first_seq DESC LIMIT ?`).all(JSON.stringify([...names.keys()]), at.ts, at.localConversationId, at.seq, limit)
+        .map(row => ({ clientThreadId: names.get(row.local_conversation_id), localMessageId: row.local_message_id, ts: row.ts, localConversationId: row.local_conversation_id, seq: row.first_seq }))
+    },
+    /** What was said at these places (talkPlaces), without the ones where nobody said anything or that are gone. saidAt: the time the message itself names, for one that was brought in later. */
+    talkWords(places) {
+      ensureOpen()
+      return places.flatMap(place => {
+        const item = q.message.get(place.localConversationId, place.localMessageId), msg = item ? spokenWords(place.localConversationId, item) : null
+        return msg ? [{ ...place, role: msg.role, text: wholeText(place.localConversationId, item, msg), saidAt: Number.isSafeInteger(msg.createdAt) ? msg.createdAt : place.ts }] : []
+      })
+    },
+    /**
+     * Flag EGDESK_AGENT_MULTI_SEARCH: one message of a room, or null: not there, or nobody said it. agentId: the Agent it was said to or by, as its run names it, or the message itself when it is a reminder (null: none, or nobody knows).
+     * heldBack: why the Agent asked about (null: a talk without one) may not read it again, or null when it may. 'otherAgent': said to another one, or no run says whose it was and another one has spoken in this room.
+     * 'forgotten': it must stay behind (forgotten, as in recentSpokenMessages). 'unknown': what must stay behind cannot be read (forgotten: null).
+     */
+    talkMessage({ clientThreadId, localMessageId, agentId, forgotten }) {
+      ensureOpen()
+      const row = q.thread.get(identifier(clientThreadId, 'clientThreadId'))
+      const item = row && q.message.get(row.local_conversation_id, identifier(localMessageId, 'localMessageId'))
+      const msg = item ? spokenWords(row.local_conversation_id, item) : null
+      if (!msg) return null
+      const request = item.request_id ? q.request.get(row.local_conversation_id, item.request_id) : null
+      const run = db.prepare("SELECT json_extract(public_json, '$.profileBinding.profileId') AS agent FROM runs WHERE local_conversation_id=?1 AND (local_run_id IN (?2, ?3) OR request_id=?4) LIMIT 1")
+        .get(row.local_conversation_id, item.local_run_id, request?.outcome_json ? parse(request.outcome_json)?.localRunId ?? null : null, item.request_id)
+      const teller = msg.phase === 'reminder' && typeof msg.agentId === 'string' ? msg.agentId : null // flag EGDESK_AGENT_REMINDERS: no run said it, the message itself names its Agent
+      const others = teller ? teller !== agentId : run ? Boolean(run.agent && run.agent !== agentId)
+        : Boolean(db.prepare("SELECT 1 FROM runs WHERE local_conversation_id=? AND json_extract(public_json, '$.profileBinding.profileId') <> ? LIMIT 1").get(row.local_conversation_id, agentId ?? ''))
+      const heldBack = others ? 'otherAgent' : !forgotten ? 'unknown' : requestsLeftBehind(row.local_conversation_id, forgotten)(item, msg) ? 'forgotten' : null
+      const ts = priorEventTs(row.local_conversation_id, item.first_seq)
+      return { clientThreadId, localMessageId, role: msg.role, text: msg.text, agentId: teller ?? run?.agent ?? null, heldBack, ts, saidAt: Number.isSafeInteger(msg.createdAt) ? msg.createdAt : ts }
+    },
+    findAgentProjectRoom({ agentId, projectId } = {}) {
+      ensureOpen()
+      const pid = identifier(projectId, 'projectId')
+      return this.listAgentProjectRooms(agentId).find(item => item.project?.projectId === pid) ?? null
+    },
+    /** Timestamp of the latest spoken user/assistant message in this room before an optional current request; 0 when none. */
+    lastSpokenMessageTimestamp(clientThreadId, { excludeRequestId = null, excludeLocalMessageId = null } = {}) {
+      ensureOpen()
+      const row = q.thread.get(identifier(clientThreadId, 'clientThreadId'))
+      if (!row) return 0
+      const rows = db.prepare(`SELECT m.local_message_id, m.request_id, m.public_json, e.ts
+        FROM messages m JOIN events e ON e.local_conversation_id = m.local_conversation_id AND e.seq = m.last_seq
+        WHERE m.local_conversation_id = ? ORDER BY m.last_seq DESC LIMIT 200`).all(row.local_conversation_id)
+      for (const item of rows) {
+        if (excludeRequestId && item.request_id === excludeRequestId) continue
+        if (excludeLocalMessageId && item.local_message_id === excludeLocalMessageId) continue
+        const words = spokenWords(row.local_conversation_id, item)
+        if (!words || words.phase === 'reminder') continue // flag EGDESK_AGENT_REMINDERS: said by EG-Desk at the time agreed, not a turn of the talk
+        if (Number.isSafeInteger(item.ts) && item.ts >= 0) return item.ts
+      }
+      return 0
+    },
+    /**
+     * Flag EGDESK_AGENT_MULTI_SEARCH: when the last message that started a turn here (not one that went into a working turn, nor one the engine never took) was accepted; null when there is none.
+     * What was said elsewhere after that moment was not known to that turn, also when its answer came later.
+     */
+    lastTurnAcceptedAt(clientThreadId, { excludeRequestId = null } = {}) {
+      ensureOpen()
+      const row = q.thread.get(identifier(clientThreadId, 'clientThreadId'))
+      return (row && db.prepare(`SELECT r.accepted_at AS ts FROM events e
+        JOIN requests r ON r.local_conversation_id = e.local_conversation_id AND r.request_id = e.request_id
+        WHERE e.local_conversation_id = ?1 AND e.event = 'run.dispatching' AND e.request_id IS NOT ?2 AND json_extract(r.outcome_json, '$.accepted') = 1
+        ORDER BY e.seq DESC LIMIT 1`).get(row.local_conversation_id, excludeRequestId)?.ts) ?? null
+    },
+    /**
+     * Spoken user/assistant messages only (no work notes, attachments, tool outputs or approvals), strictly after afterTs and at/after minTs.
+     * forgotten: { afterTs, runIds, spans } of forgottenTalkOf (egdesk-ontology-agent-scope.mjs), what must stay behind, by request: one whose question was stored at or before
+     * that time stays behind with its answer, however late the answer came, and so does one whose run is named or that was asked or answered within one of the spans. The limit counts what is left.
+     * exceptQuestionsOf: a set of requests whose question is left out (its answer is not).
+     */
+    recentSpokenMessages(clientThreadId, { afterTs = 0, minTs = 0, limit = 12, forgotten = null, exceptQuestionsOf = null } = {}) {
+      ensureOpen()
+      if (forgotten && !(Number.isFinite(forgotten.afterTs) && forgotten.runIds instanceof Set)) fail('INVALID_CHAT_RECORD', 'What must stay behind needs a time and a set of runs')
+      if (forgotten?.spans !== undefined && !(Array.isArray(forgotten.spans) && forgotten.spans.every(span => Number.isFinite(span?.fromTs) && Number.isFinite(span.toTs)))) fail('INVALID_CHAT_RECORD', 'A span of talk that must stay behind needs its start and its end')
+      const row = q.thread.get(identifier(clientThreadId, 'clientThreadId'))
+      if (!row) return []
+      const max = Number.isInteger(limit) && limit >= 1 && limit <= 100 ? limit : 12
+      // What was first stored at or before the forgetting is not even read: whatever request it belongs to, that one was asked no later.
+      const page = db.prepare(`SELECT m.local_message_id, m.local_run_id, m.request_id, m.first_seq, m.last_seq, m.public_json, e.ts
+        FROM messages m JOIN events e ON e.local_conversation_id = m.local_conversation_id AND e.seq = m.last_seq
+        JOIN events f ON f.local_conversation_id = m.local_conversation_id AND f.seq = m.first_seq
+        WHERE m.local_conversation_id = ? AND e.ts > ? AND e.ts >= ? AND f.ts > ? AND m.last_seq < ?
+        ORDER BY m.last_seq DESC LIMIT ?`)
+      const staysBehind = forgotten ? requestsLeftBehind(row.local_conversation_id, forgotten) : () => false
+      const out = [], size = Math.min(max * 4, 200)
+      for (let before = Number.MAX_SAFE_INTEGER, rows; out.length < max; before = rows.at(-1).last_seq) {
+        rows = page.all(row.local_conversation_id, afterTs, minTs, forgotten?.afterTs ?? -1, before, size)
+        for (const item of rows) {
+          const msg = spokenWords(row.local_conversation_id, item)
+          if (!msg || staysBehind(item, msg)) continue
+          if (msg.role === 'user' && exceptQuestionsOf?.has(item.request_id)) continue
+          out.push({ localMessageId: item.local_message_id, role: msg.role, text: msg.text, ts: item.ts, seq: item.last_seq })
+          if (out.length >= max) break
+        }
+        if (rows.length < size) break
+      }
+      return out.reverse()
+    },
+    /**
+     * When the person's words of these runs (the engine's run id or the local one) were stored, over all conversations: Map(run → { firstTs, lastTs }). Words that went into a turn already working count as words of its run.
+     * A run whose conversation is gone, or that names no request, is not in the answer.
+     */
+    runsSpokenAt(ids) {
+      ensureOpen()
+      const wanted = JSON.stringify([...ids]), found = new Map()
+      const asked = db.prepare(`SELECT n.local_run_id, n.run_id, MIN(r.accepted_at) AS firstTs, MAX(r.accepted_at) AS lastTs
+        FROM native_runs n LEFT JOIN runs u ON u.local_conversation_id=n.local_conversation_id AND u.local_run_id=n.local_run_id
+        CROSS JOIN requests r ON r.local_conversation_id=n.local_conversation_id AND (r.request_id=u.request_id OR json_extract(r.outcome_json, '$.localRunId')=n.local_run_id)
+        WHERE n.run_id IN (SELECT value FROM json_each(?1)) OR n.local_run_id IN (SELECT value FROM json_each(?1))
+        GROUP BY n.local_conversation_id, n.local_run_id`).all(wanted)
+      for (const { local_run_id: localRunId, run_id: runId, firstTs, lastTs } of asked) for (const id of new Set([localRunId, runId])) {
+        const prior = found.get(id)
+        found.set(id, prior ? { firstTs: Math.min(prior.firstTs, firstTs), lastTs: Math.max(prior.lastTs, lastTs) } : { firstTs, lastTs })
+      }
+      return found
+    },
+    /**
+     * Flag EGDESK_AGENT_PROJECTS (the callers write and read this only with it on): when the person asked to forget and the memory has nothing that says so (nothing matched, told not to remember, nothing judged it).
+     * Kept as 'talk.left_behind' events in the history of the conversation it was said in (details.reason, never the words); no new table or column. What was asked up to the newest of all conversations is not carried into another project.
+     */
+    recordTalkLeftBehind(input) {
+      ensureOpen(); shape(input, ['clientThreadId', 'reason', 'ts'])
+      const row = requireThread(input.clientThreadId), ts = stamp(input.ts)
+      if (!TALK_LEFT_BEHIND_REASONS.includes(input.reason)) fail('INVALID_CHAT_RECORD', 'Unknown reason for leaving talk behind')
+      return tx(() => {
+        appendCore(row, { eventKey: `${LEFT_BEHIND_KEY}${randomUUID()}`, ts, event: 'talk.left_behind', details: { reason: input.reason } })
+        return { clientThreadId: row.client_thread_id, ts }
+      })
+    },
+    lastTalkLeftBehind() { ensureOpen(); return lastLeftBehind()?.ts ?? 0 },
+    /**
+     * Before a conversation is deleted: when it holds the newest of these times, the time goes on in the project conversation that was used last, which was not used by it.
+     * anyRoom (flag EGDESK_AGENT_MULTI_SEARCH, where words of plain conversations can be put on a message too): without such a one it goes on in whichever conversation was used last. Without any there are no words left to hold back.
+     */
+    keepTalkLeftBehind(clientThreadId, { anyRoom = false } = {}) {
+      ensureOpen()
+      const row = q.thread.get(identifier(clientThreadId, 'clientThreadId'))
+      const ofProjects = hasRoomProjects(), last = row && (ofProjects || anyRoom) ? lastLeftBehind() : null
+      if (!last || last.localId !== row.local_conversation_id) return false
+      return tx(() => {
+        let next = ofProjects ? db.prepare('SELECT t.* FROM threads t JOIN room_projects rp ON rp.local_conversation_id=t.local_conversation_id WHERE t.local_conversation_id<>? ORDER BY t.updated_at DESC, t.client_thread_id LIMIT 1').get(row.local_conversation_id) : null
+        if (!next && anyRoom) next = db.prepare('SELECT * FROM threads WHERE local_conversation_id<>? ORDER BY updated_at DESC, client_thread_id LIMIT 1').get(row.local_conversation_id)
+        if (next) appendCore(next, { eventKey: `${LEFT_BEHIND_KEY}${randomUUID()}`, ts: last.ts, event: 'talk.left_behind', details: { reason: last.reason }, used: false })
+        return Boolean(next)
+      })
     },
     hasExplicitEmptyRoster(clientThreadId) {
       ensureOpen()
@@ -1272,8 +1585,8 @@ export function openChatStore(options = {}) {
       const upper = own ? own.seq : Number.MAX_SAFE_INTEGER
       const marks = db.prepare("SELECT seq, ts FROM events WHERE local_conversation_id=? AND event='message.accepted' AND seq<? ORDER BY seq DESC LIMIT ?").all(id, upper, count)
       const from = marks.length === count ? marks[count - 1] : { seq: 0, ts: 0 }
-      const rows = db.prepare("SELECT seq, ts, event, details_json FROM events WHERE local_conversation_id=? AND seq>? AND seq<? AND event IN ('chat.card.board.talk','chat.board.talk','chat.procedure.talk','chat.settings.talk','chat.memo.talk') ORDER BY seq ASC LIMIT 200").all(id, from.seq, upper)
-        .map(r => { const d = parse(r.details_json); return d && typeof d.runId === 'string' && typeof d.text === 'string' ? { kind: r.event, seq: r.seq, ts: r.ts, runId: d.runId, action: typeof d.action === 'string' ? d.action : null, text: d.text } : null }).filter(Boolean)
+      const rows = db.prepare("SELECT seq, ts, event, details_json FROM events WHERE local_conversation_id=? AND seq>? AND seq<? AND event IN ('chat.card.board.talk','chat.board.talk','chat.procedure.talk','chat.settings.talk','chat.memo.talk') ORDER BY seq DESC LIMIT 200").all(id, from.seq, upper)
+        .map(r => { const d = parse(r.details_json); return d && typeof d.runId === 'string' && typeof d.text === 'string' ? { kind: r.event, seq: r.seq, ts: r.ts, runId: d.runId, action: typeof d.action === 'string' ? d.action : null, text: d.text } : null }).filter(Boolean).reverse()
       return { fromTs: from.ts, rows }
     },
     /** CHAT-10: the room's members in order: [{memberKey, kind, profileId, role, addedAt, label}]. */
@@ -1352,15 +1665,16 @@ export function openChatStore(options = {}) {
      * The thread is the speaking Agent's own thread (the room for the Lead, a board-member thread otherwise); the run that took the request must be
      * that Agent's run in this room, and the room must still be bound to boardId. Another Agent's line, a person's line addressed to someone else,
      * or a line of another Board fails here, so it can never be stored or reused as this Agent's.
+     * allowNullPhase (EGDESK_BOARD_MULTI_COLLAB): the caller's turn is Claude's, whose answers carry no phase.
      */
     boardSpeechSource(args) {
       ensureOpen()
       if (!args || typeof args !== 'object' || Array.isArray(args)) return null
-      const { clientThreadId, roomClientThreadId, boardId, agentId, ownerHash, localMessageId, role, seq = null } = args
+      const { clientThreadId, roomClientThreadId, boardId, agentId, ownerHash, localMessageId, role, seq = null, allowNullPhase = false } = args
       if (typeof boardId !== 'string' || !boardId || typeof roomClientThreadId !== 'string' || !roomClientThreadId || typeof agentId !== 'string' || !agentId) return null
       const row = q.thread.get(identifier(clientThreadId, 'clientThreadId'))
       if (!row?.conversation_id) return null
-      const rec = verifiedUtterance(this, { clientThreadId, conversationId: row.conversation_id, agentId, ownerHash, localMessageId, role, seq }, 2048, { roomClientThreadId, boardId })
+      const rec = verifiedUtterance(this, { clientThreadId, conversationId: row.conversation_id, agentId, ownerHash, localMessageId, role, seq }, 2048, { roomClientThreadId, boardId, allowNullPhase })
       if (!rec) return null
       const { role: r, quote, seq: s, spokenAt } = rec; return { role: r, quote, seq: s, spokenAt }
     },
@@ -1421,9 +1735,9 @@ export function openChatStore(options = {}) {
         if (typeof beforeMessageId !== 'string' || !beforeMessageId) return null
         const current = q.message.get(row.local_conversation_id, beforeMessageId)
         if (!current || parse(current.public_json)?.role !== 'user') return null
-        beforeSeq = current.last_seq
+        beforeSeq = current.first_seq
       }
-      const prev = db.prepare('SELECT local_run_id, public_json FROM messages WHERE local_conversation_id=? AND last_seq<? ORDER BY last_seq DESC LIMIT 1').get(row.local_conversation_id, beforeSeq)
+      const prev = db.prepare('SELECT local_run_id, public_json FROM messages WHERE local_conversation_id=? AND first_seq<? ORDER BY first_seq DESC LIMIT 1').get(row.local_conversation_id, beforeSeq)
       if (!prev) return null
       const m = parse(prev.public_json)
       return m.role === 'assistant' && m.phase === 'final_answer' && ['complete','completed','final'].includes(m.status) ? prev.local_run_id : null

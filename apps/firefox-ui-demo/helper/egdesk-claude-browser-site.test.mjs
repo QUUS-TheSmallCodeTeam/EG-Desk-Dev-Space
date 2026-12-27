@@ -63,7 +63,7 @@ test('D25, the Claude run\'s own egdesk_browser_request_site still works through
 })
 
 test('D25, the screen: the Card that asks the site question is brought forward and into view first (a Card the Agent opened, or one out of sight, kept the question unseen)', () => {
-  const at = surface.indexOf("const answer = await card._browserControls.toolAskSite?.({ site, deadlineMs: request.deadlineMs });")
+  const at = surface.indexOf("const answer = await card._browserControls.toolAskSite?.({ site: address, deadlineMs: request.deadlineMs });")
   assert.ok(at > 0)
   const before = surface.slice(Math.max(0, at - 420), at)
   assert.match(before, /card\.style\.zIndex = String\(\+\+cardZ\); revealOpenCanvasCard\(card, \{ kind: 'browser' \}\)/)
@@ -99,7 +99,7 @@ test('u10, through the REAL transport (SSE frames, wire ids, deadlines) with a c
 
 test('u10, the screen: the site answer carries numbers only (time given, time taken) for the helper to report; nothing else changed in how the question is answered', () => {
   assert.match(surface, /diag: \{ leftMs: askedLeftMs, waitedMs: Math\.max\(0, Math\.round\(Date\.now\(\) - askedAtMs\)\) \}/)
-  const at = surface.indexOf("const answer = await card._browserControls.toolAskSite?.({ site, deadlineMs: request.deadlineMs });")
+  const at = surface.indexOf("const answer = await card._browserControls.toolAskSite?.({ site: address, deadlineMs: request.deadlineMs });")
   assert.ok(surface.slice(at, at + 600).includes("if (answer === 'allowed') {"), 'allowed still joins the conversation\'s set exactly as before')
 })
 

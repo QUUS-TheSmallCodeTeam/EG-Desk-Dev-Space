@@ -206,13 +206,13 @@ test('read-only Browser attachment remains available when actor binding is unava
     addInputSources: (_threadId, sources) => { added.push(...sources); thread.inputSources.push(...sources) },
   } }
   const select = new Function('state', 'card', 'chatInputSourceForView', 'registerBrowserToolSelection',
-    'getCodexThreadById', 'boardNotice', 'showAgentActivity', `${menuSelection}\nreturn selectBrowserForChat`)(
+    'getCodexThreadById', 'boardNotice', 'showAgentActivity', 'ChatState', `${menuSelection}\nreturn selectBrowserForChat`)(
     state, { id: 'browser-a' }, () => source, () => null, () => thread,
-    message => notices.push(message), () => {})
+    message => notices.push(message), () => {}, { browserOperateNoPageText: () => 'no web page' })
   select('interact')
   assert.deepEqual(removed, [])
   assert.deepEqual(added, [])
-  assert.equal(notices.length, 1)
+  assert.deepEqual(notices, ['no web page'])
   select('observe')
   assert.deepEqual(removed, ['source-a'])
   assert.equal(added[0].browserToolPermission, 'observe')
@@ -680,6 +680,65 @@ test('UI dispatch binds only exact Card/profile/account/epoch and deduplicates o
   assert.equal(f.runBindings.size, 0)
 })
 
+const standingGrant = f => BrowserGrant.browserGrantRecord({ clientThreadId: 'thread-a', cardId: 'browser-a', current: { ...f.current }, now: f.now(),
+  siteForHost: host => servicesRef().eTLD.getBaseDomainFromHost(host) })
+const click = (f, bind) => f.dispatch(f.req('act', { binding: bind.binding, guard: { documentId: 'doc-1', revision: 2 }, action: { type: 'click', ref: 'el_1' } }))
+
+test('a permission that is over does not come back under a run at work: the next operation is refused with the reason, reading goes on, a press allows it again', async () => {
+  const cases = { idle: f => f.advance(BrowserGrant.BROWSER_GRANT_IDLE_MS + 1), 'site-changed': f => { f.current.url = 'https://elsewhere.test/' } }
+  for (const [reason, change] of Object.entries(cases)) {
+    const f = fixture(), key = 'thread-a\u0000browser-a', home = f.current.url
+    f.threadGrants.set(key, standingGrant(f))
+    const bind = await f.dispatch(f.req('bind', { selection: f.selection('interact') }))
+    assert.equal((await click(f, bind)).status, 'acted', reason)
+    change(f)
+    assert.equal((await f.dispatch(f.req('observe', { binding: bind.binding }))).status, 'observed', 'reading is not use that brings it back')
+    assert.equal(f.threadGrants.size, 0, reason)
+    f.current.url = home
+    const refused = await click(f, bind)
+    assert.deepEqual([refused.status, refused.dispatchPhase], ['rejected', 'not-dispatched'])
+    assert.match(refused.error, new RegExp(`^The person's permission to operate this Browser Card is over \\[${reason}\\]`))
+    for (const [kind, more] of [['history', { historyAction: 'back', guard: { documentId: 'doc-1' } }], ['open-card', { url: 'https://example.test/next' }], ['allow-site', { site: 'pay.test' }]]) {
+      assert.match((await f.dispatch(f.req(kind, { binding: bind.binding, ...more }))).error, /is over \[/, kind)
+    }
+    assert.equal(f.domEffects, 1)
+    assert.equal(f.threadGrants.size, 0)
+    f.threadGrants.set(key, standingGrant(f)) // the person pressed again
+    assert.equal((await click(f, bind)).status, 'acted')
+    assert.equal(f.domEffects, 2)
+  }
+})
+
+test('a permission that ends between the request and the input stops the input', async () => {
+  const f = fixture()
+  f.threadGrants.set('thread-a\u0000browser-a', standingGrant(f))
+  const bind = await f.dispatch(f.req('bind', { selection: f.selection('interact') }))
+  let go
+  f.hold(new Promise(resolve => { go = resolve }))
+  const acting = click(f, bind)
+  await Promise.resolve()
+  for (const bound of f.runBindings.values()) bound.over = 'site-changed'
+  go()
+  const refused = await acting
+  assert.deepEqual([refused.status, refused.inputDeniedBy, f.domEffects], ['rejected', 'interaction-not-granted', 0])
+})
+
+test('a run that works on the Card keeps its grant from going idle under it; a grant Stop removed stays removed', async () => {
+  const f = fixture(), key = 'thread-a\u0000browser-a'
+  f.threadGrants.set(key, standingGrant(f))
+  const bind = await f.dispatch(f.req('bind', { selection: f.selection('interact') }))
+  f.advance(BrowserGrant.BROWSER_GRANT_IDLE_MS - 1000)
+  assert.equal((await f.dispatch(f.req('observe', { binding: bind.binding }))).status, 'observed')
+  assert.equal(f.threadGrants.get(key).lastUsedAt, f.now(), 'the half hour counts from the last use, not from the start of the answer')
+  const used = f.now()
+  f.advance(1000)
+  assert.equal((await f.dispatch(f.req('observe', { binding: { ...bind.binding, authorityEpoch: 9 } }))).status, 'rejected')
+  assert.equal(f.threadGrants.get(key).lastUsedAt, used, 'a refused request is no use')
+  f.threadGrants.delete(key)
+  assert.equal((await f.dispatch(f.req('observe', { binding: bind.binding }))).status, 'observed')
+  assert.equal(f.threadGrants.size, 0)
+})
+
 test('same Card across conversations: old token cannot grant; fresh selection acts once; stopped run stays refused', async () => {
   const f = fixture()
   const guard = { documentId: 'doc-1', revision: 2 }, action = { type: 'click', ref: 'el_1' }
@@ -1134,7 +1193,8 @@ test('normal root Chat ready SSE attaches Browser transport, posts correlated re
   assert.equal(runBindings.size, 0)
   assert.equal(actionLeases.size, 0)
   assert.equal(grants.size, 0)
-  assert.equal(state.codex.threads[0].inputSources[0].browserToolPermission, 'observe')
+  assert.equal(state.codex.threads[0].inputSources[0].browserToolPermission, 'interact', 'the grant ends; the chip is never turned into a reading one in silence')
+  assert.equal(state.codex.threads[0].inputSources[0].browserToolSelection, null)
   await assert.rejects(boundRespond({ requestId: 'late-request', status: 'observed' }), /stream changed/)
   assert.equal(posts.length, 1, 'late responses must not post through a replacement Chat stream')
 })

@@ -134,7 +134,8 @@ await runUiFlow('rendered-ui-real-codex-artifact', async ({ harness, check, capt
       pan: { ...window.__egdesk.state.panTarget }, zoom: window.__egdesk.state.zoomTarget }));
     check('the completed answer did not auto-open a card or move the camera', JSON.stringify(before) === JSON.stringify(after));
     await harness.click('[data-testid="chat-activity-open"]');
-    await harness.click('[aria-label="활동 상태 다시 확인"]');
+    // A complete record offers no button to ask again; hydration is asked for directly.
+    await chrome(harness, () => { void window.__egdesk.state.codexBridge.refreshConversation(); });
     await waitUntil(() => chrome(harness, () => window.__egdesk.state.codex.threads.find(item => item.id === window.__egdesk.state.codex.activeThreadId)?.resuming === true), value => !value);
     await harness.click('[aria-label="활동 기록 닫기"]');
     const userCount = await chrome(harness, (text) => {

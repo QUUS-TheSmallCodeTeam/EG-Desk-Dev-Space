@@ -111,13 +111,15 @@ export function canonicalTempRoot() {
 
 export function qaProfileSourceFingerprints(profilePath) {
   const profile = assertQaProfile(profilePath);
+  // The reader is loaded on demand and is not a stage1 zone.
+  const surfaceModules = [...QA_STAGE1_MODULES, 'resources/surface/EGDeskSurfaceOntologyReader.mjs'];
   const names = ['JS/eg-desk-surface.uc.js', 'CSS/eg-desk-surface.uc.css',
     'resources/EGDeskSurfaceState.sys.mjs', 'resources/EGDeskRecoveryState.sys.mjs',
     'resources/EGDeskChatState.sys.mjs', 'resources/EGDeskTerminalState.sys.mjs', 'resources/terminal.html',
     'resources/egdesk-terminal-init.js', 'resources/EGDeskMarkdown.sys.mjs',
     'resources/EGDeskInputContext.sys.mjs', 'resources/EGDeskBriefingState.sys.mjs',
     'resources/EGDeskBrowserAgentRuntimeParent.sys.mjs', 'resources/EGDeskBrowserAgentRuntimeChild.sys.mjs',
-    ...QA_STAGE1_MODULES];
+    ...surfaceModules];
   const readVerifiedProfileFile = (file) => {
     const info = lstatOrNull(file);
     if (!info) return null;
@@ -134,7 +136,7 @@ export function qaProfileSourceFingerprints(profilePath) {
     const file = path.join(profile, 'chrome', name);
     const bytes = readVerifiedProfileFile(file);
     if (bytes === null) {
-      if (QA_STAGE1_MODULES.includes(name) && surface.includes(path.basename(name))) {
+      if (surfaceModules.includes(name) && surface.includes(path.basename(name))) {
         throw new Error(`Declared QA profile module is missing: ${name}`);
       }
       return [name, null];

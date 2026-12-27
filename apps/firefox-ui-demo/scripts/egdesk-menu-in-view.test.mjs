@@ -48,6 +48,13 @@ test('bottom flips; side edges clamp; an oversized menu stays scrollable within 
   const big = world({ width: 1600, height: 840 }); big.open('memberMenu');
   assert.deepEqual(big.list.getBoundingClientRect(), { left: 20, top: 60, width: 1240, height: 580 }); assert.equal(big.list.style.overflowY, 'auto');
 });
+test('the window of the projects of an Agent gives way to the line it was opened from; no other menu is made shorter for that', () => {
+  const place = (top, bottom, projects = true) => { const w = world({ width: 312, height: 508 }); w.list.matches = selector => projects && selector === '.egd-codex-projects'; w.open('threadMenu', { top, bottom, right: 848 }); const { top: at, height } = w.list.getBoundingClientRect(); return [at, height]; };
+  assert.deepEqual(place(100, 126), [132, 508], 'there is room for all of it');
+  assert.deepEqual(place(160, 187), [193, 447], 'under the line');
+  assert.deepEqual(place(500, 526), [60, 434], 'over the line, when there is more room there');
+  assert.deepEqual(place(160, 187, false), [60, 508]);
+});
 test('details opens beside summary and closes through the existing open property; no detached account list remains', () => {
   const w = world(); let toggle;
   const details = { open: true, querySelector: sel => sel === 'summary' ? { getBoundingClientRect: () => rect } : w.list,

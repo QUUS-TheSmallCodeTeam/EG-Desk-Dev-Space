@@ -9,12 +9,15 @@
 // bounds, in percent of the observed viewport).
 // Nothing here decides, sends or authorizes anything; the words are proposals (the owner confirms them).
 
+import { maskExtendedSecrets, redactSensitiveText, sanitizeChatDropText } from './EGDeskTextSanitizer.sys.mjs';
+
 export const BROWSER_STEP_FRAME_TYPE = 'browser.task.step';
 export const BROWSER_STEP_CHAT_EVENT = 'browserTask.step';
 export const BROWSER_STEPS_LIMIT = 200; // all rooms together, oldest dropped first
 export const BROWSER_STEPS_COLLAPSE_AFTER = 4;
 export const BROWSER_STEP_BOX_MS = 1400;
 export const BROWSER_STEP_CAPTION_MS = 2600;
+export const PROCEDURE_RUN_LABEL = '기억한 절차로 진행';
 
 const OP_ALIASES = Object.freeze({
   fill: 'fill', type: 'fill', type_text: 'fill', input: 'fill', enter_value: 'fill',
@@ -88,6 +91,55 @@ const word = (value, max = 40) => (typeof value === 'string' && /^[A-Za-z][A-Za-
 const id = (value, max = 160) => (typeof value === 'string' && value.trim().length > 0 && value.length <= max
   && !PROTO_KEYS.has(value) && !CONTROL_BIDI_RE.test(value) && value.isWellFormed() ? value : null);
 
+// Flag EGDESK_BROWSER_PROCEDURE_AUTO: a step that ran from a saved procedure carries via 'procedure', the procedure's id and its name.
+// Any other step has none of the three keys, so it reads as before.
+const PROCEDURE_ID_RE = /^proc-[0-9a-f]{12,32}$/;
+
+// Characters nobody sees (controls, format marks, fillers, lone surrogates) can stand inside a secret's word and keep it from being found.
+const UNSEEN_RE = /[\p{Cc}\p{Cf}\p{Cs}\p{Default_Ignorable_Code_Point}]+/gu;
+const UNSEEN_GAP_RE = /\b(Bearer|Basic)[\p{Cc}\p{Cf}\p{Cs}\p{Default_Ignorable_Code_Point}]+/giu;
+const CUT = '\u2003'; // stands where markup was taken out; the input's own ones become plain spaces first
+const NAME_TAG_RE = /<\u2003*[a-z/!?][^>]*(?:>+|$)/gi;
+const NAME_CUTS_MAX = 5;
+const maskSecrets = text => maskExtendedSecrets(redactSensitiveText(text));
+
+/** A name a person gave (a saved procedure, a recording) as one line without secrets, markup or characters nobody sees. A secret in
+ * plain sight is masked where it stands. One that only markup or wide letters were hiding makes the whole name '': where it starts and
+ * ends is then a guess, and the caller has something else to show. */
+export function savedNameText(value, max = 80) {
+  if (typeof value !== 'string') return '';
+  let text = value.slice(0, 4096).replace(/[\t\n\r\u2003]+/g, ' ').replace(UNSEEN_GAP_RE, '$1 ').replace(UNSEEN_RE, '');
+  for (let before = ''; before !== text;) { before = text; text = text.replace(NAME_TAG_RE, CUT); }
+  // Markup beside a space is that space. Markup inside a word may have split it or not, so each way to read it is looked at.
+  const parts = text.replace(/\s*\u2003\s*/g, gap => (/[^\u2003]/.test(gap) ? ' ' : CUT)).replace(/^\s+|\s+$/g, '').split(/\u2003+/);
+  if (parts.length > NAME_CUTS_MAX + 1) return '';
+  const hides = reading => maskSecrets(reading.normalize('NFKC')) !== maskSecrets(reading).normalize('NFKC');
+  for (let way = 0; way < 2 ** (parts.length - 1); way += 1) {
+    const reading = parts.reduce((all, part, i) => `${all}${way & (1 << (i - 1)) ? '' : ' '}${part}`);
+    if (hides(reading) || (parts.length > 1 && maskSecrets(reading) !== reading)) return '';
+  }
+  // Twice, for a name cut inside a mask: a step reads its name again and must find the same one.
+  return sanitizeChatDropText(sanitizeChatDropText(parts.join(' '), max), max);
+}
+function procedureIdOf(step) {
+  const procedureId = safeProp(step, 'procedureId');
+  return safeProp(step, 'via') === 'procedure' && typeof procedureId === 'string' && PROCEDURE_ID_RE.test(procedureId) ? procedureId : '';
+}
+function procedureMark(step) {
+  const procedureId = procedureIdOf(step);
+  if (!procedureId) return null;
+  const procedureName = savedNameText(safeProp(step, 'procedureName'));
+  return { via: 'procedure', procedureId, ...(procedureName ? { procedureName } : {}) };
+}
+/** Whether any of the steps ran from a saved procedure: { label, procedureName } (the first name there is, else ''), or null. */
+export function browserStepsProcedure(steps) {
+  const own = (Array.isArray(steps) ? steps : []).filter(procedureIdOf);
+  if (!own.length) return null;
+  let procedureName = '';
+  for (const step of own) { procedureName = savedNameText(safeProp(step, 'procedureName')); if (procedureName) break; }
+  return { label: PROCEDURE_RUN_LABEL, procedureName };
+}
+
 /** 'egdesk_browser_fill', 'TYPE_TEXT', 'fill' -> 'fill'; unknown -> 'other'. */
 export function browserStepOp(value) {
   const raw = safeStr(value).trim().toLowerCase().replace(/^egdesk_browser_/, '').replace(/[\s-]+/g, '_');
@@ -144,6 +196,7 @@ export function normalizeBrowserStep(raw, opts = {}) {
       by: raw.by === 'model' ? 'model' : 'decision',
       ...(status ? { status } : {}),
       ...(reason ? { reason } : {}),
+      ...procedureMark(raw),
       ts: when,
     };
   } catch {
@@ -205,7 +258,7 @@ export function browserStepPlacement(steps) {
   return { take };
 }
 
-function seconds(ms) {
+export function seconds(ms) {
   if (!Number.isFinite(ms) || ms < 0) return '';
   return ms >= 10000 ? `${Math.round(ms / 1000)}초` : `${(Math.max(ms, 100) / 1000).toFixed(1)}초`;
 }
@@ -277,9 +330,11 @@ export function browserStepsBlockView(block, opts = {}) {
   const foldable = lines.length > limit;
   const collapsed = foldable && !open;
   const shown = collapsed ? lines.slice(-1) : lines;
+  const procedure = browserStepsProcedure(steps);
   return {
     key: typeof safeProp(block, 'key') === 'string' ? safeProp(block, 'key') : '', summary, lines: shown, hiddenCount: lines.length - shown.length, foldable, collapsed,
     toggleLabel: foldable ? (collapsed ? `${lines.length - shown.length}단계 더 보기` : '접기') : '',
+    ...(procedure ? { procedureBadge: procedure.label, procedureName: procedure.procedureName } : {}),
   };
 }
 

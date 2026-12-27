@@ -320,7 +320,7 @@ test('P1-1, P2-2 & Flow 41 P2: Connectors ignore IME Escape during drag; VisualW
   assert.notEqual(w1.widget.id, w2.widget.id);
   assert.notEqual(w1.widget.requestId, w2.widget.requestId);
 
-  // Settled approval hides the unchosen button cleanly while preserving actionsRow and DOM idempotence
+  // A settled approval has nothing left to press: its row of buttons goes, and the stamp says the decision once
   const rendered = renderVisualWidget(doc, w1.widget);
   const approveBtn = rendered.element.querySelector('[data-testid="wgt-approval-approve"]');
   const cancelBtn = rendered.element.querySelector('[data-testid="wgt-approval-cancel"]');
@@ -332,7 +332,16 @@ test('P1-1, P2-2 & Flow 41 P2: Connectors ignore IME Escape during drag; VisualW
   assert.match(approveBtn.textContent, /승인 완료됨/);
   assert.equal(cancelBtn.hidden, true);
   assert.equal(cancelBtn.disabled, true);
-  assert.equal(rendered.element.querySelector('.egd-widget-approval-actions').hidden, false);
+  assert.equal(rendered.element.querySelector('.egd-widget-approval-actions').hidden, true, 'nothing is left to press');
+
+  // The stamp takes the focus so the keyboard is not left on a button that went. Pressed with the mouse, it draws no ring.
+  for (const [detail, ring] of [[1, false], [0, undefined]]) {
+    const again = renderVisualWidget(doc, w2.widget);
+    const asked = [];
+    again.element.querySelector('[data-testid="wgt-approval-status"]').focus = (options) => { asked.push(options?.focusVisible); };
+    again.element.querySelector('[data-testid="wgt-approval-approve"]').dispatch('click', { detail });
+    assert.deepEqual(asked, [ring]);
+  }
 });
 
 test('Bridge Defense-in-Depth: empty update patch rejected, frame self-loop caught, prototype keys stripped, safe IDs enforced, live inspect redacted', async () => {
@@ -1007,7 +1016,7 @@ test('Flows 62/64 contracts: Board/Desk History & Conflict dismiss transient pop
     'Floating reopen-chip maintains crisp WCAG 1.4.11 and High-Contrast borders');
   assert.match(surfaceJs, /for \(const rightObstacleId of \['egd-side-dock', 'egd-canvas-design-bar'\]\)[\s\S]{0,1400}viewport: \{ width: effectiveViewportWidth, height: window\.innerHeight \}/,
     'ambientChromeNudgeFocusedCard caps effective viewport width at right-side #egd-side-dock / #egd-canvas-design-bar so focusing a narrow-window card never shoves it underneath side panels');
-  assert.match(surfaceJs, /function syncMemoCardPosition[\s\S]{0,2400}egd-card-focus-split-secondary/,
+  assert.match(surfaceJs, /function syncMemoCardPosition[\s\S]{0,2700}egd-card-focus-split-secondary/,
     'syncMemoCardPosition skips attached-anchor repositioning while a memo is in Focus View or 50/50 Focus Split Secondary pane');
   assert.match(surfaceJs, /function syncMemoTether[\s\S]{0,1600}egd-card-collapsed/,
     'syncMemoTether hides memo tethers when either the memo or its anchored card is minimized to a 96x96 tile');

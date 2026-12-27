@@ -91,11 +91,13 @@ export async function resolveOpenItem({ message, items = [], client, askedAt = n
 /** The engine's context block: closed words, model-facing only. `states`: id -> word (approved, not_approved, unclear, confirmed, handled, still_open). */
 export function openItemsContext(items, verdict, states = {}) {
   if (!Array.isArray(items) || !items.length) return null
-  const settledId = verdict?.status === 'settled' && typeof verdict.item?.id === 'string' ? verdict.item.id : null
   const stateMap = states && typeof states === 'object' ? states : null
-  const lines = items.map(item => `- ${item.id} ${item.kind}: ${settledId && settledId === item.id ? `settled by this message, state=${(stateMap && Object.hasOwn(stateMap, item.id) ? stateMap[item.id] : null) ?? 'settled'}` : 'still open'}`)
+  const namedId = verdict?.status === 'settled' && typeof verdict.item?.id === 'string' ? verdict.item.id : null
+  const closedId = namedId && stateMap && Object.hasOwn(stateMap, namedId) && stateMap[namedId] === 'unclear' ? namedId : null // its own judgment found neither a yes nor a no in the message, and it is asked only once
+  const settledId = closedId ? null : namedId
+  const lines = items.map(item => `- ${item.id} ${item.kind}: ${settledId && settledId === item.id ? `settled by this message, state=${(stateMap && Object.hasOwn(stateMap, item.id) ? stateMap[item.id] : null) ?? 'settled'}` : closedId === item.id ? 'neither agreed to nor declined, no longer waiting' : 'still open'}`)
   return ['[open items] EG-Desk read this message against what the conversation was waiting on, before this turn.', ...lines,
-    settledId ? `This message settles ${settledId} only; talk from that state.` : 'This message settles none of them; they stay open.'].join('\n')
+    settledId ? `This message settles ${settledId} only; talk from that state.` : closedId ? `This message settles none of them. If ${closedId} is still needed, call it again so the person is asked again; the others stay open.` : 'This message settles none of them; they stay open.'].join('\n')
 }
 
 export const OPEN_ITEMS_KEY = 'egdesk_open_items'

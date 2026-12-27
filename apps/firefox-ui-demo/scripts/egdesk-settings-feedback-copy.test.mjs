@@ -136,20 +136,12 @@ test('DECISION_PROVIDER_UI_TEXT keeps legacy keyRow, adds keyRowWithDot, and sco
 test('DISPLAY_FEEDBACK_TEXT exports strict D1 합니다체 copy with zero em-dashes', () => {
   const F = DisplaySettings.DISPLAY_FEEDBACK_TEXT;
   assert.ok(Object.isFrozen(F));
-  assert.equal(F.themeSaved('시스템 따라가기'), "화면 모드를 '시스템 따라가기' 상태로 적용했습니다.");
-  assert.equal(F.themeSaved('밝게'), "화면 모드를 '밝게' 상태로 적용했습니다.");
-  assert.equal(F.themeSaved('어둡게'), "화면 모드를 '어둡게' 상태로 적용했습니다.");
-  assert.equal(F.themeSaved(''), '화면 모드를 적용했습니다.');
   assert.equal(F.motionSaved('시스템 따라가기'), "동작 줄이기를 '시스템 따라가기' 상태로 적용했습니다.");
   assert.equal(F.motionSaved('항상 줄이기'), "동작 줄이기를 '항상 줄이기' 상태로 적용했습니다.");
   assert.equal(F.motionSaved(''), '동작 줄이기 설정을 적용했습니다.');
   assert.equal(F.resetDone, '화면·입력 설정을 초기 상태로 되돌렸습니다.');
 
   assertStrictD1([
-    F.themeSaved('시스템 따라가기'),
-    F.themeSaved('밝게'),
-    F.themeSaved('어둡게'),
-    F.themeSaved(''),
     F.motionSaved('시스템 따라가기'),
     F.motionSaved('항상 줄이기'),
     F.motionSaved(''),

@@ -563,12 +563,17 @@ test('W9-D10: syncDesignBarClearance yields #egd-canvas-design-bar to top-row at
   assert.equal(bar.dataset.egdAvoid, 'top-row');
   assert.equal(bar.getAttribute('aria-orientation'), 'horizontal');
 
-  // At 1440x900 with cards clear of right edge -> restores default vertical bar!
-  viewport = { innerWidth: 1440, innerHeight: 900 };
+  // Clear of the right edge, and the row at the foot too short for the tools -> the default vertical bar.
+  viewport = { innerWidth: 1040, innerHeight: 640 };
   cards = [{ isConnected: true, hidden: false, getBoundingClientRect: () => ({ left: 110, top: 120, width: 500, height: 460, right: 610, bottom: 580 }) }];
   runSync();
   assert.equal(bar.dataset.egdAvoid, undefined);
   assert.equal(bar.getAttribute('aria-orientation'), 'vertical');
+  // A wider window has that room: the tools have their one place there.
+  viewport = { innerWidth: 1440, innerHeight: 900 };
+  runSync();
+  assert.equal(bar.dataset.egdAvoid, 'bottom-row');
+  assert.equal(bar.getAttribute('aria-orientation'), 'horizontal');
 
   // CSS avoidance rules omit display so existing display:none yield rules stay authoritative
   const avoidRules = parseWave9CssRules().filter(r => r.selectorText.includes('#egd-canvas-design-bar[data-egd-avoid='));

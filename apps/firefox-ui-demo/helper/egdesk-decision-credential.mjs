@@ -27,6 +27,17 @@ export function validDecisionApiKey(value) {
   return typeof value === 'string' && KEY_PATTERN.test(value)
 }
 
+/**
+ * decisionKeyCompany(value) → 'gemini' | 'openai' | 'other' | null: whose key this plainly is, by its first letters only (the one question asked before a key is sent to a company).
+ * Gemini: AIza… (standard keys) and AQ.… (the auth keys AI Studio makes now). OpenAI: sk-…, except sk-ant-… and sk-or-…, which are other companies'. null: the letters say nothing.
+ */
+export function decisionKeyCompany(value) {
+  if (!validDecisionApiKey(value)) return null
+  if (/^(?:AIza|AQ\.)/.test(value)) return 'gemini'
+  if (/^sk-(?:ant|or)-/.test(value)) return 'other'
+  return value.startsWith('sk-') ? 'openai' : null
+}
+
 // '…' and the last four characters: enough to tell keys apart in settings.
 export function decisionKeyHint(value) {
   return validDecisionApiKey(value) ? `…${value.slice(-4)}` : null

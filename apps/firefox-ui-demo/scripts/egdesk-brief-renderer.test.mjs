@@ -275,6 +275,8 @@ test('resolveBriefTargetCard treats ontology and entity/entity-frame as compatib
 
 test('EGDeskBriefRenderer renders all 8 blocks with ZERO innerHTML, inert XSS text, tour navigation, spotlight & jump-back, and host switch', () => {
   const doc = createStrictFakeDocument()
+  doc.body = doc.createElement('body')
+  doc.execCommand = cmd => cmd === 'copy'
   const spotlightCalls = []
   let jumpBackCount = 0
   let pinnedBrief = null
@@ -1174,13 +1176,27 @@ test('Phase 15: 1-click code copy feedback + aria-live + clipboard fallback and 
   assert.equal(copiedPayloads[1], 'newFn()')
   assert.equal(copyBtns[3].textContent, '복사됨 ✓')
 
-  // Clipboard rejection falls back gracefully without throwing and still gives feedback
+  // Clipboard rejection without execCommand must NOT report false success; when execCommand returns true, fallback succeeds
   const failWin = {
     navigator: { clipboard: { writeText: () => Promise.reject(new Error('denied')) } },
     setTimeout: () => 1,
   }
-  const failView = createVisualBriefView({
+  const noExecView = createVisualBriefView({
     document: doc,
+    window: failWin,
+    brief: { title: 'Fallback Copy Missing Exec', blocks: [{ type: 'code', content: 'fallback()' }] },
+  })
+  const noExecBtn = noExecView.element.querySelector('[data-testid="vbrief-code-copy"]')
+  noExecBtn.dispatch('click')
+  await new Promise(r => setTimeout(r, 5))
+  assert.equal(noExecBtn.textContent, '복사')
+  assert.equal(noExecBtn.dataset.copied, undefined)
+
+  const execDoc = createStrictFakeDocument()
+  execDoc.body = execDoc.createElement('body')
+  execDoc.execCommand = cmd => cmd === 'copy'
+  const failView = createVisualBriefView({
+    document: execDoc,
     window: failWin,
     brief: { title: 'Fallback Copy', blocks: [{ type: 'code', content: 'fallback()' }] },
   })

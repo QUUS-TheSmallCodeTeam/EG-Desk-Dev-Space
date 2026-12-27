@@ -494,8 +494,8 @@ test('#W52-1 & #W52-3: desk tools HTTP blocks revision-only escalation, enforces
   const srv = await startDeskServer(t, (baseUrl) => ({
     clientCount: () => 1,
     getOfflineContext: () => offlineSnapshot,
-    getDecisionClient: ({ force } = {}) => ((decisionModeOff && !force) ? null : fakeDecisionClient),
-    isDecisionConfigured: ({ force } = {}) => (!decisionModeOff || Boolean(force)),
+    getDecisionClient: () => fakeDecisionClient,
+    isDecisionConfigured: () => true,
     isDecisionModeOff: () => decisionModeOff,
     vpcBroker: broker,
     vpcRegistry: registry,
@@ -611,15 +611,16 @@ test('#W52-1 & #W52-3: desk tools HTTP blocks revision-only escalation, enforces
   assert.equal(decisionCalls, callsBeforeVpcForce, 'VPC forceDecisionAudit must spend 0 decision calls')
   assert.equal(dispatchedEvents.length, eventsBeforeVpcForce, 'VPC forceDecisionAudit rejected before surface RPC')
 
-  // Owner still retains forceDecisionAudit: true override capability!
-  const ownerForceOk = await srv.request('POST', '/v1/desk/visual-audit', {
+  // The owner's own Agent cannot pass '끔' either: the same word spends 0 decision calls and is never a pass
+  const ownerForce = await srv.request('POST', '/v1/desk/visual-audit', {
     cardId: 'card-1',
     goal: 'Owner explicit force audit',
     forceDecisionAudit: true,
   })
-  assert.equal(ownerForceOk.status, 200)
-  assert.equal(ownerForceOk.json.audit.pass, true)
-  assert.equal(decisionCalls, callsBeforeVpcForce + 1)
+  assert.equal(ownerForce.status, 200)
+  assert.equal(ownerForce.json.audit.pass, false)
+  assert.equal(ownerForce.json.audit.decisionError.code, 'decision_mode_off')
+  assert.equal(decisionCalls, callsBeforeVpcForce)
   decisionModeOff = false
 
   // (2d) Mid-flight lease revocation & expiry DURING Layer B `runTwoLayerVisualAudit` drops result with 403 LEASE_REVOKED_MID_FLIGHT!

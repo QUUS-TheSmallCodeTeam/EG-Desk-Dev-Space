@@ -1,4 +1,5 @@
 import { dreamSpans } from './egdesk-membrain-dream-evidence.mjs'
+import { memoryUpkeepOn } from './egdesk-memory-expiry.mjs'
 import { dreamSlice, dreamReportedScopes } from './egdesk-membrain-dream-schema.mjs'
 import { dreamCandidates, dreamGraphDigest } from './egdesk-\
 membrain-dream-schema.mjs'
@@ -27,6 +28,7 @@ export function createDream({
   onCommitted = null,
   pendingQuestions = null,
   factSplit = false,
+  protectPerson = memoryUpkeepOn(), // flag EGDESK_MEMORY_UPKEEP (default off: as before)
   waitMs = DREAM_COMPACTION_WAIT_MS,
   setTimer = setTimeout,
   clearTimer = clearTimeout,
@@ -184,7 +186,7 @@ export function createDream({
             const { resolvesQuestion, ...rest } = op; proposal = rest
             if (typeof resolvesQuestion === 'string' && resolvesQuestion && pending?.some(q => q.id === resolvesQuestion)) resolves = resolvesQuestion
           }
-          const receipt = db.applyDream({ op: proposal, turns, freshIds, conversationId: cid, profile, allowed, reportedScopes, ...(split ? { factSplit: true } : {}) })
+          const receipt = db.applyDream({ op: proposal, turns, freshIds, conversationId: cid, profile, allowed, reportedScopes, ...(split ? { factSplit: true } : {}), ...(protectPerson === true ? { protectPerson: true } : {}) })
           if (onCommitted && receipt?.changeId) {
             try { onCommitted(cid, profile, db.readGraph(), receipt.changeId, batch.at(-1).run, resolves) } catch { /* indexing cannot undo a committed change */ }
           }

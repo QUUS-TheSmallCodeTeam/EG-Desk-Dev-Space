@@ -47,8 +47,8 @@ test('a day line opens the conversation and every change of date, and nothing el
   assert.equal(View.dayDivider(at(2026, 11, 14), 0, NOW), null);
 });
 
-test('room kinds read Agent DM and Board Thread; provider names are not kind words', () => {
-  assert.deepEqual({ ...View.threadKindView('dm') }, { kind: 'dm', label: 'Agent DM', createLabel: '새 Agent DM', title: 'Agent 하나와 나누는 개인 대화' });
+test('room kinds read 대화 and Board Thread; provider names are not kind words', () => {
+  assert.deepEqual({ ...View.threadKindView('dm') }, { kind: 'dm', label: '대화', createLabel: '새 대화', title: 'Agent 하나와 나누는 개인 대화' });
   assert.equal(View.threadKindView('group').label, '보드 스레드');
   assert.equal(View.threadKindView('group').createLabel, '새 보드 스레드');
   assert.equal(View.threadKindView(undefined).kind, 'dm', 'an unknown room reads as a DM, as the surface already treats it');
@@ -108,7 +108,7 @@ test('the surface draws the day line, kind badge and new-message button from the
 
   const dm = api.buildCodexThreadKindBadge({ type: 'dm' });
   assert.equal(dm.className, 'egd-codex-thread-kind egd-codex-thread-kind-dm');
-  assert.deepEqual(dm.children, ['Agent DM']);
+  assert.deepEqual(dm.children, ['대화']);
   assert.equal(dm.props.title, 'Agent 하나와 나누는 개인 대화');
   assert.deepEqual(dm.dataset, { testid: 'chat-thread-kind', kind: 'dm' });
   const board = api.buildCodexThreadKindBadge({ type: 'group' });
@@ -132,10 +132,10 @@ test('the surface draws the day line, kind badge and new-message button from the
 });
 
 test('the message loop places a day line above the first message of each day', () => {
-  const loop = between('          let lastDayAt = null;', '            const previous = activeThread.messages[index - 1] || null;');
-  assert.match(loop, /if \(message\.role === 'assistant' && message\.status === 'streaming' && !message\.content\) return;\n\s*const dayLine = buildCodexDayLine\(lastDayAt, message\.createdAt, renderedAt\);/,
+  const loop = between('            const appendMessage = (targetEl, message, {', '              const previousDelta = ');
+  assert.match(loop, /if \(message\.role === 'assistant' && message\.status === 'streaming' && !message\.content\) return;\n\s*const dayLine = buildCodexDayLine\(lastDayRef\.at, message\.createdAt, renderedAt\);/,
     'an answer that is not drawn yet does not open a day');
-  assert.match(loop, /if \(dayLine\) messages\.appendChild\(dayLine\);\n\s*if \(Number\.isFinite\(message\.createdAt\) && message\.createdAt > 0\) lastDayAt = message\.createdAt;/);
+  assert.match(loop, /if \(dayLine\) targetEl\.appendChild\(dayLine\);\n\s*if \(Number\.isFinite\(message\.createdAt\) && message\.createdAt > 0\) lastDayRef\.at = message\.createdAt;/);
   // The production lines above, run over three days of messages.
   const run = compileFunction(`const messages = { children: [], appendChild(node) { this.children.push(node); } };
     let lastDayAt = null;
@@ -156,7 +156,7 @@ test('the message loop places a day line above the first message of each day', (
 
 test("the log shows '새 메시지' only from the view rule, and pressing it goes to the newest message", () => {
   const wiring = between('      const msgEl = body.querySelector(".egd-codex-messages");', "      const newTaskList = body.querySelector('[data-testid=\"chat-task-list\"]');");
-  assert.match(wiring, /newMessageNotice = ChatHistoryView\.nextNewMessageNotice\(newMessageNotice, \{\n\s*threadId: msgEl\.dataset\.threadId, readingAbove: preserveAnchor,\n\s*previousAnswerId: messageState\?\.lastAnswerId, answerId: msgEl\.dataset\.lastAnswerId,\n\s*\}\);/);
+  assert.match(wiring, /newMessageNotice = ChatHistoryView\.nextNewMessageNotice\(priorRoomNotice, \{\n\s*threadId: msgEl\.dataset\.threadId, readingAbove: preserveAnchor,\n\s*previousAnswerId: \(typeof priorThreadScroll !== 'undefined' \? priorThreadScroll : messageState\)\?\.lastAnswerId, answerId: msgEl\.dataset\.lastAnswerId,\n\s*\}\);/);
   assert.match(wiring, /lastAnswerId: msgEl\.dataset\.lastAnswerId,/, 'the next render compares against the answer this one showed');
   const helpers = surfaceHelpers();
   const listeners = {};
@@ -198,14 +198,14 @@ test("the log shows '새 메시지' only from the view rule, and pressing it goe
 
 test('both Chat heads and every room row carry the kind badge; DM words name the product, not the provider', () => {
   assert.equal((source.match(/buildCodexThreadKindBadge\(activeThread\)/g) || []).length, 2, 'HUD head and Canvas Board head');
-  assert.match(source, /el\('div', \{ class: 'egd-codex-thread-title' \}, thread\.title\),\n\s*buildCodexThreadKindBadge\(thread\),/, 'the room row shows its kind beside the title');
+  assert.match(source, /el\('div', \{ class: 'egd-codex-thread-title' \}, roomName\),\n\s*buildCodexThreadKindBadge\(thread\),/, 'the room row shows its kind beside the title');
   const meta = compileFunction(`${between('  const THREAD_KIND_META = {', '  const DEFAULT_CODEX_AGENT_PROFILE_ID')}\nreturn THREAD_KIND_META;`, [])();
-  assert.equal(meta.dm.label, 'Agent DM');
-  assert.equal(meta.dm.longLabel, 'Agent DM');
-  assert.equal(meta.dm.createTitle, '새 Agent DM');
+  assert.equal(meta.dm.label, '대화');
+  assert.equal(meta.dm.longLabel, '대화');
+  assert.equal(meta.dm.createTitle, '새 대화');
   assert.equal(meta.group.longLabel, '보드 스레드');
   assert.doesNotMatch(source, /새 Codex 대화|'Codex 대화'/);
-  assert.match(source, /class: 'egd-codex-thread-home-new',\n\s*title: '새 Agent DM',\n\s*'aria-label': '새 Agent DM',/, 'the list + button names what it opens');
+  assert.match(source, /class: 'egd-codex-thread-home-new',\n\s*title: '새 대화',\n\s*'aria-label': '새 대화',/, 'the list + button names what it opens');
   assert.match(source, /'aria-label': '이전 내용을 가져오지 않고 새 방 열기',\s*data: \{ testid: 'chat-new-unbound-room' \}/);
   assert.match(source, /if \(role === 'system'\) return '시스템';/);
 });
@@ -225,12 +225,12 @@ test('a refused message returns its words to the composer without replacing what
   assert.equal(View.RESEND_LABEL, '다시 보내기');
 });
 
-test("'다시 보내기' sits under a refused bubble and fills this Chat's composer through its own input handling", () => {
+test("'다시 보내기' sits under a refused bubble: plain words go out again, the rest fills this Chat's composer through its own input handling", () => {
   const api = compileFunction(`${declaration('buildCodexResendButton')}\n${declaration('restoreCodexMessageToComposer')}
     return { buildCodexResendButton, restoreCodexMessageToComposer };`, ['el', 'ChatHistoryView', 'Event'])(el, View, class { constructor(type, init) { this.type = type; this.bubbles = init?.bubbles; } });
   const failed = { id: 'm7', role: 'user', status: 'failed', content: '보고서 요약해 줘' };
   let pressed = null;
-  const button = api.buildCodexResendButton(failed, message => { pressed = message; });
+  const button = api.buildCodexResendButton(failed, (message, direct) => { pressed = [message, direct]; });
   assert.equal(button.tag, 'button');
   assert.equal(button.className, 'egd-codex-resend');
   assert.equal(button.props.type, 'button');
@@ -238,7 +238,11 @@ test("'다시 보내기' sits under a refused bubble and fills this Chat's compo
   assert.match(button.props.title, /입력창/);
   assert.deepEqual(button.dataset, { testid: 'chat-message-resend', messageId: 'm7', focusKey: 'message-resend-m7' });
   button.props.onclick({ stopPropagation() {} });
-  assert.equal(pressed, failed);
+  assert.deepEqual(pressed, [failed, false]);
+  const plain = api.buildCodexResendButton(failed, (message, direct) => { pressed = [message, direct]; }, true);
+  assert.deepEqual([plain.children, plain.props.title], [['다시 보내기'], null], 'nothing about the composer is promised');
+  plain.props.onclick({ stopPropagation() {} });
+  assert.deepEqual(pressed, [failed, true]);
   assert.equal(api.buildCodexResendButton({ ...failed, status: 'unconfirmed' }, () => {}), null);
   assert.equal(api.buildCodexResendButton({ id: 'a', role: 'assistant', status: 'failed', content: '답' }, () => {}), null);
 
@@ -260,7 +264,10 @@ test("'다시 보내기' sits under a refused bubble and fills this Chat's compo
   assert.equal(input.focused, 2);
   assert.equal(api.restoreCodexMessageToComposer({ querySelector: () => null }, failed), false);
 
-  assert.match(source, /const resend = buildCodexResendButton\(message, \(refused\) => restoreCodexMessageToComposer\(body, refused\)\);/);
+  const pressing = source.slice(source.indexOf('              const resend = buildCodexResendButton('), source.indexOf('              if (resend) messageStack.insertBefore(resend, meta);'));
+  assert.match(pressing, /if \(!direct\) restoreCodexMessageToComposer\(body, refused\);/);
+  assert.match(pressing, /if \(direct \|\| !ChatState\.resendCarried\(refused\)\.wordsOnly\) void codexBridge\.resendMessage\(\{ retryThreadId: thread\.id, retryMessageId: refused\.id \}\);/);
+  assert.match(pressing, /\}, !codex\.isSending && ChatState\.resendCarried\(message\)\.wordsOnly\);/);
   assert.match(source, /if \(resend\) messageStack\.insertBefore\(resend, meta\);/);
   assert.doesNotMatch(declaration('restoreCodexMessageToComposer'), /sendMessage/, 'never an automatic resend');
   const rule = css.slice(css.indexOf('\n.egd-codex-resend {'), css.indexOf('}', css.indexOf('\n.egd-codex-resend {')) + 1);
@@ -310,7 +317,7 @@ test('held room shows the specific account mismatch without naming identities, a
   const label = Chat.nativeBindingHoldText(held);
   assert.match(label, /현재 계정이 달라.*기존 기록은 이 방에 남고, 새 방에는 대화나 초안을 가져가지 않습니다/);
   assert.doesNotMatch(label, /@/);
-  const method = between('      openFreshRoomAfterAccountHold(threadId) {', '      createThread(type =');
+  const method = between('      goesOnStateless(thread) {', '      continueInNewThread(threadId) {') + between('      openFreshRoomAfterAccountHold(threadId) {', '      createThread(type =');
   const state = { codex: { engineMenu: {}, threads: [held] } };
   const created = [];
   const api = Function('state', 'ChatState', 'getCodexThreadById', 'createThread', `return {${method} createThread}`)(
@@ -318,6 +325,9 @@ test('held room shows the specific account mismatch without naming identities, a
   assert.equal(api.openFreshRoomAfterAccountHold('other'), false);
   assert.equal(api.openFreshRoomAfterAccountHold('old'), true);
   assert.deepEqual(created, [['dm', { engineId: 'codex', openConversation: true }]]);
+  state.codex.threads = [{ ...held, stateless: true }];
+  api.openFreshRoomAfterAccountHold('old');
+  assert.deepEqual(created.pop(), ['dm', { engineId: 'codex', startStateless: true, openConversation: true }], 'held without a record, the new room starts without one');
   assert.deepEqual(held.messages, old.messages, 'the hold action does not mutate the old transcript');
 });
 

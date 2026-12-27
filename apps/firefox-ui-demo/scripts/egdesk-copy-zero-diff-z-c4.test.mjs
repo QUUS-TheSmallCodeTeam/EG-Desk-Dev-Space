@@ -367,7 +367,6 @@ test('I-1..I-9 single-source constants, frozen invariants, and runtime delegatio
   const threadSentinel = evaluateThreadKindCopy(surfaceSrc, mockHistory);
   assert.equal(threadSentinel.withModule.subDm, 'SENTINEL_DM · 도우미');
   assert.equal(threadSentinel.withModule.subGroup, 'SENTINEL_BOARD_THREAD · 멤버 3명');
-  assert.ok(surfaceSrc.includes('ChatHistoryView.threadKindView(options.type).createLabel'));
 
   // I-8: RESTORE_CARD_REASON_CODES and code-first matching (immune to future text edits)
   const C = RestoreCard.RESTORE_CARD_REASON_CODES;

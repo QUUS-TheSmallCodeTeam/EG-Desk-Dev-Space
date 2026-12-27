@@ -266,7 +266,8 @@ test('the module owns no timer, no page, no words; the names do not meet the TAL
   assert.doesNotMatch(mod, /talkfx|TALKFX|TalkFx/);
   assert.doesNotMatch(css.slice(begin, end), /egd-talkfx|egdv-talkfx/);
   const ctrl = read(CTRL_REL);
-  assert.equal(ctrl.split('tell(').length - 1, 2, 'two tellings: recorded, reverted');
+  assert.deepEqual([...ctrl.matchAll(/\btell\('(\w+)'/g)].map(m => m[1]), ['reverted', 'recorded', 'reverted'], 'recorded once; reverted from the proposal and from the line under the answer');
+  assert.equal(ctrl.split('tell(').length - 1, 3, 'and nothing else is told');
 });
 
 test('with the look off nothing applies: outside the marked ranges the lane commit equals the base commit', t => {

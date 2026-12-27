@@ -45,6 +45,7 @@ export function commandEnvironment(source = {}, { approved = false } = {}) {
   return { ...env, ...COMMAND_ENV_FIXED }
 }
 
+const errorCode = error => (typeof error?.code === 'string' ? error.code : 'UNKNOWN')
 const keep = (state, text, L) => {
   state.total += Buffer.byteLength(text)
   if (!state.headClosed) {
@@ -59,7 +60,7 @@ const shown = state => ({ text: state.head + (state.tail ? (state.total > Buffer
 
 /**
  * createCommandRunner({ spawn, env?, killGroup?, now?, setTimer?, clearTimer?, limits? })
- * → runner({ command, cwd, timeoutMs, signal, itemId, output?, onFacts? }) → { exitCode, signal, timedOut, softNotice, durationMs, stdout, stderr, truncated }
+ * → runner({ command, cwd, timeoutMs, signal, itemId, output?, onFacts? }) → { exitCode, signal, timedOut, softNotice, durationMs, stdout, stderr, truncated }, with { started: false, code } when nothing could be started
  *   output: { append(itemId, text), complete(itemId) }   the run output store adapter (optional)
  */
 export function createCommandRunner({ spawn, env = process.env, killGroup = null, now = () => performance.now(), setTimer = (fn, ms) => setTimeout(fn, ms),
@@ -89,13 +90,13 @@ export function createCommandRunner({ spawn, env = process.env, killGroup = null
     const hardMs = safeMs(timeoutMs, safeMs(L.timeoutMs, COMMAND_RUNNER_LIMITS.timeoutMs))
     const softMs = Math.min(safeMs(L.softNoticeMs, COMMAND_RUNNER_LIMITS.softNoticeMs), hardMs)
     const graceMs = safeMs(L.killGraceMs, COMMAND_RUNNER_LIMITS.killGraceMs)
-    return new Promise((resolve, reject) => {
+    return new Promise(resolve => {
       const began = now()
       const facts = row => { try { onFacts(row) } catch { /* advisory */ } }
       if (signal?.aborted) { resolve({ exitCode: null, signal: null, timedOut: false, aborted: true, softNotice: false, durationMs: 0, stdout: '', stderr: '', truncated: false }); return }
       let child
       try { child = spawn('/bin/sh', ['-c', command], { cwd, env: { ...childEnv }, stdio: ['ignore', 'pipe', 'pipe'], detached: true }) }
-      catch (error) { reject(error); return }
+      catch (error) { resolve({ exitCode: null, signal: null, timedOut: false, aborted: false, softNotice: false, durationMs: 0, stdout: '', stderr: '', truncated: false, started: false, code: errorCode(error) }); return } // Node throws for some reasons and emits 'error' for others
       const out = { head: '', tail: '', total: 0, headClosed: false, decoder: new StringDecoder('utf8') }
       const err = { head: '', tail: '', total: 0, headClosed: false, decoder: new StringDecoder('utf8') }
       let timedOut = false, aborted = false, softNotice = false, done = false, signalled = false, softTimer = null, hardTimer = null, graceTimer = null
@@ -143,7 +144,7 @@ export function createCommandRunner({ spawn, env = process.env, killGroup = null
       child.stderr?.on?.('data', chunk => sink(err, chunk))
       child.stderr?.on?.('error', () => {})
       facts({ running: true, runningMs: 0 })
-      const finish = (exitCode, sig) => {
+      const finish = (exitCode, sig, notStarted = null) => {
         if (done) return
         done = true
         for (const timer of [softTimer, hardTimer, graceTimer]) if (timer) clearTimer(timer)
@@ -157,10 +158,10 @@ export function createCommandRunner({ spawn, env = process.env, killGroup = null
         facts({ running: false, runningMs: durationMs, exitCode: Number.isSafeInteger(exitCode) ? exitCode : null })
         const o = shown(out), e = shown(err)
         resolve({ exitCode: Number.isSafeInteger(exitCode) ? exitCode : null, signal: typeof sig === 'string' ? sig : null, timedOut, aborted, softNotice, durationMs,
-          stdout: o.text, stderr: e.text, truncated: o.truncated || e.truncated })
+          stdout: o.text, stderr: e.text, truncated: o.truncated || e.truncated, ...(notStarted ? { started: false, code: notStarted } : {}) })
       }
       child.on('close', (code, sig) => finish(code, sig))
-      child.on('error', () => finish(null, null))
+      child.on('error', error => finish(null, null, child.pid === undefined ? errorCode(error) : null)) // without a process nothing was begun (its folder is gone, say)
     })
   }
 }

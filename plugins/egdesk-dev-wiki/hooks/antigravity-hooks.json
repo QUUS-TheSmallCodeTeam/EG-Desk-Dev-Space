@@ -1,0 +1,49 @@
+{
+  "egdesk-dev-wiki": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/egdesk-dev-wiki\" hook-agy SessionStart",
+        "timeout": 10
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/egdesk-dev-wiki\" hook-agy PreInvocation",
+        "timeout": 10
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "read_file|edit_file|write_file|run_command|invoke_subagent",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/egdesk-dev-wiki\" hook-agy PreToolUse",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "edit_file|write_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/egdesk-dev-wiki\" hook-agy PostToolUse",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/egdesk-dev-wiki\" hook-agy Stop",
+        "timeout": 10
+      }
+    ]
+  }
+}

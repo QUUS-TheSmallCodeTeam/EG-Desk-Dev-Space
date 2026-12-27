@@ -67,8 +67,13 @@ test('D20: the pure rule: only Browser Cards granted to operate stay in a Claude
   assert.deepEqual(claudeKeptInputs(undefined, [interact()]), [])
   assert.deepEqual(claudeKeptInputs(true, undefined), [])
   assert.equal(ChatState.claudeKeptInputs, claudeKeptInputs)
-  assert.ok(surface.includes('inputSources: ChatState.claudeKeptInputs(claudeBrowserPlan.live, thread.inputSources), briefingInputs: []'))
-  assert.ok(surface.includes('sendError: null, inputSources: keptBrowserInputs(thread.inputSources), briefingInputs: []'), 'Codex retains its interact selection on send')
+  assert.ok(surface.includes('clearSentDraft(inputs => ChatState.claudeKeptInputs(claudeBrowserPlan.live, inputs));'))
+  assert.match(surface, /if \(!submittedBoard && submittedWasCleared && engineId !== 'claude'\) \{\s+clearSentDraft\(keptBrowserInputs\);/, 'Codex retains its interact selection on send')
+  assert.ok(surface.includes('updateThreadById(activeThread.id, thread => ChatState.withoutSentInputs(thread, submittedDraft, kept));'))
+  const later = { ...file, id: 'later' }, sent = { inputSources: [file, observe, interact()], briefingInputs: [{ snapshotId: 'b' }] }
+  const left = live => { const { inputSources, briefingInputs } = ChatState.withoutSentInputs({ inputSources: [...sent.inputSources, later], briefingInputs: sent.briefingInputs }, sent, inputs => claudeKeptInputs(live, inputs)); return { inputSources, briefingInputs } }
+  assert.deepEqual(left(true), { inputSources: [interact(), later], briefingInputs: [] }, 'what was attached after the send belongs to the next message')
+  assert.deepEqual(left(false), { inputSources: [later], briefingInputs: [] })
   assert.match(surface, /const keptBrowserInputs = inputs => ChatState.claudeKeptInputs\(engineId !== 'claude' \|\| claudeBrowserPlan.live, inputs\)/)
   assert.match(surface, /if \(thread && ChatState.clientThreadBinding\(thread\) === activeClientThreadId\) \{\s+for \(const input/, 'revocation removes only the matching room’s chip, for both engines')
 })

@@ -45,7 +45,7 @@ test('existing fork and context texts unchanged', () => {
   assert.equal(S.chatForkErrorText({ code: 'FORK_TARGET_EXISTS', status: 409 }), '분기할 새 대화방이 이미 쓰이고 있습니다. 다시 분기해 주세요.')
   assert.equal(S.claudeContextSendErrorText('CLAUDE_CONTEXT_UNSUPPORTED').startsWith('현재 Claude 연결'), true)
 })
-test('surface routes resume, stop, poll and send errors through the table', () => {
+test('surface routes resume, stop, poll, send and picture errors through the table', () => {
   const src = fs.readFileSync(new URL('../overlay/JS/eg-desk-surface.uc.js', import.meta.url), 'utf8')
-  assert.equal((src.match(/ChatState\.bridgeErrorDisplayText\(error\)/g) || []).length, 4)
+  assert.equal((src.match(/ChatState\.bridgeErrorDisplayText\(error(?:, state\.codex)?\)/g) || []).length, 6)
 })

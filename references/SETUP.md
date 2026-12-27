@@ -21,6 +21,9 @@ git clone --depth 1 https://github.com/puppeteer/puppeteer.git puppeteer
 # Clone Google Gemini CLI
 git clone --depth 1 https://github.com/google-gemini/gemini-cli.git gemini-cli
 
+# Clone T3 Code
+git clone --depth 1 https://github.com/pingdotgg/t3code.git t3code
+
 # Clone Deta Surf
 git clone --depth 1 https://github.com/deta/surf.git surf
 
@@ -56,6 +59,7 @@ references/
 │   └── puppeteer/
 ├── gemini-cli/              # Google Gemini CLI ❌ (clone separately)
 │   └── gemini-cli/
+├── t3code/                  # T3 Code (shallow clone)
 ├── surf/                    # Deta Surf browser ❌ (clone separately)
 │   └── surf/
 └── infinite-canvas/         # Infinite Canvas library ❌ (clone separately)

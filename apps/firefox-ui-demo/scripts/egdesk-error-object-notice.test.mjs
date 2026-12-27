@@ -1205,7 +1205,7 @@ test('ERRTEXT2-2 (R8-L2): weak typeof ErrorText / FileCardState / RunResult fall
 
 test('ERRTEXT2-3 (R8-L1): FileCard restoreDetails omits internal code when message is empty and requestLocalFilePacket restores pre-OBJFIX default message', async t => {
   // (a) restoreDetails with plain { scope, message: '', code: 'FILE_REQUEST_FAILED' } must not append internal code
-  const runRootRestoreNotice = async (openRootError) => {
+  const runRootRestoreNotice = async (openRootError, { kept = null } = {}) => {
     const document = fakeDocument();
     let seq = 0;
     const el = (tag, props = {}, ...children) => {
@@ -1224,6 +1224,7 @@ test('ERRTEXT2-3 (R8-L1): FileCard restoreDetails omits internal code when messa
       element: el('div', { class: 'egdesk-file-view' }),
       snapshot: () => ({ rootId: null, fileId: null, draftId: null, dirty: false, sourceConnection: 'disconnected' }),
       openRoot: async () => { throw openRootError; },
+      restoreDraft: async () => true,
       openProject: async () => true,
       close: async () => true,
     });
@@ -1269,7 +1270,7 @@ test('ERRTEXT2-3 (R8-L1): FileCard restoreDetails omits internal code when messa
     });
     const card = zone.spawnFileCard({
       restore: true,
-      record: { version: 1, root: { rootId: 'r1', directoryId: 'd1', name: '폴더' }, fileId: null, draftId: null },
+      record: { version: 1, root: { rootId: 'r1', directoryId: 'd1', name: '폴더' }, fileId: null, draftId: kept },
     });
     await card._fileReady;
     const noticeEl = card.querySelector('.egd-file-card-notice');
@@ -1281,6 +1282,15 @@ test('ERRTEXT2-3 (R8-L1): FileCard restoreDetails omits internal code when messa
   const internalCodeOnly = await runRootRestoreNotice(Object.assign(new Error(''), { code: 'FILE_REQUEST_FAILED' }));
   assert.equal(internalCodeOnly, '이전 연결을 확인하지 못했습니다. 폴더를 다시 연결해 주세요.');
   assert.doesNotMatch(internalCodeOnly, /FILE_REQUEST_FAILED/);
+
+  // The helper's English adds nothing a person can read: it is kept under the pointer, not in the line.
+  const english = await runRootRestoreNotice(Object.assign(new Error('Resource handle is not authorized'), { code: 'UNKNOWN_RESOURCE' }));
+  assert.equal(english, '이전 연결을 확인하지 못했습니다. 폴더를 다시 연결해 주세요.');
+
+  // A file card opened again after a restart: what is seen, what is gone, and the button that brings it back, by the name the button has.
+  const kept = await runRootRestoreNotice(Object.assign(new Error('Resource handle is not authorized'), { code: 'UNKNOWN_RESOURCE' }), { kept: 'draft-1' });
+  assert.equal(kept, "보관된 작업사본을 열었습니다. 폴더 연결은 이어지지 않았습니다. '원본 다시 연결'을 눌러 그 폴더와 파일을 다시 골라 주세요.");
+  assert.ok(readFileSync(new URL('../overlay/resources/EGDeskFileView.sys.mjs', import.meta.url), 'utf8').includes("button('원본 다시 연결', 'egdesk-file-reconnect-button'"));
 
   // Negative control: specific error message is preserved after the generic notice
   const specificRestore = await runRootRestoreNotice(Object.assign(new Error('원본 폴더 권한이 만료되었습니다.'), { code: 'ROOT_EXPIRED' }));

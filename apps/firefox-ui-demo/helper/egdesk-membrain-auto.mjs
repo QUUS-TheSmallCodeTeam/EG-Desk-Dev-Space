@@ -23,6 +23,8 @@ export const MEMBRAIN_AUTO_TEXT = Object.freeze({
   mark: ' · ',
   newThing: '새 대상',
   judged: Object.freeze({ fact: '사실', changed: '바뀐 값', guide: '지침' }),
+  // Forgotten in an Agent's own memory while the memory everyone reads holds the same value: the question the engine asks the person, word for word.
+  sharedForbid: '모두가 읽는 기억에도 있습니다. 거기서도 지울까요?',
 })
 
 // Lane ONTOLABEL: the closed values a record's judgment chose, kept in the change-log row's provenance (automatic records only). No table, no column: provenance is free JSON.
@@ -241,12 +243,9 @@ const FORBID_INTENT_OPTIONS = [
 ]
 export const AUTO_FORBID_TARGET_QUESTION = `The Message asks to forget, delete, remove, undo, or stop remembering a stored memory. Which listed memory does it refer to? Choose ${FORBID_TARGET_NONE} if none of the listed memories matches.`
 
-/**
- * askMemoryForbid({ message, facts, client, thresholds?, timeoutMs?, signal? })
- * -> { status: 'none'|'uncertain'|'fallback'|'do_not_record'|'forbid'|'no_target'|'target_uncertain'|'target_fallback', target?, receipt? }
- */
-export async function askMemoryForbid(input = {}) {
-  const { message, facts = [], client, thresholds: overrides, timeoutMs, signal } = asObj(input)
+/** Step 1 by itself: askForbidIntent({ message, client, thresholds?, timeoutMs?, signal? }) -> { status: 'none'|'uncertain'|'fallback'|'do_not_record'|'forbid', receipt? }. It never throws; 'forbid' says only that the message asks for it. */
+export async function askForbidIntent(input = {}) {
+  const { message, client, thresholds: overrides, timeoutMs, signal } = asObj(input)
   if (!client) return { status: 'fallback', reason: 'not_configured' }
   const text = safeText(message).trim()
   if (!text) return { status: 'none' }
@@ -264,7 +263,20 @@ export async function askMemoryForbid(input = {}) {
   const receipt = { useCase: 'membrain.forbid', intent: { value: intent.value, confidence: intent.confidence, state: intent.state }, usage: first?.usage }
   if (intent.state !== 'accepted') return { status: 'uncertain', receipt }
   if (intent.value === AUTO_FORBID_DO_NOT_RECORD) return { status: AUTO_FORBID_DO_NOT_RECORD, receipt }
-  if (intent.value !== AUTO_FORBID) return { status: 'none', receipt }
+  return { status: intent.value === AUTO_FORBID ? AUTO_FORBID : 'none', receipt }
+}
+
+/**
+ * askMemoryForbid({ message, facts, client, thresholds?, timeoutMs?, signal?, intent? })
+ * -> { status: 'none'|'uncertain'|'fallback'|'do_not_record'|'forbid'|'no_target'|'target_uncertain'|'target_fallback', target?, receipt? }
+ * intent: step 1 when it was asked already (what askForbidIntent gave, or its promise); it is not asked again.
+ */
+export async function askMemoryForbid(input = {}) {
+  const { message, facts = [], client, thresholds: overrides, timeoutMs, signal, intent } = asObj(input)
+  const { status, reason, receipt: read } = await (intent ?? askForbidIntent(input))
+  if (status !== AUTO_FORBID) return { status, ...(reason ? { reason } : {}), ...(read ? { receipt: read } : {}) }
+  const receipt = read ?? { useCase: 'membrain.forbid' }
+  const text = safeText(message).trim(), thresholds = decisionThresholds(overrides)
   const list = (Array.isArray(facts) ? facts : []).filter(item => item && typeof item.id === 'string' && item.id).slice(0, FORBID_MAX_CANDIDATES)
   if (!list.length) return { status: 'no_target', reason: 'no_matching_memory', receipt }
   const options = uniqueOptions([
@@ -295,12 +307,76 @@ export async function askMemoryForbid(input = {}) {
   return { status: 'forbid', target: chosen, receipt }
 }
 
+// The person's answer to MEMBRAIN_AUTO_TEXT.sharedForbid, read from their next message. The safe answer sits first; only a sure 'delete_common' ever removes a common memory.
+export const SHARED_FORBID_OTHER = 'other'
+export const SHARED_FORBID_KEEP = 'keep'
+export const SHARED_FORBID_DELETE = 'delete_common'
+export const SHARED_FORBID_QUESTION = 'The assistant has just removed a memory of its own and asked the person the question shown under "Asked just now": whether to remove the same memory from the memory everyone reads as well. What does the Message answer: remove it there too (delete_common), or leave it there (keep)? Choose other if the Message is about something else, asks something back, only repeats the request to forget, or does not clearly answer that question. Judge only from the Message and the question.'
+const SHARED_FORBID_OPTIONS = [
+  { value: SHARED_FORBID_OTHER, description: 'The Message is about something else, asks something back, only repeats the request to forget, or does not clearly answer the question.' },
+  { value: SHARED_FORBID_KEEP, description: 'The Message answers no: the memory everyone reads stays as it is.' },
+  { value: SHARED_FORBID_DELETE, description: 'The Message clearly answers yes: remove it from the memory everyone reads as well.' },
+]
+
+/** askSharedForbidFollowup({ message, aboutLabel, client, thresholds?, timeoutMs?, signal? }) → { status: 'other'|'keep'|'delete_common'|'uncertain'|'fallback', receipt? } (one choice question, membrain_shared_forbid) */
+export async function askSharedForbidFollowup(input = {}) {
+  const { message, aboutLabel, client, thresholds: overrides, timeoutMs, signal } = asObj(input)
+  if (!client) return { status: 'fallback', reason: 'not_configured' }
+  const text = safeText(message).trim(), about = compactText(safeText(aboutLabel), 80)
+  if (!text) return { status: SHARED_FORBID_OTHER }
+  const thresholds = decisionThresholds(overrides)
+  let result
+  try {
+    result = await client.decide({
+      input: `Asked just now:\n${about ? `- About: ${about}\n` : ''}- Question: ${MEMBRAIN_AUTO_TEXT.sharedForbid}\n\nMessage:\n${text}`,
+      questions: [choiceQuestion('membrain_shared_forbid', SHARED_FORBID_QUESTION, SHARED_FORBID_OPTIONS)], timeoutMs, signal,
+    })
+  } catch { return { status: 'fallback', reason: 'unreachable' } }
+  const read = readChoice(result?.answers, 'membrain_shared_forbid', { minConfidence: thresholds.choice, minMargin: thresholds.margin })
+  const receipt = { useCase: 'membrain.shared_forbid', usage: result?.usage, value: read.value, confidence: read.confidence, state: read.state }
+  if (read.state !== 'accepted') return { status: 'uncertain', receipt }
+  return { status: [SHARED_FORBID_KEEP, SHARED_FORBID_DELETE].includes(read.value) ? read.value : SHARED_FORBID_OTHER, receipt }
+}
+
+// Did this run's answer ask the person that question? Only a finished answer nobody stopped, and only when the question is the last thing it asks: a "네" to anything else must not remove a memory.
+// The engine is told to say it word for word; its own spelling of the same question counts, EG-Desk's own lines in the run do not.
+const ASKED_SHARED_FORBID = /(?:거기(?:에)?서도|(?:모두가읽는|공통)기억(?:에)?서도)(?:함께|같이)?(?:지울까요|지워드릴까요|삭제할까요|삭제해드릴까요)$/u
+export function askedSharedForbid(run) {
+  if (run?.status !== 'completed' || run.stopRequested || !Array.isArray(run.messages)) return false
+  const last = run.messages.findLast(m => m?.role === 'assistant' && m.phase !== 'commentary' && !String(m.id ?? '').startsWith('egdesk-flow:') && safeText(m.text).trim())
+  if (last?.status !== 'complete') return false
+  const said = safeText(last.text).normalize('NFKC').replace(/[\s*_`~"'“”‘’「」]/gu, ''), at = said.lastIndexOf('?')
+  return at >= 0 && ASKED_SHARED_FORBID.test(said.slice(0, at))
+}
+
 // Round y (O-14, P1-03 & P1-04): verified host outcome for a memory cancel/forbid request on this turn, delivered to the engine before turn/start.
 export const MEMORY_ACTION_RESULT_KEY = 'egdesk_memory_action_result'
 export function memoryActionResultBlock(input = {}) {
-  const { status, action = 'revert', summary = '', reason = '' } = asObj(input)
+  const { status, action = 'revert', summary = '', reason = '', sharedPending = false } = asObj(input)
   const cleanSummary = compactText(safeText(summary), 120)
   const cleanReason = compactText(safeText(reason), 80)
+  const target = cleanSummary ? [`- Target: ${cleanSummary}`] : []
+  if (sharedPending === true && (status === 'reverted' || status === 'forbidden')) {
+    return [
+      'EG-Desk verified host result for this turn: before your reply, EG-Desk already executed the person\'s memory cancellation or forbid request for this message, in this Agent\'s own memory only.',
+      `- Action: ${status === 'forbidden' ? 'forbid (removed and blocked from this Agent\'s own memory)' : 'revert (removed from this Agent\'s own memory)'}`,
+      ...target,
+      '- Result: succeeded for this Agent\'s own memory.',
+      '- Still there: the memory everyone reads holds the same value as a record of its own. It was NOT removed.',
+      `This verified host result supersedes egdesk_talk_requests for this memory action. Briefly confirm to the person that this Agent's own memory was removed, then ask exactly this, word for word, and nothing else: "${MEMBRAIN_AUTO_TEXT.sharedForbid}"`,
+      'Do not say or imply that the memory everyone reads was removed or will be, not even after the person agrees, unless a later verified host result says that it succeeded.',
+    ].join('\n')
+  }
+  // The answer to that question, when it is not simply carried out ('forbidden') or failed ('forbid_failed').
+  const shared = {
+    shared_kept: ['The person was asked whether to remove the same value from the memory everyone reads as well, and chose to keep it there.', '- Result: nothing was removed; the memory everyone reads was left as it is.',
+      'This verified host result supersedes egdesk_talk_requests for this memory action. Briefly confirm to the person that the memory everyone reads was left as it is.'],
+    shared_gone: ['The person was asked whether to remove the same value from the memory everyone reads as well, and agreed.', '- Result: nothing was left to remove; that value is no longer a current record in the memory everyone reads (it was removed or corrected in the meantime).',
+      'This verified host result supersedes egdesk_talk_requests for this memory action. Briefly tell the person that it is no longer there.'],
+    shared_unclear: ['The person was asked whether to remove the same value from the memory everyone reads as well, and EG-Desk could not tell whether this message answers that.', '- Result: nothing was done; the value was NOT removed from the memory everyone reads.',
+      'This verified host result supersedes egdesk_talk_requests for that removal only. Do not say or imply that it was removed there or will be. If this message agrees to remove it, tell the person clearly that it was not removed from the memory everyone reads. Otherwise answer the message as usual.'],
+  }
+  if (Object.hasOwn(shared, status ?? '')) return [`EG-Desk verified host result for this turn: ${shared[status][0]}`, ...target, ...shared[status].slice(1)].join('\n')
   if (status === 'reverted' || status === 'forbidden') {
     const label = status === 'forbidden' ? 'forbid (removed and blocked from memory)' : 'revert (removed from memory)'
     return [

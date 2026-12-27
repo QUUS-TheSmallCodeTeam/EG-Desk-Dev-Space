@@ -1,4 +1,4 @@
-import { candidatesFromOntologyGraph, DM_QUOTED_EVENT_FLAG, dmQuotedEventFlagOn, QUOTED_EVENT_RECORD_KINDS, quotedEventCombineGuards, quotedEventGuardOf, quotedEventTimeMs } from './egdesk-context-setup.mjs'
+import { candidatesFromOntologyGraph, DM_QUOTED_EVENT_FLAG, dmQuotedEventFlagOn, QUOTED_EVENT_RECORD_KINDS, quotedEventCombineGuards, quotedEventGuardOf, quotedEventRecordMs, quotedEventTimeMs } from './egdesk-context-setup.mjs'
 export { DM_QUOTED_EVENT_FLAG, dmQuotedEventFlagOn, QUOTED_EVENT_RECORD_KINDS }
 const QUOTED_EVENT_COLLECTIONS = new WeakMap()
 export const quotedEventCollectionOf = candidates => (Array.isArray(candidates) ? QUOTED_EVENT_COLLECTIONS.get(candidates) ?? null : null)
@@ -86,14 +86,17 @@ function boardCandidates(deskStore, boardId) {
  * excludeMessageId: the message being sent (already saved), left out of the recent messages.
  * → { candidates, sources: { selected, messages, board, ontology } (counts; -1 when a store failed) }
  * ontologyConflictRead (round o, lane CONFLICTREAD; flag EGDESK_MEMBRAIN_CONFLICT): superseded facts are left out and contradicting facts carry a disagreement note.
+ * ontologyExcludeExpired (flag EGDESK_MEMORY_UPKEEP): memories whose date has passed, or that the upkeep put away, are left out.
  * ontologySnapshotParts (round l, L145; flag EGDESK_ONTOLOGY_SNAPSHOT_PARTS, default off): a snapshot's text and summary also list its parts.
+ * ontologyWhenToRead (switch EGDESK_CONTEXT_TOPIC_TWO_PASS, default off): the person's rules and guidelines say when they are to be read (egdesk-context-when-to-read.mjs).
  * ontologyAgentScope (round l, L104; absent while the flag is off): { agentProfileId } of this turn's Agent; its Agent-only ontology records join the common ones.
+ * agentMemory (flag EGDESK_WIKI_AGENT_READ, default off: absent, and then not counted in sources): () => this turn's Agent's own memory as candidates (egdesk-wiki-agent-read.mjs).
  * Never throws. ontologyStore may be a function returning the store (the
  * bridge opens it lazily).
  */
 export async function collectDecisionCandidates({ body = {}, clientThreadId = null, excludeMessageId = null, chatStore = null, deskStore = null, ontologyStore = null,
-  ontologySelfSkip = false, ontologyAgentScope = null, ontologySnapshotParts = false, ontologyConflictRead = false, ontologyAmbiguityHint = false, ontologyEvidenceFingerprint = false, memoryEvidenceFor = null, speech = null,
-  dmQuotedEvent = false, quotedEventSource = null } = {}) {
+  ontologySelfSkip = false, ontologyAgentScope = null, ontologySnapshotParts = false, ontologyConflictRead = false, ontologyExcludeExpired = false, ontologyAmbiguityHint = false, ontologyEvidenceFingerprint = false, ontologyWhenToRead = false, memoryEvidenceFor = null, speech = null,
+  dmQuotedEvent = false, quotedEventSource = null, agentMemory = null } = {}) {
   const sources = { selected: 0, messages: 0, board: 0, ontology: 0 }
   const take = async (name, read) => {
     try { const list = await read(); sources[name] = list.length; return list }
@@ -103,12 +106,13 @@ export async function collectDecisionCandidates({ body = {}, clientThreadId = nu
   const board = await take('board', () => boardCandidates(deskStore, body?.boardId))
   // No unconsented transcript, title preview, speaker text or fallback on Board/advisory.
   const messages = await take('messages', () => { const c = speech?.candidate(); return c ? [c] : [] })
+  const remembered = agentMemory ? await take('agentMemory', agentMemory) : []
   const ontology = await take('ontology', async () => {
     const store = typeof ontologyStore === 'function' ? ontologyStore() : ontologyStore
     if (!store || typeof store.readGraph !== 'function') return []
-    const graph = await store.readGraph(); const opts = { selfSkip: ontologySelfSkip === true, ...(ontologySnapshotParts === true ? { snapshotParts: true } : {}), ...(ontologyConflictRead === true ? { conflictRead: true } : {}), ...(ontologyAmbiguityHint === true ? { ambiguityHint: true } : {}), ...(ontologyAgentScope ? { agentScope: ontologyAgentScope } : {}) }; const list = candidatesFromOntologyGraph(graph, opts); return ontologyEvidenceFingerprint === true ? attachOntologyEvidenceFingerprints(graph, list, ontologyAgentScope, opts) : list
+    const graph = await store.readGraph(); const opts = { selfSkip: ontologySelfSkip === true, ...(ontologySnapshotParts === true ? { snapshotParts: true } : {}), ...(ontologyConflictRead === true ? { conflictRead: true } : {}), ...(ontologyExcludeExpired === true ? { excludeExpired: true } : {}), ...(ontologyAmbiguityHint === true ? { ambiguityHint: true } : {}), ...(ontologyWhenToRead === true ? { whenToRead: true } : {}), ...(ontologyAgentScope ? { agentScope: ontologyAgentScope } : {}) }; const list = candidatesFromOntologyGraph(graph, opts); return ontologyEvidenceFingerprint === true ? attachOntologyEvidenceFingerprints(graph, list, ontologyAgentScope, opts) : list
   })
-  const candidates = (list => ontologyEvidenceFingerprint === true ? bindOntologyEvidenceFingerprintCollection(list, ontology, { body }) : list)([...selected, ...board, ...messages, ...ontology])
+  const candidates = (list => ontologyEvidenceFingerprint === true ? bindOntologyEvidenceFingerprintCollection(list, ontology, { body }) : list)([...selected, ...board, ...messages, ...remembered, ...ontology])
   if (dmQuotedEvent !== true) return { candidates, sources }
   const quotedEvents = await collectQuotedEventsForDm({ dmId: clientThreadId, isBoard: Boolean(text(body?.boardId)), quotedEventSource })
   QUOTED_EVENT_COLLECTIONS.set(candidates, quotedEvents)
@@ -161,7 +165,7 @@ export function dmQuotedEventCandidates(quotedEventOptions = {}) {
     const quotedEventRecId = text(rawQuotedEventRec.id)
     if (!quotedEventRecId || quotedEventRecId.length > 200 || quotedEventRecId.includes('\0') || quotedEventTarget.seen[quotedEventKind].has(quotedEventRecId)) return
     if (quotedEventTarget.entry.records[quotedEventKind].length >= quotedEventMaxRecords) return
-    const quotedEventRecTimeMs = quotedEventTimeMs(rawQuotedEventRec.startedAt ?? rawQuotedEventRec.at ?? rawQuotedEventRec.recordedAt)
+    const quotedEventRecTimeMs = quotedEventRecordMs(rawQuotedEventRec)
     if (quotedEventKind === 'execution') {
       if (rawQuotedEventRec.isCurrentState === true || (rawQuotedEventRec.timeSlice === 'present' && rawQuotedEventRec.historicalInterval !== true)) return
       if (quotedEventTarget.boundaryMs !== null && quotedEventRecTimeMs !== null && quotedEventRecTimeMs > quotedEventTarget.boundaryMs) return

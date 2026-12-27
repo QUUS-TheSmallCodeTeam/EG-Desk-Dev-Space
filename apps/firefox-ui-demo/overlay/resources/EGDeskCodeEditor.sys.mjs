@@ -150,11 +150,33 @@ export function egdeskHighlightSpec(tags) {
     .filter(rule => rule.tag.length)
 }
 
+// Refuses a change that takes the text past `maxBytes` (UTF-8); one that makes
+// it smaller always passes. The whole text is measured once, then followed.
+export function createTextLimit(maxBytes) {
+  const sizes = new WeakMap()
+  const bytesOf = text => new TextEncoder().encode(text).length
+  // A UTF-16 unit is at most 3 bytes, so a short text needs no measuring.
+  const small = length => length * 3 <= maxBytes
+  return {
+    fits: (text, before = null) => small(text.length) || bytesOf(text) <= maxBytes || (before != null && text.length < before.length),
+    fitsChange(transaction) {
+      const before = transaction.startState.doc, after = transaction.newDoc
+      if (small(after.length)) return true
+      if (!sizes.has(before)) sizes.set(before, bytesOf(before.toString()))
+      let change = 0
+      transaction.changes.iterChanges((fromA, toA, fromB, toB, inserted) => { change += bytesOf(inserted.toString()) - bytesOf(before.sliceString(fromA, toA)) })
+      const size = sizes.get(before) + change
+      sizes.set(after, size)
+      return size <= maxBytes || change <= 0
+    },
+  }
+}
+
 // textarea: the File view's existing editor element (kept as the text model).
 // host: an element to receive the CodeMirror view (placed next to textarea).
 // loadBundle: () => bundle | Promise<bundle> | null.
 export function createEGDeskCodeEditor(options = {}) {
-  const { textarea, host, label = '텍스트 작업사본', loadBundle, timers = globalThis } = options && typeof options === 'object' ? options : {}
+  const { textarea, host, label = '텍스트 작업사본', loadBundle, timers = globalThis, maxBytes = 0 } = options && typeof options === 'object' ? options : {}
   if (!textarea || !host) throw new Error('Code editor requires a textarea and a host element')
   const listeners = new Map()
   const on = (type, listener) => {
@@ -166,6 +188,7 @@ export function createEGDeskCodeEditor(options = {}) {
       try { listener(detail) } catch {}
     }
   }
+  const limit = maxBytes > 0 ? createTextLimit(maxBytes) : null
   let bundle = null
   let view = null
   let language = null
@@ -187,8 +210,19 @@ export function createEGDeskCodeEditor(options = {}) {
     if (!event.target?.closest?.('input, button, select, textarea, a, label')) event.preventDefault?.()
   }
   const onCompositionStart = () => { textareaComposing = true }
-  const onCompositionEnd = () => { textareaComposing = false }
+  const onCompositionEnd = () => { textareaComposing = false; keepWithinLimit() }
+  // The textarea has no filter: what does not fit is put back as it was.
+  let accepted = textarea.value
+  function keepWithinLimit() {
+    if (!limit || view || textareaComposing) return
+    if (limit.fits(textarea.value, accepted)) { accepted = textarea.value; return }
+    const caret = Math.max(0, (textarea.selectionEnd || 0) - (textarea.value.length - accepted.length))
+    textarea.value = accepted
+    textarea.setSelectionRange?.(caret, caret)
+    emit('toolarge')
+  }
   host.addEventListener?.('click', onHostClick)
+  textarea.addEventListener?.('input', keepWithinLimit)
   textarea.addEventListener?.('compositionstart', onCompositionStart)
   textarea.addEventListener?.('compositionend', onCompositionEnd)
 
@@ -210,6 +244,12 @@ export function createEGDeskCodeEditor(options = {}) {
         compositionstart: () => { emit('compositionstart') },
         compositionend: () => { emit('compositionend') },
       }),
+      ...(limit && b.EditorState.transactionFilter ? [b.EditorState.transactionFilter.of(transaction => {
+        if (!transaction.docChanged || external || limit.fitsChange(transaction)) return transaction
+        // After this change is dropped, not inside it. (No queueMicrotask in system modules.)
+        Promise.resolve().then(() => { if (!destroyed) emit('toolarge') })
+        return []
+      })] : []),
       b.EditorView.updateListener.of(update => {
         if (!update.docChanged || external) return
         textarea.value = update.state.doc.toString()
@@ -217,7 +257,9 @@ export function createEGDeskCodeEditor(options = {}) {
       }),
     ]
   }
-  const readOnlyExtension = () => [bundle.EditorState.readOnly.of(readOnly), bundle.EditorView.editable.of(!readOnly)]
+  // Text that cannot be edited takes the cursor only with a tabindex, and Cmd+F and the arrow keys reach the editor only through the cursor.
+  const readOnlyExtension = () => [bundle.EditorState.readOnly.of(readOnly), bundle.EditorView.editable.of(!readOnly),
+    ...(readOnly ? [bundle.EditorView.contentAttributes.of({ tabindex: '0' })] : [])]
   const lineWrappingExtension = () => (shouldSoftWrapLanguage(language) && bundle?.EditorView?.lineWrapping ? bundle.EditorView.lineWrapping : [])
   const freshState = text => bundle.EditorState.create({ doc: text, extensions: extensions() })
 
@@ -264,16 +306,27 @@ export function createEGDeskCodeEditor(options = {}) {
   }
 
   // Replace the whole text from outside (open file, restore). A new file
-  // starts with a fresh undo history unless keepHistory is set.
+  // starts with a fresh undo history unless keepHistory is set. keepPlace is for
+  // the same file read again: the caret and the scroll stay where they were.
   function setText(text, options = {}) {
     const keepHistory = options?.keepHistory === true
     const value = String(text ?? '')
-    textarea.value = value
-    if (!view) return
+    const keepPlace = options?.keepPlace === true, top = keepPlace ? (view ? view.scrollDOM?.scrollTop : textarea.scrollTop) : 0
+    const caret = keepPlace ? view?.state.selection.main || { anchor: textarea.selectionStart, head: textarea.selectionEnd } : null
+    textarea.value = accepted = value
+    if (!view) {
+      if (keepPlace) { textarea.setSelectionRange?.(caret.anchor, caret.head); textarea.scrollTop = top }
+      return
+    }
     external = true
     try {
       if (keepHistory) view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: value } })
       else view.setState(freshState(value))
+      if (keepPlace) {
+        const end = view.state.doc.length
+        view.dispatch({ selection: { anchor: Math.min(caret.anchor, end), head: Math.min(caret.head, end) } })
+        if (view.scrollDOM) view.scrollDOM.scrollTop = top
+      }
     } finally { external = false }
   }
 
@@ -362,6 +415,7 @@ export function createEGDeskCodeEditor(options = {}) {
         resolve()
       }
       host.removeEventListener?.('click', onHostClick)
+      textarea.removeEventListener?.('input', keepWithinLimit)
       textarea.removeEventListener?.('compositionstart', onCompositionStart)
       textarea.removeEventListener?.('compositionend', onCompositionEnd)
       listeners.clear()

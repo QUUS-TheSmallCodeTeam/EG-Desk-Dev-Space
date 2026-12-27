@@ -1,0 +1,146 @@
+{
+ "$schema": "http://json-schema.org/draft-07/schema#",
+ "properties": {
+  "approvalPolicy": {
+   "anyOf": [
+    {
+     "$ref": "#/definitions/AskForApproval"
+    },
+    {
+     "type": "null"
+    }
+   ]
+  },
+  "approvalsReviewer": {
+   "anyOf": [
+    {
+     "$ref": "#/definitions/ApprovalsReviewer"
+    },
+    {
+     "type": "null"
+    }
+   ]
+  },
+  "baseInstructions": {
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "config": {
+   "additionalProperties": true,
+   "type": [
+    "object",
+    "null"
+   ]
+  },
+  "cwd": {
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "developerInstructions": {
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "excludeTurns": {
+   "type": "boolean"
+  },
+  "history": {
+   "items": {
+    "$ref": "#/definitions/ResponseItem"
+   },
+   "type": [
+    "array",
+    "null"
+   ]
+  },
+  "initialTurnsPage": {
+   "anyOf": [
+    {
+     "$ref": "#/definitions/ThreadResumeInitialTurnsPageParams"
+    },
+    {
+     "type": "null"
+    }
+   ]
+  },
+  "model": {
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "modelProvider": {
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "path": {
+   "default": null,
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "permissions": {
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "personality": {
+   "anyOf": [
+    {
+     "$ref": "#/definitions/Personality"
+    },
+    {
+     "type": "null"
+    }
+   ]
+  },
+  "runtimeWorkspaceRoots": {
+   "items": {
+    "$ref": "#/definitions/AbsolutePathBuf"
+   },
+   "type": [
+    "array",
+    "null"
+   ]
+  },
+  "sandbox": {
+   "anyOf": [
+    {
+     "$ref": "#/definitions/SandboxMode"
+    },
+    {
+     "type": "null"
+    }
+   ]
+  },
+  "serviceTier": {
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "threadId": {
+   "type": "string"
+  },
+  "useSearchMcp": {
+   "type": [
+    "boolean",
+    "null"
+   ]
+  }
+ },
+ "required": [
+  "threadId"
+ ],
+ "title": "ThreadResumeParams",
+ "type": "object"
+}

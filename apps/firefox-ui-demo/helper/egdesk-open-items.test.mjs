@@ -51,6 +51,7 @@ test('the engine context: closed words, only the settled item is named as settle
   const text = openItemsContext(reg, { status: 'settled', item: reg[0] }, { oi1: 'approved' })
   assert.match(text, /oi1 approval: settled by this message, state=approved/); assert.match(text, /oi2 question: still open/); assert.match(text, /settles oi1 only/)
   assert.match(openItemsContext(reg, { status: 'none', reason: 'no_item_referred' }), /settles none of them/)
+  assert.match(openItemsContext(reg, { status: 'settled', item: reg[0] }, { oi1: 'unclear' }), /oi1 [a-z_]+: neither agreed to nor declined, no longer waiting\n[\s\S]*settles none of them\. If oi1 is still needed, call it again/, 'neither a yes nor a no: not said to be settled, nor to be waiting still')
   assert.equal(openItemsContext([], { status: 'none' }), null); assert.equal(OPEN_ITEMS_KEY, 'egdesk_open_items')
   assert.ok(!/git push|폴더/.test(text), 'the engine block carries ids and kinds, not the items\' text')
 })

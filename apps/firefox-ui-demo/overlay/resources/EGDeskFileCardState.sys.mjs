@@ -23,11 +23,19 @@ const copy = value => {
 // 임시 이름 (TLOBJ3 / R4-L9): 파일 서비스 기본 실패 코드 건너뛰기 옵션.
 const FILE_ERROR_TEXT_OPTIONS = Object.freeze({ ignoreErrorCodes: Object.freeze(['FILE_REQUEST_FAILED']) });
 
+// Copies with typed text that are not the open one. Only where they are kept is
+// saved, never the text: without this, typing in one file and leaving another
+// open made the first text unreachable after a restart.
+const MAX_COPIES = 200;
+const cleanCopies = value => (Array.isArray(value) ? value : []).map(item => ({ id: safeId(item?.id), fileId: safeId(item?.fileId),
+  name: cleanName(item?.name), ...(item?.gone === true ? { gone: true } : {}) })).filter(item => item.id && item.fileId && item.name).slice(-MAX_COPIES);
+
 export function fileCardRecord(root, view = {}, project = null) {
   const safeView = view && typeof view === 'object' ? view : {};
   const projectId = safeId(project?.projectId), boardId = safeId(project?.boardId);
   const projectRef = projectId && boardId ? { projectId, boardId } : null;
   const rootId = safeId(root?.rootId), directoryId = safeId(root?.directoryId);
+  const copies = cleanCopies(safeView.copies);
   return {
     version: 1,
     root: rootId && directoryId ? { rootId, directoryId, name: cleanName(root.name) || '연결된 폴더' } : null,
@@ -39,6 +47,9 @@ export function fileCardRecord(root, view = {}, project = null) {
     scrollTop: Number.isFinite(safeView.scrollTop) ? Math.max(0, safeView.scrollTop) : 0,
     // This is an association reference, not filesystem or execution authority.
     ...(projectRef ? { project: projectRef } : {}),
+    ...(copies.length ? { copies } : {}),
+    // The open copy is this project's, though it was made under an earlier root.
+    ...(projectRef && safeView.projectCopy === true ? { projectCopy: true } : {}),
   };
 }
 
@@ -63,9 +74,11 @@ export async function restoreFileCard(view, record = {}) {
     try { await safeView.restoreDraft({ draftId }); result.draftRestored = true; }
     catch (error) { result.errors.push({ scope: 'draft', message: extractErrorText(error, FILE_ERROR_TEXT_OPTIONS), code: extractErrorCode(error) || undefined }); }
   } else if (fileId && result.rootRestored && typeof safeView.openFile === 'function') {
-    try { await safeView.openFile(fileId, null, { focus: false }); result.fileRestored = true; }
+    try { await safeView.openFile(fileId, null, { focus: false, asked: null }); result.fileRestored = true; }
     catch (error) { result.errors.push({ scope: 'file', message: extractErrorText(error, FILE_ERROR_TEXT_OPTIONS), code: extractErrorCode(error) || undefined }); }
   }
+  const copies = cleanCopies(safeRecord.copies);
+  if (copies.length) safeView.restoreCopies?.(copies);
   return result;
 }
 

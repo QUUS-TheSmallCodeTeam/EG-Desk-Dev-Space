@@ -51,6 +51,13 @@ const CONTEXT_CODES = new Set([
 // Fixed text for the model: it says only that the kept copy is gone and what it can do. Nothing of the result, tool or path.
 export const SPILL_EXPIRED_MESSAGE = 'The spilled tool result this pointer names is no longer kept. Run the tool again if you still need those lines.'
 
+// Why the person's permission to operate a Card is over (endedBy of the helper's error), for the model to say in its own words.
+const OPERATE_OVER = Object.freeze({ __proto__: null,
+  idle: 'The person\'s permission to operate this Card is over because it was not used for 30 minutes',
+  'site-changed': 'The person\'s permission to operate this Card is over because the Card went to another site, another port, or from https to http',
+  'account-changed': 'The person\'s permission to operate this Card is over because the account changed',
+  revoked: 'The person took back the permission to operate this Card',
+})
 function safeStringProp(obj, key) {
   if (!obj || typeof obj !== 'object') return null
   try {
@@ -72,6 +79,8 @@ export function classifyPublicToolError(error, options = {}) {
   if (!browser) return { code: 'TOOL_PROVIDER_FAILED', message: 'A tool provider failed; its raw diagnostic was withheld.' }
   const code = rawCode && BROWSER_CODES.has(rawCode) ? rawCode : 'BROWSER_TOOL_FAILED'
   if (code === 'BROWSER_OBSERVATION_STALE' && safeStringProp(error, 'staleBy') === 'user-hold') return { code, staleBy: 'user-hold', message: 'The person took control of the Card: say so, stop, and do not retry.' }
+  const endedBy = safeStringProp(error, 'endedBy'), over = OPERATE_OVER[endedBy] // the word stays beside the message: this result may be put in public words once more on its way
+  if (code === 'BROWSER_INTERACTION_NOT_GRANTED') return { code, ...(over ? { endedBy } : {}), message: `${over || 'The person has not allowed this Card to be operated, or that is over'}: say so, stop operating it, and do not retry. You may still read it. Only the person can allow it: ask them to press '대화 조작 허용' in the ⋯ menu of that Card.` }
   if (code === 'BROWSER_UI_TIMEOUT' || code === 'BROWSER_OUTCOME_UNKNOWN' || code === 'BROWSER_WAIT_OUTCOME_UNKNOWN') return { code, message: 'Browser action outcome is unknown; inspect the Card before retrying.' }
   if (code === 'BROWSER_ACTION_UNVERIFIED') return { code, message: 'Browser action postcondition was not verified; do not retry blindly.' }
   return { code, message: 'Browser tool request was rejected; inspect the selected Card and Run state.' }

@@ -21,6 +21,7 @@ import { portableTransferFixtureEnabled, createPortableTransferFixture } from '.
 import { taskGateFixtureEnabled, createTaskGateFixture, assertQaEmptyProjectSend } from './egdesk-task-gate-fixture.mjs';
 import { chatOriginFileFixtureEnabled, createChatOriginFileFixture } from './egdesk-chat-origin-file-fixture.mjs';
 import { routePermissionRequest } from '../helper/claude-engine-permissions.mjs'; // Pure shape translation only.
+import { sessionAllowLines } from '../helper/codex-approval-facts.mjs';
 import { guardBridgeRequest, createChatHttpHandler } from '../helper/codex-bridge-http.mjs';
 import { readEGDeskFileBody } from '../helper/egdesk-file-http.mjs';
 import { ContextRuntime } from '../helper/egdesk-context-runtime.mjs';
@@ -849,6 +850,8 @@ function runState(run) {
     ...(run.contextCaptures ? { contextCaptures: run.contextCaptures, contextEvents: run.contextEvents || [], briefing: run.briefing || null } : {}) };
 }
 
+const claudeReaderReady = () => claudeReaderAvailable && claudeCapacityKnown;
+
 function contextPhase(run, phase) {
   if (!['CONTEXT', 'CLAUDE_CONTEXT'].includes(run.scenario)) throw new Error('Not a scoped context fixture run');
   const directOnly = run.engineId === 'claude';
@@ -897,12 +900,15 @@ function contextPhase(run, phase) {
     run.contextPackets = [];
     for (const capture of run.contextCaptures) {
       const details = { sourceId: capture.sourceId, toolName: 'egdesk_read_source', fixtureOnly: true };
-      envelope(run, 'context.read.started', details);
-      const packet = context.deliver(capture.sourceId, run, run.fixtureOwner, { directOnly });
-      run.contextPackets.push(packet);
-      const complete = { ...details, packetId: packet.packetId, hash: packet.hash };
-      envelope(run, 'context.read.completed', complete);
-      run.contextEvents.push({ event: 'context.read.completed', details: complete });
+      let packet = null;
+      do {
+        envelope(run, 'context.read.started', details);
+        packet = context.deliver(capture.sourceId, run, run.fixtureOwner, { directOnly, startLine: packet ? packet.coverage.range.endLine + 1 : 1 });
+        run.contextPackets.push(packet);
+        const complete = { ...details, packetId: packet.packetId, hash: packet.hash };
+        envelope(run, 'context.read.completed', complete);
+        run.contextEvents.push({ event: 'context.read.completed', details: complete });
+      } while (directOnly && !packet.coverage.complete);
     }
     run.fixtureStage = 'context-read';
     return;
@@ -1831,6 +1837,13 @@ const handler = async (req, res) => {
       res.once?.('error', detach);
       return;
     }
+    if (req.method === 'GET' && url.pathname === '/chat/session-allows') {
+      const run = [...runs.values()].find(run => run.runId === url.searchParams.get('runId') && run.conversationId === url.searchParams.get('conversationId'));
+      const approval = run?.pendingApprovals.find(item => item.approvalId === url.searchParams.get('approvalId') && item.status === 'pending');
+      const lines = approval && sessionAllowLines(run.fixtureApprovalOffer?.sessionRule?.rules.map(rule => rule.ruleContent ?? null), approval.kind);
+      return lines ? json(res, 200, { protocolVersion: 1, conversationId: run.conversationId, runId: run.runId, approvalId: approval.approvalId, lines })
+        : json(res, 409, { code: 'STALE_APPROVAL', error: 'This request has no session choice to describe' });
+    }
     if (req.method === 'GET' && url.pathname === '/chat/state') {
       const owned = [...runs.values()].find(run => run.conversationId === url.searchParams.get('conversationId'));
       if (owned?.fixtureContextAuthority) assertClaudeContextCurrent(owned.fixtureContextAuthority);
@@ -1929,9 +1942,10 @@ const handler = async (req, res) => {
         if (!claudeContextAvailable) return refuseClaudeContext(res, url.pathname);
         if (scenario !== 'CLAUDE_CONTEXT') contextError('CLAUDE_CONTEXT_UNSUPPORTED', 'Context requires its explicit fixture scenario');
         assertClaudeContextExpectation(body, claudeContextRouting(body));
-        context.validateDirect(body.contextSnapshotIds, body.clientThreadId, claudeOwner(), { readerAvailable: claudeReaderAvailable });
-        if (context.requiresReader(body.contextSnapshotIds, body.clientThreadId, claudeOwner())) {
-          if (!claudeCapacityKnown) contextError('ENGINE_CAPACITY_UNKNOWN', 'Synthetic capacity is unknown; no model window was assumed');
+        context.validateDirect(body.contextSnapshotIds, body.clientThreadId, claudeOwner());
+        // Only a send that asks for the Reader needs it; without one a long source goes out and is read in parts.
+        if (body.contextCapabilities?.reader === true && !claudeCapacityKnown) contextError('ENGINE_CAPACITY_UNKNOWN', 'Synthetic capacity is unknown; no model window was assumed');
+        if (claudeReaderReady() && context.requiresReader(body.contextSnapshotIds, body.clientThreadId, claudeOwner())) {
           if (body.contextCapabilities?.reader !== true) contextError('CLAUDE_CONTEXT_READER_UNSUPPORTED', 'This send did not retain the verified Reader capability');
           if (body.contextSnapshotIds.length !== 1) contextError('CONTEXT_FIXTURE_UNSUPPORTED', 'Bounded Reader fixture requires exactly one explicit source');
         }
@@ -1978,8 +1992,8 @@ const handler = async (req, res) => {
       if (scenario === 'CLAUDE_CONTEXT') {
         run.fixtureOwner = claudeOwner();
         run.fixtureContextAuthority = claudeContextRouting(body);
-        run.contextCaptures = context.bind(body.contextSnapshotIds, run, run.fixtureOwner, { directOnly: true, readerAvailable: claudeReaderAvailable });
-        run.fixtureReaderRequired = context.requiresReader(body.contextSnapshotIds, body.clientThreadId, run.fixtureOwner);
+        run.contextCaptures = context.bind(body.contextSnapshotIds, run, run.fixtureOwner, { directOnly: true });
+        run.fixtureReaderRequired = claudeReaderReady() && context.requiresReader(body.contextSnapshotIds, body.clientThreadId, run.fixtureOwner);
         run.contextEvents = [];
         run.fixtureContextTools = [...CLAUDE_CONTEXT_TOOLS];
         run.fixtureStage = 'context-bound';

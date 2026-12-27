@@ -247,10 +247,22 @@ test('look off: the script reaches the module in one guarded place, and outside 
   // restore out of mountBoardMemberOrWidget, which now only calls mountBoardMember, into mountBoardMember itself. It is taken out by its exact
   // text (asserted present once), so every other byte of the head must still be the base's, as it was before that commit.
   const WIDGET_BRANCH = "      else if (record.type === 'widget' && typeof spawnVisualWidgetCard === 'function') {\n        view = spawnVisualWidgetCard({ restore: true, record: record.runtimeState, geometry, id: member.viewId, quietReveal: true });\n      }\n";
+  // Lane merge-connector (1ea2e442, from lane/connector f9bb4b79b): widget members also remap runtimeState cardIds via projection.idMap,
+  // matching memo members. Assert exact text present once and restore to the base wording so every other byte stays pinned.
+  const WIDGET_REMAP_NOW = "    // member.record remains the canonical saved record. Resolve its memo/widget\n    // references against the current mapping, including earlier collisions.\n    if ((record.type === 'memo' || record.type === 'widget') && projection.idMap) record.runtimeState = SurfaceState.remapMemberReferences(record.runtimeState, projection.idMap);";
+  const WIDGET_REMAP_BASE = "    // member.record remains the canonical saved record. Resolve its memo\n    // references against the current mapping, including earlier collisions.\n    if (record.type === 'memo' && projection.idMap) record.runtimeState = SurfaceState.remapMemberReferences(record.runtimeState, projection.idMap);";
+  // A web card gets its recent pages back, so 뒤로 and 앞으로 work after a restart (d206af5e4).
+  const RECENT_PAGES = "          ...(runtime.recentPages ? { recentPages: runtime.recentPages } : {}),\n";
   const nowHead = head(js);
+  assert.equal(nowHead.split(RECENT_PAGES).length, 2, 'one recent pages line');
   assert.equal(nowHead.split(WIDGET_BRANCH).length, 2, 'one widget branch, as ef0b3c2c wrote it');
+  assert.equal(nowHead.split(WIDGET_REMAP_NOW).length, 2, 'one widget runtimeState remap, as 1ea2e442 wrote it');
   assert.equal(
-    nowHead.replace(WIDGET_BRANCH, '').replace("boardNotice('보드 구성원 ID가 충돌하여 안전하게 복원할 수 없습니다.');", "boardNotice('Board 구성원 ID가 충돌하여 안전하게 복원할 수 없습니다.');"),
+    nowHead
+      .replace(WIDGET_BRANCH, '')
+      .replace(RECENT_PAGES, '')
+      .replace(WIDGET_REMAP_NOW, WIDGET_REMAP_BASE)
+      .replace("boardNotice('보드 구성원 ID가 충돌하여 안전하게 복원할 수 없습니다.');", "boardNotice('Board 구성원 ID가 충돌하여 안전하게 복원할 수 없습니다.');"),
     head(base),
   );
 });

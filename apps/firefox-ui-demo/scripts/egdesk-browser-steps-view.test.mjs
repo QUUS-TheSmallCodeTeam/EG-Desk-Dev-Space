@@ -177,7 +177,7 @@ test('the surface draws the steps only with the bridge capability, between the m
   assert.equal((surfaceSource.match(/\.\.\.bridgeSessionFields\(bridgeState\),\n\s+\.\.\.bridgeBrowserStepsField\(bridgeState\),/g) || []).length, 2, 'connect and refresh both read it');
   assert.match(surfaceSource, /BrowserStepsView\.addBrowserStep\(before, event, \{ live: true \}\);/);
   assert.match(surfaceSource, /const browserStepBlocks = codex\.browserStepsUi === true\n/);
-  assert.match(surfaceSource, /formatMessageTime\(notice\.at\)\)\)\);\n            \}\n            appendBrowserSteps\(until\);\n          \};/, 'placed with the control notices, by time');
+  assert.match(surfaceSource, /formatMessageTime\(notice\.at\)\)\)\);\n\s+\}\n\s+appendBrowserSteps\(targetEl, until\);\n\s+\};/, 'placed with the control notices, by time');
   assert.match(surfaceSource, /toolActivity: request => browserStepDisplay\.track\(request, startAgentToolActivity\(request\)\),/);
   assert.match(surfaceSource, /card\.addEventListener\('egdesk:browser-agent-action', \(ev\) => \{\n        const entry = ev\.detail, info = pending;\n        if \(!info \|\| entry\?\.source !== 'model-tool' \|\| !shown\(\)\) return;/);
   assert.match(surfaceSource, /      agentProjection\.dispose\(\);\n      browserStepDisplay\.dispose\(\);\n/);

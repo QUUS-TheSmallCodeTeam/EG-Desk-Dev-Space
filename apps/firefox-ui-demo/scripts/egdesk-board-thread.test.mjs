@@ -227,9 +227,59 @@ test('the real composer send: no mention with an Agent Lead answers in the room;
   assert.equal(busy.thread().boardRoutes[ID_V].status, 'deferred');
 });
 
+/** What the room says after the bridge answered a board send, by the app's own code. */
+function afterBoardSend(rows, names = { sol: '솔빛', mul: '물결', dal: '달빛' }) {
+  let current = room({ id: 'room-1' });
+  const start = surfaceScript.indexOf('    function acceptBoardSend('), end = surfaceScript.indexOf('\n    // One catalog read at a time;', start);
+  const accept = compileFunction(`${surfaceScript.slice(start, end)}\nreturn acceptBoardSend;`,
+    ['BoardThread', 'ChatState', 'state', 'protocol', 'getCodexThreadById', 'updateThreadById', 'boardEarlyEvents', 'codexProfileCatalog', 'syncProtocolRun'])(
+    BoardThread, { ...ChatState, registerChatRequest() {}, acceptChatRequest: () => ({}) }, { codex: { authStatus: null } }, {}, () => current,
+    (_id, change) => { current = change(current); }, { release: () => [] }, { profiles: [] }, () => {});
+  const recipients = Object.entries(rows).map(([profileId, row]) => ({ profileId, label: names[profileId], reason: 'mentioned', clientThreadId: `board-member:${profileId}`,
+    requestId: `q~${profileId}`, ...(row.status === 'started' && { conversationId: `c-${profileId}`, runId: `r-${profileId}` }), ...row }));
+  const answer = accept('room-1', { accepted: recipients.some(row => row.status === 'started'), requestId: 'q', clientThreadId: 'room-1', recipients }, 'q',
+    recipients.map(({ profileId, label }) => ({ profileId, label })));
+  return { notice: current.boardSubmitNotice, answer };
+}
+const STARTED = { status: 'started' }, ENGINE = { status: 'failed', code: 'BOARD_AGENT_ENGINE_MISMATCH', error: 'The Agent is saved for another engine' };
+const ENGINE_WHY = '이 Agent는 Codex 엔진으로 저장되어 있어 Claude 보드에서 부를 수 없습니다';
+const WEB = { status: 'failed', code: 'QA_POLICY_UNAVAILABLE', error: 'Bounded execution requires a verified native policy contract' };
+const WEB_WHY = '지금 설치된 Codex로는 웹 카드를 함께 보낼 수 없습니다';
+const UNKNOWN = { status: 'failed', code: 'BOARD_SEND_FAILED', error: 'The message was not accepted; check its saved status before retrying' };
+
+test('several Agents called at once: the one that was refused says why, in short, beside its name', () => {
+  const says = rows => afterBoardSend(rows).notice.text;
+  assert.equal(says({ sol: STARTED, mul: ENGINE }), `접수: 솔빛 · 거절: 물결 (${ENGINE_WHY})`);
+  assert.equal(says({ sol: STARTED, mul: WEB }), `접수: 솔빛 · 거절: 물결 (${WEB_WHY})`, "known by the bridge's words");
+  assert.equal(says({ sol: STARTED, mul: { status: 'failed', code: 'NATIVE_SCHEMA_MISMATCH', error: 'withheld' } }), '접수: 솔빛 · 거절: 물결 (지금 설치된 Codex로는 첨부를 함께 보낼 수 없습니다)', 'known by its code');
+  assert.equal(says({ sol: STARTED, mul: { status: 'failed', code: 'MODEL_UNAVAILABLE', error: 'x' } }), '접수: 솔빛 · 거절: 물결 (선택한 모델을 지금 계정에서 쓸 수 없어 보내지 않았습니다)');
+  assert.equal(says({ sol: STARTED, mul: { status: 'failed', code: 'OTHER', error: '자료를 읽지 못했습니다. 다시 붙여 주세요.' } }), '접수: 솔빛 · 거절: 물결 (자료를 읽지 못했습니다)', 'already Korean');
+  assert.equal(says({ sol: STARTED, mul: UNKNOWN }), '접수: 솔빛 · 거절: 물결', 'only English is known: nothing is made up');
+  assert.equal(afterBoardSend({ sol: STARTED, mul: STARTED }).notice, null);
+});
+
+test('one reason stands once behind the names it is about, and never behind another name', () => {
+  const says = rows => afterBoardSend(rows).notice.text;
+  assert.equal(says({ sol: ENGINE, mul: STARTED, dal: ENGINE }), `거절: 솔빛, 달빛 (${ENGINE_WHY}) · 접수: 물결`);
+  assert.equal(says({ sol: UNKNOWN, mul: ENGINE, dal: STARTED }), `거절: 물결 (${ENGINE_WHY}), 솔빛 · 접수: 달빛`, 'a name without a known reason comes last');
+  assert.equal(says({ sol: ENGINE, mul: WEB }), `거절: 솔빛 (${ENGINE_WHY}), 물결 (${WEB_WHY})`);
+  // Nobody took it, all for one reason: the refusal of the message already says it in full.
+  const all = afterBoardSend({ sol: ENGINE, mul: ENGINE });
+  assert.equal(all.notice.text, '거절: 솔빛, 물결');
+  assert.ok(all.answer.error.startsWith(ENGINE_WHY));
+});
+
+test('the reason stays when an Agent that waited its turn starts later', () => {
+  const { notice } = afterBoardSend({ sol: STARTED, mul: { status: 'deferred', code: BoardThread.BOARD_PEER_TURN_WAIT }, dal: ENGINE });
+  assert.equal(notice.text, `접수: 솔빛 · 보류: 물결 · 거절: 달빛 (${ENGINE_WHY})`);
+  const later = `접수: 솔빛, 물결 · 거절: 달빛 (${ENGINE_WHY})`;
+  assert.equal(BoardThread.boardNoticeAfterLateStart(notice, 'q~mul', '물결', 'mul').text, later);
+  assert.equal(BoardThread.boardNoticeAfterLateStart(notice, 'q~mul', '물결').text, later);
+});
+
 test('screen wiring: member changes are saved to the store, opening a Board Thread reads them back, the HUD head draws the member row', () => {
   assert.match(surfaceScript, /if \(selected\?\.type === 'group'\) void syncBoardMembers\(threadId\);/);
-  assert.equal((surfaceScript.match(/void saveBoardMembers\((?:threadId|targetId)\);/g) || []).length, 3, 'invite, remove and role change');
+  assert.equal((surfaceScript.match(/void saveBoardMembers\((?:threadId|targetId)\);/g) || []).length, 4, 'invite, remove, role change, and the face of the engine chosen before the first words');
   assert.match(surfaceScript, /fetchJson\(BoardThread\.BOARD_MEMBERS_PATH, \{ method: 'POST'/);
   assert.match(surfaceScript, /activeThread\.type === 'group' \? renderHudMemberRow\(activeThread\) : null/);
   assert.match(surfaceScript, /data: \{ testid: 'chat-hud-members' \}/);

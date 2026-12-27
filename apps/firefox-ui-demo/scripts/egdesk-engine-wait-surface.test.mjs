@@ -20,6 +20,6 @@ test('actual bridge events through chat reducer and renderer: one quiet status, 
   await w.notify('item/started', { item: { id:'a',type:'agentMessage',phase:'final_answer',text:'answer' } }); assert.deepEqual(draw(drain()),[]); assert.equal(ChatState.reduceChatEvent(state,retryEvent),null); assert.deepEqual(draw(ChatState.mergeChatSnapshot(state,old,'ui')[0]),[])
 })
 test('hooks for both current and other Board runs; pinned first line intact; only existing look accessor used', () => {
-  assert.match(js,/workingAskProps\(working, workingRun\),\n +\}\)\);\n +if \(typeof appendEngineWait === 'function'\) appendEngineWait\(messages, workingRun\)/)
-  assert.match(js,/appendEngineWait\(messages, runsByKey\.get\(displayKey\(row\)\)\)/); assert.match(js,/const onCodexChange = \(\) => \{\n +refreshDecisionOnTurnEnd\(\);/); assert.match(section,/designVirtualWatch\?\.isOn\?\.\(\)/); assert.doesNotMatch(section,/egd-design-virtual|setInterval|setTimeout|onclick/)
+  assert.match(js,/workingAskProps\(rowObj, runObj\),\n +\}\);[\s\S]{0,600}targetEl\.appendChild\(node\);\n +if \(typeof appendEngineWait === 'function'\) appendEngineWait\(targetEl, runObj\)/)
+  assert.match(js,/appendWorkingRow\(targetEl, working, workingRun\);/); assert.match(js,/appendWorkingRow\(targetEl, row, runsByKey\.get\(rk\)\);/); assert.match(js,/const onCodexChange = \(\) => \{\n +refreshDecisionOnTurnEnd\(\);/); assert.match(section,/designVirtualWatch\?\.isOn\?\.\(\)/); assert.doesNotMatch(section,/egd-design-virtual|setInterval|setTimeout|onclick/)
 })

@@ -76,6 +76,8 @@
       const node = document.getElementById('status-overlay');
       if (node && (node.textContent === TERMINAL_IDLE_HINT || node.textContent === DESIGN_V9_TERM_WORDS.idleHint)
           && node.textContent !== idleHintText()) node.textContent = idleHintText();
+      // Look on: the button above already says it, so the sentence stands down until there is something else to say.
+      if (node && node.textContent === idleHintText()) node.classList?.toggle('hidden', designVirtualApplied);
     } catch {}
   }
   // EGD-DESIGN-V9-TERM-END
@@ -134,34 +136,36 @@
     try { window.open?.(safeHref, '_blank', 'noopener,noreferrer'); } catch {}
     return undefined;
   };
+  // Before a session is up nothing can be typed, so no cursor is drawn until then.
+  const terminalTheme = {
+    background: hostTokens.bg || '#262925',
+    foreground: hostTokens.ink || '#EDECE7',
+    cursor: '#f8f8f2',
+    selectionBackground: 'rgba(248,248,242,0.2)',
+    black: '#21222c',
+    red: '#ff5555',
+    green: '#50fa7b',
+    yellow: '#f1fa8c',
+    blue: '#bd93f9',
+    magenta: '#ff79c6',
+    cyan: '#8be9fd',
+    white: '#f8f8f2',
+    brightBlack: '#6272a4',
+    brightRed: '#ff6e6e',
+    brightGreen: '#69ff94',
+    brightYellow: '#ffffa5',
+    brightBlue: '#d6acff',
+    brightMagenta: '#ff92df',
+    brightCyan: '#a4ffff',
+    brightWhite: '#ffffff',
+  };
   const term = new Terminal({
     cursorBlink: true,
     disableStdin: true,
     cursorStyle: 'bar',
     fontSize: 13,
     fontFamily: '"JetBrains Mono", "Fira Code", "SF Mono", Menlo, Monaco, "Courier New", monospace',
-    theme: {
-      background: hostTokens.bg || '#262925',
-      foreground: hostTokens.ink || '#EDECE7',
-      cursor: '#f8f8f2',
-      selectionBackground: 'rgba(248,248,242,0.2)',
-      black: '#21222c',
-      red: '#ff5555',
-      green: '#50fa7b',
-      yellow: '#f1fa8c',
-      blue: '#bd93f9',
-      magenta: '#ff79c6',
-      cyan: '#8be9fd',
-      white: '#f8f8f2',
-      brightBlack: '#6272a4',
-      brightRed: '#ff6e6e',
-      brightGreen: '#69ff94',
-      brightYellow: '#ffffa5',
-      brightBlue: '#d6acff',
-      brightMagenta: '#ff92df',
-      brightCyan: '#a4ffff',
-      brightWhite: '#ffffff',
-    },
+    theme: { ...terminalTheme, cursor: '#00000000' },
     allowProposedApi: true,
     scrollback: 5000,
     // Guard OSC 8 hyperlinks inside chrome:// principal: disallow non-http(s) and xterm's raw window.open fallback.
@@ -347,7 +351,9 @@
         exitConfirmed = true;
         confirmedExitSessionId = sessionAtRead;
         spawnPhase = 'exited';
-        term.write(`\r\n\x1b[90m[Process exited with code ${result.exitCode ?? ''}]\x1b[0m\r\n`);
+        // The words the card's head and a run result already use, in the terminal's own ink: bright black is too dark to read on it.
+        const failedCode = Number.isInteger(result.exitCode) && result.exitCode !== 0 ? ` · 종료 코드 ${result.exitCode}` : '';
+        term.write(`\r\n\x1b[0m[종료됨${failedCode}]\r\n`);
         connected = false;
         term.options.disableStdin = true;
         ptyId = null;
@@ -514,6 +520,7 @@
       if (spawnPhase === 'idle' || spawnPhase === 'rejected') {
         noSessionClosed = true;
         statusEl.textContent = '실행된 터미널 세션이 없어 카드를 닫을 수 있습니다.';
+        statusEl.classList.remove('hidden');
         return true; // Card closure permission, not a native EXITED receipt.
       }
       return false;
@@ -621,6 +628,9 @@
         scopedFetch = transport;
         if (!idle) { void connectBridge(); return; }
         statusEl.textContent = idleHintText();
+        syncIdleHint();
+        shellButton.dataset.alone = 'true'; // the one thing to do here, so it is drawn as a button (terminal.html)
+        shellLabel.textContent = ''; // nothing is connecting yet: the page's first words would say it is
         shellButton.textContent = '새 터미널 열기';
         shellButton.disabled = true;
         void loadShellCatalog().catch(error => showStatusDetail(error.message));
@@ -768,6 +778,7 @@
     details.appendChild(summary); details.appendChild(text);
     details.addEventListener('click', event => event.stopPropagation());
     statusEl.appendChild(details);
+    statusEl.classList.remove('hidden');
   }
 
   function setSessionInfo(result, shellId = null) {
@@ -782,7 +793,7 @@
       transport: result.transport || (result.usePty ? 'pty' : 'pipe'),
       usePty: result.usePty === true, degraded: result.degraded === true,
       windowsBuildNumber: Number.isSafeInteger(build) ? build : null };
-    shellLabel.textContent = sessionInfo.shellLabel + ' · ' + sessionInfo.transport;
+    shellLabel.textContent = ''; // the head and the shell list name the shell; a pipe says its limits in the line below
     if (!sessionInfo.usePty) showOperationError(TERMINAL_UI_COPY.pipeUnsupported);
   }
 
@@ -790,6 +801,7 @@
     stopPolling();
     connected = true;
     term.options.disableStdin = false;
+    term.options.theme = terminalTheme;
     exitConfirmed = false;
     confirmedExitSessionId = null;
     composition.invalidate();
@@ -818,6 +830,7 @@
     // The window bar and the shell line say the same thing as the middle of the window.
     try { notifyTerminalHost({ type: 'terminal-connecting' }); } catch {}
     if (!sessionInfo) shellLabel.textContent = '연결 준비 중';
+    delete shellButton.dataset?.alone;
     statusEl.classList.remove('hidden');
     statusEl.style.pointerEvents = 'none';
     statusEl.onclick = null;

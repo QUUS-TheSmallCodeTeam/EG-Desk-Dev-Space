@@ -65,6 +65,8 @@ const plain = value => Boolean(value) && typeof value === 'object' && !Array.isA
 const list = value => Array.isArray(value) ? value : []
 const finite = value => typeof value === 'number' && Number.isFinite(value)
 const copy = value => value === undefined ? undefined : JSON.parse(JSON.stringify(value))
+// The pages a web card went through stay on this computer.
+const sharedState = value => { const { recentPages, ...rest } = value; return copy(rest) }
 const round3 = value => { const rounded = Math.round(value * 1000) / 1000; return Object.is(rounded, -0) ? 0 : rounded }
 
 function oneLine(value, max) {
@@ -201,7 +203,7 @@ export function boardToJsonCanvas(body, { title, includeAttachments = false, inc
       if (includeEgdesk) {
         const attachment = ATTACHMENT_CARDS.includes(record.type)
         node.egdesk = (IMPORTABLE_CARDS.includes(record.type) && (!attachment || includeAttachments))
-          ? { kind: 'card', type: record.type, sourceRef: copy(record.sourceRef ?? null), runtimeState: copy(state) }
+          ? { kind: 'card', type: record.type, sourceRef: copy(record.sourceRef ?? null), runtimeState: sharedState(state) }
           : { kind: 'card', type: typeof record.type === 'string' ? record.type : 'card', ...(attachment ? { omitted: 'attachment' } : {}) }
       }
       cardRects.set(recordId, rect)
@@ -305,7 +307,7 @@ function validEdge(edge) {
 }
 function trustedCard(record, rect, id, zIndex) {
   if (!plain(record) || record.kind !== 'card' || !IMPORTABLE_CARDS.includes(record.type) || record.omitted) return null
-  const state = plain(record.runtimeState) ? copy(record.runtimeState) : {}
+  const state = plain(record.runtimeState) ? sharedState(record.runtimeState) : {}
   const sourceRef = plain(record.sourceRef) ? copy(record.sourceRef) : null
   if (record.type === 'browser') {
     const uri = httpUrl(state.uri)

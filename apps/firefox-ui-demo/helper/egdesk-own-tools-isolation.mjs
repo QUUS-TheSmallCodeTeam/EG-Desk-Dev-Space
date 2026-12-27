@@ -39,6 +39,15 @@ export function composeOwnToolsInstructions(base) {
   return own ? `${own}\n\n${OWN_TOOLS_INSTRUCTIONS}` : OWN_TOOLS_INSTRUCTIONS
 }
 
+// A thread that starts with the one tool `egdesk` has no tool of the names above. Said only at its start: a thread that registered each name as a
+// tool of its own is resumed with the block as it is, and must not be told to call a tool it does not have.
+const ONE_TOOL_INSTRUCTIONS = 'In this session every egdesk_* name above is an action of the one tool `egdesk`, not a tool of its own. Call `egdesk` with no arguments first; it returns a sessionToken and the actions with their arguments. Then call it with { action, args, sessionToken }.'
+
+/** The developer instructions of a thread that starts with `egdesk` alone; text without the own-tools block is returned as it is. */
+export function withOneToolInstructions(text) {
+  return typeof text === 'string' && text.includes(OWN_TOOLS_INSTRUCTIONS) ? `${text}\n${ONE_TOOL_INSTRUCTIONS}` : text
+}
+
 export const OWN_TOOLS_ISOLATION_FEATURES = Object.freeze(['apps', 'hooks', 'plugins', 'remote_plugin', 'multi_agent', 'memories', 'skill_search', ...NATIVE_COMPUTER_FEATURES])
 
 /** The thread overrides for a given inventory. servers/directIds null: the inventory could not be read (features and skills only). */

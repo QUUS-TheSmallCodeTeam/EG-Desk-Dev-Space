@@ -89,7 +89,7 @@ async function collectJointFailureNotes(JP) {
       camera: { x: 40, y: 36, zoom: 1, minZoom: 0.01, maxZoom: 4 },
       cards: [card('A', 10, 10), card('B', 490, 10)],
       obstacles: [],
-      decision: { available: true, mode: 'on', revision: 'decision-v1' },
+      decision: { available: true, mode: 'on', revision: 'decision-v1', provider: 'openai', model: 'gpt-6-luna' },
     };
     const api = JP.createPresentationController({
       now: () => 0,
@@ -197,15 +197,15 @@ test('single-source constants and wiring hold for I-6 and I-9 (runs under guard.
   assertBytesEqual(T.inputLabel(T.names.openai), 'OpenAI API 키', 'I-9 inputLabel openai');
 
   const jointSrc = readApp('overlay/resources/EGDeskJointPresentation.sys.mjs');
-  assert.ok(jointSrc.includes("import {DECISION_FAILURE_COPY} from './EGDeskAccountSettingsView.sys.mjs';"));
-  assert.ok(jointSrc.includes('const FAILURE_NOTES = DECISION_FAILURE_COPY;'));
+  assert.ok(jointSrc.includes("import {decisionFailureText, decisionProviderOf} from './EGDeskAccountSettingsView.sys.mjs';"));
+  for (const key of FAILURE_REASON_KEYS) assertBytesEqual(AccountSettingsView.decisionFailureText(key, 'openai'), AccountSettingsView.DECISION_FAILURE_COPY[key], `I-9 failure ${key}`);
 
   const surface = readApp('overlay/JS/eg-desk-surface.uc.js');
   assert.deepEqual(scopeProblems(surface).problems, []);
   assert.ok(surface.includes('const inputPlaceholder = target ? PT.placeholder[target.provider] : PT.placeholder.openai, inputLabel = target ? PT.inputLabel(target.name) : PT.inputLabel(PT.names.openai);'));
 
   // Static-locked locations remain untouched
-  assert.match(surface, /const THREAD_KIND_META = \{\n\s+dm: \{\n\s+label: 'Agent DM',/);
+  assert.match(surface, /const THREAD_KIND_META = \{\n\s+dm: \{\n\s+label: '대화',/);
   assert.ok(readApp('overlay/resources/EGDeskMemoryEvidence.sys.mjs').includes("button('read-latest', '직전 답에 전달된 근거',"));
 });
 
@@ -285,8 +285,13 @@ test('cross-commit zero-diff proof against 29547fe0: all deduplicated constants 
     }
     baseOut.i6_pdGroupLabels.ontologyMap = '기억 지도';
     baseOut.i6_pdGroupLabels.diagnosticsDebug = '진단 서랍';
+    // The note under the mode buttons is gone; every other byte of the view stays locked.
+    delete baseOut.i9_settingsViewOff.invocationNote;
+    delete baseOut.i9_settingsViewOpenAI.invocationNote;
     baseOut.i9_settingsViewOff.scopeNote = '일반 대화나 보드에서 일부 자동 선별에 쓰는 별도 API입니다. 이 설정과 관계없이 자료를 직접 고르거나 로컬 기록을 볼 수 있습니다.';
     baseOut.i9_settingsViewOpenAI.scopeNote = '일반 대화나 보드에서 일부 자동 선별에 쓰는 별도 API입니다. 이 설정과 관계없이 자료를 직접 고르거나 로컬 기록을 볼 수 있습니다.';
+    // 121765503: Gemini key placeholder names both AIza… and AQ.… prefixes.
+    baseOut.i9_providerPlaceholder.gemini = 'AIza… 또는 AQ.…';
 
     assert.deepEqual(Object.keys(curOut).sort(), Object.keys(baseOut).sort());
     for (const key of Object.keys(baseOut)) {

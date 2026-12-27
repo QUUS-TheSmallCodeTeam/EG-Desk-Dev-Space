@@ -26,6 +26,7 @@ test('scope: three choices, unknown values read as 전체', () => {
     [['all', '전체'], ['canvas', '카드'], ['boards', '저장한 보드']]);
   assert.ok(RailSearchView.RAIL_SEARCH_SCOPES.every(scope => scope.title), 'every chip explains itself');
   assert.match(RailSearchView.RAIL_SEARCH_SCOPES.find(scope => scope.id === 'all').title, /이 컴퓨터에서 먼저.*해당 행을 열 때만/);
+  assert.equal(RailSearchView.RAIL_SEARCH_SCOPES.find(scope => scope.id === 'boards').title, '저장한 보드와 그 안에 저장된 브라우저, 메모, 차트에서만 찾기');
   for (const value of [undefined, null, '', 'library', 'constructor']) assert.equal(RailSearchView.normalizeScope(value), 'all');
   assert.equal(RailSearchView.normalizeScope('boards'), 'boards');
   assert.equal(RailSearchView.scopeLabel('canvas'), '카드');
@@ -64,7 +65,7 @@ test('ask row: names the recipient and the sentence, says it is a draft, and is 
   const ask = RailSearchView.askRow('  이번 주   견적서 정리해줘 ', recipient);
   assert.equal(ask.key, 'ask:t-codex');
   assert.equal(ask.type, 'ask');
-  assert.equal(ask.section, 'Agent 요청');
+  assert.equal(ask.section, 'Agent에게 요청');
   assert.equal(ask.typeLabel, 'Agent');
   assert.equal(ask.title, 'Codex에게 요청: 이번 주 견적서 정리해줘');
   assert.match(ask.subtitle, /초안/);
@@ -275,14 +276,14 @@ test('panel drawing: chips show the chosen scope; an empty narrowed scope offers
   const chips = () => collect(panel.nodes, 'egd-rail-search-scope');
   assert.deepEqual(chips().map(chip => [textOf(chip), chip.props['aria-pressed'], chip.props.type]),
     [['전체', 'false', 'button'], ['카드', 'true', 'button'], ['저장한 보드', 'false', 'button']]);
-  assert.ok(chips().every((chip, index) => chip.props.title.endsWith(`(Alt/⌥ ${index + 1})`)), 'each chip names its key');
+  assert.ok(chips().every((chip, index) => chip.props.title.endsWith(`(⌥${index + 1})`)), 'each chip names its key');
   assert.equal(panel.nodes[0].props.role, 'group');
   assert.equal(textOf(collect(panel.nodes, 'egd-rail-search-empty')[0].children[0]), "'카드' 범위에서 찾은 것이 없습니다");
   const rows = () => collect(panel.nodes, 'egd-rail-search-result');
   assert.deepEqual(rows().map(item => item.dataset.type), ['ask']);
   assert.ok(rows()[0].classList.contains('egd-rail-search-result-active'), 'the lone request row is the Enter target');
   assert.equal(state.railSearch.activeIndex, 0);
-  assert.deepEqual(rows()[0].children.map(textOf), ['Agent', `Codex에게 요청: 정리${ask.subtitle}`, 'Ctrl/⌘ Enter']);
+  assert.deepEqual(rows()[0].children.map(textOf), ['Agent', `Codex에게 요청: 정리${ask.subtitle}`, '⌘ Enter']);
   click(rows()[0]);
   assert.deepEqual(executed, ['ask:t-codex']);
 
@@ -301,7 +302,7 @@ test('panel: scope chips, the widen button and the request row are real buttons 
   const render = declaration('renderRailSearchPanel');
   assert.match(render, /role: 'group', 'aria-label': '찾기 범위'/);
   assert.match(render, /'aria-pressed': String\(scope\.id === activeScope\)/);
-  assert.match(render, /title: `\$\{scope\.title\} \(Alt\/⌥ \$\{index \+ 1\}\)`/);
+  assert.match(render, /title: `\$\{scope\.title\} \(⌥\$\{index \+ 1\}\)`/);
   assert.match(render, /setRailSearchScope\('all'\)/);
   assert.match(render, /result\.typeLabel \|\| SurfaceState\.railSearchSectionLabel\(result\.type\)/);
   assert.match(declaration('executeRailSearchResult'), /result\.type === 'ask' && outcome === false\) return false;/,
@@ -513,4 +514,118 @@ test('quick actions wiring: invokes openResourceUtilizationBrief and opens Ontol
   state.railSearch.scope = 'canvas';
   const canvasScoped = api.buildRailSearchResults('CPU');
   assert.equal(canvasScoped.some(r => r.type === 'action'), false);
+});
+
+test('Korean typing: every step on the way to a word already finds it, and only the last letter is read that way', () => {
+  const { textMatch } = RailSearchView;
+  // What the field holds after each key, a final consonant moving on to the next syllable included.
+  for (const [word, steps] of [
+    ['바다산업 전화로 확인', ['ㅈ', '저', '전', '전ㅎ', '전호', '전화', '전활', '전화로']],
+    ['닭과 달걀', ['ㄷ', '다', '달', '닭', '달갸', '달걀']],
+    ['견적 의뢰', ['ㄱ', '겨', '견', '견ㅈ', '견저', '견적', '견적 ㅇ', '견적 으', '견적 의', '견적 읠', '견적 의뢰']],
+    ['값어치', ['ㄱ', '가', '갑', '값', '값ㅇ', '값어', '값엋', '값어치']],
+    ['꽃 사진', ['ㄲ', '꼬', '꽃', '꽃 ㅅ', '꽃 사', '꽃 샂', '꽃 사지', '꽃 사진']],
+  ]) for (const step of steps) assert.ok(textMatch(word, step) > 0, `${step} → ${word}`);
+  assert.equal(textMatch('전화로', '전화'), 2);
+  assert.equal(textMatch('전화로', '전호'), 1);
+  assert.equal(textMatch('전화로', '저화'), 0, 'an earlier letter has to be right');
+  assert.equal(textMatch('전화', '전화ㄹ'), 0);
+  assert.equal(textMatch('전화로', '전하'), 0);
+  assert.equal(textMatch('전호 뒤에 전화로', '전호'), 2);
+  assert.equal(textMatch('부품 재고 확인', '부품재고'), 1, 'spacing alone never hides a word');
+  assert.equal(textMatch('부품재고', '부품 재고'), 1);
+  assert.equal(textMatch('Report.md', 'report'), 2);
+  assert.equal(textMatch('Report.md', 'repx'), 0);
+  assert.equal(textMatch('견적서.pdf'.normalize('NFD'), '견적'), 2, 'a file name whose letters are stored apart');
+  assert.deepEqual(RailSearchView.matchQuickActions('자원 ㅎ').map(a => a.title), ['자원 현황 브리프 열기']);
+});
+
+test('Korean typing: exact rows come before rows that only the last letter could lead to', () => {
+  const state = { railSearch: { query: '' }, codex: { activeThreadId: null, threads: [
+    { id: 'a', type: 'dm', title: '전화로 확인' }, { id: 'b', type: 'dm', title: '전호 씨' }, { id: 'c', type: 'dm', title: '회의' }] } };
+  const { buildRailSearchThreadResults } = compile(['railSearchQuery', 'codexThreadMatchesQuery', 'buildRailSearchThreadResults'], {
+    state, RailSearchView, ChatState: {}, SurfaceState: { railSearchSectionLabel: () => '대화' }, codexThreadAgentProfile: () => ({}), codexThreadKindLabel: () => '',
+    codexThreadLongLabel: () => '', codexThreadSessionLabel: () => '', railSearchThreadState: () => '', codexThreadToolMode: () => '', codexThreadPreview: () => '', openCodexThreadFromRailSearch: () => true });
+  assert.deepEqual(buildRailSearchThreadResults('전호').map(r => r.key), ['thread:b', 'thread:a']);
+  assert.deepEqual(buildRailSearchThreadResults('전화').map(r => r.key), ['thread:a']);
+});
+
+test('a row whose name holds the words comes before rows that only say them inside: rooms and cards, however many there are', () => {
+  const state = { railSearch: { query: '' }, activeEntityId: null, boards: { projections: {} }, codex: { activeThreadId: null, threads: [
+    ...Array.from({ length: 31 }, (_, i) => ({ id: `said-${i}`, type: 'dm', title: 'Codex', shown: 'Start를 누르면', last: 'Hello World!' })),
+    { id: 'named', type: 'dm', title: 'Codex', shown: 'hello', last: '안녕하세요' }] } };
+  const { buildRailSearchThreadResults } = compile(['railSearchQuery', 'codexThreadMatchesQuery', 'buildRailSearchThreadResults'], {
+    state, RailSearchView, ChatState: { roomShownName: thread => thread.shown }, SurfaceState: { railSearchSectionLabel: () => '대화' }, codexThreadAgentProfile: () => ({}), codexThreadKindLabel: () => '',
+    codexThreadLongLabel: () => '', codexThreadSessionLabel: () => '', railSearchThreadState: () => '', codexThreadToolMode: () => '', codexThreadPreview: thread => thread.last, openCodexThreadFromRailSearch: () => true });
+  const rooms = buildRailSearchThreadResults('hello');
+  assert.deepEqual([rooms.length, rooms[0].key, rooms[1].key], [30, 'thread:named', 'thread:said-0'], 'and the others keep their order');
+
+  const card = (id, title, text) => ({ id, title, dataset: {}, hidden: false, _memoRecord: { text } });
+  const cards = [...Array.from({ length: 7 }, (_, i) => card(`said-${i}`, `메모 ${i}`, '바다산업 견적은 월요일')), card('named', '견적 비교', '')];
+  const { buildRailSearchCardResults } = compile(['railSearchQuery', 'railSearchMatches', 'buildRailSearchCardResults'], {
+    state, RailSearchView, document: { querySelectorAll: () => cards }, SurfaceState: { railSearchSectionLabel: () => '카드' }, cardLabelForViewportRail: c => c.title, focusSwitcherCardTitle: c => c.title,
+    cardSubtitleForRailSearch: () => '', foldedFrame: () => null, inSidePanel: () => false, unfold: () => {}, sideDockInstance: null, pinCardToSideDock: () => true });
+  assert.deepEqual(buildRailSearchCardResults('견적').map(r => r.key).slice(0, 2), ['card:named', 'card:said-0']);
+});
+
+test('a conversation chosen in ⌘K comes into view when the open Chat card is off screen, folded away or in the side panel', () => {
+  const run = ({ hidden = false, docked = false } = {}) => {
+    const calls = [];
+    const card = { id: 'chat-1', isConnected: true, dataset: hidden ? { egdEntityFrameHidden: 'true' } : {} };
+    const { openCodexThreadFromRailSearch } = compile(['openCodexThreadFromRailSearch'], {
+      state: { codex: { chatDockMode: 'canvas', chatCardEntityId: 'chat-1' }, codexBridge: { selectThread: id => calls.push(`select:${id}`) },
+        entityFrames: { getFrameForCard: () => ({ frameId: 'f-1' }), toggleCollapse: (id, folded) => calls.push(`${id}:${folded}`) } },
+      document: { getElementById: id => (id === 'chat-1' ? card : null) }, spawnCodexChatCard: () => card, toggleHUD: () => calls.push('hud'),
+      transitionFocusForTargetCard: () => { calls.push('panel'); return docked; }, revealOpenCanvasCard: shown => calls.push(`reveal:${shown.id}`) });
+    assert.equal(openCodexThreadFromRailSearch('t-9'), true);
+    return calls;
+  };
+  assert.deepEqual(run(), ['select:t-9', 'panel', 'reveal:chat-1']);
+  assert.deepEqual(run({ hidden: true }), ['select:t-9', 'f-1:false', 'panel', 'reveal:chat-1']);
+  assert.deepEqual(run({ docked: true }), ['select:t-9', 'panel'], 'in the side panel the Desk stays where it is');
+});
+
+test('a card, a saved memo or a conversation chosen in ⌘K from so far away that nothing can be read is come up to; nearer than that the zoom stays', async () => {
+  const { fitSurfaceCamera } = await import('../overlay/resources/EGDeskSurfaceState.sys.mjs');
+  const safe = { left: 0, top: 50, width: 1280, height: 600, right: 1280, bottom: 650 };
+  const choose = (zoom, { fullscreen = null, rect = { x: 4000, y: 300, width: 1000, height: 700 } } = {}) => {
+    const calls = [];
+    const { comeUpToFoundCard } = compile(['comeUpToFoundCard'], { SurfaceState: { fitSurfaceCamera }, safeViewportRect: () => safe, persistentEntityGeometry: () => rect,
+      state: { zoomTarget: zoom, cardFullscreen: fullscreen, canvasUserCameraRevision: 3, rememberCanvasReturnView: () => calls.push('remember'), setCanvasViewportTarget: camera => calls.push(camera) } });
+    return [comeUpToFoundCard({ id: 'c' }), calls];
+  };
+  const [near, [remembered, camera]] = choose(0.1);
+  assert.equal(near, true);
+  assert.equal(remembered, 'remember', 'the back button returns to the earlier view');
+  assert.ok(11 * camera.zoom >= 9 && camera.zoom <= 1, `readable, and never larger than 100%: ${camera.zoom}`);
+  assert.ok(camera.pan.x + 4000 * camera.zoom >= 0 && camera.pan.x + 5000 * camera.zoom <= 1280 && camera.pan.y + 300 * camera.zoom >= 50 && camera.pan.y + 1000 * camera.zoom <= 650.01, 'the whole card is on the screen');
+  assert.deepEqual(choose(0.55), [false, []]);
+  assert.deepEqual(choose(1), [false, []]);
+  assert.deepEqual(choose(0.1, { fullscreen: { cardId: 'x' } }), [false, []], 'a large view keeps its own camera');
+  assert.deepEqual(choose(0.5, { rect: { x: 0, y: 0, width: 9000, height: 9000 } }), [false, []], 'never further away');
+  // All three ways of finding use it before the way that only pans.
+  assert.match(surfaceSource, /if \(!isCardFullscreen\(card\) && !\(typeof comeUpToFoundCard === 'function' && comeUpToFoundCard\(card\)\)\) moveCameraToMinimapNode\(card\);/);
+  assert.match(surfaceSource, /if \(!\(typeof comeUpToFoundCard === 'function' && comeUpToFoundCard\(view\)\)\) moveCameraToMinimapNode\(view\);/);
+  assert.match(declaration('openCodexThreadFromRailSearch'), /if \(!transitionFocusForTargetCard\(open\) && !\(typeof comeUpToFoundCard === 'function' && comeUpToFoundCard\(open\)\)\) revealOpenCanvasCard\(open\);/);
+});
+
+test('a conversation chosen in ⌘K takes the next words, and more than five conversations can be reached', async () => {
+  const focused = [];
+  const input = { value: '견적' };
+  const other = { dataset: { threadId: 't-1' }, focus: () => focused.push('t-1') };
+  const composer = { dataset: { threadId: 't-9' }, isConnected: true, focus: () => focused.push('t-9') };
+  const document = { activeElement: input, querySelector: () => input, querySelectorAll: () => [other, composer], getElementById: () => null };
+  const state = { railSearch: { query: '견적' }, codex: { activeThreadId: 't-1' } };
+  const { executeRailSearchResult } = compile(['executeRailSearchResult'], { state, document, closeRailSearchPanel: () => {}, buildRailSearchResults: () => [] });
+  assert.equal(executeRailSearchResult({ type: 'thread', key: 'thread:t-9', execute: () => { state.codex.activeThreadId = 't-9'; return true; } }), true);
+  await Promise.resolve();
+  assert.deepEqual(focused, ['t-9']);
+
+  const threads = Array.from({ length: 12 }, (_, i) => ({ id: `r${i}`, type: 'dm', title: `부품 재고 ${i}` }));
+  const rows = compile(['railSearchQuery', 'codexThreadMatchesQuery', 'buildRailSearchThreadResults'], {
+    state: { railSearch: { query: '' }, codex: { threads } }, RailSearchView, ChatState: {}, railSearchThreadState: () => '', SurfaceState: { railSearchSectionLabel: () => '대화' }, codexThreadAgentProfile: () => ({}),
+    codexThreadKindLabel: () => '', codexThreadLongLabel: () => '', codexThreadSessionLabel: () => '', codexThreadToolMode: () => '', codexThreadPreview: () => '',
+    openCodexThreadFromRailSearch: () => true }).buildRailSearchThreadResults('부품');
+  const all = RailSearchView.composeResults({ scope: 'all', local: rows, web: { key: 'w' }, ask: { key: 'a' }, limit: 40 });
+  assert.equal(RailSearchView.pageResults(all, 6).hidden + RailSearchView.pageResults(all, 6).rows.length, 14);
 });

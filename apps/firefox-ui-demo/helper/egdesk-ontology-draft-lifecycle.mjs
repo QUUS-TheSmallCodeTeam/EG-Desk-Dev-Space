@@ -2,8 +2,8 @@ import { createHash, randomBytes } from 'node:crypto'
 import { constants, closeSync, lstatSync, mkdirSync, openSync, realpathSync } from 'node:fs'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { hasSymlinkAncestorSync, isOwnedAndPrivate } from './egdesk-private-files.mjs'
-import { assertPatchedSqliteRuntime } from './egdesk-sqlite-runtime.mjs'
+import { hasSymlinkAncestorSync, isOwnedAndPrivate, isPrivateSqliteFile } from './egdesk-private-files.mjs'
+import { assertPatchedSqliteRuntime, enableSqliteWalMode } from './egdesk-sqlite-runtime.mjs'
 
 // Isolated ONT-01 first slice (unwired from production ontology.sqlite, runtime, and UI):
 // Inactive draft -> validate -> separate promote (monotonic revision) -> explicit scope activation -> rollback.
@@ -63,27 +63,58 @@ function sha256(text) {
 // Lossless, deterministic JSON serializer (sorted object keys) for content fingerprinting and storage.
 function canonicalJson(value, label = 'payload') {
   const ancestors = new Set()
+  let minBytes = 0
+  const addBytes = count => {
+    minBytes += count
+    if (minBytes > MAX_JSON_BYTES) {
+      throw lifecycleError('ONTOLOGY_DRAFT_INVALID_INPUT', `${label} exceeds ${MAX_JSON_BYTES} bytes`)
+    }
+  }
   function normalize(item, depth) {
     if (depth > 32) throw lifecycleError('ONTOLOGY_DRAFT_INVALID_INPUT', `${label} exceeds max nesting depth`)
-    if (item === null || typeof item === 'string' || typeof item === 'boolean') return item
+    if (item === null) {
+      addBytes(4)
+      return item
+    }
+    if (typeof item === 'boolean') {
+      addBytes(item ? 4 : 5)
+      return item
+    }
+    if (typeof item === 'string') {
+      addBytes(Buffer.byteLength(item, 'utf8') + 2)
+      return item
+    }
     if (typeof item === 'number') {
       if (!Number.isFinite(item) || Object.is(item, -0)) {
         throw lifecycleError('ONTOLOGY_DRAFT_INVALID_INPUT', `${label} must contain only finite JSON numbers`)
       }
+      addBytes(String(item).length)
       return item
     }
     if (Array.isArray(item)) {
       if (ancestors.has(item)) throw lifecycleError('ONTOLOGY_DRAFT_INVALID_INPUT', `${label} contains circular reference`)
+      if (item.length > MAX_JSON_BYTES) {
+        throw lifecycleError('ONTOLOGY_DRAFT_INVALID_INPUT', `${label} exceeds ${MAX_JSON_BYTES} bytes`)
+      }
+      if (Reflect.ownKeys(item).some(key => typeof key === 'symbol')) {
+        throw lifecycleError('ONTOLOGY_DRAFT_INVALID_INPUT', `${label} cannot contain symbol keys`)
+      }
       if (Object.keys(item).length !== item.length) {
         throw lifecycleError('ONTOLOGY_DRAFT_INVALID_INPUT', `${label} cannot contain sparse arrays`)
       }
+      addBytes(2 + Math.max(0, item.length - 1))
+      ancestors.add(item)
+      const out = new Array(item.length)
       for (let i = 0; i < item.length; i++) {
-        if (!Object.hasOwn(item, i)) {
+        const desc = Object.getOwnPropertyDescriptor(item, i)
+        if (!desc) {
           throw lifecycleError('ONTOLOGY_DRAFT_INVALID_INPUT', `${label} cannot contain sparse arrays`)
         }
+        if (!desc.enumerable || !('value' in desc)) {
+          throw lifecycleError('ONTOLOGY_DRAFT_INVALID_INPUT', `${label} must have enumerable data properties`)
+        }
+        out[i] = normalize(desc.value, depth + 1)
       }
-      ancestors.add(item)
-      const out = item.map(child => normalize(child, depth + 1))
       ancestors.delete(item)
       return out
     }
@@ -95,6 +126,7 @@ function canonicalJson(value, label = 'payload') {
       ancestors.add(item)
       const out = Object.create(null)
       const keys = Object.keys(item).sort()
+      addBytes(2 + Math.max(0, keys.length - 1))
       for (const key of keys) {
         const desc = Object.getOwnPropertyDescriptor(item, key)
         if (!desc || !desc.enumerable || !('value' in desc)) {
@@ -103,6 +135,7 @@ function canonicalJson(value, label = 'payload') {
         if (desc.value === undefined) {
           throw lifecycleError('ONTOLOGY_DRAFT_INVALID_INPUT', `${label}.${key} cannot be undefined`)
         }
+        addBytes(Buffer.byteLength(key, 'utf8') + 3)
         out[key] = normalize(desc.value, depth + 1)
       }
       ancestors.delete(item)
@@ -267,8 +300,10 @@ function validateAndPrepareDbPath(dbPath, readOnly) {
     }
   }
 
-  for (const target of [filename, `${filename}-wal`, `${filename}-shm`]) {
-    checkPrivateFile(target)
+  for (const suffix of ['', '-wal', '-shm', '-journal']) {
+    if (!isPrivateSqliteFile(`${filename}${suffix}`, { ephemeral: suffix !== '' })) {
+      throw lifecycleError('ONTOLOGY_DRAFT_INVALID_PATH', 'Store files must be private, unlinked regular files')
+    }
   }
 
   if (readOnly) {
@@ -278,7 +313,9 @@ function validateAndPrepareDbPath(dbPath, readOnly) {
     }
   } else {
     closeSync(openSync(filename, constants.O_CREAT | constants.O_RDWR | (constants.O_NOFOLLOW || 0), 0o600))
-    checkPrivateFile(filename)
+    if (!isPrivateSqliteFile(filename)) {
+      throw lifecycleError('ONTOLOGY_DRAFT_INVALID_PATH', 'Store files must be private, unlinked regular files')
+    }
   }
 
   return { filename }
@@ -416,7 +453,7 @@ function initializeDb(db, filename, readOnly, nowIso) {
   }
 
   if (filename !== ':memory:') {
-    if (String(db.prepare('PRAGMA journal_mode = WAL').get().journal_mode).toLowerCase() !== 'wal') {
+    if (enableSqliteWalMode(db) !== 'wal') {
       throw lifecycleError('ONTOLOGY_DRAFT_OPEN_FAILED', 'WAL journal mode could not be enabled')
     }
   }
@@ -427,28 +464,38 @@ function initializeDb(db, filename, readOnly, nowIso) {
 
   const version = db.prepare('PRAGMA user_version').get().user_version
   const appId = db.prepare('PRAGMA application_id').get().application_id
-  const hasAnyTable = Boolean(db.prepare("SELECT name FROM sqlite_master WHERE type='table' LIMIT 1").get())
 
   if (version === ONTOLOGY_DRAFT_LIFECYCLE_SCHEMA_VERSION && appId === APPLICATION_ID) {
     verifySchema(db)
     return
   }
-  if (version !== 0 || appId !== 0 || hasAnyTable) {
-    throw lifecycleError('ONTOLOGY_DRAFT_CORRUPT_DB', 'Refusing to overwrite an incompatible or unrecognized database')
-  }
+  // These reads are not one snapshot: another opener can commit between them. The refusal is decided below, under the write lock.
 
+  let alreadyInitialized = false
   const ts = nowIso()
   db.exec('BEGIN IMMEDIATE;')
   try {
-    db.exec(`${SCHEMA_DDL}
-      PRAGMA user_version = ${ONTOLOGY_DRAFT_LIFECYCLE_SCHEMA_VERSION};
-      PRAGMA application_id = ${APPLICATION_ID};`)
-    db.prepare(`INSERT INTO ontology_lifecycle_meta (id, schema_version, latest_revision, created_at, updated_at)
-      VALUES (1, ?, 0, ?, ?)`).run(ONTOLOGY_DRAFT_LIFECYCLE_SCHEMA_VERSION, ts, ts)
+    const txVersion = db.prepare('PRAGMA user_version').get().user_version
+    const txAppId = db.prepare('PRAGMA application_id').get().application_id
+    const txHasAnyTable = Boolean(db.prepare("SELECT name FROM sqlite_master WHERE type='table' LIMIT 1").get())
+    if (txVersion === ONTOLOGY_DRAFT_LIFECYCLE_SCHEMA_VERSION && txAppId === APPLICATION_ID) {
+      alreadyInitialized = true
+    } else if (txVersion !== 0 || txAppId !== 0 || txHasAnyTable) {
+      throw lifecycleError('ONTOLOGY_DRAFT_CORRUPT_DB', 'Refusing to overwrite an incompatible or unrecognized database')
+    } else {
+      db.exec(`${SCHEMA_DDL}
+        PRAGMA user_version = ${ONTOLOGY_DRAFT_LIFECYCLE_SCHEMA_VERSION};
+        PRAGMA application_id = ${APPLICATION_ID};`)
+      db.prepare(`INSERT INTO ontology_lifecycle_meta (id, schema_version, latest_revision, created_at, updated_at)
+        VALUES (1, ?, 0, ?, ?)`).run(ONTOLOGY_DRAFT_LIFECYCLE_SCHEMA_VERSION, ts, ts)
+    }
     db.exec('COMMIT;')
   } catch (error) {
     try { db.exec('ROLLBACK;') } catch { /* preserve original failure */ }
     throw error
+  }
+  if (alreadyInitialized) {
+    verifySchema(db)
   }
 }
 
@@ -543,13 +590,25 @@ function hydrateAuditRow(row) {
  * Isolated ONT-01 first-slice lifecycle store backed by a dedicated temporary/private SQLite DB.
  * Not wired to production ontology.sqlite, bridge runtime, or UI surfaces.
  */
-export function openOntologyDraftLifecycleStore({ dbPath, readOnly = false, now = Date.now } = {}) {
+export function openOntologyDraftLifecycleStore(options = {}) {
+  if (!isPlainObject(options)) {
+    throw lifecycleError('ONTOLOGY_DRAFT_INVALID_INPUT', 'openOntologyDraftLifecycleStore options must be an object')
+  }
+  const { dbPath, readOnly = false, now = Date.now } = options
   if (typeof readOnly !== 'boolean') {
     throw lifecycleError('ONTOLOGY_DRAFT_INVALID_INPUT', 'readOnly must be a boolean')
   }
   assertPatchedSqliteRuntime()
   const { filename } = validateAndPrepareDbPath(dbPath, readOnly)
-  const nowIso = () => toIsoTimestamp(typeof now === 'function' ? now() : Date.now())
+  let readOnlyCallbackDepth = 0
+  const nowIso = () => {
+    readOnlyCallbackDepth += 1
+    try {
+      return toIsoTimestamp(typeof now === 'function' ? now() : Date.now())
+    } finally {
+      readOnlyCallbackDepth -= 1
+    }
+  }
 
   let db
   try {
@@ -574,6 +633,9 @@ export function openOntologyDraftLifecycleStore({ dbPath, readOnly = false, now 
     ensureOpen()
     if (readOnly) {
       throw lifecycleError('ONTOLOGY_DRAFT_READ_ONLY', 'Store opened in readOnly mode; opening or reading does not grant edit permission')
+    }
+    if (readOnlyCallbackDepth > 0) {
+      throw lifecycleError('ONTOLOGY_DRAFT_READ_ONLY', 'User callback has read-only access and cannot mutate the store')
     }
   }
 
@@ -684,8 +746,12 @@ export function openOntologyDraftLifecycleStore({ dbPath, readOnly = false, now 
     return hydrateRevision(q.getRevision.get(revision))
   }
 
-  function listRevisions({ afterRevision = 0, limit = 1000 } = {}) {
+  function listRevisions(options = {}) {
     ensureOpen()
+    if (!isPlainObject(options)) {
+      throw lifecycleError('ONTOLOGY_DRAFT_INVALID_INPUT', 'listRevisions options must be an object')
+    }
+    const { afterRevision = 0, limit = 1000 } = options
     if (!Number.isSafeInteger(afterRevision) || afterRevision < 0) {
       throw lifecycleError('ONTOLOGY_DRAFT_INVALID_INPUT', 'afterRevision must be a non-negative integer')
     }
@@ -701,8 +767,12 @@ export function openOntologyDraftLifecycleStore({ dbPath, readOnly = false, now 
     return hydrateDraft(q.getDraft.get(id))
   }
 
-  function listDrafts({ status, targetId } = {}) {
+  function listDrafts(options = {}) {
     ensureOpen()
+    if (!isPlainObject(options)) {
+      throw lifecycleError('ONTOLOGY_DRAFT_INVALID_INPUT', 'listDrafts options must be an object')
+    }
+    const { status, targetId } = options
     if (status !== undefined && !STATUS_SET.has(status)) {
       throw lifecycleError('ONTOLOGY_DRAFT_INVALID_INPUT', 'Unsupported draft status filter')
     }
@@ -734,8 +804,12 @@ export function openOntologyDraftLifecycleStore({ dbPath, readOnly = false, now 
     }))
   }
 
-  function listAuditLog({ scopeId, draftId, action, limit = 1000 } = {}) {
+  function listAuditLog(options = {}) {
     ensureOpen()
+    if (!isPlainObject(options)) {
+      throw lifecycleError('ONTOLOGY_DRAFT_INVALID_INPUT', 'listAuditLog options must be an object')
+    }
+    const { scopeId, draftId, action, limit = 1000 } = options
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 10000) {
       throw lifecycleError('ONTOLOGY_DRAFT_INVALID_INPUT', 'limit must be between 1 and 10000')
     }
@@ -779,11 +853,17 @@ export function openOntologyDraftLifecycleStore({ dbPath, readOnly = false, now 
     const draftId = input.draftId === undefined
       ? `draft:${randomBytes(8).toString('hex')}`
       : normalizeIdentifier(input.draftId, 'draftId')
-    const targetId = typeof input.targetId === 'string' ? input.targetId.trim() : ''
+    if (input.targetId !== undefined && typeof input.targetId !== 'string') {
+      throw lifecycleError('ONTOLOGY_DRAFT_INVALID_INPUT', 'targetId must be a string')
+    }
+    const targetId = input.targetId === undefined ? '' : input.targetId.trim()
     if (targetId.includes('\0') || targetId.length > 120) {
       throw lifecycleError('ONTOLOGY_DRAFT_INVALID_INPUT', 'targetId is invalid')
     }
-    const statement = typeof input.statement === 'string' ? input.statement.trim() : ''
+    if (input.statement !== undefined && typeof input.statement !== 'string') {
+      throw lifecycleError('ONTOLOGY_DRAFT_INVALID_INPUT', 'statement must be a string')
+    }
+    const statement = input.statement === undefined ? '' : input.statement.trim()
     if (statement.includes('\0') || statement.length > MAX_STATEMENT_CHARS) {
       throw lifecycleError('ONTOLOGY_DRAFT_INVALID_INPUT', `statement must be a string up to ${MAX_STATEMENT_CHARS} chars`)
     }
@@ -868,15 +948,21 @@ export function openOntologyDraftLifecycleStore({ dbPath, readOnly = false, now 
       if (!Number.isSafeInteger(baseRevision) || baseRevision < 0 || baseRevision > latestRevision) {
         throw lifecycleError('ONTOLOGY_DRAFT_INVALID_INPUT', `baseRevision must be an integer between 0 and ${latestRevision}`)
       }
+      if (input.targetId !== undefined && typeof input.targetId !== 'string') {
+        throw lifecycleError('ONTOLOGY_DRAFT_INVALID_INPUT', 'targetId must be a string')
+      }
       const targetId = input.targetId === undefined
         ? existing.target_id
-        : (typeof input.targetId === 'string' ? input.targetId.trim() : '')
+        : input.targetId.trim()
       if (targetId.includes('\0') || targetId.length > 120) {
         throw lifecycleError('ONTOLOGY_DRAFT_INVALID_INPUT', 'targetId is invalid')
       }
+      if (input.statement !== undefined && typeof input.statement !== 'string') {
+        throw lifecycleError('ONTOLOGY_DRAFT_INVALID_INPUT', 'statement must be a string')
+      }
       const statement = input.statement === undefined
         ? existing.statement
-        : (typeof input.statement === 'string' ? input.statement.trim() : '')
+        : input.statement.trim()
       if (statement.includes('\0') || statement.length > MAX_STATEMENT_CHARS) {
         throw lifecycleError('ONTOLOGY_DRAFT_INVALID_INPUT', `statement must be a string up to ${MAX_STATEMENT_CHARS} chars`)
       }
@@ -944,6 +1030,9 @@ export function openOntologyDraftLifecycleStore({ dbPath, readOnly = false, now 
     if (input.validator !== undefined && typeof input.validator !== 'function') {
       throw lifecycleError('ONTOLOGY_DRAFT_INVALID_INPUT', 'validator must be a function when provided')
     }
+    if (input.expectedBaseRevision !== undefined && (!Number.isSafeInteger(input.expectedBaseRevision) || input.expectedBaseRevision < 0)) {
+      throw lifecycleError('ONTOLOGY_DRAFT_INVALID_INPUT', 'expectedBaseRevision must be a non-negative integer')
+    }
 
     return transaction(() => {
       const row = q.getDraft.get(draftId)
@@ -1010,33 +1099,47 @@ export function openOntologyDraftLifecycleStore({ dbPath, readOnly = false, now 
       let semantic = 'unverified'
       let impact = 'unverified'
       if (input.validator) {
-        const custom = input.validator(Object.freeze({ ...draft }), Object.freeze({ latestRevision }))
-        if (!isPlainObject(custom)) {
-          throw lifecycleError('ONTOLOGY_DRAFT_INVALID_INPUT', 'Custom validator must return a plain object')
-        }
-        if (custom.semantic !== undefined) {
-          if (!OUTCOME_SET.has(custom.semantic)) {
-            throw lifecycleError('ONTOLOGY_DRAFT_INVALID_INPUT', 'Invalid semantic outcome from validator')
+        readOnlyCallbackDepth += 1
+        try {
+          const custom = input.validator(Object.freeze({ ...draft }), Object.freeze({ latestRevision }))
+          if (!isPlainObject(custom)) {
+            throw lifecycleError('ONTOLOGY_DRAFT_INVALID_INPUT', 'Custom validator must return a plain object')
           }
-          semantic = custom.semantic
-        }
-        if (custom.impact !== undefined) {
-          if (!OUTCOME_SET.has(custom.impact)) {
-            throw lifecycleError('ONTOLOGY_DRAFT_INVALID_INPUT', 'Invalid impact outcome from validator')
+          const rawSemantic = custom.semantic
+          if (rawSemantic !== undefined) {
+            if (!OUTCOME_SET.has(rawSemantic)) {
+              throw lifecycleError('ONTOLOGY_DRAFT_INVALID_INPUT', 'Invalid semantic outcome from validator')
+            }
+            semantic = rawSemantic
           }
-          impact = custom.impact
-        }
-        if (Array.isArray(custom.issues)) {
-          for (const item of custom.issues) {
-            if (isPlainObject(item) && typeof item.message === 'string' && item.message.trim()) {
+          const rawImpact = custom.impact
+          if (rawImpact !== undefined) {
+            if (!OUTCOME_SET.has(rawImpact)) {
+              throw lifecycleError('ONTOLOGY_DRAFT_INVALID_INPUT', 'Invalid impact outcome from validator')
+            }
+            impact = rawImpact
+          }
+          const rawIssues = custom.issues
+          if (Array.isArray(rawIssues)) {
+            for (const item of rawIssues) {
+              if (!isPlainObject(item)) continue
+              const rawMessage = item.message
+              if (typeof rawMessage !== 'string') continue
+              const trimmedMessage = rawMessage.trim()
+              if (!trimmedMessage) continue
+              const rawCheck = item.check
+              const rawField = item.field
+              const rawCode = item.code
               issues.push({
-                check: typeof item.check === 'string' ? item.check : 'semantic',
-                field: typeof item.field === 'string' ? item.field : 'statement',
-                code: typeof item.code === 'string' ? item.code : 'CUSTOM_VALIDATION_ISSUE',
-                message: item.message.trim(),
+                check: typeof rawCheck === 'string' ? rawCheck : 'semantic',
+                field: typeof rawField === 'string' ? rawField : 'statement',
+                code: typeof rawCode === 'string' ? rawCode : 'CUSTOM_VALIDATION_ISSUE',
+                message: trimmedMessage,
               })
             }
           }
+        } finally {
+          readOnlyCallbackDepth -= 1
         }
       }
 
@@ -1056,7 +1159,7 @@ export function openOntologyDraftLifecycleStore({ dbPath, readOnly = false, now 
         issues,
       }
 
-      q.setValidation.run(
+      const updated = q.setValidation.run(
         nextStatus,
         canonicalJson(report, 'validation report'),
         ok ? draft.contentHash : null,
@@ -1065,6 +1168,9 @@ export function openOntologyDraftLifecycleStore({ dbPath, readOnly = false, now 
         ts,
         draftId,
       )
+      if (updated.changes !== 1) {
+        throw lifecycleError('ONTOLOGY_DRAFT_ALREADY_PROMOTED', `Draft ${draftId} could not record validation state`)
+      }
       appendAudit({
         action: ok ? 'draft_validated' : 'draft_validation_failed',
         draftId,
@@ -1338,6 +1444,9 @@ export function openOntologyDraftLifecycleStore({ dbPath, readOnly = false, now 
   }
 
   function close() {
+    if (readOnlyCallbackDepth > 0) {
+      throw lifecycleError('ONTOLOGY_DRAFT_READ_ONLY', 'User callback cannot close the store during an active operation')
+    }
     if (closed) return
     closed = true
     if (!readOnly && filename !== ':memory:') {

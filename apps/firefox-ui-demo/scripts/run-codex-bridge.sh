@@ -30,6 +30,46 @@ if ! "$NODE_RUNTIME" --input-type=module -e '
   exit 1
 fi
 
+# One bridge per data folder: the launcher and an open EG-Desk window may both find the port empty while the bridge is still
+# starting, stopping or waiting to be restarted, and two bridges must never open the same stores. The kernel holds the lock on
+# file descriptor 9 for as long as this script or the bridge it started lives, however they end, so no stale file is ever judged
+# or removed. Only the bridge inherits it (a bridge whose supervisor was killed still owns its stores); any other child is
+# started with 9>&-. A lock file that cannot be opened stops the start: nobody could tell whether another bridge is running.
+if [[ -n "${EGDESK_DATA_DIR:-}" ]]; then LOCK_DIR="$EGDESK_DATA_DIR"
+elif [[ -z "${HOME:-}" ]]; then LOCK_DIR=""
+elif [[ "$NODE_OS" == darwin ]]; then LOCK_DIR="$HOME/Library/Application Support/EG-Desk"
+else LOCK_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/egdesk"; fi
+if [[ -x /usr/bin/lockf ]]; then LOCK_WITH=(/usr/bin/lockf -s -t 0 9)
+elif command -v flock >/dev/null 2>&1; then LOCK_WITH=(flock -n -E 75 9)
+else LOCK_WITH=(); fi
+if (( ${#LOCK_WITH[@]} == 0 )); then
+  echo "[egdesk-codex-bridge] supervisor: neither lockf nor flock is here; started without the single-start lock" >&2
+elif [[ -z "$LOCK_DIR" ]] || ! (umask 077; mkdir -p -- "$LOCK_DIR" && : >> "$LOCK_DIR/bridge.lock") 2>/dev/null; then
+  echo "[egdesk-codex-bridge] supervisor: not started, the lock file could not be opened: ${LOCK_DIR:-(no home folder)}/bridge.lock" >&2
+  exit 1
+else
+  exec 9>>"$LOCK_DIR/bridge.lock"
+  lock_rc=0
+  "${LOCK_WITH[@]}" 2>/dev/null || lock_rc=$?
+  if (( lock_rc == 75 )); then
+    echo "[egdesk-codex-bridge] supervisor: already running" >&2
+    exit 0
+  elif (( lock_rc != 0 )); then
+    echo "[egdesk-codex-bridge] supervisor: not started, the lock could not be taken (status $lock_rc): $LOCK_DIR/bridge.lock" >&2
+    exit 1
+  fi
+fi
+
+# A restart must not bring in other code than the installed screen was made for: the folder may have been updated since, and
+# newer code would open the person's data before it was backed up. True only when both builds are known and differ.
+other_build() {
+  local marker="${EGDESK_FIREFOX_PROFILE:-}/chrome/resources/egdesk-bridge-build.json" want have
+  [[ -n "${EGDESK_FIREFOX_PROFILE:-}" && -f "$marker" && ! -L "$marker" ]] || return 1
+  want="$(sed -n 's/.*"buildHash":"\([a-f0-9]\{64\}\)".*/\1/p' "$marker" 2>/dev/null)" || return 1
+  have="$("$NODE_RUNTIME" "$REPO_ROOT/helper/egdesk-bridge-build.mjs" 2>/dev/null)" || return 1
+  [[ "$want" =~ ^[a-f0-9]{64}$ && "$have" =~ ^[a-f0-9]{64}$ && "$want" != "$have" ]]
+}
+
 # Starts the bridge and starts it again when it dies unexpectedly.
 # - Exit 0 is the bridge's own clean stop (SIGINT/SIGTERM shutdown, or another
 #   bridge already owns the bridge port: 39218, or EGDESK_BRIDGE_PORT; the app server port is 39219,
@@ -97,10 +137,15 @@ while :; do
 
   if (( stopping )); then exit 0; fi
   # Sleep in the background so a stop request is handled at once.
-  sleep "$((delay_ms / 1000)).$(printf '%03d' $((delay_ms % 1000)))" &
+  printf -v delay '%d.%03d' $((delay_ms / 1000)) $((delay_ms % 1000))
+  sleep "$delay" 9>&- &
   child=$!
   if (( stopping )); then kill -TERM "$child" 2>/dev/null || true; fi
   wait_child "$child"
   child=""
   if (( stopping )); then exit 0; fi
+  if other_build 9>&-; then
+    log "bridge was not restarted: the code in this folder is no longer the build of the installed screen"
+    exit 1
+  fi
 done

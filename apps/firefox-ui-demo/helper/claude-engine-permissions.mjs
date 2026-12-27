@@ -69,7 +69,7 @@ export const APPROVAL_DECISIONS = Object.freeze(['accept', 'acceptForSession', '
 
 const COMMAND_TOOLS = new Set(['Bash', 'PowerShell'])
 // Same table as claude-stream-translate.mjs FILE_TOOLS (path field per tool).
-const FILE_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit'])
+const FILE_TOOLS = new Map([['Edit', 'file_path'], ['Write', 'file_path'], ['MultiEdit', 'file_path'], ['NotebookEdit', 'notebook_path']])
 const QUESTION_TOOL = 'AskUserQuestion'
 // Outgoing control requests the SDK sends (query.py); anything else is refused.
 const OUTGOING_SUBTYPES = new Set(['initialize', 'interrupt', 'set_model', 'set_permission_mode', 'mcp_status', 'get_context_usage', 'stop_task'])
@@ -332,15 +332,23 @@ export function routePermissionRequest(request, { threadId, turnId = null, rpcId
   // The CLI's own short title of the request (e.g. "Claude wants to edit a.js").
   const reason = [r.title, r.description, r.decision_reason].find(value => shortText(value, L.maxReason)) || null
   const approval = pending(kind, { suggestions: normalizeSuggestions(r.permission_suggestions, L) })
-  const canGrantSession = resolveOfferSessionGrant(offerSessionGrant) && sessionUpdates(approval).length > 0
+  const outsideSandbox = kind === 'commandExecution' && input.dangerouslyDisableSandbox != null && input.dangerouslyDisableSandbox !== false
+  // A rule for the session does not say that it would also hold outside the sandbox, so that yes is asked for each time.
+  const canGrantSession = !outsideSandbox && resolveOfferSessionGrant(offerSessionGrant) && sessionUpdates(approval).length > 0
   const params = {
     ...base,
     ...(reason ? { reason } : {}),
-    ...(kind === 'commandExecution' ? { command: typeof input.command === 'string' ? input.command : null, cwd: typeof cwd === 'string' ? cwd : null } : {}),
+    ...(kind === 'commandExecution' ? { command: typeof input.command === 'string' ? input.command : null, cwd: typeof cwd === 'string' ? cwd : null,
+      // Claude's Bash asks with this to run outside its own protection (codex-approval-facts.mjs says so to the person).
+      ...(outsideSandbox ? { outsideSandbox: true } : {}) } : {}),
+    // The one file this tool would write. Path only, as in its activity: Write cannot tell a new file from an overwrite.
+    // It does say that all of the file is written anew.
+    ...(kind === 'fileChange' ? { changes: [{ path: input[FILE_TOOLS.get(name)], kind: { type: 'update' } }], ...(name === 'Write' ? { wholeFile: true } : {}) } : {}),
     availableDecisions: canGrantSession ? ['accept', 'acceptForSession', 'decline', 'cancel'] : ['accept', 'decline', 'cancel'],
     // The rule contents the session choice would add (null = the whole tool), so the runtime's command gate can see what the CLI
-    // would later run without asking. In memory only: never in a notification, never persisted.
-    ...(canGrantSession && kind === 'commandExecution' ? { sessionRules: sessionUpdates(approval).flatMap(update => update.rules.map(rule => rule.ruleContent ?? null)) } : {}),
+    // would later run without asking, and the runtime can say it beside that choice when the screen asks (sessionAllows).
+    // In memory only: never in a notification, never persisted.
+    ...(canGrantSession ? { sessionRules: sessionUpdates(approval).flatMap(update => update.rules.map(rule => rule.ruleContent ?? null)) } : {}),
   }
   return {
     route: 'approval',

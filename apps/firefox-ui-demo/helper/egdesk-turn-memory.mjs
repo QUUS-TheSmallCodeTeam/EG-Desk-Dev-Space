@@ -400,6 +400,7 @@ const SLICES = new Set(['past', 'present', 'planned', 'hypothetical'])
 const KINDS = new Set(['utterance', 'reported_by_other', 'agent_note'])
 // Numeric revisions count up; any other revision (a store's own hash) gets a ".rN" counter, which stays inside the wiki's revision alphabet.
 const nextRevision = revision => (/^\d+$/.test(revision) ? String(Number(revision) + 1) : /\.r\d+$/.test(revision) ? revision.replace(/\.r(\d+)$/, (_, n) => `.r${Number(n) + 1}`) : `${revision}.r1`)
+const writerKey = (scope, kind, operationId) => JSON.stringify([scope?.writeScope ?? '', kind, operationId])
 const fingerprint = (proposal, message) => sha256Hex(JSON.stringify([proposal, createHash('sha256').update(String(message ?? '')).digest('hex')]))
 
 /**
@@ -422,7 +423,7 @@ export function createWikiWriter(wiki, { enabled = false, canWrite = () => false
       if (proposal.op === 'none') return { status: 'noop' }
       if (typeof operationId !== 'string' || !operationId) return { status: 'invalid', reason: 'operation_id_required' }
       const print = fingerprint(proposal, message)
-      const key = `${scope?.writeScope ?? ''}\u0000${operationId}`
+      const key = writerKey(scope, 'apply', operationId)
       const earlier = done.get(key)
       if (earlier) return earlier.print === print ? { ...earlier.receipt, replay: true } : { status: 'conflict', reason: 'operation_reused' }
       const finish = receipt => { if (receipt.status === 'stored' || receipt.status === 'recorded_pending' || receipt.status === 'status_updated') done.set(key, { print, receipt }); return receipt }
@@ -477,7 +478,7 @@ export function createWikiWriter(wiki, { enabled = false, canWrite = () => false
     promote(pageId, { scope = null, confirmation = null, operationId = null } = {}) {
       if (enabled !== true) return { status: 'disabled' }
       if (typeof operationId !== 'string' || !operationId) return { status: 'invalid', reason: 'operation_id_required' }
-      const key = `${scope?.writeScope ?? ''}\u0000promote\u0000${operationId}`
+      const key = writerKey(scope, 'promote', operationId)
       const earlier = done.get(key)
       const print = sha256Hex(JSON.stringify([pageId, confirmation?.by ?? null, confirmation?.at ?? null]))
       if (earlier) return earlier.print === print ? { ...earlier.receipt, replay: true } : { status: 'conflict', reason: 'operation_reused' }
@@ -508,7 +509,7 @@ export function createWikiWriter(wiki, { enabled = false, canWrite = () => false
     reject(pageId, { scope = null, objection = null, operationId = null } = {}) {
       if (enabled !== true) return { status: 'disabled' }
       if (typeof operationId !== 'string' || !operationId) return { status: 'invalid', reason: 'operation_id_required' }
-      const key = `${scope?.writeScope ?? ''}\u0000reject\u0000${operationId}`
+      const key = writerKey(scope, 'reject', operationId)
       const earlier = done.get(key)
       const print = sha256Hex(JSON.stringify([pageId, objection?.by ?? null, objection?.at ?? null]))
       if (earlier) return earlier.print === print ? { ...earlier.receipt, replay: true } : { status: 'conflict', reason: 'operation_reused' }
@@ -559,15 +560,16 @@ export async function prepareTurnMemory({ message, wiki, client, scope = null, a
   const receipts = usableReceipts(delivered, pos, threadKey)
   const heldPages = Object.keys(receipts.pages ?? {}).map(id => wiki.pages.get(id)).filter(p => p && allowsPage(p, scope))
   // Held AND unchanged: the receipt's revision and content key still match the page as it is now (the loop's own test of "already delivered").
-  const heldSame = heldPages.filter(p => Object.hasOwn(receipts.pages, p.id) && receipts.pages[p.id]?.revision === p.revision && receipts.pages[p.id]?.hash === (p.contentKey ?? sha256Hex(p.body))).map(p => p.id)
-  const heldDigest = heldExcerpts !== false ? heldPages.map(p => ({ title: p.title, status: p.status, excerpt: p.body })) : null
+  const heldUnchanged = heldPages.filter(p => Object.hasOwn(receipts.pages, p.id) && receipts.pages[p.id]?.revision === p.revision && receipts.pages[p.id]?.hash === (p.contentKey ?? sha256Hex(p.body)))
+  const heldSame = heldUnchanged.map(p => p.id)
+  const heldDigest = heldExcerpts !== false ? heldUnchanged.map(p => ({ title: p.title, status: p.status, excerpt: p.body })) : null
   // Mid-session triage also sees what else is stored (titles only). The first-turn triage only decides recording, so it does not carry the list.
-  const heldIds = new Set(heldPages.map(p => p.id))
+  const heldIds = new Set(heldSame)
   const stored = pos.kind === 'mid' ? [...wiki.pages.values()].filter(p => !heldIds.has(p.id) && allowsPage(p, scope)).map(p => ({ title: p.title, time: p.time.slice, status: p.status })) : null
   // A triage that gates the fetch (mid-session) is bound by the packet deadline; one that only decides recording (first turn) is not.
   // Without a deadline the old 2 s limit stays. A cold first request took 1.6-2.2 s in the real runs, so a deadline run allows up to 4 s.
   const triageTimeout = () => (remaining() === null ? 2000 : pos.kind === 'mid' ? Math.max(1, Math.min(4000, Math.ceil(remaining()))) : 4000)
-  const triageCall = () => triageTurn({ message, heldTitles: heldPages.map(p => p.title), heldDigest, stored, live: pos.kind === 'mid' ? live : null, client, askedAt, signal, timeoutMs: triageTimeout(), ruleSet, previousReply, extraQuestions, extraEvidence })
+  const triageCall = () => triageTurn({ message, heldTitles: heldUnchanged.map(p => p.title), heldDigest, stored, live: pos.kind === 'mid' ? live : null, client, askedAt, signal, timeoutMs: triageTimeout(), ruleSet, previousReply, extraQuestions, extraEvidence })
   let triage, memory, triageLater = null
   if (pos.kind === 'mid') {
     // Under a deadline: a triage that cannot be asked in what is left, or has not answered when the clock reaches the deadline, is cut. The
@@ -639,7 +641,7 @@ function materialRows(result, wiki, { scope, attached, max }) {
   if (!result || !wiki?.pages || typeof wiki.links !== 'function') return null
   const limit = bounded(max, MATERIAL_LIMITS.max, 0, MATERIAL_LIMITS.hardMax)
   const fresh = attached === true && result.memory?.status === 'ready' ? Object.keys(result.memory.delivered ?? {}) : []
-  const heldIds = (Array.isArray(result.held) ? result.held : []).filter(id => !fresh.includes(id))
+  const heldIds = [...new Set((Array.isArray(result.held) ? result.held : []).filter(id => !fresh.includes(id)))]
   const rows = []
   for (const [id, held] of [...fresh.map(id => [id, false]), ...heldIds.map(id => [id, true])]) {
     if (rows.length >= limit) break

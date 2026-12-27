@@ -23,6 +23,7 @@ import {
 import { CLAUDE_MCP_OUTPUT_LIMIT_TOKENS } from './egdesk-claude-limits.mjs'
 import { publicText } from './codex-chat-values.mjs'
 import { extractErrorText } from './egdesk-error-text.mjs'
+import { withOneToolInstructions } from './egdesk-own-tools-isolation.mjs'
 
 const JSONRPC = '2.0'
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
@@ -439,6 +440,11 @@ export function createClaudeSingleToolMcp(options = {}) { // 임시 이름
   }
 }
 
+/** Codex keeps a tool's output up to 10,000 tokens, counted as 4 bytes each (openai/codex: models.json truncation_policy, utils/string truncate.rs),
+ * so 40,000 bytes. Ours stays well inside it: at Claude's 10,000 bytes the first answer of a talk that may work a web card (23 to 27 tools) never fitted,
+ * became an error, and the model got no token to call anything with. */
+export const CODEX_TOOL_OUTPUT_LIMIT_BYTES = 24000
+
 /**
  * Codex app-server single-tool (`egdesk`) dynamicTools controller (`// 임시 이름`).
  *
@@ -456,13 +462,14 @@ export function createCodexSingleToolController(options = {}) { // 임시 이름
     fetchImpl = fetch,
     getGuidanceContext = null,
     readFile = undefined,
-    // 임시 이름: 이 컨트롤러가 직접 돌려주는 결과(지침·거절)의 크기 상한. Claude 경로와 같은 한도·같은 검사(boundedCallToolResult)를 쓴다(R2-L7).
-    outputLimitTokens = CLAUDE_MCP_OUTPUT_LIMIT_TOKENS,
+    // 임시 이름: 이 컨트롤러가 직접 돌려주는 결과(지침·거절)의 크기 상한. 검사는 Claude 경로와 같은 boundedCallToolResult 이고(R2-L7), 한도는 Codex 의 것이다.
+    outputLimitTokens = CODEX_TOOL_OUTPUT_LIMIT_BYTES,
   } = asPlainObject(options) || {}
   if (!Number.isSafeInteger(outputLimitTokens) || outputLimitTokens <= 0) {
     throw new TypeError('createCodexSingleToolController requires a positive outputLimitTokens')
   }
-  const threads = new Map() // threadId -> { core, nextDelegation }
+  const threads = new Map() // threadId -> { core, continued, listed }
+  const letGo = new Map() // threadId -> the same record of a thread that is being loaded again (the newest 256)
 
   const singleToolDynamicSpec = Object.freeze({
     type: 'function',
@@ -478,15 +485,25 @@ export function createCodexSingleToolController(options = {}) { // 임시 이름
     return {
       params: {
         ...params,
+        ...(Object.hasOwn(params, 'developerInstructions') ? { developerInstructions: withOneToolInstructions(params.developerInstructions) } : {}),
         dynamicTools: [structuredClone(singleToolDynamicSpec)],
       },
       originalTools: structuredClone(params.dynamicTools),
     }
   }
 
-  function bindThread(threadId, originalTools) {
+  // `continued`: the thread was started earlier, perhaps before this one tool existed. Its own old tool names then pass through untouched.
+  function bindThread(threadId, originalTools, { continued = false } = {}) {
     if (typeof threadId !== 'string' || !threadId) {
       return false
+    }
+    const listed = continued && Array.isArray(originalTools) ? JSON.stringify(originalTools) : null
+    // The same list as before the reload: the model's token stays good, so it need not ask for the list again on every message.
+    const before = threads.get(threadId) ?? letGo.get(threadId)
+    letGo.delete(threadId)
+    if (listed && before?.listed === listed) {
+      threads.set(threadId, before)
+      return true
     }
     if (!Array.isArray(originalTools) || originalTools.length === 0) {
       threads.delete(threadId)
@@ -528,7 +545,7 @@ export function createCodexSingleToolController(options = {}) { // 임시 이름
       ...(typeof getGuidanceContext === 'function' ? { getGuidanceContext } : {}),
     })
 
-    threads.set(threadId, { core })
+    threads.set(threadId, { core, continued, listed: listed ?? JSON.stringify(originalTools) })
     return true
   }
 
@@ -537,7 +554,7 @@ export function createCodexSingleToolController(options = {}) { // 임시 이름
     const p = asPlainObject(message.params)
     const threadId = typeof p?.threadId === 'string' ? p.threadId : null
     const entry = threadId ? threads.get(threadId) : null
-    if (!entry) return false
+    if (!entry || (entry.continued && p.tool !== EGDESK_UNIFIED_MCP_TOOL_NAME)) return false
 
     void (async () => {
       const capture = { delegated: null }
@@ -551,6 +568,7 @@ export function createCodexSingleToolController(options = {}) { // 임시 이름
         deliverNext(
           {
             ...message,
+            throughEgdeskTool: true,
             params: {
               ...p,
               tool: capture.delegated.tool,
@@ -598,13 +616,23 @@ export function createCodexSingleToolController(options = {}) { // 임시 이름
     bindThread,
     interceptServerRequest,
     unbindThread(threadId) {
-      if (threadId) threads.delete(threadId)
+      if (threadId) { threads.delete(threadId); letGo.delete(threadId) }
+    },
+    // The thread is unloaded and most often loaded again at once: nothing answers for it meanwhile, but its list and token are kept.
+    letGoOfThread(threadId) {
+      const entry = threadId ? threads.get(threadId) : null
+      if (!entry) return
+      threads.delete(threadId)
+      letGo.delete(threadId)
+      letGo.set(threadId, entry)
+      while (letGo.size > 256) letGo.delete(letGo.keys().next().value)
     },
     hasThread(threadId) {
       return Boolean(threadId && threads.has(threadId))
     },
     dispose() {
       threads.clear()
+      letGo.clear()
     },
   }
 }

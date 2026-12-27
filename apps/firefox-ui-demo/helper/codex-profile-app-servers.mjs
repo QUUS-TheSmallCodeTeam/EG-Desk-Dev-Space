@@ -32,7 +32,7 @@ function isAuthRejection(error) {
 }
 
 export function createCodexProfileAppServers({ resolveHome, env = process.env, cwd = process.cwd(), spawnChild = spawn,
-  executable = () => resolveCodexExecutable(env), getBoardPeerContract = () => null, inspectCapabilities = null, onNotification = () => {}, onServerRequest = () => {}, onConnection = () => {}, onChange = () => {},
+  executable = () => resolveCodexExecutable(env), getBoardPeerContract = () => null, inspectCapabilities = null, recheckCapabilities = null, onNotification = () => {}, onServerRequest = () => {}, onConnection = () => {}, onChange = () => {},
   onVersion = () => {} } = {}) {
   const clients = new Map(), stopping = new Set()
   let disposed = false, sequence = 0
@@ -160,6 +160,10 @@ export function createCodexProfileAppServers({ resolveHome, env = process.env, c
         },
       })
       clients.set(id, client)
+      if (capabilities?.unfinished === true) recheckCapabilities?.(capabilities, { current: () => current(client), found: next => {
+        Object.assign(client, { capabilities: next, boardPeerContract: next?.boardPeerContract ?? null, steerContract: next?.steerContract ?? null })
+        changed()
+      } })
       child.on('error', () => close(client))
       child.on('close', () => close(client, { kill: false }))
       child.stdin.on('error', () => close(client))

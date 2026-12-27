@@ -17,6 +17,7 @@
 
 import { Buffer } from 'node:buffer'
 import { createHmac } from 'node:crypto'
+import { inOneTimeTalk } from './egdesk-one-time-egress.mjs'
 import { GEMINI_DECISIONS_ENDPOINT, GEMINI_DECISION_MODEL, classifyGeminiFailure, geminiBlockReason, geminiRequest, geminiToCommon } from './egdesk-decision-gemini.mjs'
 
 // Private, domain-separated recipient identity. Never a renderer DTO, cache key or request field.
@@ -431,6 +432,7 @@ export function createDecisionClient({ getApiKey, fetchImpl = globalThis.fetch, 
   return Object.freeze({
     model, provider, endpoint,
     async decide(request = {}) {
+      if (inOneTimeTalk()) throw new DecisionError('evidence_unavailable', 'This conversation keeps no record: its words go to its own AI only')
       const req = record(request) ? request : {}
       const apiKey = await getApiKey()
       if (!nonEmptyText(apiKey)) throw new DecisionError('not_configured', 'No decision model API key is saved')

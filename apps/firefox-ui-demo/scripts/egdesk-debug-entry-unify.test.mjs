@@ -261,7 +261,7 @@ function makeOpener(rt, props = {}) {
 
 // Real hook text out of a surface source: the three entry-point handlers.
 const RECOVERY_RE = /id: 'egd-recovery-open'[^\n]*? hidden: true, onclick: (.*?) \}, deskIcon\('recovery'\)\)/;
-const ACTIVITY_RE = /onclick: (\(ev\) => \{ ev\.stopPropagation\(\);[^\n]*?\}),(?: \/\/[^\n]*)?\n      \}, thread\?\.type === 'dm'/;
+const ACTIVITY_RE = /onclick: (\(ev\) => \{ ev\.stopPropagation\(\);[^\n]*?\}),(?: \/\/[^\n]*)?\n      \}, (?:thread\?\.type === 'dm'|'기록'\))/;
 function hookExprs(src) {
   const rec = RECOVERY_RE.exec(src);
   const act = ACTIVITY_RE.exec(src);
@@ -362,7 +362,7 @@ test('W17 chat answer 기록 link opens 실행 맥락 (context) with a way back 
   const rt = loadRuntime({ exprs: hookExprs(jsSrc) });
   rt.enable();
   const link = makeOpener(rt, { data: { testid: 'chat-answer-activity', focusKey: 'answer-activity-m"1' } });
-  const ev = { currentTarget: link, preventDefault() {}, stopPropagation() { ev._stopped = (ev._stopped || 0) + 1; } };
+  const ev = { altKey: true, currentTarget: link, preventDefault() {}, stopPropagation() { ev._stopped = (ev._stopped || 0) + 1; } };
   rt.exprs.activity(ev);
   assert.equal(ev._stopped, 1, 'stopPropagation still the first statement, once');
   const drawer = rt.drawer();
@@ -387,15 +387,24 @@ test('W17 chat answer 기록 link opens 실행 맥락 (context) with a way back 
   assert.notEqual(rt.active(), other);
 
   // Fallback button: closes the drawer and opens the earlier activity panel once.
-  rt.exprs.activity({ currentTarget: redrawn, preventDefault() {}, stopPropagation() {} });
+  rt.exprs.activity({ altKey: true, currentTarget: redrawn, preventDefault() {}, stopPropagation() {} });
   byTest(rt.drawer(), 'unified-debug-entry-fallback')[0].dispatch('click');
   assert.equal(rt.drawer(), null);
   assert.equal(rt.calls.activity, 1);
   // A stale fallback is not shown when the drawer is opened some other way.
-  rt.exprs.activity({ currentTarget: redrawn, preventDefault() {}, stopPropagation() {} });
+  rt.exprs.activity({ altKey: true, currentTarget: redrawn, preventDefault() {}, stopPropagation() {} });
   rt.api.closeUnifiedDebugDrawer({ restoreFocus: false });
   rt.api.openUnifiedDebugDrawer({ tab: 'context', opener: redrawn });
   assert.equal(byTest(rt.drawer(), 'unified-debug-entry-fallback').length, 0);
+});
+
+test('a plain press on 기록 opens the activity record even while the drawer is on; the diagnostic drawer needs Alt', () => {
+  const rt = loadRuntime({ exprs: hookExprs(jsSrc) });
+  rt.enable();
+  const link = makeOpener(rt, { data: { testid: 'chat-answer-activity' } });
+  rt.exprs.activity({ currentTarget: link, stopPropagation() {} });
+  assert.equal(rt.drawer(), null);
+  assert.equal(rt.calls.activity, 1);
 });
 
 test('W17 already-open drawer: another entry switches the tab and moves focus; the last opener gets focus back', () => {
@@ -405,7 +414,7 @@ test('W17 already-open drawer: another entry switches the tab and moves focus; t
   const b = makeOpener(rt, { data: { testid: 'chat-answer-activity' } });
   rt.exprs.recovery({ currentTarget: a });
   assert.equal(rt.drawer().dataset.activeTab, 'diagnostics');
-  rt.exprs.activity({ currentTarget: b, stopPropagation() {} });
+  rt.exprs.activity({ altKey: true, currentTarget: b, stopPropagation() {} });
   assert.equal(rt.drawer().dataset.activeTab, 'context');
   assert.equal(rt.active()?.id, 'egd-unified-debug-tab-context');
   rt.drawer().dispatch('keydown', { key: 'Escape' });
@@ -744,7 +753,7 @@ test('W17 selected answer keeps its run and never borrows current context', () =
     other: { ...run('first', 'other sample'), conversationId: 'other' } };
   const link = makeOpener(rt, { data: { runId: 'first', conversationId: 'conversation' } });
   rt.enable();
-  rt.exprs.activity({ currentTarget: link, stopPropagation() {} });
+  rt.exprs.activity({ altKey: true, currentTarget: link, stopPropagation() {} });
   assert.match(rt.drawer().textContent, /selected sample/);
   assert.doesNotMatch(rt.drawer().textContent, /later sample|other sample|live sample/);
   codex.activeThreadId = 'other thread';

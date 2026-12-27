@@ -106,7 +106,8 @@ function harnessWorld(t, { env = {}, script, outputs = { 'npm test': { text: PAS
   claude.syncStatus(); chat.setConnection('claude', true, {})
   const drain = async () => { await chat.queue; await tick(); await chat.queue }
   t.after(async () => { unsubscribe(); await claude.dispose(); await drain() })
-  const send = (message, extra = {}) => chat.send({ message, engineId: 'claude', ...(room ?? {}), clientThreadId: 'ui-claude', requestId: `r-${Math.random()}`, cwd: root, ...extra })
+  const waits = conversationId => { const id = conversationId ? chat.gateHookBroker()?.heldAsk?.(conversationId)?.id : null; return id ? { heldAsksShown: [id] } : {} } // the screen names the question that stood there
+  const send = (message, extra = {}) => chat.send({ message, engineId: 'claude', ...(room ?? {}), clientThreadId: 'ui-claude', requestId: `r-${Math.random()}`, cwd: root, ...waits(extra.conversationId), ...extra })
   const runOf = sent => chat.runs.get(`${sent.conversationId}/${sent.runId}`)
   const settled = async sent => { await until(() => ['completed', 'failed', 'interrupted'].includes(runOf(sent)?.status)); await drain(); return runOf(sent) }
   const posted = (clientThreadId = 'ui-claude') => store.listMessages(clientThreadId, { limit: 50 }).messages.filter(m => m.role === 'assistant').map(m => [m.status, String(m.text ?? '')])

@@ -138,7 +138,7 @@ test('topic transport only adds fixed authenticated bridge POST paths, with ordi
 test('separate prospective topic opt-in discloses limits, original API messages and delivery limits; native buttons keep focus', async () => {
   let allowed = false;
   const { f, calls } = await fixture({
-    state: () => ({ captures: [], rows: [], decisionMode: 'on', speechAllowed: false, topicSupported: true, topicAllowed: allowed }),
+    state: () => ({ captures: [], rows: [], decisionMode: 'on', decisionModel: 'gpt-6-luna', speechAllowed: false, topicSupported: true, topicAllowed: allowed }),
     'topic-enable': () => ({ topicAllowed: (allowed = true) }), 'topic-disable': () => ({ topicAllowed: (allowed = false) }),
   });
   const copy = f('topic').textContent;
@@ -148,6 +148,20 @@ test('separate prospective topic opt-in discloses limits, original API messages 
   assert.equal(f('topic-disable').textContent, '주제 기억 철회 및 삭제'); assert.ok(f('topic-disable').focused); assert.ok(f('speech-enable'));
   await f('topic-disable').fire(); assert.ok(f('topic-enable').focused);
   assert.deepEqual(calls.filter(c => c.action.startsWith('topic-')), [{ action: 'topic-enable', body: { consent: true } }, { action: 'topic-disable', body: {} }]);
+});
+
+test('the topic opt-in names the company the older messages would go to; an unknown one is not guessed', async () => {
+  const base = { captures: [], rows: [], decisionMode: 'on', topicAllowed: false };
+  for (const [decisionModel, sent, key] of [
+    ['gemini-decision-2', '원문도 설정된 Gemini API 프로젝트로 보낼 수 있습니다.', '확인된 Codex DM에서 Gemini API 키가 설정되어야 사용할 수 있습니다.'],
+    ['gpt-6-luna', '원문도 설정된 OpenAI Decisions/API 프로젝트로 보낼 수 있습니다.', '확인된 Codex DM에서 OpenAI API 키가 설정되어야 사용할 수 있습니다.'],
+    [undefined, '원문도 설정된 결정 모델의 API 프로젝트로 보낼 수 있습니다.', '확인된 Codex DM에서 결정 모델의 API 키가 설정되어야 사용할 수 있습니다.'],
+  ]) {
+    const { f } = await fixture({ state: () => ({ ...base, topicSupported: false, ...(decisionModel ? { decisionModel } : {}) }) });
+    const copy = f('topic').textContent;
+    assert.ok(copy.includes(sent), copy); assert.ok(copy.includes(key), copy);
+    if (decisionModel !== 'gpt-6-luna') assert.doesNotMatch(copy, /OpenAI/);
+  }
 });
 
 test('revoke stays actionable with disabled mode, unavailable recipient, mismatch, unreadable state or full storage', async () => {

@@ -1,0 +1,267 @@
+{
+ "$schema": "http://json-schema.org/draft-07/schema#",
+ "properties": {
+  "activePermissionProfile": {
+   "anyOf": [
+    {
+     "$ref": "#/definitions/ActivePermissionProfile"
+    },
+    {
+     "type": "null"
+    }
+   ],
+   "default": null
+  },
+  "approvalPolicy": {
+   "$ref": "#/definitions/AskForApproval"
+  },
+  "approvalsReviewer": {
+   "allOf": [
+    {
+     "$ref": "#/definitions/ApprovalsReviewer"
+    }
+   ]
+  },
+  "cwd": {
+   "$ref": "#/definitions/AbsolutePathBuf"
+  },
+  "disabledPluginIds": {
+   "default": [],
+   "items": {
+    "type": "string"
+   },
+   "type": "array"
+  },
+  "instructionSources": {
+   "default": [],
+   "items": {
+    "$ref": "#/definitions/LegacyAppPathString"
+   },
+   "type": "array"
+  },
+  "isolatedDynamicTools": {
+   "type": "boolean"
+  },
+  "model": {
+   "type": "string"
+  },
+  "modelProvider": {
+   "type": "string"
+  },
+  "multiAgentMode": {
+   "allOf": [
+    {
+     "$ref": "#/definitions/MultiAgentMode"
+    }
+   ],
+   "default": "explicitRequestOnly"
+  },
+  "reasoningEffort": {
+   "anyOf": [
+    {
+     "$ref": "#/definitions/ReasoningEffort"
+    },
+    {
+     "type": "null"
+    }
+   ]
+  },
+  "runtimeWorkspaceRoots": {
+   "default": [],
+   "items": {
+    "$ref": "#/definitions/AbsolutePathBuf"
+   },
+   "type": "array"
+  },
+  "sandbox": {
+   "allOf": [
+    {
+     "$ref": "#/definitions/SandboxPolicy"
+    }
+   ]
+  },
+  "serviceTier": {
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "thread": {
+   "$ref": "#/definitions/Thread"
+  }
+ },
+ "required": [
+  "approvalPolicy",
+  "approvalsReviewer",
+  "cwd",
+  "model",
+  "modelProvider",
+  "sandbox",
+  "thread"
+ ],
+ "title": "ThreadStartResponse",
+ "type": "object",
+ "definitions": {
+  "SandboxPolicy": {
+   "oneOf": [
+    {
+     "properties": {
+      "type": {
+       "enum": [
+        "dangerFullAccess"
+       ],
+       "title": "DangerFullAccessSandboxPolicyType",
+       "type": "string"
+      }
+     },
+     "required": [
+      "type"
+     ],
+     "title": "DangerFullAccessSandboxPolicy",
+     "type": "object"
+    },
+    {
+     "properties": {
+      "networkAccess": {
+       "default": false,
+       "type": "boolean"
+      },
+      "type": {
+       "enum": [
+        "readOnly"
+       ],
+       "title": "ReadOnlySandboxPolicyType",
+       "type": "string"
+      }
+     },
+     "required": [
+      "type"
+     ],
+     "title": "ReadOnlySandboxPolicy",
+     "type": "object"
+    },
+    {
+     "properties": {
+      "networkAccess": {
+       "allOf": [
+        {
+         "$ref": "#/definitions/NetworkAccess"
+        }
+       ],
+       "default": "restricted"
+      },
+      "type": {
+       "enum": [
+        "externalSandbox"
+       ],
+       "title": "ExternalSandboxSandboxPolicyType",
+       "type": "string"
+      }
+     },
+     "required": [
+      "type"
+     ],
+     "title": "ExternalSandboxSandboxPolicy",
+     "type": "object"
+    },
+    {
+     "properties": {
+      "excludeSlashTmp": {
+       "default": false,
+       "type": "boolean"
+      },
+      "excludeTmpdirEnvVar": {
+       "default": false,
+       "type": "boolean"
+      },
+      "networkAccess": {
+       "default": false,
+       "type": "boolean"
+      },
+      "type": {
+       "enum": [
+        "workspaceWrite"
+       ],
+       "title": "WorkspaceWriteSandboxPolicyType",
+       "type": "string"
+      },
+      "writableRoots": {
+       "default": [],
+       "items": {
+        "$ref": "#/definitions/AbsolutePathBuf"
+       },
+       "type": "array"
+      }
+     },
+     "required": [
+      "type"
+     ],
+     "title": "WorkspaceWriteSandboxPolicy",
+     "type": "object"
+    }
+   ]
+  },
+  "ThreadItem": {
+   "oneOf": [
+    {
+     "properties": {
+      "arguments": true,
+      "contentItems": {
+       "items": {
+        "$ref": "#/definitions/DynamicToolCallOutputContentItem"
+       },
+       "type": [
+        "array",
+        "null"
+       ]
+      },
+      "durationMs": {
+       "format": "int64",
+       "type": [
+        "integer",
+        "null"
+       ]
+      },
+      "id": {
+       "type": "string"
+      },
+      "namespace": {
+       "type": [
+        "string",
+        "null"
+       ]
+      },
+      "status": {
+       "$ref": "#/definitions/DynamicToolCallStatus"
+      },
+      "success": {
+       "type": [
+        "boolean",
+        "null"
+       ]
+      },
+      "tool": {
+       "type": "string"
+      },
+      "type": {
+       "enum": [
+        "dynamicToolCall"
+       ],
+       "title": "DynamicToolCallThreadItemType",
+       "type": "string"
+      }
+     },
+     "required": [
+      "arguments",
+      "id",
+      "status",
+      "tool",
+      "type"
+     ],
+     "title": "DynamicToolCallThreadItem",
+     "type": "object"
+    }
+   ]
+  }
+ }
+}

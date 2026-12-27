@@ -14,6 +14,7 @@ import {
   validateVisualBrief,
   VISUAL_BRIEF_PREZI_LEVEL_LABELS,
 } from './EGDeskBriefSchema.sys.mjs';
+import { setInlineMarkdown } from './EGDeskMarkdown.sys.mjs';
 
 export { formatBriefPreziBreadcrumb };
 
@@ -219,6 +220,8 @@ function measureFlowEdgePill(label) {
   return { text, width, height: 16 };
 }
 
+const SIDE_PANEL_FLOW_WIDTH = 378; // the room for a flow in the side panel at the width it opens with
+
 /**
  * Pure deterministic layered layout engine for `flow` blocks.
  * Assigns topological/BFS ranks to nodes and computes crisp SVG coordinates + Bezier edges.
@@ -238,17 +241,18 @@ export function computeFlowLayout(block, options = {}) {
       if (m.width > maxEdgePillW) maxEdgePillW = m.width;
     }
   }
-  const hasSwimlaneGroup = nodes.some(n => Boolean(n?.group));
   let direction = block?.direction === 'vertical' ? 'vertical' : 'horizontal';
-  if (options?.compact === true && direction === 'horizontal' && !hasSwimlaneGroup && nodes.length >= 4 && maxEdgePillW > 0) {
-    direction = 'vertical';
+  // The side panel has no room for a row of boxes: there the steps go from top to bottom.
+  if (options?.compact === true && direction === 'horizontal') {
+    const ids = new Set(nodes.map(n => n.id));
+    if (edges.some(e => e.from !== e.to && ids.has(e.from) && ids.has(e.to))) direction = 'vertical';
   }
 
   const nodeW = direction === 'vertical' ? 220 : 164;
   const nodeH = 64;
   const gapPrimary = direction === 'vertical' ? 54 : Math.max(64, maxEdgePillW + 24);
   const gapSecondary = direction === 'vertical' ? 32 : 28;
-  const padX = 24;
+  let padX = 24;
   const padY = 24;
 
   const byId = new Map(nodes.map(n => [n.id, n]));
@@ -331,7 +335,40 @@ export function computeFlowLayout(block, options = {}) {
   const posById = new Map();
   const lanes = [];
 
-  if (hasSwimlanes) {
+  const inPanel = options?.compact === true && direction === 'vertical';
+  if (inPanel) {
+    // One lane under another, and in each a row for every step. Two that go side by side still fit; more get a row each.
+    const bands = (hasSwimlanes ? allLaneKeys : ['']).map(key => ({
+      key,
+      rows: sortedRanks.map(r => layers.get(r).filter(n => !hasSwimlanes || (n.group || '') === key)).filter(row => row.length > 0),
+    }));
+    const widest = Math.max(1, ...bands.flatMap(band => band.rows.map(row => row.length)));
+    const pairs = widest === 2 && !options.tight;
+    if (!pairs) for (const band of bands) band.rows = band.rows.flat().map(n => [n]);
+    const boxW = pairs ? 150 : options.tight ? 176 : nodeW;
+    const pairGap = 20;
+    const rowW = pairs ? boxW * 2 + pairGap : boxW;
+    const lanePad = hasSwimlanes ? 14 : 0;
+    if (pairs) padX = 12;
+    let y = padY;
+    bands.forEach((band, lIdx) => {
+      const top = y;
+      y += band.key ? 26 : lanePad;
+      band.rows.forEach((row, rowIdx) => {
+        if (rowIdx > 0) y += gapPrimary;
+        const left = padX + lanePad + (rowW - row.length * boxW - (row.length - 1) * pairGap) / 2;
+        row.forEach((node, slot) => {
+          const box = { ...node, x: Math.round(left + slot * (boxW + pairGap)), y, width: boxW, height: nodeH };
+          positioned.push(box);
+          posById.set(node.id, box);
+        });
+        y += nodeH;
+      });
+      y += lanePad;
+      if (band.key) lanes.push({ id: `lane-${lIdx + 1}`, label: band.key, x: padX, y: top, width: rowW + lanePad * 2, height: y - top });
+      y += 18;
+    });
+  } else if (hasSwimlanes) {
     const laneHeader = 26;
     const lanePad = 14;
     const laneGap = 18;
@@ -718,6 +755,12 @@ export function computeFlowLayout(block, options = {}) {
   if (maxDetourRight > maxContentRight) {
     const detourWidth = Math.ceil(maxDetourRight + 14);
     if (detourWidth > width) width = detourWidth;
+  }
+
+  // Lines that go round the boxes take room of their own; the boxes give way before the panel has to scroll.
+  if (inPanel && !options.tight && width > SIDE_PANEL_FLOW_WIDTH) {
+    const tight = computeFlowLayout(block, { ...options, tight: true });
+    if (tight.width < width) return tight;
   }
 
   return { width, height, direction, lanes, nodes: positioned, edges: laidEdges };
@@ -1340,7 +1383,7 @@ function renderBlock(doc, block, { onSpotlight, onCopyCode, onChecklistToggle, o
       hero.appendChild(createEl(doc, 'h2', { className: 'egd-vbrief-hero-headline', text: block.headline }));
       const lead = nonEmptyText(block.lead);
       if (lead) {
-        hero.appendChild(createEl(doc, 'p', { className: 'egd-vbrief-hero-lead', text: lead }));
+        hero.appendChild(setInlineMarkdown(createEl(doc, 'p', { className: 'egd-vbrief-hero-lead' }), lead));
       }
       const heroBadges = Array.isArray(block.badges) ? block.badges.map(nonEmptyText).filter(Boolean) : [];
       if (heroBadges.length) {
@@ -1778,7 +1821,10 @@ function renderBlock(doc, block, { onSpotlight, onCopyCode, onChecklistToggle, o
         ? nonEmptyText(userNotes[0].text)
         : rawCalloutBody;
       if (calloutBody) {
-        box.appendChild(createEl(doc, 'p', { className: 'egd-vbrief-callout-body', text: calloutBody }));
+        const bodyEl = createEl(doc, 'p', { className: 'egd-vbrief-callout-body' });
+        if (isUserNoteCalloutBlock(block)) bodyEl.textContent = calloutBody;
+        else setInlineMarkdown(bodyEl, calloutBody);
+        box.appendChild(bodyEl);
       }
       const calloutBullets = Array.isArray(block.bullets) ? block.bullets.map(nonEmptyText).filter(Boolean) : [];
       if (calloutBullets.length) {
@@ -2497,7 +2543,7 @@ function renderBlock(doc, block, { onSpotlight, onCopyCode, onChecklistToggle, o
       };
       const consequenceTextFor = (s) => (
         s === 'approved'
-          ? '승인되었습니다. 요청한 작업 실행을 시작했습니다.'
+          ? '승인되었습니다.'
           : s === 'cancelled'
             ? cancelledCopyForAction(block.actionType)
             : (block.consequence || '')
@@ -2513,7 +2559,7 @@ function renderBlock(doc, block, { onSpotlight, onCopyCode, onChecklistToggle, o
         className: 'egd-vbrief-approval-approve-btn',
         attrs: { type: 'button', ...(currentStatus !== 'pending' ? { disabled: '' } : {}) },
         data: { testid: 'vbrief-approval-approve', requestId: block.requestId || block.id },
-        text: block.approveLabel || '승인하고 실행',
+        text: block.approveLabel || '승인',
       });
       const cancelBtn = createEl(doc, 'button', {
         className: 'egd-vbrief-approval-cancel-btn',
@@ -2619,22 +2665,49 @@ export function createVisualBriefView({
   let currentHostMode = hostMode === 'side-dock' ? 'side-dock' : 'canvas';
   let currentBrief = null;
   let currentHistory = Array.isArray(history) ? history : [];
+  let leadLine = ''; // what the host says ahead of the title while this view shows this brief
   let activeStepIndex = 0;
   let hasJumped = false;
   let renderSeq = 0;
+  let destroyed = false;
+  let statusSeq = 0;
+  let copyFallbackSeq = 0;
+  let moreMenuOpenSeq = 0;
   let cleanupMoreMenuListeners = null;
   let resizeObserver = null;
   const pendingTimers = new Set();
+  const buttonResetTimers = new WeakMap();
+  const cancelPendingTimer = (id) => {
+    if (id === undefined) return;
+    pendingTimers.delete(id);
+    const clearT = win?.clearTimeout || clearTimeout;
+    try { clearT(id); } catch {}
+  };
   const scheduleTimer = (fn, ms) => {
+    if (destroyed) return undefined;
     const setT = win?.setTimeout || setTimeout;
     let id;
     let fired = false;
     id = setT(() => {
       fired = true;
       if (id !== undefined) pendingTimers.delete(id);
-      fn();
+      if (!destroyed) fn();
     }, ms);
     if (!fired && id !== undefined) pendingTimers.add(id);
+    return id;
+  };
+  const scheduleButtonReset = (btn, ms, fn) => {
+    if (!btn || destroyed) return undefined;
+    const prev = buttonResetTimers.get(btn);
+    if (prev && prev.id !== undefined) cancelPendingTimer(prev.id);
+    const token = {};
+    const id = scheduleTimer(() => {
+      const cur = buttonResetTimers.get(btn);
+      if (!cur || cur.token !== token) return;
+      buttonResetTimers.delete(btn);
+      fn();
+    }, ms);
+    if (id !== undefined) buttonResetTimers.set(btn, { id, token });
     return id;
   };
   const clearPendingTimers = () => {
@@ -2688,8 +2761,11 @@ export function createVisualBriefView({
         : (blocks[idx]?.title || blocks[idx]?.headline || ownLookup(TOC_BLOCK_LABELS, blocks[idx]?.type, ''));
       progressEl.textContent = total > 0 ? `${idx + 1} / ${total}${label ? ` · ${label}` : ''}` : '0 / 0';
     }
+    const held = doc.activeElement;
     if (prevBtn) prevBtn.disabled = idx <= 0;
     if (nextBtn) nextBtn.disabled = idx >= Math.max(0, total - 1);
+    // A step button that goes out at the first or last step would drop the keys; the arrows still work from the show itself.
+    if (presenterActive && held?.disabled && (held === prevBtn || held === nextBtn)) root.focus?.({ preventScroll: true });
   }
 
   function stepPresenter(delta) {
@@ -2898,46 +2974,134 @@ export function createVisualBriefView({
 
   let srLiveEl = null;
 
-  function announceStatus(message) {
-    if (!srLiveEl) return;
+  function announceStatus(message, seq = null) {
+    if (destroyed || !srLiveEl) return;
+    if (seq !== null && seq !== statusSeq) return;
     srLiveEl.textContent = String(message || '');
   }
 
-  function writeClipboardWithFallback(text, onDone) {
-    const nav = win?.navigator || (typeof navigator !== 'undefined' ? navigator : null);
-    const tryExecFallback = () => {
-      try {
-        if (doc.body && typeof doc.body.appendChild === 'function' && typeof doc.execCommand === 'function') {
-          const ta = doc.createElement('textarea');
-          ta.value = String(text || '');
-          ta.setAttribute('readonly', 'true');
-          doc.body.appendChild(ta);
-          ta.select?.();
-          doc.execCommand('copy');
-          ta.remove?.();
-        }
-      } catch {}
-      onDone();
+  function writeClipboardWithFallback(text, onDone, opts = {}) {
+    if (destroyed || typeof text !== 'string' || !text) return;
+    const startRenderSeq = renderSeq;
+    const myFallbackSeq = ++copyFallbackSeq;
+    const myStatusSeq = ++statusSeq;
+    const btn = opts.btn || null;
+    const menuEl = opts.menuEl || null;
+    const requireMenuOpen = Boolean(opts.requireMenuOpen && menuEl && !menuEl.hidden);
+    const startMenuSeq = moreMenuOpenSeq;
+    const startActiveEl = doc.activeElement || null;
+
+    const canApply = ({ isFallback = false, isAsyncFallback = false } = {}) => {
+      if (destroyed || renderSeq !== startRenderSeq) return false;
+      if (btn && btn.isConnected === false) return false;
+      if (requireMenuOpen && (menuEl.hidden === true || moreMenuOpenSeq !== startMenuSeq)) return false;
+      if (isFallback) {
+        if (myFallbackSeq !== copyFallbackSeq) return false;
+        if (doc.visibilityState === 'hidden') return false;
+        const curActive = doc.activeElement || null;
+        const hasActiveElement = doc.activeElement !== undefined;
+        const isEditable = Boolean(curActive && (['INPUT', 'TEXTAREA'].includes(String(curActive.localName || curActive.tagName).toUpperCase()) || curActive.isContentEditable));
+        if (isAsyncFallback && curActive !== btn && (
+          (hasActiveElement && curActive == null) || curActive === doc.body || curActive === doc.documentElement || isEditable
+        )) return false;
+        if (curActive !== startActiveEl && curActive !== btn) return false;
+        if (curActive?._egdImeComposing === true) return false;
+      }
+      return true;
     };
-    if (nav?.clipboard?.writeText) {
-      Promise.resolve(nav.clipboard.writeText(text)).then(onDone, tryExecFallback);
-    } else {
-      tryExecFallback();
+
+    const tryExecFallback = (isAsyncFallback = false) => {
+      if (!canApply({ isFallback: true, isAsyncFallback })) return;
+      if (!doc.body || typeof doc.body.appendChild !== 'function' || typeof doc.execCommand !== 'function') return;
+      const prevActive = doc.activeElement || null;
+      let ok = false;
+      let ta = null;
+      try {
+        ta = doc.createElement('textarea');
+        ta.value = String(text);
+        ta.setAttribute('readonly', 'true');
+        doc.body.appendChild(ta);
+        ta.select?.();
+        ok = doc.execCommand('copy') === true;
+      } catch {
+        ok = false;
+      } finally {
+        const taStillOwned = Boolean(ta && doc.activeElement === ta);
+        try { ta?.remove?.(); } catch {}
+        if (taStillOwned && prevActive && prevActive !== ta && prevActive.isConnected !== false) {
+          try { prevActive.focus?.({ preventScroll: true }); } catch {}
+        }
+      }
+      if (ok === true && canApply({ isFallback: false })) {
+        try { onDone(myStatusSeq); } catch {}
+      }
+    };
+
+    let nav = null;
+    let clip = null;
+    let writeTextFn = null;
+    try {
+      nav = win?.navigator || (typeof navigator !== 'undefined' ? navigator : null);
+      clip = nav?.clipboard || null;
+      if (clip && typeof clip.writeText === 'function') {
+        writeTextFn = clip.writeText.bind(clip);
+      }
+    } catch (err) {
+      const errName = String(err?.name || '');
+      if (errName === 'NotAllowedError' || errName === 'SecurityError') return;
+      writeTextFn = null;
     }
+
+    if (writeTextFn) {
+      let result;
+      let thenFn = null;
+      try {
+        result = writeTextFn(text);
+        if (result != null && (typeof result === 'object' || typeof result === 'function')) {
+          thenFn = result.then;
+        }
+      } catch (err) {
+        const errName = String(err?.name || '');
+        if (errName === 'NotAllowedError' || errName === 'SecurityError') return;
+        tryExecFallback();
+        return;
+      }
+      if (typeof thenFn === 'function') {
+        try {
+          Promise.resolve(result).then(
+            (val) => {
+              if (val === undefined && canApply({ isFallback: false })) {
+                try { onDone(myStatusSeq); } catch {}
+              }
+            },
+            (err) => {
+              const errName = String(err?.name || '');
+              if (errName === 'NotAllowedError' || errName === 'SecurityError') return;
+              tryExecFallback(true);
+            },
+          );
+          return;
+        } catch {
+          tryExecFallback();
+          return;
+        }
+      }
+    }
+    tryExecFallback();
   }
 
   function copyCode(text, btn) {
-    const done = () => {
-      announceStatus('코드를 복사했습니다.');
+    const done = (seq) => {
+      announceStatus('코드를 복사했습니다.', seq);
       if (!btn) return;
       btn.textContent = '복사됨 ✓';
       btn.dataset.copied = 'true';
-      scheduleTimer(() => {
+      scheduleButtonReset(btn, 1400, () => {
         btn.textContent = '복사';
         delete btn.dataset.copied;
-      }, 1400);
+      });
     };
-    writeClipboardWithFallback(text, done);
+    writeClipboardWithFallback(text, done, { btn });
   }
 
   function triggerSpotlight(target, step = null) {
@@ -3045,7 +3209,7 @@ export function createVisualBriefView({
       }
     }
     const caption = root.querySelector?.('[data-testid="vbrief-step-caption"]');
-    if (caption) caption.textContent = step.caption || step.title;
+    if (caption) setInlineMarkdown(caption, step.caption || step.title);
     const prevBtn = root.querySelector?.('[data-testid="vbrief-step-prev"]');
     const nextBtn = root.querySelector?.('[data-testid="vbrief-step-next"]');
     if (prevBtn) prevBtn.disabled = bounded <= 0;
@@ -3137,10 +3301,11 @@ export function createVisualBriefView({
       updatedBadge,
     ]);
 
-    const briefSubtitle = nonEmptyText(currentBrief.subtitle);
+    const shownTitle = leadLine || currentBrief.title;
+    const briefSubtitle = leadLine ? currentBrief.title : nonEmptyText(currentBrief.subtitle);
     const titleGroup = createEl(doc, 'div', { className: 'egd-vbrief-title-group' }, [
       isInspector ? null : metaRow,
-      createEl(doc, 'h1', { className: 'egd-vbrief-title', attrs: { title: currentBrief.title }, text: currentBrief.title }),
+      createEl(doc, 'h1', { className: 'egd-vbrief-title', attrs: { title: shownTitle }, text: shownTitle }),
       briefSubtitle
         ? createEl(doc, 'p', { className: 'egd-vbrief-subtitle', attrs: { title: briefSubtitle }, text: briefSubtitle })
         : null,
@@ -3217,7 +3382,7 @@ export function createVisualBriefView({
         className: 'egd-vbrief-btn',
         attrs: { type: 'button', title: '사이드 패널에 고정' },
         data: { testid: 'vbrief-pin-side-dock' },
-        text: '사이드 고정',
+        text: '사이드 패널',
       });
       pinBtn.addEventListener('click', () => onPinToSideDock(currentBrief));
       actions.appendChild(pinBtn);
@@ -3245,6 +3410,7 @@ export function createVisualBriefView({
     moreMenu.hidden = true;
 
     const setMoreOpen = open => {
+      moreMenuOpenSeq += 1;
       moreMenu.hidden = !open;
       moreBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
     };
@@ -3325,10 +3491,10 @@ export function createVisualBriefView({
         if (saved === false) return;
         saveMemoBtn.textContent = '저장됨';
         saveMemoBtn.dataset.saved = 'true';
-        scheduleTimer(() => {
+        scheduleButtonReset(saveMemoBtn, 1400, () => {
           saveMemoBtn.textContent = '메모로 저장';
           delete saveMemoBtn.dataset.saved;
-        }, 1400);
+        });
       });
       moreMenu.appendChild(saveMemoBtn);
     }
@@ -3341,17 +3507,19 @@ export function createVisualBriefView({
       text: '마크다운 복사',
     });
     copyMdBtn.addEventListener('click', () => {
-      const md = briefToMarkdown(currentBrief);
-      const done = () => {
-        announceStatus('마크다운을 복사했습니다.');
+      let md = '';
+      try { md = briefToMarkdown(currentBrief); } catch { md = ''; }
+      if (!md) return;
+      const done = (seq) => {
+        announceStatus('마크다운을 복사했습니다.', seq);
         copyMdBtn.textContent = '복사했습니다';
         copyMdBtn.dataset.copied = 'true';
-        scheduleTimer(() => {
+        scheduleButtonReset(copyMdBtn, 1400, () => {
           copyMdBtn.textContent = '마크다운 복사';
           delete copyMdBtn.dataset.copied;
-        }, 1400);
+        });
       };
-      writeClipboardWithFallback(md, done);
+      writeClipboardWithFallback(md, done, { btn: copyMdBtn, menuEl: moreMenu, requireMenuOpen: true });
     });
     moreMenu.appendChild(copyMdBtn);
 
@@ -3386,13 +3554,14 @@ export function createVisualBriefView({
           }
         } catch {}
       }
-      announceStatus('HTML 파일로 내보냈습니다.');
+      const exportSeq = ++statusSeq;
+      announceStatus('HTML 파일로 내보냈습니다.', exportSeq);
       exportHtmlBtn.textContent = '내보냄 ✓';
       exportHtmlBtn.dataset.exported = 'true';
-      scheduleTimer(() => {
+      scheduleButtonReset(exportHtmlBtn, 1400, () => {
         exportHtmlBtn.textContent = 'HTML로 내보내기';
         delete exportHtmlBtn.dataset.exported;
-      }, 1400);
+      });
     });
     moreMenu.appendChild(exportHtmlBtn);
 
@@ -3549,8 +3718,8 @@ export function createVisualBriefView({
       const captionEl = createEl(doc, 'div', {
         className: 'egd-vbrief-tour-caption',
         data: { testid: 'vbrief-step-caption' },
-        text: firstStep.caption || firstStep.title,
       });
+      setInlineMarkdown(captionEl, firstStep.caption || firstStep.title);
 
       const firstStepLevel = firstStep.level || firstStep.spotlight?.[0]?.level || '';
       const firstStepCrumbText = firstStepLevel
@@ -3859,7 +4028,7 @@ export function createVisualBriefView({
     const blocksList = currentBrief.blocks || [];
     for (let blockIdx = 0; blockIdx < blocksList.length; blockIdx++) {
       const block = blocksList[blockIdx];
-      const matchedNotes = matchUserNotesForBlock(allUserNotes, briefId, block, blockIdx);
+      const matchedNotes = matchUserNotesForBlock(allUserNotes, briefId, block, blockIdx, blocksList);
       body.appendChild(renderBlock(doc, block, {
         onSpotlight: target => triggerSpotlight(target, null),
         onCopyCode: copyCode,
@@ -3919,8 +4088,8 @@ export function createVisualBriefView({
   }
 
   function updateBrief(nextRawBrief, { history: nextHistory = null } = {}) {
-    if (Array.isArray(nextHistory)) currentHistory = nextHistory;
     if (!nextRawBrief) {
+      if (Array.isArray(nextHistory)) currentHistory = nextHistory;
       endCanvasTour({ silent: false });
       currentBrief = null;
       activeStepIndex = 0;
@@ -3932,6 +4101,7 @@ export function createVisualBriefView({
     if (!checked.ok) {
       return { ok: false, errors: checked.errors };
     }
+    if (Array.isArray(nextHistory)) currentHistory = nextHistory;
     const sameBrief = currentBrief && currentBrief.id === checked.brief.id;
     const prevScrollTop = typeof root.scrollTop === 'number' ? root.scrollTop : 0;
     const prevStep = activeStepIndex;
@@ -3943,6 +4113,7 @@ export function createVisualBriefView({
       endCanvasTour({ silent: true });
       activeStepIndex = 0;
       hasJumped = false;
+      leadLine = '';
     }
     render();
     if (sameBrief && typeof root.scrollTop === 'number') {
@@ -3950,6 +4121,11 @@ export function createVisualBriefView({
     }
     syncScrollCues();
     return { ok: true, brief: currentBrief };
+  }
+
+  function setLeadLine(text) {
+    leadLine = nonEmptyText(text);
+    render();
   }
 
   function setHostMode(nextMode) {
@@ -3979,10 +4155,15 @@ export function createVisualBriefView({
     isPresenterMode: () => presenterActive,
     setSpatialExpanded,
     isSpatialExpanded: () => isSpatialExpanded,
+    setLeadLine,
     setHostMode,
     updateBrief,
     syncScrollCues,
     destroy: () => {
+      destroyed = true;
+      renderSeq += 1;
+      statusSeq += 1;
+      copyFallbackSeq += 1;
       endCanvasTour({ silent: false });
       setPresenterMode(false, { silent: true });
       clearPendingTimers();
@@ -4006,19 +4187,53 @@ function isUserNoteCalloutBlock(block) {
   );
 }
 
-function matchUserNotesForBlock(allUserNotes, briefId, block, blockIdx) {
+function matchUserNotesForBlock(allUserNotes, briefId, block, blockIdx, allBlocks = null) {
   if (!Array.isArray(allUserNotes) || allUserNotes.length === 0 || !block || typeof block !== 'object') {
     return [];
   }
   const exactNodeId = briefId && block.id ? `sb-${briefId}-${block.id}` : '';
   const prefixNodeId = exactNodeId ? `${exactNodeId}-` : '';
+  const hasSubNodes = block.type === 'flow';
+  const flowSubNodeIds = hasSubNodes && prefixNodeId && Array.isArray(block.nodes) && block.nodes.length > 0
+    ? new Set(block.nodes.map((fn, fIdx) => `${prefixNodeId}${(fn && fn.id) || `n${fIdx + 1}`}`))
+    : null;
+  const matchesLongerSibling = (noteNodeId) => {
+    if (!briefId || !Array.isArray(allBlocks) || !block.id) return false;
+    return allBlocks.some((other) => {
+      if (!other || other === block || typeof other.id !== 'string' || other.id.length <= block.id.length) return false;
+      const otherExact = `sb-${briefId}-${other.id}`;
+      if (noteNodeId === otherExact) return true;
+      if (other.type !== 'flow' || !noteNodeId.startsWith(`${otherExact}-`)) return false;
+      if (Array.isArray(other.nodes) && other.nodes.length > 0) {
+        return other.nodes.some((fn, fIdx) => noteNodeId === `${otherExact}-${(fn && fn.id) || `n${fIdx + 1}`}`);
+      }
+      return !flowSubNodeIds;
+    });
+  };
+  const matchesExplicitFlowSibling = (noteNodeId) => {
+    if (!briefId || !Array.isArray(allBlocks)) return false;
+    return allBlocks.some((other) => {
+      if (!other || other === block || other.type !== 'flow' || typeof other.id !== 'string' || !other.id) return false;
+      if (!Array.isArray(other.nodes) || other.nodes.length === 0) return false;
+      const otherExact = `sb-${briefId}-${other.id}`;
+      return other.nodes.some((fn, fIdx) => noteNodeId === `${otherExact}-${(fn && fn.id) || `n${fIdx + 1}`}`);
+    });
+  };
   return allUserNotes.filter(note => {
     if (!note || typeof note !== 'object' || !nonEmptyText(note.text)) return false;
-    if (exactNodeId && typeof note.nodeId === 'string' && (note.nodeId === exactNodeId || note.nodeId.startsWith(prefixNodeId))) {
-      return true;
+    const noteNodeId = typeof note.nodeId === 'string' && note.nodeId ? note.nodeId : '';
+    const noteBlockId = typeof note.blockId === 'string' && note.blockId ? note.blockId : '';
+    if (noteNodeId) {
+      if (exactNodeId && noteNodeId === exactNodeId) return !noteBlockId || noteBlockId === block.id;
+      if (hasSubNodes && prefixNodeId && noteNodeId.startsWith(prefixNodeId)) {
+        if (noteBlockId) return noteBlockId === block.id;
+        if (flowSubNodeIds) return flowSubNodeIds.has(noteNodeId) && !matchesLongerSibling(noteNodeId);
+        return !matchesLongerSibling(noteNodeId) && !matchesExplicitFlowSibling(noteNodeId);
+      }
+      return false;
     }
-    if (block.id && typeof note.blockId === 'string' && note.blockId === block.id) {
-      return true;
+    if (noteBlockId) {
+      return Boolean(block.id && noteBlockId === block.id);
     }
     if (Number.isInteger(note.blockIndex) && note.blockIndex === blockIdx) {
       return true;
@@ -4053,7 +4268,7 @@ export function briefToMarkdown(brief) {
   for (let blockIdx = 0; blockIdx < nextBlocks.length; blockIdx++) {
     const block = nextBlocks[blockIdx];
     if (!isUserNoteCalloutBlock(block)) continue;
-    const matched = matchUserNotesForBlock(rawNotes, briefId, block, blockIdx);
+    const matched = matchUserNotesForBlock(rawNotes, briefId, block, blockIdx, nextBlocks);
     if (!matched.length) continue;
     if (nonEmptyText(block.body) === '새 메모') {
       const replacement = nonEmptyText(matched[0]?.text);
@@ -4230,9 +4445,9 @@ export function briefToStandaloneHtml(brief, { lang = 'ko' } = {}) {
   const exportBriefId = typeof b.id === 'string' ? b.id : '';
   const matchedNoteSet = new Set();
 
-  const blocksHtml = (Array.isArray(b.blocks) ? b.blocks : []).map((rawBlock, bIdx) => {
+  const blocksHtml = (Array.isArray(b.blocks) ? b.blocks : []).map((rawBlock, bIdx, allBlocks) => {
     if (!rawBlock || typeof rawBlock !== 'object') return '';
-    const matchedNotes = matchUserNotesForBlock(allUserNotes, exportBriefId, rawBlock, bIdx);
+    const matchedNotes = matchUserNotesForBlock(allUserNotes, exportBriefId, rawBlock, bIdx, allBlocks);
     for (const n of matchedNotes) matchedNoteSet.add(n);
     const block = (
       isUserNoteCalloutBlock(rawBlock)

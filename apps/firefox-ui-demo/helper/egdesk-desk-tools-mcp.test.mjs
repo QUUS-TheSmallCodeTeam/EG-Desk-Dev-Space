@@ -128,6 +128,8 @@ test('Desk HTTP handler + MCP server: full live RPC round-trip across all 7 desk
       ['desk_inspect', 'desk_arrange', 'desk_connect', 'desk_annotate', 'desk_choreograph', 'desk_resource_posture', 'desk_audit_visual']
     )
     assert.equal(DESK_MCP_TOOLS.length, 7)
+    // Nothing holds paid credit back, so an Agent is not told that something does.
+    assert.doesNotMatch(JSON.stringify(list.result.tools), /보호/)
 
     // 2) desk_inspect live RPC
     const inspectRes = await mcp.handleMessage({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'desk_inspect', arguments: {} } })

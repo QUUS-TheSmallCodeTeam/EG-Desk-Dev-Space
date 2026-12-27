@@ -6,7 +6,10 @@ import { extractErrorText } from './egdesk-error-text.mjs'
 import { MAX_GATE_ANSWER_CHARS } from './egdesk-task-graph.mjs'
 import { nativeTaskError } from './egdesk-task-native-store.mjs'
 import { hasSymlinkAncestorSync } from './egdesk-private-files.mjs'
+import { looksSecret } from './egdesk-secret-text.mjs'
 import { openWorkflowStore, readLegacyFile } from './egdesk-workflow-store.mjs'
+
+export { looksSecret } from './egdesk-secret-text.mjs'
 
 const BOARD_ID = /^[A-Za-z0-9][A-Za-z0-9._:/-]*$/
 const REF = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}$/
@@ -30,43 +33,6 @@ function validSource(value) {
 function validAnswer(value) {
   const keys = ['graphId', 'taskId', 'gateId', 'boardId', 'owner', 'text']
   return plainObject(value) && Object.keys(value).length === keys.length && keys.every(key => typeof value[key] === 'string')
-}
-
-// Luhn check for a run of 13-19 digits (spaces or dashes allowed between them).
-function looksLikeCardNumber(text) {
-  for (const match of text.matchAll(/(?<!\d)(?:\d[ -]?){12,18}\d(?!\d)/g)) {
-    const digits = match[0].replace(/[ -]/g, '')
-    let sum = 0
-    for (let index = 0; index < digits.length; index += 1) {
-      let value = Number(digits[digits.length - 1 - index])
-      if (index % 2 === 1) { value *= 2; if (value > 9) value -= 9 }
-      sum += value
-    }
-    if (sum % 10 === 0) return true
-  }
-  return false
-}
-
-/**
- * True when written text looks like a password, key, token, card or resident
- * registration number. A gate answer like that is refused, never stored: the
- * same credential patterns publicText redacts, plus cloud keys, long opaque
- * tokens, card numbers (Luhn) and Korean resident registration numbers. It
- * leans toward refusing; 대표님 can rephrase without the value.
- */
-export function looksSecret(text) {
-  if (typeof text !== 'string' || !text) return false
-  if (publicText(text, text.length + 64) !== text) return true
-  const normalized = /[^\x00-\x7f]/.test(text) ? text.normalize('NFC') : text
-  return /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/.test(normalized) ||
-    /\bAIza[0-9A-Za-z_-]{20,}/.test(normalized) ||
-    /\bya29\.[A-Za-z0-9._-]{16,}/.test(normalized) ||
-    /(?<![A-Za-z0-9_./-])1\/\/0[A-Za-z0-9_-]{20,}/.test(normalized) ||
-    /\bsk-ant-[A-Za-z0-9_-]+/.test(normalized) ||
-    /(?<![0-9](?:[kKmM]|만|천|백|억)?)(?:비밀번호|패스워드|비번|암호|인증번호|토큰|인증[ \t]?키|api[ \t]?키|(?<![A-Za-z])(?:password|passwd|passcode|pwd|pw|pin|otp))[ \t]{0,4}[:=][ \t]{0,4}\S+/i.test(normalized) ||
-    /(?<![0-9])\d{6}-?[1-4]\d{6}(?![0-9])/.test(normalized) ||
-    (normalized.match(/[A-Za-z0-9_+=-]{32,}/g) ?? []).some(run => /\d/.test(run) && /[A-Za-z]/.test(run)) ||
-    looksLikeCardNumber(normalized)
 }
 
 /**

@@ -1,4 +1,5 @@
 import { collectDecisionCandidates } from './egdesk-decision-candidates.mjs'
+import { MEMORY_UPKEEP_FLAG, toldGraph } from './egdesk-memory-expiry.mjs'
 
 // The bridge's turn-memory configuration (decisionContext.turnMemory). Built from the bridge setting, which defaults to 'off':
 // while it is off the runtime never calls wiki(), so nothing is read, built or sent. The adapter (and its write store) is created
@@ -35,13 +36,14 @@ export function turnMemoryFlagsFromEnv(env = {}) {
     ...(get(TURN_MEMORY_FLAGS.writeFirst) === 'on' ? { writeFirst: true } : {}),
     ...(get(ONTOLOGY_READ_FLAGS.selfSkip) === 'on' ? { ontologySelfSkip: true } : {}),
     ...(get(ONTOLOGY_READ_FLAGS.snapshotParts) === 'on' ? { ontologySnapshotParts: true } : {}),
-    ...(get(ONTOLOGY_READ_FLAGS.conflictRead) === 'on' ? { ontologyConflictRead: true } : {}) }
+    ...(get(ONTOLOGY_READ_FLAGS.conflictRead) === 'on' ? { ontologyConflictRead: true } : {}),
+    ...(get(MEMORY_UPKEEP_FLAG) === 'on' ? { ontologyExcludeExpired: true, ontologyConflictRead: true } : {}) } // what the upkeep replaced or set beside another is read as such
 }
 
 // createTurnMemoryConfig({ settings, getAdapter, ontologyStore, deskStore, budget?, deadlineMs? }) -> the object the runtime reads:
 //   { mode(), wiki({ body, context, sources }), scope({ context }), writer(wiki, options), budget, caps, deadlineMs, ontologyWrite }
 export function createTurnMemoryConfig(options = {}) {
-  const { settings, getAdapter, ontologyStore = null, deskStore = null, budget = { linksFirst: true }, deadlineMs = 15000, caps = null, onePacket = false, writeTarget = 'about', confirmInConversation = false, pruneHeld = false, keepLate = false, speechDesign = null, splitWording = null, previousReply = false, selectionHeld = false, engineContext = null, engineChars = null, engineBytes = null, prefetch = null, confirmWording = null, writeFirst = false, ontologySelfSkip = false, ontologySnapshotParts = false, ontologyConflictRead = false } =
+  const { settings, getAdapter, ontologyStore = null, deskStore = null, budget = { linksFirst: true }, deadlineMs = 15000, caps = null, onePacket = false, writeTarget = 'about', confirmInConversation = false, pruneHeld = false, keepLate = false, speechDesign = null, splitWording = null, previousReply = false, selectionHeld = false, engineContext = null, engineChars = null, engineBytes = null, prefetch = null, confirmWording = null, writeFirst = false, ontologySelfSkip = false, ontologySnapshotParts = false, ontologyConflictRead = false, ontologyExcludeExpired = false } =
     options && typeof options === 'object' ? options : {}
   const mode = () => {
     try {
@@ -99,6 +101,7 @@ export function createTurnMemoryConfig(options = {}) {
       const adapter = getAdapter()
       let graph = null
       try { const store = typeof ontologyStore === 'function' ? ontologyStore() : ontologyStore; graph = store && typeof store.readGraph === 'function' ? await store.readGraph() : null } catch { graph = null }
+      graph = toldGraph(graph, { excludeExpired: ontologyExcludeExpired === true }) // the same graph when there is nothing to leave out
       let candidates = []
       // Board and explicitly selected sources only (no ontology, no transcript): those come from their own, consent-guarded mappers.
       try { candidates = (await collectDecisionCandidates({ body, clientThreadId: context?.clientThreadId ?? null, deskStore, ontologyStore: null, chatStore: null })).candidates } catch { candidates = [] }

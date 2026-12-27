@@ -379,3 +379,35 @@ test('loopback protocol performs a single typed POST on lost response and sends 
 });
 
 test('view and app editor are not pixel-release grants; re-grant cannot revive an old photograph',t=>{const w=workspace(t);const c=w.app(),g=w.share('a',c,'c');w.permission(c,g,true);assert.equal(w.card('c',c.id).layoutPhotoGrant,undefined);const permit=(by,allow)=>w.act(by,'photoPermission',{card:c.id,version:c.version,grant:g,allow});assert.throws(()=>permit('c',true));permit('a',true);const first=w.card('c',c.id).layoutPhotoGrant;assert.ok(first);permit('a',false);assert.equal(w.card('c',c.id).layoutPhotoGrant,undefined);permit('a',true);assert.notEqual(w.card('c',c.id).layoutPhotoGrant,first);w.act('a','revoke',{card:c.id,grant:g});w.share('a',c,'c');assert.equal(w.card('c',c.id).layoutPhotoGrant,undefined);const single=w.share('a',c,'e','single');assert.throws(()=>w.act('a','photoPermission',{card:c.id,version:c.version,grant:single,allow:true}));assert.equal(w.raw('e').singles[0].layoutPhotoGrant,undefined);});
+
+test('a layout photo permission names one company: OpenAI permission is not a Gemini permission, and one withdrawal ends both', t => {
+  const w = workspace(t, { disk: true }), c = w.app(), g = w.share('a', c, 'c')
+  const act = (by, action, extra = {}) => w.act(by, action, { card: c.id, version: c.version, grant: g, ...extra })
+  const seen = () => w.card('c', c.id).layoutPhotoGrants, owned = () => w.card('a', c.id).grants.find(x => x.id === g).photos
+  assert.deepEqual(seen(), {}); assert.deepEqual(owned(), [])
+  act('a', 'photoPermission', { allow: true })
+  assert.deepEqual(Object.keys(seen()), ['openai']); assert.deepEqual(owned(), ['openai'])
+  assert.equal(seen().openai, w.card('c', c.id).layoutPhotoGrant)
+  assert.throws(() => act('c', 'photoPermissionFor', { provider: 'gemini' }))
+  for (const provider of ['openai', 'other', '__proto__', '', null, 3]) assert.throws(() => act('a', 'photoPermissionFor', { provider }), { status: 400, code: 'invalid-role' })
+  act('a', 'photoPermissionFor', { provider: 'gemini' })
+  const both = seen()
+  assert.deepEqual(Object.keys(both).sort(), ['gemini', 'openai']); assert.deepEqual(owned(), ['openai', 'gemini'])
+  assert.notEqual(both.gemini, both.openai)
+  act('a', 'photoPermissionFor', { provider: 'gemini' })
+  assert.deepEqual(seen(), both, 'permitting again changes nothing')
+  w.restart(); assert.deepEqual(seen(), both, 'kept on disk')
+  act('a', 'photoPermission', { allow: false })
+  assert.deepEqual(seen(), {}); assert.deepEqual(owned(), [])
+  // Gemini alone: a screen that only knows the earlier OpenAI field sees no permission
+  act('a', 'photoPermissionFor', { provider: 'gemini' })
+  assert.deepEqual(Object.keys(seen()), ['gemini'])
+  assert.notEqual(seen().gemini, both.gemini, 'a withdrawn permission is not revived')
+  assert.equal(w.card('c', c.id).layoutPhotoGrant, undefined)
+  assert.equal(w.card('a', c.id).grants.find(x => x.id === g).photo, false)
+  w.act('a', 'revoke', { card: c.id, grant: g }); w.share('a', c, 'c')
+  assert.deepEqual(seen(), {})
+  const single = w.share('a', c, 'e', 'single')
+  assert.throws(() => w.act('a', 'photoPermissionFor', { card: c.id, version: c.version, grant: single, provider: 'gemini' }))
+  assert.equal(w.raw('e').singles[0].layoutPhotoGrants, undefined)
+})

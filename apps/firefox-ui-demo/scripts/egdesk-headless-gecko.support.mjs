@@ -417,6 +417,15 @@ export async function launchHeadlessGecko({ prefix = 'egdesk-gecko-', timeoutMs 
       },
     });
     await send('WebDriver:SetTimeouts', { script: timeoutMs, pageLoad: timeoutMs });
+    // It shows no window, but its beeps came out of the speakers of whoever was at the computer. Here they are only counted.
+    await send('Marionette:SetContext', { value: 'chrome' });
+    await send('WebDriver:ExecuteScript', { sandbox: 'system', args: [], script: `
+      window.egdBeeps = 0;
+      const sound = { QueryInterface: ChromeUtils.generateQI(['nsISound']), beep() { window.egdBeeps += 1; }, init() {}, play() {}, playEventSound() {} };
+      Components.manager.QueryInterface(Ci.nsIComponentRegistrar).registerFactory(Services.uuid.generateUUID(), 'counted beeps', '@mozilla.org/sound;1',
+        { QueryInterface: ChromeUtils.generateQI(['nsIFactory']), createInstance: iid => sound.QueryInterface(iid) });
+    ` });
+    await send('Marionette:SetContext', { value: 'content' });
     await send('WebDriver:Navigate', { url: 'about:blank' });
 
     const runAsyncInContent = async (script, args = []) => {
@@ -434,6 +443,7 @@ export async function launchHeadlessGecko({ prefix = 'egdesk-gecko-', timeoutMs 
     const formatErrExpr = "err => done({ ok: false, message: String(err && err.name ? err.name + ': ' + err.message + (err.stack ? '\\n' + err.stack : '') : err) })";
 
     const session = {
+      send,
       pid: proc.pid,
       port,
       profile,

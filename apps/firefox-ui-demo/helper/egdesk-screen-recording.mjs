@@ -96,6 +96,7 @@ const OPEN_SIDECAR_STATES = new Set(['starting', 'recording'])
 const NO_FOLLOW_WRITE = fsSync.constants.O_WRONLY | fsSync.constants.O_TRUNC | (fsSync.constants.O_NOFOLLOW ?? 0)
 /** 임시 이름 (H0CWIN F4): a process with this id exists (EPERM: it exists but belongs to someone else). Signal 0 only checks; it sends nothing. */
 export function isPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false
   try { process.kill(pid, 0); return true } catch (error) { return error?.code === 'EPERM' }
 }
 /** 임시 이름 (H0CWIN F4): the sidecar of recording `id` when the bridge that recorded it is gone; null when it is not a sidecar of this format,
@@ -231,13 +232,29 @@ export function removeLeftoverSidecarTemps({ dir, ownPid = process.pid, isAlive 
 
 /** Re-reads a finished recording from disk. Independent of the window's own report. */
 export async function verifyRecordingFiles({ dir, id, ffprobe = SCREEN_RECORDING_HTTP.ffprobe, run = execFileJson, readFile = fs.readFile, access = fs.access } = {}) {
-  const sidecarPath = path.join(dir, `${id}.json`)
   const result = { by: 'bridge', at: new Date().toISOString(), ok: false }
+  if (typeof dir !== 'string' || !dir || dir.includes('\0')
+      || typeof id !== 'string' || !id || id === '.' || id === '..'
+      || id.includes('\0') || id.includes('/') || id.includes('\\') || id.includes('..')
+      || path.basename(id) !== id) {
+    return { ...result, error: 'sidecar-unreadable' }
+  }
+  const readVerifiedFile = readFile === fs.readFile
+    ? async (filePath, encoding) => {
+      const fh = await fs.open(filePath, fsSync.constants.O_RDONLY | (fsSync.constants.O_NOFOLLOW ?? 0))
+      try {
+        const st = await fh.stat()
+        if (!st.isFile()) throw new Error('not-regular-file')
+        return await fh.readFile(encoding)
+      } finally { await fh.close() }
+    }
+    : readFile
+  const sidecarPath = path.join(dir, `${id}.json`)
   let sidecar, bytes
-  try { sidecar = JSON.parse(await readFile(sidecarPath, 'utf8')) } catch { return { ...result, error: 'sidecar-unreadable' } }
+  try { sidecar = JSON.parse(await readVerifiedFile(sidecarPath, 'utf8')) } catch { return { ...result, error: 'sidecar-unreadable' } }
   if (!sidecar || typeof sidecar !== 'object' || Array.isArray(sidecar)) return { ...result, error: 'sidecar-unreadable' }
   // Parts written by the recorder tool (round d L45): each segment is its own MP4 with its own hash, duration and loss record.
-  if (Array.isArray(sidecar.segments) && sidecar.segments.length && sidecar.segments.every(x => x && typeof x.file === 'string')) return verifySegmentFiles({ dir, sidecar, result, ffprobe, run, readFile, access })
+  if (Array.isArray(sidecar.segments) && sidecar.segments.length && sidecar.segments.every(x => x && typeof x.file === 'string')) return verifySegmentFiles({ dir, sidecar, result, ffprobe, run, readFile: readVerifiedFile, access })
   let fileName = `${id}.webm`
   if (typeof sidecar.file === 'string') {
     const base = path.basename(sidecar.file)
@@ -245,7 +262,7 @@ export async function verifyRecordingFiles({ dir, id, ffprobe = SCREEN_RECORDING
     fileName = base
   }
   const file = path.join(dir, fileName)
-  try { bytes = await readFile(file) } catch { return { ...result, error: 'file-unreadable' } }
+  try { bytes = await readVerifiedFile(file) } catch { return { ...result, error: 'file-unreadable' } }
   // A window-set capture has no segments (one file written by the recorder tool): size and decode are checked, there are no segment hashes to compare.
   const wholeFile = !Array.isArray(sidecar.segments)
   const segments = wholeFile ? [] : sidecar.segments
@@ -452,12 +469,13 @@ export function createReportPeerIdentifier({
     if (typeof exeAllowed === 'function') return exeAllowed({ exe, args }) === true
     if (!exe || !REPORT_CHECK.exeNames.includes(path.basename(exe))) return false
     let want = ''
-    try { want = String(profile() || '') } catch {}
-    const norm = p => p.replace(/^['"]|['"]$/g, '').replace(/\/+$/, '')
+    try { want = String(profile() || '') } catch { return false }
+    const norm = p => p.replace(/^[\s'"]+|[\s'"]+$/g, '').replace(/\/+$/, '').trim()
     if (!want) return true
     // ps prints the arguments joined by spaces without quotes, so a profile path with a space (macOS .../Application Support/...) is
     // several words there: it is also matched as one run of whole words (round 20261215 H0CWIN F3, rebase onto aa4f71a5).
     const target = norm(want)
+    if (!target || /^[\s/]+$/.test(target)) return false
     return args.split(/\s+/).some(a => norm(a) === target) || [target, `${target}/`].some(t => ` ${args} `.includes(` ${t} `))
   }
   return async function identifyReportPeer(req) {
@@ -720,7 +738,7 @@ export function createScreenRecordingService({ enabled = () => process.env.EGDES
     if (!ack) { rec.state = 'failed'; rec.error = 'no-window-ack'; last = rec; command(rec, 'stop', { reason: 'start-timeout' }); return { code: 504, body: { status: 'no-window-ack', recording: publicOf(rec) } } }
     if (ack.state === 'failed') { rec.state = 'failed'; rec.error = ack.reason; last = rec; return { code: 422, body: { status: 'refused', reason: ack.reason, recording: publicOf(rec) } } }
     // Safety net behind the window's own maxMs: if the window never stops, ask once more.
-    const maxMs = Number(options.maxMs) > 0 ? Number(options.maxMs) : 30 * 60_000
+    const maxMs = Number(options.maxMs) > 0 ? Math.min(2 * 60 * 60_000, Number(options.maxMs)) : 30 * 60_000
     rec.maxTimer = setTimer(() => { if (rec.state === 'recording') command(rec, 'stop', { reason: 'bridge-max-length' }) }, maxMs + SCREEN_RECORDING_HTTP.graceMs)
     rec.maxTimer?.unref?.()
     return { code: 200, body: { status: 'recording', recording: publicOf(rec) } }
@@ -793,6 +811,7 @@ export function createScreenRecordingService({ enabled = () => process.env.EGDES
     const firefoxPid = where.pid
     if (!Number.isInteger(firefoxPid) || firefoxPid <= 1) return fail(422, 'refused', 'no-firefox-pid')
     if (!await exists(recorderPath)) return fail(422, 'refused', 'recorder-unavailable')
+    if (rec.state !== 'starting' || current !== rec) { if (rec.stopping) await rec.stopping; return { code: 200, body: { status: rec.state, recording: publicOf(rec) } } }
     rec.firefoxPid = firefoxPid
     // A user-started recording needs both: initiator 'user' with a one-time value in the start request (sent by the record button) AND
     // the same value in the Desk window's own report of its pending button press (located report 'userNonce'). An agent or local HTTP
@@ -815,10 +834,19 @@ export function createScreenRecordingService({ enabled = () => process.env.EGDES
       if (recDirStat.isSymbolicLink() || !recDirStat.isDirectory()) throw new Error('symlink recording dir')
       await writeSidecar(rec)
     } catch { return fail(500, 'failed', 'sidecar-unwritable') }  // owner, runtime, node first
+    if (rec.state !== 'starting' || current !== rec) {
+      await writeSidecar(rec, { state: 'failed', endedAt: new Date(now()).toISOString(), stopReason: rec.stopReason ?? rec.error ?? 'bridge-closing', error: rec.error ?? 'bridge-closing' }).catch(() => {})
+      if (rec.stopping) await rec.stopping
+      return { code: 200, body: { status: rec.state, recording: publicOf(rec) } }
+    }
     const initialMask = where.initialMask && typeof where.initialMask === 'object' ? where.initialMask : null
     const args = recorderArgs({ pid: firefoxPid, file, fps: rec.fps, maxMs: rec.maxMs, scale, userInitiated: rec.userInitiated, holdUntilMaskMs: initialMask ? MASK_HOLD_MS : 0, holdUntilFirstMask: isMaskHoldUntilFirstEnabled() })
     let proc
-    try { proc = spawn(recorderPath, args, { stdio: ['pipe', 'pipe', 'pipe'] }) } catch { return fail(422, 'refused', 'capture-spawn-failed') }
+    try { proc = spawn(recorderPath, args, { stdio: ['pipe', 'pipe', 'pipe'] }) } catch {
+      rec.error = 'capture-spawn-failed'
+      await writeSidecar(rec, { state: 'failed', endedAt: new Date(now()).toISOString(), error: 'capture-spawn-failed' }).catch(() => {})
+      return fail(422, 'refused', 'capture-spawn-failed')
+    }
     rec.proc = proc; rec.stderr = ''; rec.stdoutBuf = ''
     proc.stderr?.on('data', d => { rec.stderr = (rec.stderr + d).slice(-600) })
     proc.stdout?.on('data', d => {
@@ -833,11 +861,15 @@ export function createScreenRecordingService({ enabled = () => process.env.EGDES
     proc.stdin?.on('error', () => {})
     // R2-M1: the initial mask goes to the tool's stdin right away (the tool reads stdin before its capture starts), not after 'started'.
     if (initialMask) pushMask(rec, initialMask.boxes, { fallback: initialMask.fallback === true, reason: initialMask.reason })
-    rec.exited = new Promise(resolve => proc.once('exit', (code, signal) => { rec.exit = { code, signal }; resolve(rec.exit); rec.waiters.recorder?.({ exited: true }); if (rec.state === 'recording') { rec.stopReason ||= 'recorder-exited'; stopWindows(rec) } }))
-    proc.once('error', () => { rec.exit ||= { code: null, signal: 'spawn-error' }; rec.waiters.recorder?.({ exited: true }) })
+    rec.exited = new Promise(resolve => {
+      const settle = info => { rec.exit ||= info; resolve(rec.exit); rec.waiters.recorder?.({ exited: true }) }
+      proc.once('exit', (code, signal) => { settle({ code, signal }); if (rec.state === 'recording') { rec.stopReason ||= 'recorder-exited'; stopWindows(rec) } })
+      proc.once('error', () => { if (alive(proc)) { try { proc.kill('SIGKILL') } catch {} } settle({ code: null, signal: 'spawn-error' }); if (rec.state === 'recording') { rec.stopReason ||= 'recorder-exited'; stopWindows(rec) } })
+    })
     const early = await waitFor(rec, 'recorder', startupMs)
     if (rec.state !== 'starting' || current !== rec) {
       if (rec.stopping) await rec.stopping
+      else if (!rec.exit && alive(proc)) { try { proc.kill('SIGKILL') } catch {} }
       return { code: 200, body: { status: rec.state, recording: publicOf(rec) } }
     }
     if (!early?.started) {
@@ -897,9 +929,9 @@ export function createScreenRecordingService({ enabled = () => process.env.EGDES
         const timer = setTimer(() => { if (settled) return; settled = true; resolve(null) }, ms)
         rec.exited.then(value => { if (settled) return; settled = true; clearTimer(timer); resolve(value) })
       })
-      if (alive(rec.proc)) { try { rec.proc.stdin.write('q\n') } catch {} }
-      if (!await waitExit(quitMs) && alive(rec.proc)) { try { rec.proc.kill('SIGINT') } catch {} }
-      if (!await waitExit(intMs) && alive(rec.proc)) { try { rec.proc.kill('SIGKILL') } catch {}; rec.error ||= 'recorder-killed'; await waitExit(2000) }
+      if (!rec.exit && alive(rec.proc)) { try { rec.proc.stdin.write('q\n') } catch {} }
+      if (!await waitExit(quitMs) && !rec.exit && alive(rec.proc)) { try { rec.proc.kill('SIGINT') } catch {} }
+      if (!await waitExit(intMs) && !rec.exit && alive(rec.proc)) { try { rec.proc.kill('SIGKILL') } catch {}; rec.error ||= 'recorder-killed'; await waitExit(2000) }
       command(rec, 'indicator', { on: false })
       await hashSegments(rec)
       if (!(rec.exit && rec.exit.code === 0)) rec.error ||= rec.recorderError || `recorder-exit-${rec.exit?.code ?? rec.exit?.signal ?? 'unknown'}`
@@ -947,7 +979,7 @@ export function createScreenRecordingService({ enabled = () => process.env.EGDES
     const wait = waitFor(rec, 'stopped', stopAckMs)
     command(rec, 'stop', { reason: 'requested' })
     const ack = await wait
-    if (!ack) { clearTimer(rec.maxTimer); rec.state = 'failed'; rec.error = 'no-stop-ack'; last = rec; return { code: 504, body: { status: 'no-stop-ack', recording: publicOf(rec) } } }
+    if (!ack) { clearTimer(rec.maxTimer); rec.state = 'failed'; rec.error = 'no-stop-ack'; last = rec; emitSession(rec, 'stopped'); return { code: 504, body: { status: 'no-stop-ack', recording: publicOf(rec) } } }
     await finish(rec, ack.info)
     return { code: 200, body: { status: rec.state, recording: publicOf(rec) } }
   }
@@ -957,13 +989,17 @@ export function createScreenRecordingService({ enabled = () => process.env.EGDES
     const rec = current
     if (!rec || !body || typeof body !== 'object' || body.id !== rec.id) return false
     if (body.state === 'started') {
-      if (rec.state !== 'starting') return false
+      if (rec.source !== 'window' || rec.state !== 'starting') return false
       rec.state = 'recording'; rec.startedMs = now(); rec.info = body.info ?? null; rec.userInitiated = confirmUserStart(rec, body.userNonce); rec.waiters.started?.({ state: 'started' }); emitSession(rec, 'started'); return true
     }
-    if (body.state === 'located') { rec.waiters.located?.({ geometry: body.geometry, pid: body.pid, initialMask: body.initialMask, userNonce: typeof body.userNonce === 'string' ? body.userNonce : null }); return true }
-    if (body.state === 'mask') return setMask(body.boxes, { fallback: body.fallback === true, reason: body.reason })
+    if (body.state === 'located') {
+      if (rec.source !== DEFAULT_SOURCE) return false
+      rec.waiters.located?.({ geometry: body.geometry, pid: body.pid, initialMask: body.initialMask, userNonce: typeof body.userNonce === 'string' ? body.userNonce : null }); return true
+    }
+    if (body.state === 'mask') return rec.source === DEFAULT_SOURCE && setMask(body.boxes, { fallback: body.fallback === true, reason: body.reason })
     if (body.state === 'failed') { const reason = (extractErrorText(body.reason) || 'failed').slice(0, 60); rec.waiters.started?.({ state: 'failed', reason }); rec.waiters.located?.({ failed: reason }); return true }
     if (body.state === 'stopped') {
+      if (rec.source !== 'window') return false
       if (rec.waiters.stopped) rec.waiters.stopped({ info: body.info })
       else if (rec.state === 'recording') { rec.state = 'stopping'; await finish(rec, body.info) }
       return true

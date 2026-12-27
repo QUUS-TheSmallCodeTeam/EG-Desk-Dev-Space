@@ -56,13 +56,11 @@ test('B27 the side Chat panel is titled 대화 like its Dock button, not 코덱�
 
 // 2026-11-17 UX-03: the Chat-area controls that were a bare × or a hover-less
 // ✓ now carry Korean words, and both back buttons have one name.
-test('UX-03 Chat input chips, suggestion close, member menu check and the back button read in Korean', () => {
+test('UX-03 Chat input chips, member menu check and the back button read in Korean', () => {
   assert.equal(occurrences(surfaceJs, "}, '×')"), 0, 'no bare × button text remains');
   assert.ok(surfaceJs.includes("'aria-label': `첨부 제거: ${chipLabel}`, title: '첨부 제거', data: { testid: 'chat-attachment-remove' },\n          onclick: () => bridge.removeInputSource(thread.id, source.id) }, ChatComposer?.ATTACHMENT_CHIP_REMOVE_GLYPH || '×')"));
   assert.ok(surfaceJs.includes("'aria-label': '브리핑 근거 첨부 제거', title: '브리핑 근거 첨부 제거', onclick: () => bridge.removeBriefingInput(thread.id, reference.sourceId) }, ChatComposer?.ATTACHMENT_CHIP_REMOVE_GLYPH || '×')"));
   assert.ok(surfaceJs.includes("onclick: () => { void bridge.clearRequestProjectTarget(thread.id); } }, '해제')"));
-  assert.ok(surfaceJs.includes("onclick: () => bridge.dismissContextSuggestions(thread.id) }, '닫기')"));
-  assert.ok(surfaceJs.includes("'aria-label': '자료 추천 닫기', title: '자료 추천 닫기'"));
   assert.equal(occurrences(surfaceJs, "title: '지금 역할' }, deskIcon('check', 'egd-codex-thread-member-menu-check')"), 2);
   assert.equal(occurrences(surfaceJs, '대화 목록으로 돌아가기'), 0);
   assert.equal(occurrences(surfaceJs, "title: '대화 목록으로',\n              'aria-label': '대화 목록으로',"), 2);

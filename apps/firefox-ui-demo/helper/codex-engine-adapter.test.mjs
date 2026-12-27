@@ -40,6 +40,25 @@ test('Codex adapter satisfies the contract and passes conversation calls through
   assert.equal(adapter.capabilities().has('approvals.tool'), false, 'callers cannot widen Codex capabilities')
 })
 
+test('a thread that can be opened again tells Codex how long to keep it when nobody listens; a one-time thread, gone once let go, never does', async () => {
+  const calls = []
+  let n = 0
+  const adapter = createCodexEngineAdapter({ threadUnloadSeconds: 5, respond: () => {}, request: async (method, params) => { calls.push(params); return { thread: { id: params.threadId ?? `thread-${++n}` } } } })
+  const start = { cwd: '/work', config: { features: { apps: false } } }
+  await adapter.startThread(start)
+  await adapter.resumeThread({ threadId: 'thread-1' })
+  await adapter.forkThread({ threadId: 'thread-1', excludeTurns: true })
+  assert.deepEqual(calls.map(params => params.config), [{ features: { apps: false }, thread_unload_delay_secs: 5 }, { thread_unload_delay_secs: 5 }, { thread_unload_delay_secs: 5 }])
+  assert.deepEqual(start, { cwd: '/work', config: { features: { apps: false } } }, 'the caller keeps its own object')
+  calls.length = 0
+  const { thread } = await adapter.startThread({ cwd: '/work', ephemeral: true })
+  await adapter.resumeThread({ threadId: thread.id, config: { features: {} } })
+  await adapter.forkThread({ threadId: 'thread-1', ephemeral: true })
+  assert.deepEqual(calls, [{ cwd: '/work', ephemeral: true }, { threadId: thread.id, config: { features: {} } }, { threadId: 'thread-1', ephemeral: true }])
+  const bridge = await readFile(new URL('./codex-bridge-server.mjs', import.meta.url), 'utf8')
+  assert.match(bridge, /const codexEngine = createCodexEngineAdapter\(\{[\s\S]{0,600}?threadUnloadSeconds: 5,/)
+})
+
 test('Codex adapter keeps a synchronous native failure synchronous and preserves response arity', () => {
   const offline = createCodexEngineAdapter({ request: () => { throw Object.assign(new Error('offline'), { code: 'BRIDGE_OFFLINE' }) }, respond: () => {} })
   assert.throws(() => offline.interruptTurn('thread-1', 'turn-1'), { code: 'BRIDGE_OFFLINE' })

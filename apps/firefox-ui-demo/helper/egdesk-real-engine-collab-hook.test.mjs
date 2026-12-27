@@ -1,5 +1,5 @@
 // L1 cycle 27: the collaboration hook (helper/egdesk-real-engine-collab-hook.mjs, registered in helper/egdesk-real-engine-hooks.mjs) inside lane L5's real-engine check.
-// End to end against the FAKE app-server of scripts/real-engine/fake-app-server.mjs (0.171 protocol subset, every message schema-checked): the check's own runtime, the
+// End to end against the FAKE app-server of scripts/real-engine/fake-app-server.mjs (0.180 protocol subset, every message schema-checked): the check's own runtime, the
 // bridge's own presence and requester routes, the product's work-placement runtime, a scripted Decision model. No Codex binary, no network, no real key. Mocks only.
 import test from 'node:test'
 import assert from 'node:assert/strict'

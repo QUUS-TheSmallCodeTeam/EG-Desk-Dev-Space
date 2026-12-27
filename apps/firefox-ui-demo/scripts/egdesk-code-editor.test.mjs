@@ -306,11 +306,13 @@ test('language, read-only mode, undo/redo and search go through CodeMirror', asy
   assert.deepEqual(view.slotValue(0), { ext: 'json', args: [] })
   assert.deepEqual(view.slotValue(1), [{ readOnly: false }, { editable: true }])
   h.editor.setReadOnly(true)
-  assert.deepEqual(view.slotValue(1), [{ readOnly: true }, { editable: false }])
+  // the text still takes the cursor: Cmd+F and the arrow keys reach the editor only through it
+  assert.deepEqual(view.slotValue(1), [{ readOnly: true }, { editable: false }, { contentAttributes: { tabindex: '0' } }])
   assert.equal(h.textarea.readOnly, true)
   assert.equal(h.editor.undo(), false, 'read-only blocks undo')
   assert.equal(h.editor.openSearch(), true, 'search still opens')
   h.editor.setReadOnly(false)
+  assert.deepEqual(view.slotValue(1), [{ readOnly: false }, { editable: true }])
   assert.equal(h.editor.undo(), true)
   assert.equal(h.editor.redo(), true)
   assert.deepEqual(f.calls.map(([name, target]) => [name, target === view]), [['search', true], ['undo', true], ['redo', true]])
@@ -401,7 +403,7 @@ test('File view: CodeMirror edits drive dirty state, the draft flush and jump-to
   assert.equal(h.view.revealLine(2), true)
   assert.deepEqual(view.selection, { anchor: 9, head: 17 })
   h.view.setReadOnly(true)
-  assert.deepEqual(view.slotValue(1), [{ readOnly: true }, { editable: false }])
+  assert.deepEqual(view.slotValue(1), [{ readOnly: true }, { editable: false }, { contentAttributes: { tabindex: '0' } }])
 })
 
 test('File view: live comparison shows the CodeMirror text without invoking original save', async t => {
@@ -470,4 +472,32 @@ test('File view: without the bundle the textarea fallback still edits and saves'
   assert.deepEqual(h.writes, ['line one\nline two\nline three!'])
   assert.equal(h.view.revealLine(3), true)
   assert.deepEqual(textarea.selection, [18, 29])
+})
+
+test('text past the size limit is refused as it is typed; what was there and anything shorter stays', async () => {
+  // The vendored CodeMirror itself: Korean is 3 bytes a letter, the limit 60 bytes.
+  const { EditorState } = await import(new URL('codemirror/codemirror.bundle.mjs', vendor).href)
+  const limit = Code.createTextLimit(60), refused = []
+  const filter = EditorState.transactionFilter.of(tr => !tr.docChanged || limit.fitsChange(tr) ? tr : (refused.push(tr), []))
+  let state = EditorState.create({ doc: '가'.repeat(19), extensions: [filter] })
+  const change = (from, to, insert, userEvent) => { state = state.update({ changes: { from, to, insert }, userEvent }).state; return [state.doc.length, refused.length] }
+  assert.deepEqual(change(19, 19, 'abc'), [22, 0], 'exactly the limit')
+  assert.deepEqual(change(22, 22, 'd'), [22, 1])
+  assert.deepEqual(change(5, 5, '한', 'input.type.compose'), [22, 2], 'a letter being composed too')
+  assert.deepEqual(change(0, 1, 'abc'), [24, 2], 'three bytes for three')
+  assert.deepEqual(change(0, 3, ''), [21, 2])
+  assert.deepEqual(change(21, 21, 'ab\n'), [24, 2])
+  assert.deepEqual(change(24, 24, '\n'), [24, 3], 'a line break counts')
+  assert.equal(new TextEncoder().encode(state.doc.toString()).length, 60)
+  // The textarea, when CodeMirror did not load.
+  const h = adapterFixture({ maxBytes: 60 }); let tooLarge = 0
+  h.editor.on('toolarge', () => tooLarge++)
+  h.editor.setText('가'.repeat(19))
+  const type = value => { h.textarea.value = value; h.textarea.fire('input'); return h.textarea.value }
+  assert.equal(type('가'.repeat(19) + 'abc'), '가'.repeat(19) + 'abc')
+  assert.equal(type('가'.repeat(19) + 'abcd'), '가'.repeat(19) + 'abc')
+  assert.equal(tooLarge, 1)
+  h.textarea.fire('compositionstart'); assert.equal(type('가'.repeat(20) + 'abc'), '가'.repeat(20) + 'abc', 'not under a letter being composed')
+  h.textarea.fire('compositionend'); assert.deepEqual([h.textarea.value, tooLarge], ['가'.repeat(19) + 'abc', 2])
+  assert.equal(type('가'), '가')
 })

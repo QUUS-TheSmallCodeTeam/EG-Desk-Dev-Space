@@ -1,6 +1,16 @@
 import { randomUUID } from 'node:crypto'
 import { hashContent } from './egdesk-context-store.mjs'
 import { chatError } from './codex-chat-values.mjs'
+import { cutText, toolResultSize } from './egdesk-tool-result-size.mjs'
+
+// Reading in parts (Claude): one tool answer holds about 10,000 bytes, so a longer source comes as consecutive parts of the exact text.
+// The next part is named through readerSessionId, a field every existing conversation already has, as 'at-<character offset>'.
+const PART_CURSOR = /^at-(\d{1,12})$/
+export const partCursor = readerSessionId => { const m = PART_CURSOR.exec(typeof readerSessionId === 'string' ? readerSessionId : ''); return m ? Number(m[1]) : null }
+const PART_MARGIN_BYTES = 600 // text the Claude harness may add to a finished result
+// Without a usage report yet (the first message): what the parts read in one message may take altogether, enough to read each of the 16
+// sources a message can carry at the same time.
+const UNMEASURED_PARTS_TOKENS = 16 * 8192
 
 export function estimateTokens(text, shape = {}) {
   const source = typeof text === 'string' ? text : ''
@@ -11,7 +21,7 @@ export function estimateTokens(text, shape = {}) {
   return Math.ceil(ascii / 3.5 + nonAscii * 1.5 + (format === 'table' ? lines * 3 : format === 'code' ? lines : 0))
 }
 
-export function readAdmission(text, shape, usage = {}, attachments = 1) {
+export function readAdmission(text, shape, usage = {}, attachments = 1, { parts = false } = {}) {
   const u = usage && typeof usage === 'object' ? usage : {}
   const measured = Number.isFinite(u.modelContextWindow) && u.modelContextWindow >= 0 && Number.isFinite(u.usedTokens) && u.usedTokens >= 0
   const validDebt = u.deliveryDebt == null || (Number.isFinite(u.deliveryDebt) && u.deliveryDebt >= 0)
@@ -26,7 +36,7 @@ export function readAdmission(text, shape, usage = {}, attachments = 1) {
     ? 0
     : measured
       ? Math.max(0, Math.min(8192, u.modelContextWindow - u.usedTokens - debt - reserved - answerReserve - toolOverhead))
-      : Math.max(0, 2048 - debt - reserved)
+      : parts ? Math.max(0, Math.min(8192, UNMEASURED_PARTS_TOKENS - debt - reserved)) : Math.max(0, 2048 - debt - reserved)
   const estimatedTokens = estimateTokens(text, shape) + 800
   return { mode: estimatedTokens <= availableTokens ? 'direct' : 'reader', estimatedTokens, availableTokens, answerReserve, toolOverhead, measurement: measured ? 'native-token-usage' : 'conservative-unmeasured-bound', reason: estimatedTokens <= availableTokens ? 'Full named read result fits after reply/tool reserves and source-shape costs.' : 'Read result exceeds the remaining admission allowance after shape and reply/tool reserves.' }
 }
@@ -122,6 +132,21 @@ function selectedRanges(text, query, range) {
     return { scope: 'complete-literal-query-hit-set', ranges }
   }
   return { scope: 'capture', ranges: [{ startOffset: 0, endOffset: text.length }] }
+}
+
+/** As much of the ranges from offset `from` on as `fits(ranges)` allows, whole ranges first, then the start of the next one. */
+function partOf(text, ranges, from, fits) {
+  const taken = []
+  for (const range of ranges) {
+    if (range.endOffset <= from) continue
+    let startOffset = Math.max(range.startOffset, from)
+    if (startOffset > 0 && /[\uD800-\uDBFF]/.test(text[startOffset - 1]) && /[\uDC00-\uDFFF]/.test(text[startOffset])) startOffset--
+    if (fits([...taken, { startOffset, endOffset: range.endOffset }])) { taken.push({ startOffset, endOffset: range.endOffset }); continue }
+    const upTo = length => [...taken, { startOffset, endOffset: startOffset + length }]
+    const piece = cutText(text.slice(startOffset, Math.min(range.endOffset, startOffset + 20000)), 0, t => (t && !fits(upTo(t.length)) ? 1 : 0))
+    return { ranges: piece ? upTo(piece.length) : taken, next: startOffset + piece.length }
+  }
+  return { ranges: taken, next: null }
 }
 
 function verifyReaderReceipt(result, assigned) {
@@ -234,7 +259,7 @@ export class SmartReadEngine {
     return session
   }
 
-  async read({ ownerKey, run, sourceId, intent, query, range, readerSessionId, usage, model, effort, cwd, signal, assertActive, engineId = 'codex', authority, capacity, readerBudget, allowReader = true, readerUnavailableCode, forceReader = false, prepareOnly = false, emit = () => {} }) {
+  async read({ ownerKey, run, sourceId, intent, query, range, readerSessionId, usage, model, effort, cwd, signal, assertActive, engineId = 'codex', authority, capacity, readerBudget, allowReader = true, readerUnavailableCode, forceReader = false, parts = false, prepareOnly = false, emit = () => {} }) {
     if (typeof intent !== 'string' || !intent.trim() || intent.length > 2000 || (query != null && (typeof query !== 'string' || query.length > 1000))) throw chatError('INVALID_READ', 'A bounded read intent and optional literal query are required')
     if (range && query) throw chatError('INVALID_READ', 'Choose an explicit line range or a literal query, not both')
     assertActive()
@@ -244,7 +269,11 @@ export class SmartReadEngine {
     const selection = selectedRanges(text, query, range)
     const selected = selection.ranges.map(r => text.slice(r.startOffset, r.endOffset)).join('\n')
     const attachments = run.context?.captures?.length || 1
-    let admission = readAdmission(selected, manifest.shape, usage, attachments)
+    const partStart = engineId === 'claude' ? partCursor(readerSessionId) : null
+    if (partStart !== null) { parts = true; readerSessionId = null }
+    if (engineId !== 'claude') parts = false
+    if (parts) { allowReader = false; forceReader = false }
+    let admission = readAdmission(selected, manifest.shape, usage, attachments, { parts })
     const reader = allowReader ? (this.getReader ? this.getReader(engineId, authority) : engineId === 'codex' ? this.reader : null) : null
     const scopeKey = JSON.stringify([engineId, authority?.engineProfileId || null, authority?.epoch ?? null, run.clientThreadId || null])
     if (readerSessionId && reader && !prepareOnly) {
@@ -259,7 +288,8 @@ export class SmartReadEngine {
       if (session.busy) throw chatError('READER_BUSY', 'This Reader session is already reading', 409)
     }
     const readerUnsupported = () => { throw chatError(readerUnavailableCode || 'CLAUDE_CONTEXT_READER_UNSUPPORTED', 'The selected Claude Reader is not verified available for this read. No fallback, clipped source or draft was sent', 409) }
-    if (engineId === 'claude' && (readerSessionId || forceReader || admission.mode !== 'direct' || admission.availableTokens < 768)) {
+    if (parts && !readerSessionId) admission.mode = 'direct'
+    else if (engineId === 'claude' && (readerSessionId || forceReader || admission.mode !== 'direct' || admission.availableTokens < 768)) {
       if (!reader) readerUnsupported()
       admission = strictReadAdmission(selected, manifest.shape, capacity, usage, attachments, { authority, model })
       // Once the bounded Reader route was selected, a large native window
@@ -287,15 +317,41 @@ export class SmartReadEngine {
         inputBudget, inputOverhead, admission, coverage: 'pending' }, estimatedTokens: Math.min(admission.availableTokens, 2048) }
     }
     const packetId = randomUUID()
+    const packetCost = value => admission.measurement === 'verified-utf8-upper-bound' ? Buffer.byteLength(value, 'utf8') + capacity.inputOverheadTokens : estimateTokens(value)
     let packet, readSession
     if (admission.mode === 'direct') {
-      packet = {
+      const direct = (text, ranges) => ({
         packetId, sourceId, sourceHash: manifest.hash, projectionHash: manifest.payloads.projection.hash, mode: 'direct', intent, query: query || null,
-        content: { text: selected, ranges: selection.ranges },
-        coverage: { scope: selection.scope, captureScope: manifest.captureScope, complete: !manifest.truncated, sourceTruncated: manifest.truncated, reviewedRanges: selection.ranges },
+        content: { text, ranges },
+        coverage: { scope: selection.scope, captureScope: manifest.captureScope, complete: !manifest.truncated, sourceTruncated: manifest.truncated, reviewedRanges: ranges },
         selectedSpans: [], omissionPolicy: { type: 'none-within-named-read', sourceLimit: manifest.capture.coverage },
         lineage: { sourceId, rawHash: manifest.hash, projectionHash: manifest.payloads.projection.hash, transformations: manifest.transformations },
         reader: null, admission,
+      })
+      packet = direct(selected, selection.ranges)
+      const size = toolResultSize('claude')
+      const fits = value => { const json = JSON.stringify(value); return json.length <= size.limit && size.measure(json) <= size.limit - PART_MARGIN_BYTES && packetCost(json) <= admission.availableTokens }
+      if (engineId === 'claude' && (partStart !== null || !fits(packet))) {
+        const lineAt = offset => { let line = 1; for (let i = text.indexOf('\n'); i >= 0 && i < offset; i = text.indexOf('\n', i + 1)) line++; return line }
+        const totalLines = lineAt(text.length)
+        const part = (ranges, next) => {
+          const body = ranges.map(r => text.slice(r.startOffset, r.endOffset)).join('\n'), end = ranges.at(-1)?.endOffset ?? 0
+          const lines = { first: lineAt(ranges[0]?.startOffset ?? 0), last: end === text.length ? totalLines : lineAt(Math.max(ranges.at(-1)?.startOffset ?? 0, end - 1)), total: totalLines }
+          const whole = direct(body, ranges)
+          return { ...whole, intent: cutText(intent, 600, Buffer.byteLength), content: { ...whole.content, lines },
+            ...(next === null ? {} : { note: `This is one part of the source: lines ${lines.first}-${lines.last} of ${lines.total}. The rest is not read yet. To read on, call egdesk_read_source again with the same snapshotId${query ? ' and query' : range ? ' and range' : ''} and readerSessionId "at-${next}". To go straight to one place, give a range of lines${query ? '' : ' or a query'} instead. Do not speak for the parts you have not read.` }),
+            coverage: { ...whole.coverage, complete: next === null && whole.coverage.complete, ...(next === null ? {} : { continuation: { readerSessionId: `at-${next}` } }) },
+            omissionPolicy: { ...whole.omissionPolicy, type: 'consecutive-parts' } }
+        }
+        // measured as if more were left: the last part goes without that note and is only shorter
+        const chosen = partOf(text, selection.ranges, partStart ?? 0, ranges => fits(part(ranges, text.length)))
+        if (!chosen.ranges.length) {
+          if (chosen.next === null) throw chatError('INVALID_READ', 'Nothing of this source is left to read from there', 409)
+          throw chatError('CONTEXT_CAPACITY_REQUIRED', 'Insufficient remaining context for even a bounded packet; compact or continue in a fresh turn', 409)
+        }
+        packet = part(chosen.ranges, chosen.next)
+        admission.estimatedTokens = estimateTokens(packet.content.text, manifest.shape) + 800
+        admission.reason = 'Read in consecutive parts, each within one tool answer.'
       }
     } else {
       const signature = hashContent(JSON.stringify({ sourceId, hash: manifest.hash, intent, query: query || null, range: range || null }))
@@ -412,7 +468,6 @@ export class SmartReadEngine {
     }
     try {
       assertActive()
-      const packetCost = value => admission.measurement === 'verified-utf8-upper-bound' ? Buffer.byteLength(value, 'utf8') + capacity.inputOverheadTokens : estimateTokens(value)
       // Evidence quotations are an explicitly selected subset, not source
       // coverage. Select whole original spans before naming the final payload;
       // never cut source/summary strings or silently drop reviewed partitions.

@@ -482,7 +482,7 @@ export const ZOOM_OUT_CONTROL_MAX_SCALE = 2.2;
 
 export const ZOOM_OUT_CONTROL_ACTION_COPY = Object.freeze({
   focus: '집중 보기',
-  sideDock: '사이드 고정',
+  sideDock: '사이드 패널',
   close: '닫기',
 });
 
@@ -541,7 +541,7 @@ export function computeZoomOutControlScale(zoom, opts = {}) {
 
 /**
  * Resolves visibility, inverse scale, and eligible action descriptors
- * ('집중 보기', '사이드 고정', '닫기') for a card's zoomed-out quick-control bar.
+ * ('집중 보기', '사이드 패널', '닫기') for a card's zoomed-out quick-control bar.
  */
 export function resolveZoomOutCardControls(opts = {}) {
   const {

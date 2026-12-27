@@ -35,6 +35,15 @@ function section(s, start, end, from = 0) {
   assert.ok(a >= 0 && b > a, start);
   return s.slice(a, b);
 }
+// The Desk slides by the time passed: a picture that comes late makes up for the ones missed (egdesk-r1224-desk-slides.test.mjs).
+// The base commit is read with that one change, so everything else is still compared with it.
+const slidesByTime = src => {
+  const put = (text, from, to) => { assert.equal(text.split(from).length, 2, from); return text.replace(from, () => to); };
+  const settled = '      const settled = Math.abs(panDx) < 0.25 && Math.abs(panDy) < 0.25 && Math.abs(zoomDelta) < zoomTolerance;\n';
+  return put(put(put(src, '      state.pan.x += panDx * PAN_SMOOTHING;\n      state.pan.y += panDy * PAN_SMOOTHING;\n      state.zoom += zoomDelta * ZOOM_SMOOTHING;\n',
+    section(current, '      // A picture that comes late', '\n      const zoomTolerance')), settled, `${settled}      glideAt = settled ? 0 : now;\n`),
+  '    const scheduleAnimate = () => {\n', '    let glideAt = 0;\n    const scheduleAnimate = () => {\n      if (!frame) glideAt = 0;\n');
+};
 const CAMERA_STALL_MS = 140;
 const SMALL_STEP = { dx: 2.3, dy: 1.15 }; // a slow trackpad-like pan: the glide stays within the 12 px snap window of its moving target
 
@@ -141,7 +150,7 @@ test('bridge: perfSettleDefer is listed only for EGDESK_PERF_SETTLE_DEFER=on (de
 });
 
 test('off (negative control): a late frame still forces the stall settle, exactly as on the base commit', gitOnly(t => {
-  const base = show(BASE_COMMIT, overlay);
+  const base = slidesByTime(show(BASE_COMMIT, overlay));
   for (const cost of [{ frame: 160, render: 60 }, { frame: 90, render: 120 }, { frame: 5, render: 5 }]) {
     for (const step of [{}, SMALL_STEP]) {
       const ref = buildCamera(base, { cost }), off = buildCamera(current, { cost });

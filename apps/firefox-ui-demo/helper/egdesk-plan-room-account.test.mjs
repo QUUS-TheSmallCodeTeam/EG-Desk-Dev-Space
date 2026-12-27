@@ -154,7 +154,7 @@ test('default-room plans are unchanged: no trusted account for a newThread step;
   assert.equal(own.w.internals[0], undefined, 'default room: send(body) as before')
   const same = await fixture(t, { defaultOwner: 'email:a@example.test' })
   await approveAndWait(same, await same.runtime.plans.propose({ run: same.run('conv-w', WORK), args: PLAN }))
-  assert.equal(same.w.sends[0].conversationId, 'conv-w'); assert.equal(same.w.internals[0], undefined, 'a same-thread step is in the room, which is pinned to its account already')
+  assert.equal(same.w.sends[0].conversationId, 'conv-w'); assert.deepEqual(same.w.internals[0], { ownWords: true }, 'no account: a same-thread step is in the room, which is pinned to its account already; only that its words are EG-Desk\'s own, not the person\'s answer')
   const off = await fixture(t, { flag: false, defaultOwner: 'email:a@example.test' })
   await approveAndWait(off, await off.runtime.plans.propose({ run: off.run('conv-w', WORK), args: NEW_THREAD_PLAN }))
   assert.equal(off.w.internals[0], undefined, 'flag off: nothing passed')

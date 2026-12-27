@@ -284,7 +284,7 @@ test('P6S-a camera: with the look off the module still gives the HUD its structu
   assert.equal(s.borderRadius, '50%');
   assert.equal(s.overflow, 'hidden');
   assert.equal(s.right, '24px');
-  assert.equal(s.bottom, '24px');
+  assert.equal(s.bottom, '72px', 'over the row of the tools, not on it');
   const v = e.ctrl.videoElement.style;
   assert.equal(v.width, '100%');
   assert.equal(v.height, '100%');

@@ -186,6 +186,22 @@ async function startMockBridgeServer(handler) {
   }
 }
 
+// A signal sent after a fixed wait can reach a child that is still loading. The held request itself says when the call is really in flight:
+// a server reads stdin in the same turn it takes the signals over.
+function heldRequests() {
+  let seen = 0
+  const waiters = []
+  return {
+    arrived() { seen += 1; waiters.splice(0).forEach(w => w()) },
+    async next(label, timeoutMs = 10_000) {
+      const from = seen
+      let timer = null
+      const late = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`${label}: the hanging request never reached the bridge`)), timeoutMs) })
+      try { while (seen === from) await Promise.race([new Promise(resolve => waiters.push(resolve)), late]) } finally { clearTimeout(timer) }
+    },
+  }
+}
+
 // ============================================================================
 // GROUP 1: LIVE STDIO FRAMING, DOS & ABORT ACROSS ALL 4 LIVE MCP STDIO SERVERS
 // ============================================================================
@@ -297,11 +313,13 @@ test('1A. Live 4-server stdio framing torture: Korean mid-codepoint chunks, Cont
 test('1B. Live mid-in-flight abort & timeout: egdesk-mcp-core propagates signal & timeoutMs to deskServer; all 4 stdio servers exit promptly on stdout EPIPE/abort during hanging HTTP call', async t => {
   // 1B-i. Direct regression proof for Bug 3.1: createEgdeskMcpServer MUST propagate timeoutMs & AbortSignal to deskServer.callTool
   let deskInspectAborted = false
+  const held = heldRequests()
   const hangingBridge = await startMockBridgeServer((req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1')
     if (url.pathname === '/v1/desk/inspect' && req.headers['x-hang'] !== 'no') {
       if (hangInspect) {
         req.on('close', () => { deskInspectAborted = true })
+        held.arrived()
         return // intentionally hang!
       }
     }
@@ -313,6 +331,7 @@ test('1B. Live mid-in-flight abort & timeout: egdesk-mcp-core propagates signal 
     if (url.pathname === '/v1/resource-utilization') return sendJson(res, 200, { ok: true, evaluation: {} })
     if (url.pathname === '/v1/brief/list') {
       req.on('close', () => {})
+      held.arrived()
       return // hang for brief stdio abort test
     }
     sendJson(res, 200, { ok: true })
@@ -357,8 +376,9 @@ test('1B. Live mid-in-flight abort & timeout: egdesk-mcp-core propagates signal 
   hangInspect = true
   deskInspectAborted = false
   // Start hanging desk_inspect, then destroy stdout AND trigger EPIPE on next ping so bridge aborts signal!
+  const inspectHeld = held.next('egdesk-mcp-stdio.mjs')
   proc.child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'egdesk', arguments: { action: 'desk_inspect', args: {}, sessionToken: liveToken } } }) + '\n')
-  await new Promise(r => setTimeout(r, 80))
+  await inspectHeld
   proc.child.kill('SIGTERM')
   const exited = await waitExit(proc.child, 1500)
   assert.equal(exited.exited, true, 'egdesk-mcp-stdio must exit promptly on SIGTERM mid-in-flight desk_inspect')
@@ -372,8 +392,9 @@ test('1B. Live mid-in-flight abort & timeout: egdesk-mcp-core propagates signal 
   ]) {
     const p = spawnStdio(script, { EGDESK_BRIDGE_PORT: String(hangingBridge.port) })
     t.after(() => p.killCleanly())
+    const callHeld = held.next(script)
     p.child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: toolName, arguments: {} } }) + '\n')
-    await new Promise(r => setTimeout(r, 60))
+    await callHeld
     p.child.kill('SIGTERM')
     const ex = await waitExit(p.child, 1500)
     assert.equal(ex.exited, true, `${script} must exit promptly on SIGTERM mid-in-flight ${toolName}`)
@@ -381,8 +402,10 @@ test('1B. Live mid-in-flight abort & timeout: egdesk-mcp-core propagates signal 
   }
 
   // 1B-iv. Live antigravity-card-mcp-stdio.mjs with abrupt stdin.end() mid-in-flight hanging HTTP /mcp
+  const cardHeld = heldRequests()
   const hangCardHttp = await startMockBridgeServer((req, _res) => {
     req.on('close', () => {})
+    cardHeld.arrived()
   })
   t.after(() => hangCardHttp.close())
   const agProc = spawnStdio('antigravity-card-mcp-stdio.mjs', {
@@ -390,8 +413,9 @@ test('1B. Live mid-in-flight abort & timeout: egdesk-mcp-core propagates signal 
     EGDESK_CARD_MCP_NONCE: 'nonce-1234567890abcdef',
   })
   t.after(() => agProc.killCleanly())
+  const listHeld = cardHeld.next('antigravity-card-mcp-stdio.mjs')
   agProc.child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) + '\n')
-  await new Promise(r => setTimeout(r, 60))
+  await listHeld
   agProc.child.stdin.end()
   const agExited = await waitExit(agProc.child, 1500)
   assert.equal(agExited.exited, true, 'antigravity-card-mcp-stdio must abort in-flight fetch and exit cleanly on stdin.end()')

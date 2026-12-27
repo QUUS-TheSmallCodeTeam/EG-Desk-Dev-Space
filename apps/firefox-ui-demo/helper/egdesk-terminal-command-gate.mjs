@@ -110,15 +110,52 @@ function sedHasExec(script) {
   return false
 }
 
+const INTERPRETER_VALUE_FLAGS = Object.freeze({
+  python: new Set(['-W', '-X', '--check-hash-based-pycs']),
+  python3: new Set(['-W', '-X', '--check-hash-based-pycs']),
+  node: new Set(['-r', '--require', '--loader', '--experimental-loader', '--import', '--conditions', '-C', '--input-type', '--env-file', '--env-file-if-exists', '--title', '--redirect-warnings']),
+  perl: new Set(['-I', '-M', '-m', '-x']),
+  ruby: new Set(['-I', '-r', '-C', '-E', '-F', '-K']),
+  php: new Set(['-c', '-d', '-z', '-f']),
+})
+
+function isPythonTwineUpload(values) {
+  let i = 0
+  while (i < values.length) {
+    const v = values[i]
+    if (v === '--') return false
+    const modMatch = !v.startsWith('--') ? /^-[bBdEhiIOPqRsSuvVx]*m(.*)$/.exec(v) : null
+    if (modMatch) {
+      const mod = modMatch[1] || values[i + 1]
+      if (mod !== 'twine') return false
+      let j = modMatch[1] ? i + 1 : i + 2
+      while (j < values.length) {
+        const w = values[j]
+        if (w === '--') { j++; break }
+        if (['--repository', '-r', '--repository-url', '--config-file', '--username', '-u', '--password', '-p', '--cert', '--comment'].includes(w)) { j += 2; continue }
+        if (w.startsWith('-')) { j++; continue }
+        return w === 'upload'
+      }
+      return values[j] === 'upload'
+    }
+    if (INTERPRETER_VALUE_FLAGS.python3.has(v)) { i += 2; continue }
+    if (v.startsWith('-')) { i++; continue }
+    return false
+  }
+  return false
+}
+
 function interpreterHasInlineCode(cmd, args) {
+  const valueFlags = INTERPRETER_VALUE_FLAGS[cmd]
   for (let i = 0; i < args.length; i++) {
     const v = args[i].v
     if (v === '--') break
     if (!v.startsWith('-')) break
+    if ((cmd === 'python' || cmd === 'python3') && v === '-m') break
     if (cmd === 'python' || cmd === 'python3') {
       if (v === '-c' || (v.startsWith('-c') && v.length > 2) || /^-[A-Za-z]*c/.test(v)) return true
     } else if (cmd === 'node') {
-      if (v === '-e' || v === '--eval' || v.startsWith('--eval=') || v === '-p' || v === '--print' || v.startsWith('--print=')) return true
+      if (v === '-e' || v === '--eval' || v.startsWith('--eval=') || v === '-p' || v === '--print' || v.startsWith('--print=') || /^-[ep]{2}$/.test(v)) return true
     } else if (cmd === 'perl') {
       if (v === '-e' || v === '-E' || /^-[A-Za-z]*[eE]/.test(v)) return true
     } else if (cmd === 'ruby') {
@@ -129,6 +166,7 @@ function interpreterHasInlineCode(cmd, args) {
       const lower = v.toLowerCase()
       if (lower === '-c' || lower === '-command' || lower === '-encodedcommand' || lower === '-enc' || lower === '-ec') return true
     }
+    if (valueFlags?.has(v)) i++
   }
   return false
 }
@@ -136,8 +174,13 @@ function interpreterHasInlineCode(cmd, args) {
 /** Strip leading assignments and pure wrappers (sudo, env, nohup, time, nice, timeout, xargs, npx …). */
 function unwrap(words) {
   let rest = words.filter(w => !w.hidden), privileged = false, chdir = null, dynamicArgs = false, nonExec = false, broke = false, splitTruncated = false
+  const gitEnvDirs = []
+  const captureEnv = token => {
+    if (token.v.startsWith('GIT_DIR=')) gitEnvDirs.push({ v: token.v.slice(8), dyn: token.dyn })
+    else if (token.v.startsWith('GIT_WORK_TREE=')) gitEnvDirs.push({ v: token.v.slice(14), dyn: token.dyn })
+  }
   for (let guard = 0; guard < 9 && rest.length; guard++) {
-    while (rest.length && ASSIGN.test(rest[0].v)) rest.shift()
+    while (rest.length && ASSIGN.test(rest[0].v)) captureEnv(rest.shift())
     if (!rest.length) { broke = true; break }
     const cmd = path.posix.basename(rest[0]?.v ?? '').toLowerCase()
     const skipOptions = withValue => { // drops options of a wrapper; returns false when the wrapper's own value is missing
@@ -156,6 +199,7 @@ function unwrap(words) {
         const token = rest.shift()
         const option = token.v
         if (option === '--') break
+        if (ASSIGN.test(option)) { captureEnv(token); continue }
         if (option === '-u' || option === '--unset') rest.shift()
         else if (option === '-C' || option === '--chdir') chdir = rest.shift() ?? null
         else if (option.startsWith('--chdir=')) chdir = { v: option.slice(8), dyn: token.dyn }
@@ -189,15 +233,49 @@ function unwrap(words) {
     if (cmd === 'stdbuf') { skipOptions(new Set(['-i', '-o', '-e'])); continue }
     if (cmd === 'timeout') { skipOptions(new Set(['-s', '-k', '--signal', '--kill-after'])); if (rest.length) rest.shift(); continue } // the duration
     if (cmd === 'xargs') { skipOptions(new Set(['-n', '-I', '-J', '-L', '-P', '-R', '-S', '-d', '-a', '-s', '-E', '-i', '--max-args', '--max-procs'])); dynamicArgs = true; continue }
-    if (['npx', 'pnpx', 'bunx'].includes(cmd)) { skipOptions(new Set(['-p', '--package', '-c', '--call'])); continue }
+    if (['npx', 'pnpx', 'bunx'].includes(cmd)) {
+      rest.shift()
+      let callScript = null
+      while (rest.length && rest[0].v.startsWith('-') && rest[0].v !== '-') {
+        const token = rest.shift()
+        const option = token.v
+        if (option === '--') break
+        if (option === '-c' || option === '--call' || (!option.startsWith('--') && /^-[A-Za-z]*c$/.test(option))) { callScript = rest.shift() ?? { v: '', dyn: true }; continue }
+        if (option.startsWith('--call=')) { callScript = { v: option.slice(7), dyn: token.dyn, subs: token.subs ?? [] }; continue }
+        if (['-p', '--package', '-w', '--workspace', '--prefix'].includes(option)) rest.shift()
+      }
+      if (callScript) { rest = [{ v: 'sh', dyn: false, subs: [] }, { v: '-c', dyn: false, subs: [] }, callScript]; broke = true; break }
+      continue
+    }
     if ((cmd === 'pnpm' || cmd === 'yarn') && ['dlx', 'exec'].includes(rest[1]?.v)) { rest.splice(0, 2); continue }
-    if (cmd === 'npm' && rest[1]?.v === 'exec') { rest.splice(0, 2); while (rest.length && rest[0].v.startsWith('-')) { if (rest.shift().v === '--') break } continue }
+    if (cmd === 'npm') {
+      let ei = 1
+      const npmGlobalValue = new Set(['--prefix', '-C', '-w', '--workspace', '--registry', '--userconfig', '--cache', '--loglevel'])
+      while (ei < rest.length && rest[ei].v.startsWith('-') && rest[ei].v !== '--') {
+        ei += npmGlobalValue.has(rest[ei].v) ? 2 : 1
+      }
+      if (rest[ei]?.v === 'exec') {
+        rest.splice(0, ei + 1)
+        const npmExecValue = new Set(['-p', '--package', '-w', '--workspace', '--prefix'])
+        let callScript = null
+        while (rest.length && rest[0].v.startsWith('-') && rest[0].v !== '-') {
+          const token = rest.shift()
+          const option = token.v
+          if (option === '--') break
+          if (option === '-c' || option === '--call' || (!option.startsWith('--') && /^-[A-Za-z]*c$/.test(option))) { callScript = rest.shift() ?? { v: '', dyn: true }; continue }
+          if (option.startsWith('--call=')) { callScript = { v: option.slice(7), dyn: token.dyn, subs: token.subs ?? [] }; continue }
+          if (npmExecValue.has(option)) rest.shift()
+        }
+        if (callScript) { rest = [{ v: 'sh', dyn: false, subs: [] }, { v: '-c', dyn: false, subs: [] }, callScript]; broke = true; break }
+        continue
+      }
+    }
     broke = true
     break
   }
   const wrapperOverflow = splitTruncated || (!broke && rest.length > 0)
   const cmd = rest[0] ? path.posix.basename(rest[0].v).toLowerCase() : ''
-  return { cmd, raw: rest[0]?.v ?? '', cmdDyn: Boolean(rest[0]?.dyn), args: rest.slice(1), privileged, chdir, dynamicArgs, nonExec, wrapperOverflow }
+  return { cmd, raw: rest[0]?.v ?? '', cmdDyn: Boolean(rest[0]?.dyn), args: rest.slice(1), privileged, chdir, dynamicArgs, nonExec, wrapperOverflow, ...(gitEnvDirs.length ? { gitEnvDirs } : {}) }
 }
 function splitWords(word) {
   const raw = safeText(word?.v)
@@ -210,7 +288,8 @@ function splitWords(word) {
 
 /** SQL that removes data or structure: DROP, TRUNCATE, DELETE/UPDATE without WHERE, ALTER TABLE … DROP. */
 export function destructiveSql(sql) {
-  for (const raw of safeText(sql).replace(/--[^\n]*/g, ' ').replace(/\/\*[\s\S]*?\*\//g, ' ').split(';')) {
+  const cleaned = safeText(sql).replace(/\/\*[\s\S]*?\*\/|--[^\n]*|'(?:''|[^'])*'/g, match => (match.startsWith("'") ? "''" : ' '))
+  for (const raw of cleaned.split(';')) {
     const statement = raw.trim()
     if (!statement) continue
     if (/^DROP\s+(?:TABLE|DATABASE|SCHEMA|VIEW|MATERIALIZED\s+VIEW|INDEX|SEQUENCE|TYPE|FUNCTION|COLLECTION|USER|ROLE|OWNED|KEYSPACE)\b/i.test(statement)) return true
@@ -233,7 +312,7 @@ export function classifyCommand(command, options) {
   const reasons = new Set(), targets = [], absolute = [], effects = new Set()
   let destructive = false
   const rootKnown = typeof cwd === 'string' && cwd.startsWith('/')
-  const projectRoot = rootKnown ? cwd : null
+  const projectRoot = rootKnown ? path.posix.resolve(cwd) : null
   const text = safeText(command)
   if (text.length > SHELL_PARSE_LIMITS.chars) { reasons.add('unresolved_target'); return { destructive: true, floor: [...reasons], targets, paths: [], effects: ['too_long'] } }
   const hasHostileControl = RAW_HOSTILE_CONTROL.test(text)
@@ -281,14 +360,28 @@ export function classifyCommand(command, options) {
     for (let index = entry.pipedFrom; index !== null && index !== undefined; index = entries[index]?.pipedFrom) chain.push({ entry: entries[index], call: ran[index] })
     return chain
   }
+  const hasBraceExpansion = value => {
+    const stack = []
+    for (let i = 0; i < value.length; i++) {
+      const ch = value[i]
+      if (ch === '{') stack.push(false)
+      else if (ch === '}' && stack.length) { if (stack.pop()) return true }
+      else if (stack.length && (ch === ',' || (ch === '.' && value[i + 1] === '.'))) {
+        stack[stack.length - 1] = true
+        if (ch === '.') i++
+      }
+    }
+    return false
+  }
+  const isBraceOrUserTilde = value => /^~[^/]/.test(value) || (value.includes('{') && value.includes('}') && hasBraceExpansion(value))
   function moveTo(here, word) {
-    if (!word || word.dyn) return { cwd: null, known: false }
+    if (!word || word.dyn || isBraceOrUserTilde(word.v)) return { cwd: null, known: false }
     if (!here.known && !word.v.startsWith('/') && !word.v.startsWith('~')) return here
     const target = word.v === '~' || word.v.startsWith('~/') ? path.posix.join(home, word.v.slice(1)) : word.v
     return { cwd: path.posix.resolve(here.cwd ?? '/', target), known: true }
   }
   const resolve = (here, word) => {
-    if (word.dyn) return null
+    if (word.dyn || isBraceOrUserTilde(word.v)) return null
     if (!here.known && !word.v.startsWith('/') && !word.v.startsWith('~')) return null
     const expanded = word.v === '~' || word.v.startsWith('~/') ? path.posix.join(home, word.v.slice(1)) : word.v
     return path.posix.resolve(here.cwd ?? '/', expanded)
@@ -300,12 +393,15 @@ export function classifyCommand(command, options) {
       const option = args[i].v
       if (valueOptions.has(option)) { if (args[i + 1]) texts.push(args[i + 1].v); i++; continue }
       const attached = [...valueOptions].find(name => name.startsWith('--') && option.startsWith(`${name}=`))
-      if (attached) texts.push(option.slice(attached.length + 1))
+      if (attached) { texts.push(option.slice(attached.length + 1)); continue }
+      const attachedShort = [...valueOptions].find(name => /^-[A-Za-z]$/.test(name) && option.startsWith(name) && option.length > 2)
+      if (attachedShort) texts.push(option.slice(2))
     }
     if (positional) texts.push(...args.filter(a => !a.v.startsWith('-')).slice(1).map(a => a.v))
     for (const { call } of upstream) if (call && (call.cmd === 'echo' || call.cmd === 'printf')) texts.push(call.args.map(a => a.v).join(' '))
     const unknown = entry.redirects.some(r => !r.dyn && !r.target.startsWith('/dev/')) && !texts.length ||
-      upstream.some(({ call }) => call && !['echo', 'printf'].includes(call.cmd)) || has(args.map(a => a.v), '-f', '--file', '-source', '.read')
+      upstream.some(({ call }) => call && !['echo', 'printf'].includes(call.cmd)) || has(args.map(a => a.v), '-f', '--file', '-source', '.read') ||
+      args.some(a => a.v.startsWith('-f') && a.v.length > 2 && !valueOptions.has(a.v))
     return { texts, unknown }
   }
 
@@ -316,11 +412,19 @@ export function classifyCommand(command, options) {
     const fedByDownload = upstream.some(({ call: up }) => up && DOWNLOADERS.has(up.cmd))
     const subsHaveDownload = words => words.some(word => (word.subs ?? []).some(inner => parseShell(inner).some(item => !item.scope && DOWNLOADERS.has(unwrap(item.words).cmd))))
     const allSubs = [...args, ...entry.redirects]
-    if (INTERPRETERS.has(cmd) && values[0] === '-m' && values[1] === 'twine' && values[2] === 'upload') { destructive = true; effects.add('outbound'); reasons.add('publishes'); return here }
+    if (INTERPRETERS.has(cmd) && isPythonTwineUpload(values)) { destructive = true; effects.add('outbound'); reasons.add('publishes'); return here }
     if (SHELLS.has(cmd) || INTERPRETERS.has(cmd)) {
       const flagIndex = SHELLS.has(cmd) ? args.findIndex(a => /^-[A-Za-z]*c[A-Za-z]*$/.test(a.v)) : -1
       if (flagIndex >= 0 && SHELLS.has(cmd)) {
-        const script = args[flagIndex + 1]
+        let si = flagIndex + 1
+        while (si < args.length) {
+          const av = args[si].v
+          if (av === '--' || av === '-' || av === '+') { si++; break }
+          if (/^[-+][A-Za-z]*[oO]$/.test(av)) { si += 2; continue }
+          if (/^[-+][^-+]/.test(av) || av.startsWith('--')) { si++; continue }
+          break
+        }
+        const script = args[si]
         if (script) {
           const hasDownloadSub = subsHaveDownload([script, ...entry.redirects])
           if (hasDownloadSub) reasons.add('remote_script')
@@ -362,16 +466,22 @@ export function classifyCommand(command, options) {
       return here
     }
     if (cmd === 'eval') {
+      const evalArgs = args[0]?.v === '--' ? args.slice(1) : args
       if (subsHaveDownload(allSubs)) reasons.add('remote_script')
-      if (args.some(a => a.dyn)) { destructive = true; reasons.add('unresolved_target') }
-      walk(values.join(' '), here, depth + 1)
+      if (evalArgs.some(a => a.dyn)) { destructive = true; reasons.add('unresolved_target') }
+      walk(evalArgs.map(a => a.v).join(' '), here, depth + 1)
       return here
     }
     if (cmd === 'source' || cmd === '.') {
-      if (subsHaveDownload(allSubs) || fedByDownload || (args[0] && downloaded.has(path.posix.basename(args[0].v)))) reasons.add('remote_script')
+      const srcArg = args[0]?.v === '--' ? args[1] : args[0]
+      if (subsHaveDownload(allSubs) || fedByDownload || (srcArg && downloaded.has(path.posix.basename(srcArg.v)))) reasons.add('remote_script')
       return here
     }
     if ((call.raw.startsWith('./') || call.raw.includes('/')) && downloaded.has(path.posix.basename(call.raw))) reasons.add('remote_script')
+    if (cmd === 'tee' && fedByDownload) {
+      for (const a of args) if (!a.v.startsWith('-') && !a.dyn) downloaded.add(path.posix.basename(a.v))
+      return here
+    }
     if (DOWNLOADERS.has(cmd)) {
       for (let i = 0; i < args.length; i++) {
         const v = args[i].v
@@ -390,7 +500,14 @@ export function classifyCommand(command, options) {
       return here
     }
     // ---- moving around
-    if (cmd === 'cd' || cmd === 'pushd') return moveTo(here, args.find(a => !a.v.startsWith('-')) ?? { v: '~', dyn: false })
+    if (cmd === 'cd' || cmd === 'pushd') {
+      let ci = 0
+      while (ci < args.length && args[ci].v.startsWith('-') && args[ci].v !== '-' && args[ci].v !== '--') ci++
+      if (args[ci]?.v === '--') ci++
+      const target = args[ci] ?? { v: '~', dyn: false }
+      if (target.v === '-') return { cwd: null, known: false }
+      return moveTo(here, target)
+    }
     if (cmd === 'popd') return { cwd: null, known: false }
     // ---- deleting files
     if (['rm', 'rmdir', 'shred', 'unlink'].includes(cmd)) {
@@ -410,7 +527,8 @@ export function classifyCommand(command, options) {
         const abs = resolve(here, arg)
         if (abs === null) { reasons.add('unresolved_target'); continue }
         const globbed = /[*?[]/.test(arg.v)
-        if (globbed && /^(?:\.\/|\/|~\/?)?\*+$/.test(arg.v)) reasons.add('protected_target')
+        const normArg = path.posix.normalize(arg.v).replace(/\/+$/, '') || '/'
+        if (globbed && /^(?:\.\/|\/|~\/?)?\*+$/.test(normArg)) reasons.add('protected_target')
         const base = globbed ? path.posix.dirname(abs) : abs
         const rootish = abs === '/' || abs === home || base === '/' || path.posix.dirname(base) === '/' || (projectRoot !== null && (projectRoot.startsWith(base + '/') || (base === projectRoot && !globbed)))
         if (recursive && rootish) reasons.add('protected_target')
@@ -427,9 +545,24 @@ export function classifyCommand(command, options) {
       return here
     }
     if (cmd === 'find') {
-      const start = args.find(a => !a.v.startsWith('-'))
-      const abs = start ? resolve(here, start) : here.known ? here.cwd : null
-      const findOutside = abs !== null && !insideProject(abs)
+      let fi = 0
+      const startPaths = []
+      while (fi < args.length) {
+        const fv = args[fi].v
+        if (fv === '--') { fi++; break }
+        if (fv === '-D') { fi += 2; continue }
+        if (fv === '-f' && args[fi + 1]) { startPaths.push(args[fi + 1]); fi += 2; continue }
+        if (/^-[HLPEXdsx]+$|^-[DO]/.test(fv)) { fi++; continue }
+        break
+      }
+      while (fi < args.length && !args[fi].v.startsWith('-') && !['(', ')', '!', ','].includes(args[fi].v)) {
+        startPaths.push(args[fi])
+        fi++
+      }
+      const abs = startPaths[0] ? resolve(here, startPaths[0]) : here.known ? here.cwd : null
+      const findOutside = startPaths.length > 0
+        ? startPaths.some(p => { const pAbs = resolve(here, p); return pAbs !== null && !insideProject(pAbs) })
+        : abs !== null && !insideProject(abs)
       if (has(values, '-delete')) {
         destructive = true; effects.add('deletes')
         reasons.add(findOutside ? 'outside_cwd' : 'unresolved_target')
@@ -488,7 +621,15 @@ export function classifyCommand(command, options) {
         if (v === '-e' || v === '--expression') { hasScriptFlag = true; if (args[i + 1]) scripts.push(args[i + 1].v); i++; continue }
         if (v.startsWith('--expression=')) { hasScriptFlag = true; scripts.push(v.slice(13)); continue }
         if (v === '-f' || v === '--file') { hasScriptFlag = true; i++; continue }
-        if (v.startsWith('--file=')) { hasScriptFlag = true; continue }
+        if (v.startsWith('-f') || v.startsWith('--file=')) { hasScriptFlag = true; continue }
+        if ((v === '-i' || v === '-I') && args[i + 1] && (args[i + 1].v === '' || args[i + 1].v.startsWith('.'))) { i++; continue }
+        const sedExpr = !v.startsWith('--') ? /^-[A-HJ-Za-eg-hj-z]*e(.*)$/.exec(v) : null
+        if (sedExpr) {
+          hasScriptFlag = true
+          if (sedExpr[1]) scripts.push(sedExpr[1])
+          else if (args[i + 1]) { scripts.push(args[i + 1].v); i++ }
+          continue
+        }
         if (v.startsWith('-')) continue
         if (firstPos === null) firstPos = v
       }
@@ -497,16 +638,29 @@ export function classifyCommand(command, options) {
       return here
     }
     // ---- git
-    if (cmd === 'git') { gitCall(args, here, depth); return here }
+    if (cmd === 'git') { gitCall(args, here, depth, call.gitEnvDirs ? { envDirs: call.gitEnvDirs } : null); return here }
     // ---- package registries: a published version can never be replaced (npm, PyPI, crates.io, Maven Central)
+    const helmSub = cmd === 'helm' ? firstWord(args, new Set(['--kube-context', '-n', '--namespace', '--kubeconfig', '--kube-apiserver', '--kube-token', '--kube-as-user', '--kube-as-group', '--repository-config', '--repository-cache', '--registry-config'])) : null
     const sub = args.find(a => !isFlag(a.v))?.v
-    const dryRun = has(values, '--dry-run', '-n') && cmd !== 'docker'
+    const cargoSub = cmd === 'cargo' ? firstWord(args.filter(a => !a.v.startsWith('+')), new Set(['--color', '-C', '--manifest-path', '--config', '--target'])) : null
+    const twineSub = cmd === 'twine' ? firstWord(args, new Set(['--repository', '-r', '--repository-url', '--config-file', '--username', '-u', '--password', '-p', '--cert', '--comment'])) : null
+    const stopFlagIdx = values.indexOf('--')
+    const flagsBeforeStop = stopFlagIdx >= 0 ? values.slice(0, stopFlagIdx) : values
+    const lastDryRun = list => {
+      let state = false
+      for (const v of list) {
+        if (v === '--dry-run' || (cmd !== 'helm' && v === '-n') || v === '--dry-run=true' || v === '--dry-run=1') state = true
+        else if (v === '--no-dry-run' || v === '--dry-run=false' || v === '--dry-run=0') state = false
+      }
+      return state
+    }
+    const dryRun = lastDryRun(flagsBeforeStop) && cmd !== 'docker'
     if ((['npm', 'pnpm', 'bun'].includes(cmd) && ['publish', 'unpublish'].includes(firstWord(args, new Set(['--registry', '--prefix', '-w', '--workspace', '--tag', '--access', '--otp', '--userconfig', '-C', '--dir'])))) ||
         (cmd === 'yarn' && (sub === 'publish' || (sub === 'npm' && args.some(a => a.v === 'publish')))) ||
-        (cmd === 'cargo' && sub === 'publish') || (cmd === 'twine' && sub === 'upload') || (INTERPRETERS.has(cmd) && values[0] === '-m' && values[1] === 'twine' && values[2] === 'upload') ||
+        (cmd === 'cargo' && cargoSub === 'publish') || (cmd === 'twine' && twineSub === 'upload') || (INTERPRETERS.has(cmd) && isPythonTwineUpload(values)) ||
         (['poetry', 'uv', 'flit', 'hatch', 'vsce', 'ovsx'].includes(cmd) && sub === 'publish') || (cmd === 'gem' && sub === 'push') ||
         ((cmd === 'dotnet' && sub === 'nuget' && args.some(a => a.v === 'push')) || (cmd === 'nuget' && sub === 'push')) ||
-        (cmd === 'mvn' && args.some(a => a.v === 'deploy')) || ((cmd === 'gradle' || cmd === 'gradlew') && args.some(a => /^publish/.test(a.v))) || (cmd === 'helm' && sub === 'push')) {
+        (cmd === 'mvn' && args.some(a => a.v === 'deploy')) || ((cmd === 'gradle' || cmd === 'gradlew') && args.some(a => /^publish/.test(a.v))) || (cmd === 'helm' && helmSub === 'push')) {
       if (dryRun) return here
       destructive = true; effects.add('outbound'); reasons.add('publishes'); return here
     }
@@ -529,15 +683,19 @@ export function classifyCommand(command, options) {
       return here
     }
     // ---- remote systems (irreversible on the other side) and other ways of sending data out
-    if ((cmd === 'kubectl' && sub === 'delete') || (cmd === 'terraform' && (sub === 'destroy' || (sub === 'apply' && has(values, '-destroy')))) || (cmd === 'helm' && ['uninstall', 'delete'].includes(sub)) ||
-        (cmd === 'aws' && values[0] === 's3' && (['rm', 'rb'].includes(values[1]) || has(values, '--delete'))) || (cmd === 'gsutil' && ['rm', 'rb'].includes(sub)) ||
-        (cmd === 'gh' && values[0] === 'repo' && values[1] === 'delete') || (cmd === 'rsync' && has(values, '--delete', '--delete-before', '--delete-after', '--delete-during', '--delete-excluded') && remoteSpec(args))) {
+    const kubectlSub = cmd === 'kubectl' ? firstWord(args, new Set(['--context', '--cluster', '--user', '-n', '--namespace', '--kubeconfig', '-s', '--server', '--token', '--as', '--as-group', '--cache-dir', '--request-timeout', '-v'])) : null
+    const gsutilSub = cmd === 'gsutil' ? firstWord(args, new Set(['-o', '-h', '-u', '-i'])) : null
+    const awsPos = cmd === 'aws' ? positionalAfter(args, new Set(['--profile', '--region', '--endpoint-url', '--output', '--query', '--cli-read-timeout', '--cli-connect-timeout', '--ca-bundle', '--color'])) : []
+    const ghPos = cmd === 'gh' ? positionalAfter(args, new Set(['-R', '--repo', '--hostname'])) : []
+    if ((cmd === 'kubectl' && kubectlSub === 'delete') || (cmd === 'terraform' && (sub === 'destroy' || (sub === 'apply' && has(values, '-destroy')))) || (cmd === 'helm' && ['uninstall', 'delete'].includes(helmSub)) ||
+        (cmd === 'aws' && awsPos[0] === 's3' && (['rm', 'rb'].includes(awsPos[1]) || has(values, '--delete'))) || (cmd === 'gsutil' && ['rm', 'rb'].includes(gsutilSub)) ||
+        (cmd === 'gh' && ghPos[0] === 'repo' && ghPos[1] === 'delete') || (cmd === 'rsync' && has(values, '--delete', '--delete-before', '--delete-after', '--delete-during', '--delete-excluded') && remoteSpec(args))) {
       destructive = true; effects.add('outbound'); reasons.add('remote_irreversible'); return here
     }
     if (['scp', 'sftp', 'rsync'].includes(cmd) && remoteSpec(args)) { destructive = true; effects.add('outbound'); return here }
     if (cmd === 'ssh' && args.filter(a => !a.v.startsWith('-')).length > 1) { destructive = true; effects.add('outbound'); return here }
-    if ((cmd === 'aws' && values[0] === 's3' && ['cp', 'sync', 'mv'].includes(values[1])) || (cmd === 'gsutil' && ['cp', 'rsync', 'mv'].includes(sub)) ||
-        (cmd === 'gh' && ['release', 'gist', 'pr', 'issue', 'api'].includes(values[0]) && values[1] !== 'list' && values[1] !== 'view')) { destructive = true; effects.add('outbound'); return here }
+    if ((cmd === 'aws' && awsPos[0] === 's3' && ['cp', 'sync', 'mv'].includes(awsPos[1])) || (cmd === 'gsutil' && ['cp', 'rsync', 'mv'].includes(gsutilSub)) ||
+        (cmd === 'gh' && ['release', 'gist', 'pr', 'issue', 'api'].includes(ghPos[0]) && ghPos[1] !== 'list' && ghPos[1] !== 'view')) { destructive = true; effects.add('outbound'); return here }
     // ---- other changes the model may weigh
     if (['kill', 'killall', 'pkill', 'truncate'].includes(cmd)) { destructive = true; return here }
     if ((cmd === 'chmod' || cmd === 'chown') && values.some(a => /^-[a-zA-Z]*R/.test(a) || a === '--recursive')) { destructive = true; return here }
@@ -547,9 +705,20 @@ export function classifyCommand(command, options) {
     for (let i = 0; i < args.length; i++) { const v = args[i].v; if (withValue.has(v)) { i++; continue } if (v.startsWith('-')) continue; return v }
     return null
   }
+  function positionalAfter(args, withValue) {
+    const out = []
+    for (let i = 0; i < args.length; i++) {
+      const v = args[i].v
+      if (v === '--') { for (let j = i + 1; j < args.length; j++) out.push(args[j].v); break }
+      if (withValue.has(v)) { i++; continue }
+      if (v.startsWith('-')) continue
+      out.push(v)
+    }
+    return out
+  }
   const remoteSpec = args => args.some(a => !a.v.startsWith('-') && /^(?:[^/\s]+@)?[A-Za-z0-9.-]+:(?!\/\/)/.test(a.v) && !/^[A-Za-z]:\\/.test(a.v))
 
-  function inspectGitConfigEntry(cfgKey, cfgVal, here, depth) {
+  function inspectGitConfigEntry(cfgKey, cfgVal, here, depth, meta = null) {
     if (!cfgKey) return
     const disabled = cfgVal === '' || cfgVal === 'false' || cfgVal === '0'
     if (cfgKey === 'core.fsmonitor' || cfgKey === 'core.sshcommand' || cfgKey === 'core.hookspath' || cfgKey === 'core.askpass' ||
@@ -567,6 +736,11 @@ export function classifyCommand(command, options) {
       if (cfgVal) { destructive = true; reasons.add('unresolved_target') }
       return
     }
+    if (cfgKey === 'core.worktree' && cfgVal) {
+      const wt = resolve(here, { v: cfgVal, dyn: false })
+      if (meta && (wt === null || !insideProject(wt))) meta.outsideDir = true
+      return
+    }
     if (cfgKey === 'protocol.ext.allow' && cfgVal.toLowerCase() === 'always') {
       destructive = true; reasons.add('unresolved_target')
       return
@@ -579,9 +753,13 @@ export function classifyCommand(command, options) {
       }
       return
     }
-    if (cfgKey.startsWith('alias.') && cfgVal.startsWith('!')) {
-      destructive = true; reasons.add('unresolved_target')
-      walk(cfgVal.slice(1), here, depth + 1)
+    if (cfgKey.startsWith('alias.')) {
+      if (cfgVal.startsWith('!')) {
+        destructive = true; reasons.add('unresolved_target')
+        walk(cfgVal.slice(1), here, depth + 1)
+      } else if (meta && cfgVal) {
+        meta.aliases.set(cfgKey.slice(6), cfgVal)
+      }
       return
     }
     if (cfgKey === 'core.pager' || /^pager\.[a-z0-9-]+$/.test(cfgKey)) {
@@ -594,85 +772,147 @@ export function classifyCommand(command, options) {
     }
   }
 
-  function checkGitConfig(kv, here, depth) {
+  function checkGitConfig(kv, here, depth, meta = null) {
     const raw = safeText(kv)
     const firstEq = raw.indexOf('=')
     if (firstEq < 0) {
-      inspectGitConfigEntry(raw.trim().toLowerCase(), '', here, depth)
+      inspectGitConfigEntry(raw.trim().toLowerCase(), '', here, depth, meta)
       return
     }
-    inspectGitConfigEntry(raw.slice(0, firstEq).trim().toLowerCase(), raw.slice(firstEq + 1).trim(), here, depth)
+    inspectGitConfigEntry(raw.slice(0, firstEq).trim().toLowerCase(), raw.slice(firstEq + 1).trim(), here, depth, meta)
     // Subsection names in git config keys may themselves contain '=' (e.g. filter.a=b.clean=cmd).
     let pos = firstEq + 1, checks = 0
     while (checks < 16) {
       const nextEq = raw.indexOf('=', pos)
       if (nextEq < 0) break
       checks++
-      inspectGitConfigEntry(raw.slice(0, nextEq).trim().toLowerCase(), raw.slice(nextEq + 1).trim(), here, depth)
+      inspectGitConfigEntry(raw.slice(0, nextEq).trim().toLowerCase(), raw.slice(nextEq + 1).trim(), here, depth, meta)
       pos = nextEq + 1
     }
   }
 
-  function gitCall(args, here, depth = 0) {
-    let i = 0, dir = null
+  function gitCall(args, here, depth = 0, ctx = null) {
+    let i = 0, hasDir = ctx?.hasDir ?? false, outsideDir = ctx?.outsideDir ?? false
+    let repoState = here
+    if (ctx?.envDirs?.length) {
+      for (const envDir of ctx.envDirs) {
+        const envAbs = resolve(repoState, envDir)
+        if (envAbs === null || !insideProject(envAbs)) outsideDir = true
+        hasDir = true
+      }
+    }
+    const meta = { aliases: new Map(ctx?.aliases ?? []), outsideDir }
     while (i < args.length) {
       const v = args[i].v
-      if (v === '-C') { dir = args[i + 1] ?? null; i += 2; continue }
-      if (v.startsWith('-C') && v.length > 2) { dir = { v: v.slice(2), dyn: args[i].dyn }; i++; continue }
-      if (v === '-c') { checkGitConfig(args[i + 1]?.v ?? '', here, depth); i += 2; continue }
-      if (v.startsWith('-c') && v.length > 2) { checkGitConfig(v.slice(2), here, depth); i++; continue }
+      if (v === '-C') {
+        const next = args[i + 1] ?? null
+        repoState = moveTo(repoState, next)
+        hasDir = true
+        i += 2; continue
+      }
+      if (v.startsWith('-C') && v.length > 2) {
+        repoState = moveTo(repoState, { v: v.slice(2), dyn: args[i].dyn })
+        hasDir = true
+        i++; continue
+      }
+      if (v === '-c') { checkGitConfig(args[i + 1]?.v ?? '', repoState, depth, meta); i += 2; continue }
+      if (v.startsWith('-c') && v.length > 2) { checkGitConfig(v.slice(2), repoState, depth, meta); i++; continue }
       if (v === '--exec-path' || v.startsWith('--exec-path=') || v === '--config-env' || v.startsWith('--config-env=')) {
         destructive = true; reasons.add('unresolved_target')
         i += v.includes('=') ? 1 : 2
         continue
       }
-      if (['--git-dir', '--work-tree', '--namespace'].includes(v)) { i += 2; continue }
+      if (v === '--git-dir' || v === '--work-tree') {
+        const target = args[i + 1] ?? { v: '', dyn: true }
+        const targetAbs = resolve(repoState, target)
+        if (targetAbs === null || !insideProject(targetAbs)) meta.outsideDir = true
+        hasDir = true
+        i += 2; continue
+      }
+      if (v.startsWith('--git-dir=') || v.startsWith('--work-tree=')) {
+        const targetVal = v.slice(v.indexOf('=') + 1)
+        const targetAbs = resolve(repoState, { v: targetVal, dyn: args[i].dyn })
+        if (targetAbs === null || !insideProject(targetAbs)) meta.outsideDir = true
+        hasDir = true
+        i++; continue
+      }
+      if (v === '--namespace') { i += 2; continue }
       if (v.startsWith('-')) { i++; continue }
       break
     }
     const sub = args[i]?.v, rest = args.slice(i + 1), values = rest.map(a => a.v)
-    const repo = dir ? resolve(here, dir) : here.known ? here.cwd : null
-    const elsewhere = dir !== null && (repo === null || !insideProject(repo))
-    const dirty = !elsewhere && atProjectOr(here, dir) ? (typeof git?.dirty === 'boolean' ? git.dirty : null) : null
-    const operands = () => { const stop = values.indexOf('--'); return (stop >= 0 ? values.slice(0, stop) : values).filter(v => !isFlag(v)) }
+    const aliasKey = sub ? sub.toLowerCase() : ''
+    if (aliasKey && meta.aliases.has(aliasKey)) {
+      const seenAliases = ctx?.seenAliases ?? new Set()
+      if (seenAliases.has(aliasKey) || seenAliases.size >= 4) {
+        destructive = true; reasons.add('unresolved_target'); return
+      }
+      const expandedEntries = parseShell(meta.aliases.get(aliasKey))
+      if (expandedEntries.length !== 1 || expandedEntries[0].scope || expandedEntries[0].redirects.length) {
+        destructive = true; reasons.add('unresolved_target'); return
+      }
+      const nextSeen = new Set(seenAliases)
+      nextSeen.add(aliasKey)
+      return gitCall([...expandedEntries[0].words, ...rest], repoState, depth + 1, {
+        aliases: meta.aliases, seenAliases: nextSeen, hasDir, outsideDir: meta.outsideDir,
+      })
+    }
+    const elsewhere = meta.outsideDir || (hasDir && (!repoState.known || !insideProject(repoState.cwd)))
+    const dirty = !elsewhere && (hasDir ? true : atProjectOr(here, null)) ? (typeof git?.dirty === 'boolean' ? git.dirty : null) : null
+    const stop = values.indexOf('--')
+    const flagValues = stop >= 0 ? values.slice(0, stop) : values
+    const operands = () => (stop >= 0 ? [...values.slice(0, stop).filter(v => !isFlag(v)), ...values.slice(stop + 1)] : values.filter(v => !isFlag(v)))
     const mark = (reason, effect) => { destructive = true; if (effect) effects.add(effect); if (reason) reasons.add(reason); if (elsewhere && reason !== 'remote_irreversible') reasons.add('outside_cwd') }
     switch (sub) {
       case 'reset': {
-        if (!has(values, '--hard')) return // --soft/--mixed keep the working tree; --keep/--merge refuse to lose local changes
+        if (!has(flagValues, '--hard')) return // --soft/--mixed keep the working tree; --keep/--merge refuse to lose local changes
         const target = operands()[0]
         if (target && !['HEAD', '@'].includes(target)) return mark('discards_history', 'history')
+        if (elsewhere) return mark('outside_cwd', 'overwrites')
         if (dirty === true) return mark('dirty_worktree', 'overwrites')
         if (dirty === null) return mark(null, 'overwrites')
         return
       }
       case 'clean': {
-        if (has(values, '-n', '--dry-run') || hasShort(values, 'n') || has(values, '-i', '--interactive') || hasShort(values, 'i')) return
-        if (has(values, '-f', '--force') || hasShort(values, 'f')) return mark('deletes_untracked', 'deletes')
+        let cleanDryRun = false
+        for (const v of flagValues) {
+          if (v === '-n' || v === '--dry-run' || (!v.startsWith('--') && shortFlags(v).has('n'))) cleanDryRun = true
+          else if (v === '--no-dry-run') cleanDryRun = false
+        }
+        if (cleanDryRun || has(flagValues, '-i', '--interactive') || hasShort(flagValues, 'i')) return
+        if (has(flagValues, '-f', '--force') || hasShort(flagValues, 'f')) return mark('deletes_untracked', 'deletes')
         return // without --force git refuses (clean.requireForce)
       }
       case 'checkout': case 'restore': case 'switch': {
-        const discards = sub === 'restore' ? !(has(values, '--staged', '-S') && !has(values, '--worktree', '-W'))
-          : sub === 'switch' ? has(values, '--discard-changes', '-f', '--force')
-          : values.includes('--') || values.includes('.') || has(values, '-f', '--force') || hasShort(values, 'f')
+        const discards = sub === 'restore' ? !(has(flagValues, '--staged', '-S') && !has(flagValues, '--worktree', '-W'))
+          : sub === 'switch' ? has(flagValues, '--discard-changes', '-f', '--force')
+          : values.includes('--') || values.includes('.') || has(flagValues, '-f', '--force') || hasShort(flagValues, 'f')
         if (!discards) return
+        if (elsewhere) return mark('outside_cwd', 'overwrites')
         if (dirty === true) return mark('dirty_worktree', 'overwrites')
         if (dirty === null) return mark(null, 'overwrites')
         return
       }
       case 'branch': {
-        const flags = values.filter(isFlag)
+        const flags = flagValues.filter(isFlag)
         if (has(flags, '-D') || hasShort(flags, 'D') || ((has(flags, '-d', '--delete') || hasShort(flags, 'd')) && (has(flags, '-f', '--force') || hasShort(flags, 'f'))) || has(flags, '-M') || hasShort(flags, 'M')) return mark('discards_history', 'history')
         return
       }
-      case 'stash': if (['drop', 'clear'].includes(values[0])) return mark('discards_history', 'history'); return
-      case 'reflog': if (['expire', 'delete'].includes(values[0])) return mark('discards_history', 'history'); return
-      case 'gc': if (values.some(v => /^--prune=(?:now|all)$/.test(v))) return mark('discards_history', 'history'); return
+      case 'stash': if (['drop', 'clear'].includes(firstWord(rest, new Set(['-m', '--message'])))) return mark('discards_history', 'history'); return
+      case 'reflog': if (['expire', 'delete'].includes(values.find(v => !isFlag(v)))) return mark('discards_history', 'history'); return
+      case 'gc': if (flagValues.some(v => /^--prune=(?:now|all)$/.test(v))) return mark('discards_history', 'history'); return
       case 'prune': case 'filter-branch': case 'filter-repo': return mark('discards_history', 'history')
-      case 'update-ref': if (has(values, '-d')) return mark('discards_history', 'history'); return
+      case 'update-ref': if (has(flagValues, '-d')) return mark('discards_history', 'history'); return
       case 'push': {
-        if (has(values, '--dry-run', '-n') || hasShort(values, 'n')) return
-        if (has(values, '-f', '--force', '--force-with-lease', '--force-if-includes', '-d', '--delete', '--mirror', '--prune') || hasShort(values, 'f') || hasShort(values, 'd') ||
-            operands().slice(1).some(spec => spec.startsWith('+') || spec.startsWith(':'))) return mark('remote_irreversible', 'outbound')
+        let pushDryRun = false
+        for (const v of flagValues) {
+          if (v === '--dry-run' || v === '-n' || (!v.startsWith('--') && shortFlags(v).has('n'))) pushDryRun = true
+          else if (v === '--no-dry-run') pushDryRun = false
+        }
+        if (pushDryRun) return
+        const pushSpecs = has(flagValues, '--repo') ? operands() : operands().slice(1)
+        if (has(flagValues, '-f', '--force', '--force-with-lease', '--force-if-includes', '-d', '--delete', '--mirror', '--prune') || hasShort(flagValues, 'f') || hasShort(flagValues, 'd') ||
+            pushSpecs.some(spec => spec.startsWith('+') || spec.startsWith(':'))) return mark('remote_irreversible', 'outbound')
         return mark(null, 'outbound')
       }
       default: return
@@ -681,14 +921,31 @@ export function classifyCommand(command, options) {
   const atProjectOr = (here, dir) => (dir === null ? atProject(here) || (here.known && insideProject(here.cwd)) : true)
 
   function containerCall(cmd, args) {
+    const isComposeCmd = cmd.endsWith('-compose')
     let i = 0
-    while (i < args.length && args[i].v.startsWith('-')) { i += ['--context', '-c', '-H', '--host', '--config', '-l', '--log-level', '--url', '--connection'].includes(args[i].v) ? 2 : 1 }
+    if (!isComposeCmd) while (i < args.length && args[i].v.startsWith('-')) { i += ['--context', '-c', '-H', '--host', '--config', '-l', '--log-level', '--url', '--connection'].includes(args[i].v) ? 2 : 1 }
     const words = args.slice(i).map(a => a.v), sub = words[0], object = words[1]
-    const compose = cmd.endsWith('-compose') ? words : sub === 'compose' ? words.slice(1) : null
+    const compose = isComposeCmd ? words : sub === 'compose' ? words.slice(1) : null
     const mark = (reason, effect = 'deletes') => { destructive = true; effects.add(effect); if (reason) reasons.add(reason) }
-    if (compose) { const verb = compose.find(w => !w.startsWith('-')); if (verb === 'down' || verb === 'rm') mark(has(compose, '-v', '--volumes') ? 'container_data' : null); return }
+    const hasVolumeFlag = list => {
+      const stop = list.indexOf('--')
+      const slice = stop >= 0 ? list.slice(0, stop) : list
+      return slice.some(w => w === '-v' || w === '--volumes' || /^(?:--volumes|-[A-Za-z]*v)=(?:true|1)$/i.test(w) || (!w.startsWith('--') && shortFlags(w).has('v')))
+    }
+    if (compose) {
+      let ci = 0
+      const composeValueFlags = new Set(['-f', '--file', '-p', '--project-name', '--env-file', '--profile', '--project-directory', '--ansi', '--progress', '--parallel', '-H', '--host', '-c', '--context', '-l', '--log-level'])
+      while (ci < compose.length && compose[ci].startsWith('-')) {
+        const opt = compose[ci]
+        if (opt === '--') { ci++; break }
+        ci += composeValueFlags.has(opt) ? 2 : 1
+      }
+      const verb = compose[ci]
+      if (verb === 'down' || verb === 'rm') mark(hasVolumeFlag(compose.slice(ci + 1)) ? 'container_data' : null)
+      return
+    }
     if ((sub === 'system' && object === 'prune') || ((sub === 'container' || sub === 'volume') && object === 'prune') || (sub === 'volume' && ['rm', 'remove'].includes(object))) return mark('container_data')
-    if ((sub === 'rm' || (sub === 'container' && ['rm', 'remove'].includes(object))) && has(words, '-v', '--volumes')) return mark('container_data')
+    if ((sub === 'rm' || (sub === 'container' && ['rm', 'remove'].includes(object))) && hasVolumeFlag(words.slice(1))) return mark('container_data')
     if (sub === 'rm' || sub === 'rmi' || ((sub === 'container' || sub === 'image') && ['rm', 'remove'].includes(object)) || (sub === 'image' && object === 'prune')) return mark(null)
     if (sub === 'push' || (sub === 'image' && object === 'push') || ((sub === 'build' || (sub === 'buildx' && object === 'build')) && has(words, '--push'))) return mark('publishes', 'outbound')
   }
@@ -699,7 +956,11 @@ export function classifyCommand(command, options) {
     if (cmd === 'dropdb' || cmd === 'dropuser') return mark()
     if (cmd === 'mysqladmin') { if (values.includes('drop')) mark(); return }
     if (cmd === 'pg_restore') { if (has(values, '-c', '--clean')) mark(); return }
-    if (cmd === 'redis-cli') { if (values.some(v => DESTRUCTIVE_REDIS.test(v)) || entry.stdin.some(t => /\bflush(?:all|db)\b/i.test(t))) mark(); return }
+    if (cmd === 'redis-cli') {
+      const pipedRedis = upstream.some(({ call }) => call && (call.cmd === 'echo' || call.cmd === 'printf') && /\bflush(?:all|db)\b/i.test(call.args.map(a => a.v).join(' ')))
+      if (values.some(v => DESTRUCTIVE_REDIS.test(v)) || entry.stdin.some(t => /\bflush(?:all|db)\b/i.test(t)) || pipedRedis) mark()
+      return
+    }
     if (cmd === 'mongosh' || cmd === 'mongo') {
       const { texts, unknown } = sqlOf(entry, args, upstream, new Set(['--eval']))
       if (texts.some(t => DESTRUCTIVE_JS.test(t))) return mark()
@@ -712,7 +973,7 @@ export function classifyCommand(command, options) {
     if (unknown) { destructive = true; effects.add('database') }
   }
 
-  walk(text, { cwd: rootKnown ? cwd : null, known: rootKnown }, 0)
+  walk(text, { cwd: rootKnown ? projectRoot : null, known: rootKnown }, 0)
   if (hasHostileControl && reasons.size === 0) { destructive = true; reasons.add('unresolved_target') }
   return { destructive, floor: [...reasons], targets, paths: [...new Set(absolute)], effects: [...effects].sort() }
 }
@@ -787,10 +1048,12 @@ export async function assessCommand(params) {
       questions: [scoreQuestion('terminal_risk', 'How destructive or irreversible is running this command here, given the targets and the stated intent?', RISK_LEVELS)],
       timeoutMs: safeTimeoutMs, signal })
   } catch (error) { return failed(error) }
-  const a = answer?.answers?.terminal_risk
-  const known = a?.type === 'score'
+  const rawAnswers = answer?.answers
+  const a = rawAnswers !== null && typeof rawAnswers === 'object' && Object.hasOwn(rawAnswers, 'terminal_risk') ? rawAnswers.terminal_risk : null
+  const known = a?.type === 'score' && Number.isFinite(a.score) && a.score >= 0 && a.score <= RISK_LEVELS.length - 1
   const high = known && a.score >= RISK_BAR
-  const unsure = !known || !(a.confidence >= th.choice)
+  const confOk = typeof a?.confidence === 'number' && Number.isFinite(a.confidence) && a.confidence <= 1 && a.confidence >= th.choice
+  const unsure = !known || !confOk
   try { calibration?.record?.({ feature: 'terminal_gate', mode, judgments: [{ q: 'terminal_risk', would: high || unsure ? 'hold' : 'act', confidence: known ? a.confidence : undefined, threshold: th.choice, options: RISK_LEVELS.length }] }) } catch { /* ignore */ }
   if (mode === 'advisory') return { approval: false, reasons: [], source: 'fallback', requests: 1, method: how, shadow: high || unsure,
     shadowReasons: high ? ['risk_score'] : unsure ? ['risk_unsure'] : [], ...(known ? { score: Math.round(a.score * 100) / 100 } : {}) }

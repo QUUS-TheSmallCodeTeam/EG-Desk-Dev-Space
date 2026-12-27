@@ -1663,7 +1663,6 @@ test('11. Surface renderSpatialBriefBlockNode localizes flowNodeKind badges to K
     ['decision', '분기'],
     ['store', '저장'],
     ['agent', '에이전트'],
-    ['end', '완료'],
   ];
   for (const [kind, label] of expectedKinds) {
     const body = renderSpatialBriefBlockNode({
@@ -1677,6 +1676,13 @@ test('11. Surface renderSpatialBriefBlockNode localizes flowNodeKind badges to K
     assert.equal(pill.textContent, label);
     assert.equal(pill.getAttribute('data-flow-kind'), kind);
   }
+  const lastBox = renderSpatialBriefBlockNode({
+    isFlowSubNode: true,
+    flowNodeKind: 'end',
+    summary: '12월 24일까지',
+    block: { type: 'flow', activeFlowNode: { kind: 'end', group: '구매' } },
+  }, { doc });
+  assert.deepEqual([...lastBox.querySelectorAll('.egd-brief-spatial-pill')].map(p => p.textContent), ['구매'], 'the last box of a drawing does not say it is done');
 
   const compareBody = renderSpatialBriefBlockNode({
     isFlowSubNode: false,

@@ -1,5 +1,5 @@
 // CTX-03 자료 추천 settings (D-R2) on the screen side: the Settings section,
-// the tray's '추천 안 함' entry and the signals the resolver receives.
+// and the signals the resolver receives.
 // No bridge, network or Firefox: the helper resolver is called directly.
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -30,21 +30,14 @@ test('the inferred D-R2 default matches the helper: always suggest, empty never-
     [['always', '항상 추천 (기본)', true], ['firstMessage', '첫 메시지에서만', false], ['off', '추천 끄기', false]])
 })
 
-test('entries from typed text and from suggestion cards use the helper accepted shapes', () => {
+test('entries from typed text use the helper accepted shapes', () => {
   assert.deepEqual(Settings.neverSuggestEntryFromInput(' Bank.Example.com '), { entry: { kind: 'site', host: 'bank.example.com' } })
   assert.deepEqual(Settings.neverSuggestEntryFromInput('https://www.bank.example.com/login?x=1'), { entry: { kind: 'site', host: 'bank.example.com' } })
   assert.deepEqual(Settings.neverSuggestEntryFromInput('/Users/me/private/'), { entry: { kind: 'folder', path: '/Users/me/private' } })
   for (const bad of ['', 'not a host', 'http://', 'a\u0000b', 'bank.example.com/path']) assert.deepEqual(Settings.neverSuggestEntryFromInput(bad), { error: 'invalid' }, bad)
-  assert.deepEqual(Settings.neverSuggestEntryForSource({ kind: 'browser', url: 'https://mail.example.org/inbox' }), { kind: 'site', host: 'mail.example.org' })
-  assert.equal(Settings.neverSuggestEntryForSource({ kind: 'browser', url: 'about:blank' }), null)
-  assert.deepEqual(Settings.neverSuggestEntryForSource({ kind: 'file', folderPath: '/work/secret' }), { kind: 'folder', path: '/work/secret' })
-  assert.equal(Settings.neverSuggestEntryForSource({ kind: 'file', folderPath: 'relative' }), null)
-  assert.equal(Settings.neverSuggestEntryForSource({ kind: 'board-element' }), null)
   // Every produced entry is accepted by the helper normalizer unchanged.
   const entries = [Settings.neverSuggestEntryFromInput('bank.example.com').entry, Settings.neverSuggestEntryFromInput('/Users/me/private').entry]
   assert.deepEqual(normalizeContextSuggest({ mode: 'always', neverSuggest: entries }).neverSuggest, entries)
-  assert.equal(Settings.neverSuggestActionLabel(entries[0]), 'bank.example.com 추천 안 함')
-  assert.equal(Settings.neverSuggestActionLabel(entries[1]), '이 폴더 추천 안 함')
 })
 
 test('list editing refuses duplicates and the 64-entry cap; folder and site matching', () => {

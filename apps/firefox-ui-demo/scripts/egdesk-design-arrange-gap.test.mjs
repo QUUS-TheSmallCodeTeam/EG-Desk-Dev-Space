@@ -168,7 +168,9 @@ test('surface: the flag is read only by arranging actions, and each of them fall
   // Every reader of the value, by the function it sits in.
   const uses = script.split('\n').map((line, i) => [i + 1, line]).filter(([, line]) => /arrangeGapUi|arrangeGapWorldNow|ArrangeGap\b/.test(line));
   // Round n (Main): ONTOLINK2's beside-the-chat placement for a memory window opened from a receipt is a new-window placement too, so it reads the gap (14).
-  assert.equal(uses.length, 14, uses.map(([n, line]) => `${n}: ${line.trim().slice(0, 80)}`).join('\n'));
+  // 2026-12-23: a web card opened behind (⌘-click) takes the free spot nearest its opener, so that search keeps the same gap from the cards around it (15).
+  assert.equal(uses.length, 15, uses.map(([n, line]) => `${n}: ${line.trim().slice(0, 80)}`).join('\n'));
+  assert.match(script, /const from = persistentEntityGeometry\(opener\), gap = Math\.ceil\(arrangeGapWorldNow\(\)\);/, 'and off it is the old 24');
   const tidy = cut('    const arrangeSelection = () => {', '    // --- [그룹으로 묶기]');
   assert.match(tidy, /visible: safeWorldBox\(\), obstacles,\n\s+\.\.\.\(typeof arrangeGapUi !== 'undefined' && arrangeGapUi != null \? \{ gap: arrangeGapWorldNow\(\) \} : \{\}\) \}\);/);
   const fresh = cut('  function resolveCanvasCardPlacement(kind, options = {}) {', '  // Cycle 12 (EGDeskWorkPlacement.sys.mjs).');

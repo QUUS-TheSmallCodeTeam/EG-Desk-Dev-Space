@@ -53,22 +53,21 @@ export const SIDE_DOCK_STACK_RESIZER_STEP = 0.05;
 export const SIDE_DOCK_STACK_RESIZER_SHIFT_STEP = 0.1;
 
 export const SIDE_DOCK_TEXT = Object.freeze({
-  panelLabel: '사이드 고정 패널',
+  panelLabel: '사이드 패널',
   tabsLabel: '고정된 패널 목록',
   splitterLabel: '사이드 패널 너비 조절',
   splitterTitle: '사이드 패널 너비 조절 (더블클릭: 기본 420px)',
-  pinButton: '사이드에 고정',
+  pinButton: '사이드 패널에 고정',
   pinButtonTitle: '오른쪽 사이드 패널에 1배 크기로 고정합니다',
   unpinButton: '캔버스로 보내기',
   unpinButtonTitle: '고정을 풀고 원래 캔버스 자리로 되돌립니다',
   popToCanvasButton: '캔버스로 꺼내기',
   popToCanvasTitle: '이 대화를 캔버스로 꺼내어 프로젝트 공간에서 봅니다',
-  sendToSideStackButton: '사이드 스택으로 보내기',
-  collapseButton: '접기',
-  collapseButtonTitle: '사이드 패널 접기 (⌘⇧\\)',
+  sendToSideStackButton: '사이드 패널에 고정',
   expandButton: '사이드 패널 열기',
   expandButtonTitle: '고정된 사이드 패널 펼치기 (⌘⇧\\)',
-  flipSideButton: '좌/우 전환',
+  flipSideToLeft: '왼쪽으로 옮기기',
+  flipSideToRight: '오른쪽으로 옮기기',
   flipSideToLeftTitle: '사이드 패널을 왼쪽으로 옮깁니다',
   flipSideToRightTitle: '사이드 패널을 오른쪽으로 옮깁니다',
   layoutToggleToStack: '스택 보기',
@@ -79,17 +78,17 @@ export const SIDE_DOCK_TEXT = Object.freeze({
   stackExpandTitle: '스택 카드 펼치기',
   stackResizerLabel: '스택 패널 높이 조절',
   stackResizerTitle: '스택 패널 높이 조절 (더블클릭: 균등 분할)',
-  stackSummaryPrefix: '사이드 스택',
+  stackSummaryPrefix: '사이드 패널',
   fileUnmountedLabel: '폴더 연결 전',
   tabUnpinTitle: '사이드 패널에서 내리기',
   closeTabTitle: '탭 닫기',
-  emptyTitle: '사이드 고정 패널',
-  emptyText: '자주 참고하는 창을 오른쪽에 1배 크기로 고정해 두고 캔버스와 함께 보세요.',
+  emptyTitle: '사이드 패널',
+  emptyText: '자주 참고하는 카드를 옆에 고정해 두고 책상과 함께 보세요.',
   quickActions: Object.freeze({
-    chat: '채팅 고정',
-    memo: '메모 고정',
-    ontology: '기억 지도 고정',
-    brief: '최신 브리프 보기',
+    chat: '대화 옆에 두기',
+    memo: '메모 옆에 두기',
+    ontology: '기억 지도 옆에 두기',
+    brief: 'Agent 브리프 보기',
   }),
   kindLabels: Object.freeze({
     chat: '대화',
@@ -531,9 +530,14 @@ export function createSideDock({
   readPref = () => null,
   writePref = () => {},
   onLayoutChange = () => {},
+  onCardLeft = null,
+  onLayoutChosen = null,
   onUnpinCard = () => {},
+  onCardOnDesk = () => {}, // after that: it lies on the Desk again (not when the window goes away)
+  onCardTravel = null,
   onRequestCanvasHost = () => doc.getElementById('egd-canvas-layer') || doc.documentElement,
   onCardLabel = null,
+  staysInPanel = () => false, // card => true: it has no way out by its tab (EGDESK_AGENT_SIDE_PLACE: the one conversation of the panel)
   quickActions = [],
 } = {}) {
   const viewportWidth = () => Number(win?.innerWidth) || Number(doc?.documentElement?.clientWidth) || 1440;
@@ -561,7 +565,6 @@ export function createSideDock({
   let layoutToggleBtn = null;
   let unpinBtn = null;
   let flipSideBtn = null;
-  let collapseBtn = null;
   let splitterEl = null;
   let collapsedTabEl = null;
   let dragState = null;
@@ -721,9 +724,10 @@ export function createSideDock({
     syncStackSummary();
     if (flipSideBtn) {
       const title = isLeft ? SIDE_DOCK_TEXT.flipSideToRightTitle : SIDE_DOCK_TEXT.flipSideToLeftTitle;
+      const label = isLeft ? SIDE_DOCK_TEXT.flipSideToRight : SIDE_DOCK_TEXT.flipSideToLeft;
       flipSideBtn.setAttribute?.('title', title);
-      flipSideBtn.setAttribute?.('aria-label', title);
-      flipSideBtn.setAttribute?.('aria-pressed', String(isLeft));
+      flipSideBtn.setAttribute?.('aria-label', label);
+      flipSideBtn.textContent = label;
     }
     if (splitterEl) {
       const maxWidth = clampSideDockWidth(SIDE_DOCK_MAX_WIDTH, viewportWidth());
@@ -826,6 +830,15 @@ export function createSideDock({
     } catch {}
   };
 
+  // An iframe or browser that is taken out and put back starts over (a running terminal ends); moveBefore keeps it alive.
+  const placeNode = (parent, node, before = null) => {
+    if (typeof parent.moveBefore === 'function' && parent.isConnected && node.isConnected) {
+      try { parent.moveBefore(node, before); return; } catch {}
+    }
+    if (before) parent.insertBefore(node, before);
+    else parent.appendChild(node);
+  };
+
   const syncStageChildOrder = (desired) => {
     if (!stageEl) return;
     const desiredSet = new Set(desired);
@@ -840,7 +853,7 @@ export function createSideDock({
       const existingAt = stageEl.children?.[i];
       if (existingAt === node) continue;
       if (typeof stageEl.insertBefore === 'function' && existingAt) {
-        stageEl.insertBefore(node, existingAt);
+        placeNode(stageEl, node, existingAt);
       } else {
         stageEl.appendChild(node);
       }
@@ -1104,12 +1117,14 @@ export function createSideDock({
     const tabNodes = visibleAll.map((entry, idx) => {
       const selected = entry.id === activeId;
       const inStack = visibleStackSet.has(entry.id);
+      const stays = !!entry.card && staysInPanel(entry.card) === true;
       const dismissEntry = () => {
+        if (stays) return;
         if (entry.card) unpinCard(entry.card, { focus: false });
         else removeTab(entry.id);
       };
       const closeLabel = entry.card ? SIDE_DOCK_TEXT.tabUnpinTitle : SIDE_DOCK_TEXT.closeTabTitle;
-      const closeBtn = el('button', {
+      const closeBtn = stays ? null : el('button', {
         type: 'button',
         class: 'egd-side-dock-tab-close',
         tabindex: '-1',
@@ -1212,6 +1227,7 @@ export function createSideDock({
         if (entry._stackPopBtn) {
           entry._stackPopBtn.hidden = !(entry.card && entry.kind === 'chat');
         }
+        entry._stackUnpinBtn.hidden = !!entry.card && staysInPanel(entry.card) === true;
         entry._stackUnpinBtn.setAttribute?.('title', closeLabel);
         entry._stackUnpinBtn.setAttribute?.('aria-label', closeLabel);
 
@@ -1237,7 +1253,10 @@ export function createSideDock({
           }
         }
         entry._stackBody.hidden = isItemCollapsed;
-        if (node.parentNode !== entry._stackBody) entry._stackBody.appendChild(node);
+        if (node.parentNode !== entry._stackBody) {
+          if (itemEl.parentNode !== stageEl && typeof itemEl.moveBefore === 'function') stageEl.appendChild(itemEl); // the new place has to be on the page to keep the card alive
+          placeNode(entry._stackBody, node);
+        }
         node.hidden = isItemCollapsed;
         node.classList?.toggle?.('egd-side-dock-active-pane', !isItemCollapsed);
 
@@ -1257,7 +1276,7 @@ export function createSideDock({
         const node = entry.card || entry.customNode;
         if (!node) continue;
         if (entry.card) clearPinnedCardInlineBox(entry.card);
-        if (node.parentNode !== stageEl) stageEl.appendChild(node);
+        if (node.parentNode !== stageEl) placeNode(stageEl, node);
         clearEntryStackWrapper(entry);
         node.hidden = true;
         node.classList?.toggle?.('egd-side-dock-active-pane', false);
@@ -1276,7 +1295,7 @@ export function createSideDock({
         if (!node) continue;
         if (entry.card) clearPinnedCardInlineBox(entry.card);
         const isActive = !hiddenTabIds.has(entry.id) && entry.id === activeId;
-        if (node.parentNode !== stageEl) stageEl.appendChild(node);
+        if (node.parentNode !== stageEl) placeNode(stageEl, node);
         clearEntryStackWrapper(entry);
         node.hidden = !isActive;
         node.classList?.toggle?.('egd-side-dock-active-pane', isActive);
@@ -1367,7 +1386,7 @@ export function createSideDock({
       onclick: (ev) => {
         if (layoutMode !== 'stack' || entries.length <= getStackVisibleIds().length) return;
         ev?.stopPropagation?.();
-        setLayoutMode('tabs', { persist: true });
+        chooseLayoutMode('tabs');
       },
       onkeydown: (ev) => {
         if (layoutMode !== 'stack' || entries.length <= getStackVisibleIds().length) return;
@@ -1375,7 +1394,7 @@ export function createSideDock({
         if (ev.key !== 'Enter' && ev.key !== ' ') return;
         ev.preventDefault();
         ev.stopPropagation();
-        setLayoutMode('tabs', { persist: true });
+        chooseLayoutMode('tabs');
       },
     });
 
@@ -1388,7 +1407,7 @@ export function createSideDock({
       data: { testid: 'side-dock-layout-toggle', layoutMode },
       onclick: (ev) => {
         ev.stopPropagation();
-        toggleLayoutMode();
+        chooseLayoutMode(layoutMode === 'stack' ? 'tabs' : 'stack');
       },
     }, layoutMode === 'stack' ? SIDE_DOCK_TEXT.layoutToggleToTabs : SIDE_DOCK_TEXT.layoutToggleToStack);
 
@@ -1410,36 +1429,18 @@ export function createSideDock({
       type: 'button',
       class: 'egd-side-dock-btn egd-side-dock-side-btn',
       title: side === 'left' ? SIDE_DOCK_TEXT.flipSideToRightTitle : SIDE_DOCK_TEXT.flipSideToLeftTitle,
-      'aria-label': SIDE_DOCK_TEXT.flipSideButton,
-      'aria-pressed': String(side === 'left'),
+      'aria-label': side === 'left' ? SIDE_DOCK_TEXT.flipSideToRight : SIDE_DOCK_TEXT.flipSideToLeft,
       data: { testid: 'side-dock-flip-side' },
       onclick: (ev) => {
         ev.stopPropagation();
         toggleSide();
       },
-    }, deskIcon('sidepanel', 'egd-ui-icon'));
-
-    collapseBtn = el('button', {
-      type: 'button',
-      class: 'egd-side-dock-btn egd-side-dock-collapse-btn',
-      title: SIDE_DOCK_TEXT.collapseButtonTitle,
-      'aria-label': SIDE_DOCK_TEXT.collapseButton,
-      data: { testid: 'side-dock-collapse' },
-      onclick: (ev) => {
-        ev.stopPropagation();
-        if (!hasTabs() && emptyOpen) {
-          closeEmpty();
-          return;
-        }
-        setCollapsed(true);
-        collapsedTabEl?.focus?.({ preventScroll: true });
-      },
-    }, deskIcon('chevron', 'egd-ui-icon'));
+    }, side === 'left' ? SIDE_DOCK_TEXT.flipSideToRight : SIDE_DOCK_TEXT.flipSideToLeft);
 
     const head = el('div', { class: 'egd-side-dock-head' },
       tabsEl,
       stackSummaryEl,
-      el('div', { class: 'egd-side-dock-actions egd-side-dock-controls' }, layoutToggleBtn, unpinBtn, flipSideBtn, collapseBtn),
+      el('div', { class: 'egd-side-dock-actions egd-side-dock-controls' }, layoutToggleBtn, unpinBtn, flipSideBtn),
     );
 
     const resolvedActions = Array.isArray(quickActions) ? quickActions.filter(a => a && typeof a.run === 'function') : [];
@@ -1505,8 +1506,41 @@ export function createSideDock({
   };
   win?.addEventListener?.('resize', onWindowResize);
 
-  function pinCard(card, { label = null, kind = null, activate = true, preferStack = false } = {}) {
+  function markPinButton(card, pinned) {
+    const button = card.querySelector?.('.egd-desk-window-pin-side');
+    button?.setAttribute?.('aria-pressed', String(pinned));
+    button?.setAttribute?.('title', pinned ? SIDE_DOCK_TEXT.unpinButtonTitle : SIDE_DOCK_TEXT.pinButtonTitle);
+  }
+
+  // Where the cards of the panel stand, for a host that takes a move into or out of the panel back.
+  function getPlace() {
+    return { ids: entries.map(entry => entry.id), activeId, layoutMode, collapsed, weights: { ...stackWeights }, folded: [...stackCollapsedIds] };
+  }
+
+  // Only what the move itself changed goes back: a layout the person chose since stays.
+  function restorePlace(id, from, to) {
+    const entry = findEntry(id);
+    if (entry && Array.isArray(to?.ids)) {
+      const after = to.ids.slice(to.ids.indexOf(entry.id) + 1);
+      entries.splice(entries.indexOf(entry), 1);
+      const next = entries.findIndex(item => after.includes(item.id));
+      entries.splice(next < 0 ? entries.length : next, 0, entry);
+      if (to.weights?.[entry.id] > 0) stackWeights[entry.id] = to.weights[entry.id];
+      if (to.folded?.includes(entry.id)) stackCollapsedIds.add(entry.id);
+    }
+    if (from?.layoutMode !== to?.layoutMode && layoutMode === from?.layoutMode) layoutMode = to.layoutMode;
+    const active = findEntry(to?.activeId);
+    if (active && !hiddenTabIds.has(active.id)) activeId = active.id;
+    if (getVisibleEntries().length && to?.ids?.length) collapsed = to.collapsed === true;
+    persistPrefs();
+    renderTabsAndStage();
+    notifyLayout('activate');
+  }
+
+  // `first`: before the cards that stand there. `unfold` false: a panel that is not open stays so. `travel` false: the card was not on the Desk before.
+  function pinCard(card, { label = null, kind = null, activate = true, preferStack = false, first = false, unfold = true, travel = true } = {}) {
     if (disposed || !card) return false;
+    const folded = !unfold && !isVisible();
     if (!restoring) cancelPendingRestore();
     ensureMounted();
     const existing = findEntry(card);
@@ -1515,7 +1549,7 @@ export function createSideDock({
       if (preferStack === true && getVisibleEntries().length >= 2 && layoutMode !== 'stack') {
         layoutMode = 'stack';
       }
-      collapsed = false;
+      collapsed = folded;
       persistPrefs();
       renderTabsAndStage();
       notifyLayout('activate');
@@ -1523,6 +1557,7 @@ export function createSideDock({
       return true;
     }
 
+    const arrive = restoring || !travel ? null : onCardTravel?.(card);
     const cardKind = kind || card.dataset?.deskWindowKind || (card.classList?.contains?.('egd-chat-card') ? 'chat' : 'card');
     if (card._deskWindowShell?.isCollapsed?.()) {
       try { card._deskWindowShell.setCollapsed(false, { quiet: true }); } catch {}
@@ -1532,7 +1567,7 @@ export function createSideDock({
     clearPinnedCardInlineBox(card);
     card.classList?.add?.('egd-side-dock-card');
     if (card.dataset) card.dataset.sideDockPinned = 'true';
-    card.querySelector?.('.egd-desk-window-pin-side')?.setAttribute?.('aria-pressed', 'true');
+    markPinButton(card, true);
 
     const hookLabel = typeof onCardLabel === 'function' ? onCardLabel(card, cardKind) : null;
     const rawResolvedLabel = label
@@ -1541,24 +1576,27 @@ export function createSideDock({
     const resolvedLabel = sanitizeSideDockLabel(rawResolvedLabel, 64) || resolveSideDockKindLabel(cardKind);
     const id = card.id || `side-dock-${entries.length + 1}`;
     const entry = { id, kind: cardKind, label: resolvedLabel, explicitLabel: Boolean(label), card, customNode: null, snapshot, onRemove: null, onActivate: null };
-    entries.push(entry);
+    if (first) entries.unshift(entry); else entries.push(entry);
     if (preferStack === true && getVisibleEntries().length >= 2 && layoutMode !== 'stack') {
       layoutMode = 'stack';
     }
     emptyOpen = false;
     if (activate || !activeId) activeId = id;
-    collapsed = false;
+    collapsed = folded;
     persistPrefs();
     renderTabsAndStage();
     notifyLayout('pin');
+    arrive?.();
     scrollVisibleChatCardsToLatest();
     return true;
   }
 
-  function unpinCard(cardOrId, { focus = true, restoreToHost = true } = {}) {
+  function unpinCard(cardOrId, { focus = true, restoreToHost = true, travel = true } = {}) {
     if (!restoring) cancelPendingRestore();
     const entry = findEntry(cardOrId);
     if (!entry || !entry.card) return false;
+    const place = getPlace();
+    const leave = travel && restoreToHost && !disposed ? onCardTravel?.(entry.card) : null;
     if (stackDragState && (stackDragState.upperId === entry.id || stackDragState.lowerId === entry.id)) {
       stopStackResizeDrag({ persist: false });
     }
@@ -1571,12 +1609,12 @@ export function createSideDock({
     card.classList?.remove?.('egd-side-dock-card');
     card.classList?.remove?.('egd-side-dock-active-pane');
     if (card.dataset) delete card.dataset.sideDockPinned;
-    card.querySelector?.('.egd-desk-window-pin-side')?.setAttribute?.('aria-pressed', 'false');
+    markPinButton(card, false);
     delete card._sideDockSnapshot;
 
     if (restoreToHost) {
       const host = onRequestCanvasHost();
-      if (host && card.parentNode !== host) host.appendChild(card);
+      if (host && card.parentNode !== host) placeNode(host, card);
       restoreCardSnapshot(card, snapshot);
     }
     clearEntryStackWrapper(entry);
@@ -1592,7 +1630,10 @@ export function createSideDock({
     persistPrefs();
     renderTabsAndStage();
     notifyLayout('unpin');
+    if (restoreToHost && !disposed) try { onCardLeft?.(card, place); } catch {}
     try { onUnpinCard(card, { snapshot, focus }); } catch {}
+    if (restoreToHost && !disposed) try { onCardOnDesk(card); } catch {}
+    leave?.();
     return true;
   }
 
@@ -1659,7 +1700,10 @@ export function createSideDock({
     }
     const idx = entries.indexOf(entry);
     if (idx >= 0) entries.splice(idx, 1);
-    entry.customNode?.remove?.();
+    // A brief may have moved to the canvas before its tab closes.
+    if (entry.customNode && (entry.customNode.parentNode === stageEl || entry.customNode.parentNode === entry._stackBody)) {
+      entry.customNode.remove?.();
+    }
     clearEntryStackWrapper(entry);
     hiddenTabIds.delete(entry.id);
     stackCollapsedIds.delete(entry.id);
@@ -1776,6 +1820,12 @@ export function createSideDock({
     return layoutMode;
   }
 
+  // The person chose how the panel shows its cards.
+  function chooseLayoutMode(nextMode) {
+    const from = layoutMode;
+    if (setLayoutMode(nextMode, { persist: true }) !== from) onLayoutChosen?.(from, layoutMode);
+  }
+
   function toggleLayoutMode() {
     return setLayoutMode(layoutMode === 'stack' ? 'tabs' : 'stack', { persist: true });
   }
@@ -1827,7 +1877,7 @@ export function createSideDock({
 
   function refreshTabLabel(cardOrId, label) {
     const entry = findEntry(cardOrId);
-    const cleanLabel = sanitizeSideDockLabel(label, 64);
+    const cleanLabel = sanitizeSideDockLabel(label ?? (entry?.card && !entry.explicitLabel ? onCardLabel?.(entry.card, entry.kind) : null), 64);
     if (!entry || !cleanLabel) return false;
     if (entry.label === cleanLabel) return true;
     entry.label = cleanLabel;
@@ -1960,7 +2010,6 @@ export function createSideDock({
     layoutToggleBtn = null;
     unpinBtn = null;
     flipSideBtn = null;
-    collapseBtn = null;
     splitterEl = null;
     collapsedTabEl = null;
     stackResizers = [];
@@ -1972,6 +2021,8 @@ export function createSideDock({
   return {
     pinCard,
     unpinCard,
+    getPlace,
+    restorePlace,
     mountCustomTab,
     setTabHidden,
     isTabHidden: (id) => hiddenTabIds.has(id),
@@ -1999,6 +2050,8 @@ export function createSideDock({
     getStackWeights: () => ({ ...stackWeights }),
     setStackWeights,
     refreshTabLabel,
+    refreshTabs: renderTabsAndStage,
+    getPinnedCard: (id) => findEntry(id)?.card || null,
     isPinned: (cardOrId) => !!findEntry(cardOrId),
     hasTabs,
     isVisible,

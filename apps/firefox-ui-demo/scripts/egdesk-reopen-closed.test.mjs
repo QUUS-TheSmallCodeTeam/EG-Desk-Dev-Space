@@ -69,11 +69,12 @@ test('any visible part leaves the view still; completely outside remembers first
     if (!pan) assert.deepEqual(w.events, [c.record, 'show']); else { assert.deepEqual(w.events, [c.record,'remember',pan]); [...w.timers.values()][0].f(); assert.equal(w.events.at(-1), 'show'); }
   }
 });
-test('chip is icon only, replaced, expires at 8 s, stale clicks do nothing, using it removes it', () => {
+test('chip is replaced, still there after 8 s, stale clicks do nothing, used it stays for the ones closed before and goes with the last', () => {
   const w = world(); w.close([w.card('a')]); const old = w.chips[0]; w.close([w.card('b')]); assert.ok(old.removed); w.press(old); assert.equal(w.events.length, 0);
   const current = w.chips[1]; assert.equal(current.icon, 'reopen'); // Main: its own shape (P13) assert.equal(current.title, current['aria-label']);
-  assert.equal(w.timers.size, 0); w.paint(); const timer = [...w.timers.values()][0]; assert.equal(timer.ms, 8000); timer.f(); assert.ok(current.removed); assert.equal(w.api.session().stack.length, 2);
-  w.close([w.card('c')]); w.press(); assert.ok(w.chips.at(-1).removed); assert.equal(w.events[0].id, 'c');
+  assert.equal(w.timers.size, 0); w.paint(); const timer = [...w.timers.values()][0]; assert.equal(timer.ms, 8000); timer.f(); assert.equal(current.removed, undefined); assert.equal(w.api.session().stack.length, 2);
+  w.close([w.card('c')]); w.press(); assert.equal(w.chips.at(-1).removed, undefined); assert.equal(w.events[0].id, 'c');
+  w.press(); w.press(); assert.ok(w.chips.at(-1).removed); assert.deepEqual(w.events.filter(event => event.id).map(event => event.id), ['c', 'b', 'a']);
 });
 test('look off leaves keyboard working; text fields, content, terminal, composition and other chords retain their key', () => {
   const w = world(true,false); w.close([w.card('a')]); for (const extra of [{target:{closest:()=>true}}, {target:{isContentEditable:true}}, {target:{ownerDocument:{}}}, {isComposing:true}, {ctrlKey:true}, {metaKey:false}, {shiftKey:false}]) assert.equal(w.key(extra), false);
@@ -218,6 +219,20 @@ test('chrome bar close button (trusted click forwarding to untrusted dot.click) 
   cEv.eventPhase = 0;
   approved();
   assert.deepEqual(w.api.session().stack.map(r => r.id), ['chrome-c']);
+});
+
+test('the close button in the head of a conversation is a person close: the chip shows and the step can be undone', () => {
+  const w = world(true, true), chat = w.card('chat-head');
+  chat.classList = { contains: name => name === 'egd-canvas-card' };
+  // The head stands in no bar over the Desk: the only host above the button is the card itself.
+  const button = { closest: q => q.includes('.egd-codex-conversation-close') ? button : q === '.egd-canvas-card' ? chat : null };
+  const press = { isTrusted: true, eventPhase: 1, target: button };
+  w.handlers.click(press);
+  w.api.reopenKeep(chat);
+  press.eventPhase = 0;
+  assert.deepEqual(w.api.session().stack.map(r => r.id), ['chat-head']);
+  assert.equal(w.chips.length, 1);
+  assert.match(js, /class: 'egd-codex-conversation-close'/, 'the head still draws the button this rule names');
 });
 
 test('chrome bar close button keyboard (Enter/Space) and quickbar close button are recognized as person closes', () => {

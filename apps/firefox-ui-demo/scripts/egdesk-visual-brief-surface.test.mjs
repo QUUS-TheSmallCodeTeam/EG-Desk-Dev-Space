@@ -2481,6 +2481,34 @@ test('VisualBriefHost Phase 7: presentStarterGuide shows zero-dead-end connect g
   dock.dispose();
 });
 
+test('The connect guide says first that there is no brief, and only once the bridge has said so', async () => {
+  const answers = {
+    none: async () => ({ ok: true, brief: null, history: [] }),
+    refused: async () => ({ ok: false }),
+    offline: async () => { throw new Error('offline'); },
+  };
+  for (const [name, fetchJson] of Object.entries(answers)) {
+    const { doc, win, el, deskIcon, canvasLayer } = miniDOM();
+    const dock = createSideDock({ window: win, document: doc, el, deskIcon, onRequestCanvasHost: () => canvasLayer });
+    const host = createVisualBriefHost({ document: doc, window: win, getSideDock: () => dock, fetchJson });
+    assert.equal(await host.syncFromBridge(), false, name);
+    assert.equal(host.presentStarterGuide({ port: 39228 }).ok, true, name);
+    const { textContent } = dock.getElement().querySelector('[data-testid="egd-visual-brief"]');
+    const [none, guide, how] = ['표시할 최신 Visual Brief가 아직 없습니다.', 'EG-Desk Visual Brief 연결 가이드', '연결 구조'].map(words => textContent.indexOf(words));
+    assert.ok(guide >= 0 && guide < how, `${name}: the guide is there`);
+    if (name === 'none') assert.ok(none >= 0 && none < guide, 'that there is no brief comes first, how to connect one under it');
+    else assert.equal(none, -1, `${name}: a read that failed does not say there is none`);
+    // The guide keeps its own name wherever it outlives this showing.
+    assert.match(dock.activeEntry().label, /^브리프: EG-Desk Visual/, name);
+    assert.equal(host.presentLocal('# 견적 비교\n\n바다산업이 낮습니다.', { title: '견적 비교' }).ok, true, name);
+    const list = [...dock.getElement().querySelectorAll('[data-testid="vbrief-history-item"]')].map(item => item.textContent).join(' ');
+    assert.match(list, /EG-Desk Visual Brief 연결 가이드/, name);
+    assert.doesNotMatch(list, /아직 없습니다/, `${name}: a brief has come since`);
+    host.dispose();
+    dock.dispose();
+  }
+});
+
 test('VisualBriefHost Phase 8: isSafeBriefExternalUrl allowlist and triggerAction callbacks (open-url, open-file, spotlight-card, ask-chat)', () => {
   assert.equal(isSafeBriefExternalUrl('https://example.com/docs?q=1'), true);
   assert.equal(isSafeBriefExternalUrl('http://127.0.0.1:8080/health'), true);
@@ -2936,6 +2964,81 @@ test('VisualBriefHost Phase 17: seamless Side-Dock <-> Focus Presenter round-tri
   assert.equal(host.getHostMode(), 'canvas', 'Canvas-origin brief stays on Canvas after Presenter exit');
   assert.equal(dock.isPinned(VISUAL_BRIEF_TAB_ID), false);
 
+  host.dispose();
+  dock.dispose();
+});
+
+test("The keys go into the show when '발표' is pressed, stay in it at the last step, and go back to '발표' when it ends", () => {
+  const { doc, win, el, deskIcon, canvasLayer } = miniDOM();
+  win.CustomEvent = class { constructor(type, opts) { this.type = type; Object.assign(this, opts); } };
+  const dock = createSideDock({ window: win, document: doc, el, deskIcon, onRequestCanvasHost: () => canvasLayer });
+  const started = [];
+  const host = createVisualBriefHost({
+    document: doc, window: win, getSideDock: () => dock, ringDurationMs: 0,
+    spawnCanvasBriefCard: (brief, viewEl, { cardId, onClose }) => {
+      const card = el('div', { id: cardId, class: 'egd-canvas-card egd-visual-brief-card' });
+      const content = el('div', { class: 'egd-visual-brief-card-body' });
+      content.appendChild(viewEl); card.appendChild(content);
+      card._deskWindowShell = { slots: { content }, setTitle: () => {} };
+      card._cleanup = onClose; canvasLayer.appendChild(card);
+      return card;
+    },
+    closeCanvasCard: (card) => { card._cleanup?.(); card.remove(); },
+    onPresentFocus: (card, brief, options) => started.push(options),
+    onExitPresentFocus: () => {},
+  });
+  const part = (name) => (host.getHostMode() === 'canvas' ? canvasLayer : dock.getElement()).querySelector(`[data-testid="${name}"]`);
+  const press = (name) => { const node = part(name); node.focus(); node.click(); };
+  const other = el('textarea', {}); other.matches = (list) => list.includes('textarea');
+
+  host.present(sampleBrief({ id: 'brief-keys', displayMode: 'side-dock' }));
+  press('vbrief-present-focus');
+  assert.equal(host.isPresenting(), true);
+  assert.deepEqual(started[0], { pressed: true }, 'the desk hears that a person pressed it');
+
+  // The step button that is out at the last step does not take the keys with it.
+  while (!part('vbrief-presenter-next').disabled) press('vbrief-presenter-next');
+  assert.equal(doc.activeElement, part('egd-visual-brief'));
+
+  press('vbrief-presenter-exit');
+  assert.equal(host.getHostMode(), 'side-dock');
+  assert.equal(doc.activeElement, part('vbrief-present-focus'), 'back where it was pressed, in the side panel');
+
+  // Escape comes by way of the focus view, and ends in the same place.
+  press('vbrief-present-focus');
+  doc.activeElement = null;
+  host.exitPresentFocus({ fromFocusExit: true });
+  assert.equal(doc.activeElement, part('vbrief-present-focus'));
+
+  // Words being written somewhere else keep the keys, and a show no person started moves nothing.
+  press('vbrief-present-focus');
+  other.focus();
+  host.exitPresentFocus({ fromFocusExit: true });
+  assert.equal(doc.activeElement, other);
+  host.presentInFocus();
+  assert.deepEqual(started.at(-1), { pressed: false });
+  doc.activeElement = null;
+  host.exitPresentFocus({ fromFocusExit: true });
+  assert.equal(doc.activeElement, null);
+
+  host.dispose();
+  dock.dispose();
+});
+
+test('The guide\'s diagram fits the side panel at its own size, and is the wide one again on the desk', () => {
+  const { doc, win, el, deskIcon, canvasLayer } = miniDOM();
+  const dock = createSideDock({ window: win, document: doc, el, deskIcon, onRequestCanvasHost: () => canvasLayer });
+  const host = createVisualBriefHost({
+    document: doc, window: win, getSideDock: () => dock, ringDurationMs: 0,
+    spawnCanvasBriefCard: (brief, viewEl, { cardId }) => { const card = el('div', { id: cardId }); card.appendChild(viewEl); canvasLayer.appendChild(card); return card; },
+    closeCanvasCard: (card) => card.remove(),
+  });
+  const width = (root) => Number(root.querySelector('.egd-vbrief-flow-svg').getAttribute('width'));
+  host.presentStarterGuide();
+  assert.equal(host.getHostMode(), 'side-dock');
+  assert.ok(width(dock.getElement()) <= 378, `${width(dock.getElement())}px`);
+  host.unpinToCanvas();
+  assert.equal(width(canvasLayer), 990);
   host.dispose();
   dock.dispose();
 });

@@ -536,7 +536,7 @@ test('4. Surface wiring uses coordinated Layer 2 sync and tears down screenLabel
   assert.match(surfaceJs, /screenLabelsUnwatch\s*=\s*screenLabelsMod\(\)\?\.watchChromeLayerAttr\?\.\(document, \(\) => \{ apply\(\); syncViewportAgendaRail\(\); \}\);/);
   const teardownIdx = surfaceJs.indexOf('function teardownWave34Runtimes()');
   assert.ok(teardownIdx > 0);
-  const teardownBody = surfaceJs.slice(teardownIdx, teardownIdx + 1800);
+  const teardownBody = surfaceJs.slice(teardownIdx, surfaceJs.indexOf('\n  }\n', teardownIdx)); // the whole function and nothing after it
   assert.match(teardownBody, /state\.cardScrollRail\?\.dispose\?\.\(\)/);
   assert.match(teardownBody, /screenLabelsUnwatch\(\)/);
   assert.match(teardownBody, /resourceGadgetHud\.destroy\?\.\(\)/);

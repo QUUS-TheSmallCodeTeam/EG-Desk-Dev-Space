@@ -45,6 +45,12 @@ function siteSet(sites) {
   if (Array.isArray(sites) || Object.prototype.toString.call(sites) === '[object Set]') return new Set(sites);
   return new Set();
 }
+// An allowed address without a registrable domain may be kept with the number the question showed ('192.168.0.7:5000'): -> its host, or null.
+const isExactHost = host => isValidHost(host) && (host.startsWith('[') || /^\d+(?:\.\d+){3}$/.test(host) || !host.includes('.'));
+function hostOfNumbered(site) {
+  const [, host] = /^(\[[^\]]+\]|[^:]+):\d{1,5}$/.exec(String(site).toLowerCase()) || [];
+  return host && isExactHost(host) ? host : null;
+}
 // Registrable domain of a host, or null for an IP, single-label or unknown
 // host (then the exact origin is the site). A failing lookup means null.
 function siteWith(siteForHost, hostname) {
@@ -70,6 +76,17 @@ export function browserGrantSite(url, siteForHost) {
   return siteWith(siteForHost, host) || parsed.origin;
 }
 
+// A site is a registrable domain whatever the port, and another port may be another program (on the person's own computer it usually is one).
+export function browserGrantSamePort(left, right) {
+  const one = webUrl(left), other = webUrl(right);
+  return !!one && !!other && one.port === other.port;
+}
+// An address a grant was made for, where the page itself cannot be read.
+export function browserGrantAddress(grant) {
+  const site = String(grant?.site || '');
+  return /^https?:\/\//.test(site) ? site : `http${grant?.secure ? 's' : ''}://${site}${grant?.port ? `:${grant.port}` : ''}`;
+}
+
 // Allow patterns the helper's url policy understands for one allowed site.
 export function browserSitePatterns(site) {
   if (typeof site !== 'string' || !site || site.length > 2048 || /[\u0000- \u007f]/.test(site)) return [];
@@ -79,10 +96,10 @@ export function browserSitePatterns(site) {
     const host = canonicalHost(parsed.hostname);
     return isValidHost(host) ? [host] : [];
   }
-  const host = canonicalHost(site);
+  const host = hostOfNumbered(site) || canonicalHost(site);
   if (!isValidHost(host)) return [];
   // An IP or single-label host is one exact host; a domain covers its subdomains.
-  return host.startsWith('[') || /^\d+(?:\.\d+){3}$/.test(host) || !host.includes('.') ? [host] : [host, `*.${host}`];
+  return isExactHost(host) ? [host] : [host, `*.${host}`];
 }
 
 // The helper's navigation policy for one conversation (D-B1: same site plus
@@ -117,7 +134,7 @@ export function browserGrantNavigation(toUrl, fromUrl, sites, siteForHost) {
     if (same) return decide(true, 'same-site', host);
   }
   const allowed = siteSet(sites);
-  if (allowed.has(toSite || to.origin) || allowed.has(host)) return decide(true, 'allowed-site', host);
+  if (allowed.has(toSite || to.origin) || allowed.has(host) || (!toSite && to.port && allowed.has(`${host}:${to.port}`))) return decide(true, 'allowed-site', host);
   return decide(false, from ? 'outside-site' : 'no-base', host);
 }
 
@@ -147,11 +164,15 @@ export function browserGrantState(grant, current, options = {}) {
       return { valid: false, reason: 'idle' };
     }
     // The Card may sit on its granted site or on a site this conversation allowed;
-    // a person steering it elsewhere ends the grant (D-B3 site change).
+    // a person steering it elsewhere ends the grant (D-B3 site change). So does http after a grant made on https, on any site, and another port:
+    // the question about an allowed site names no port, so its yes is for the usual one. An address without a registrable domain (in the company, on this
+    // computer) is asked with its number, and its yes is for that very address.
     if (typeof grant.site !== 'string' || !grant.site) return { valid: false, reason: 'site-changed' };
-    const site = browserGrantSite(current.url, siteForHost);
-    const allowed = siteSet(sites);
-    if (!site || (site !== grant.site && !allowed.has(site))) return { valid: false, reason: 'site-changed' };
+    const site = browserGrantSite(current.url, siteForHost), url = webUrl(current.url);
+    const exact = site === url?.origin;
+    const home = site === grant.site && (exact || url.port === (grant.port || ''));
+    const allowed = siteSet(sites), host = exact && canonicalHost(url.hostname);
+    if (!site || (!home && !(allowed.has(site) && (exact || !url.port)) && !(exact && allowed.has(url.port ? `${host}:${url.port}` : host))) || (grant.secure && url.protocol === 'http:')) return { valid: false, reason: 'site-changed' };
     return { valid: true, reason: 'valid' };
   } catch {
     return { valid: false, reason: 'revoked' };
@@ -173,8 +194,9 @@ export function browserGrantRecord(options = {}) {
     }
     const site = browserGrantSite(current.url, siteForHost);
     if (!site) return null;
+    const { protocol, port } = webUrl(current.url);
     return {
-      clientThreadId, localThreadId: localThreadId ?? null, cardId, permission, site,
+      clientThreadId, localThreadId: localThreadId ?? null, cardId, permission, site, secure: protocol === 'https:', port,
       cardEpoch: current.cardEpoch, profileId: current.profileId, userContextId: current.userContextId,
       accountId: current.accountId, engineAccountKey: current.engineAccountKey, authorityEpoch: current.authorityEpoch,
       grantedAt: now, lastUsedAt: now, revoked: false,

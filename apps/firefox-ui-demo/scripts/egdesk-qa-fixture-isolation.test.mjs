@@ -20,6 +20,7 @@ import { transformRoomProjectPickerResult, QA_ROOM_PROJECT_PICKER_FILE } from '.
 
 const ENV = Object.freeze({ EGDESK_QA_FIXTURE_TRANSPORT: '1', EGDESK_QA_FIXTURE_PORT: '39220' });
 const overlay = fileURLToPath(new URL('../overlay/', import.meta.url));
+const ONTOLOGY_READER = 'resources/surface/EGDeskSurfaceOntologyReader.mjs';
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const token = 'unit-isolation-no-credentials';
 const TASK_ENV = { ...ENV, EGDESK_QA_TASK_GATE_FIXTURE: '1', EGDESK_QA_REAL_TURN: '0' };
@@ -757,6 +758,12 @@ test('fresh copy provenance binds every hash/count/port, leaves product bytes un
       entry.replacements.endpointUrls + entry.replacements.helperPortConstants === 0, name);
   }
   for (const name of QA_STAGE1_MODULES) assert.ok(manifest.files[name], name);
+  const readerHash = hash(fs.readFileSync(path.join(overlay, ONTOLOGY_READER)));
+  assert.equal(originals[ONTOLOGY_READER], readerHash);
+  assert.deepEqual(manifest.files[ONTOLOGY_READER], {
+    originalSha256: readerHash, transformedSha256: readerHash,
+    replacements: { endpointUrls: 0, helperPortConstants: 0 },
+  });
   assert.ok(manifest.files['resources/surface/EGDeskSurfaceFileCard.mjs'].replacements.endpointUrls > 0);
   assert.equal(manifest.files['resources/surface/EGDeskSurfaceTerminal.mjs'].replacements.helperPortConstants, 1);
   assert.equal(manifest.files['resources/egdesk-terminal-init.js'].replacements.helperPortConstants, 1);
@@ -769,6 +776,8 @@ test('fresh copy provenance binds every hash/count/port, leaves product bytes un
   assert.throws(() => validateQaFixtureIsolation(profile, { env: { ...ENV, EGDESK_QA_FIXTURE_PORT: '39221' } }), /mismatch/);
   assert.throws(() => prepareQaFirefox(profile, { env: {} }), /real-provider/);
   assert.deepEqual(fs.readFileSync(path.join(profile, QA_ISOLATION_MANIFEST)), manifestBytes);
+  fs.appendFileSync(path.join(profile, 'chrome', ONTOLOGY_READER), '\n// changed reader copy\n');
+  assert.throws(() => validateQaFixtureIsolation(profile, { env: ENV }), /hash mismatch: .*EGDeskSurfaceOntologyReader\.mjs/);
 });
 
 test('fixture factory refuses missing/mismatched manifest or changed transformed bytes before any listener', t => {
@@ -816,21 +825,24 @@ test('personal, locked, used, linked and hard-linked copies fail without changin
   assert.deepEqual(fs.readFileSync(parked), original);
 });
 
-test('all declared stage1 modules must exist; undeclared absent modules remain explicit null fingerprints', t => {
+test('declared stage1 modules and lazy reader must exist; undeclared absent modules retain null fingerprints', t => {
   const profile = setup(t);
   prepareQaFirefox(profile, { env: {} });
   const surface = path.join(profile, 'chrome', 'JS/eg-desk-surface.uc.js');
-  for (const name of QA_STAGE1_MODULES) {
+  assert.equal(QA_STAGE1_MODULES.length, 4);
+  assert.equal(QA_STAGE1_MODULES.includes(ONTOLOGY_READER), false);
+  const modules = [...QA_STAGE1_MODULES, ONTOLOGY_READER];
+  for (const name of modules) {
     const file = path.join(profile, 'chrome', name), bytes = fs.readFileSync(file);
     fs.appendFileSync(surface, `\n// declares ${path.basename(name)}\n`);
     fs.unlinkSync(file);
     assert.throws(() => qaProfileSourceFingerprints(profile), /Declared.*missing/);
     fs.writeFileSync(file, bytes, { mode: 0o600 });
   }
-  fs.writeFileSync(surface, '// no stage1 declarations in this synthetic copy\n');
-  for (const name of QA_STAGE1_MODULES) fs.unlinkSync(path.join(profile, 'chrome', name));
+  fs.writeFileSync(surface, '// no module declarations in this synthetic copy\n');
+  for (const name of modules) fs.unlinkSync(path.join(profile, 'chrome', name));
   const fingerprints = qaProfileSourceFingerprints(profile);
-  for (const name of QA_STAGE1_MODULES) assert.equal(fingerprints[name], null);
+  for (const name of modules) assert.equal(fingerprints[name], null);
 });
 
 test('manifest symlink, forged hash/count and profile/port substitutions are refused', t => {

@@ -281,7 +281,7 @@ export async function observeOriginRoomUi(harness) {
         messages: t?.messages?.length, profileEnabled: t?.profileEnabled },
       homeNewCount: document.querySelectorAll('.egd-codex-thread-home-new').length,
       backCount: document.querySelectorAll('.egd-codex-conversation-back').length,
-      openerCount: document.querySelectorAll('[data-testid="chat-project-open"]').length,
+      openerCount: document.querySelectorAll('.egd-codex-conversation-menu-trigger').length,
       composer: { count: inputs.length, threadId: input?.dataset.threadId, visible: visible(geometry(input)) } };
   }`);
 }
@@ -349,7 +349,7 @@ export function assertOriginRoomProjectReview(view, peer, room, status, afterSeq
   assert.equal(view.panelCount, 1); assert.equal(view.panelThreadId, room.id);
   const source = status === 'none' ? 'none' : 'board';
   assert.equal(view.summary.status, status); assert.equal(view.summary.source, source);
-  assert.equal(view.effective.source, source); assert.equal(view.chip.count, 1); assert.equal(view.chip.source, source);
+  assert.equal(view.effective.source, source); assert.equal(view.chip.count, 0, 'the composer has no line for a project the Board or nothing decides');
   assert.equal(originEditorVisible(view.effective.geometry), true, 'The effective project and full path must be visibly readable');
   const reads = peer.requests.filter(row => row.path === '/v1/files/projects/room-default' && row.request?.roomId === room.clientThreadId);
   const read = reads.at(-1);
@@ -373,9 +373,15 @@ export function assertOriginRoomProjectReview(view, peer, room, status, afterSeq
     assert.equal(value.project.displayPath, peer.folders.original);
     assert.equal(view.effective.path, peer.folders.original, 'Full path, not a tooltip or truncated chip');
     assert.equal(view.effective.title, `Board 상속 · ${value.project.title}`);
-    assert.ok(view.chip.text.includes(value.project.title));
   }
   return { expectedRoomProject: expected, displayPath: value.project?.displayPath ?? null, readSequence: read.sequence };
+}
+
+// The room's own menu holds the run project; the composer shows it only once the person chose one.
+export const ORIGIN_ROOM_MENU = '.egd-codex-conversation-menu-trigger';
+async function openOriginProject(click) {
+  await click(ORIGIN_ROOM_MENU);
+  await click(testid('chat-thread-project'));
 }
 
 export async function prepareOriginRoomForSend(harness, room, { click, state, prepareRoom, waitUntil }) {
@@ -384,21 +390,21 @@ export async function prepareOriginRoomForSend(harness, room, { click, state, pr
   const observe = async () => { const view = await observeOriginProjectUi(harness); return { view, peer: await state() }; };
   // Settle the new room's initial read before changing the fixture's server
   // default. Reopening native Details then performs a fresh production read.
-  await click(testid('chat-project-open'));
-  const empty = await waitUntil(observe, value => value.view.summary.status === 'none' && value.view.chip.source === 'none'
+  await openOriginProject(click);
+  const empty = await waitUntil(observe, value => value.view.summary.status === 'none' && value.view.effective.source === 'none'
     && originEditorVisible(value.view.effective.geometry), { timeoutMs: 10000 });
   const initial = assertOriginRoomProjectReview(empty.view, empty.peer, room, 'none');
   await click(testid('chat-project-cancel'));
   await prepareRoom(room.clientThreadId);
   const prepared = await state(); assertOriginRoomUnsent(prepared, room);
-  await click(testid('chat-project-open'));
-  const connected = await waitUntil(observe, value => value.view.summary.status === 'connected' && value.view.chip.source === 'board'
+  await openOriginProject(click);
+  const connected = await waitUntil(observe, value => value.view.summary.status === 'connected' && value.view.effective.source === 'board'
     && originEditorVisible(value.view.effective.geometry), { timeoutMs: 10000 });
   const reviewed = assertOriginRoomProjectReview(connected.view, connected.peer, room, 'connected', prepared.requests.length);
   await click(testid('chat-project-cancel'));
   const closed = await waitUntil(() => observeOriginProjectUi(harness), value => value.panelCount === 0, { timeoutMs: 5000 });
   assert.equal(closed.thread.id, room.id); assert.equal(closed.thread.clientThreadId, room.clientThreadId);
-  assert.equal(closed.thread.requestProjectTarget, null); assert.equal(closed.chip.count, 1); assert.equal(closed.chip.source, 'board');
+  assert.equal(closed.thread.requestProjectTarget, null); assert.equal(closed.chip.count, 0);
   assertOriginRoomUnsent(await state(), room);
   return { initial, reviewed, nativeInspection: true, sendAttemptsBeforeReview: 0 };
 }
@@ -482,7 +488,7 @@ export async function runChatOriginFileFlow(options) {
     await control('advance-current');
     // Choose the other Board for the NEXT request using actual native controls;
     // do not send again or change the accepted run's private origin.
-    await click(testid('chat-project-open'));
+    await openOriginProject(click);
     const select = testid('chat-project-board');
     const choices = await harness.evaluateChrome(`() => [...document.querySelector(${JSON.stringify(select)}).options].map(node => ({ value: node.value, label: node.textContent }))`);
     const index = choices.findIndex(option => option.value === CHAT_ORIGIN_FILE_BOARDS.other);

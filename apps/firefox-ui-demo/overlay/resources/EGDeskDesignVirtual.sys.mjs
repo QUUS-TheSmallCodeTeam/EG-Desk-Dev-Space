@@ -6,6 +6,27 @@
 export const DESIGN_VIRTUAL_PREF = 'egdesk.design.virtual';
 export const DESIGN_VIRTUAL_CLASS = 'egd-design-virtual';
 
+// Firefox's own sheet for this page (global-shared.css) styles every button, input, textarea and heading by element name. It is a page sheet and
+// the look is a user sheet, and a page rule beats a normal user rule whatever its weight, so our text sizes, weights, padding and quiet field
+// edges were written but never shown. This page sheet hands exactly those values back (revert) inside Desk elements. It needs the look's class,
+// so with the look off nothing in it matches; Firefox's own panels are outside Desk elements and keep their style.
+const INSIDE_DESK = ':root.egd-design-virtual :is([class*="egd-"], [id*="egd-"], :is([class*="egd-"], [id*="egd-"]):not(:root) *):not(.cm-editor *, .xterm *)';
+export const DESK_CONTROL_SHEET = [
+  '@namespace url("http://www.w3.org/1999/xhtml");',
+  `${INSIDE_DESK}:is(button, input, select, textarea, h1, h2, h3) { font: revert; }`,
+  `${INSIDE_DESK}:is(input:not([type="radio"], [type="checkbox"], [type="range"]), textarea) { appearance: revert; margin: revert; padding: revert; border: revert; border-radius: revert; background-color: revert; color: revert; }`,
+  // A field you choose from keeps Firefox's arrow and the room beside it; only its box is ours.
+  `${INSIDE_DESK}:is(select:not([size], [multiple])) { margin: revert; border: revert; border-radius: revert; background-color: revert; color: revert; }`,
+  `${INSIDE_DESK}:is(input, select, textarea) { outline: revert; outline-offset: revert; }`,
+].join('\n');
+const sheetLoaded = new WeakSet();
+function loadDeskControlSheet(rootEl) {
+  const view = rootEl?.ownerDocument?.defaultView, utils = view?.windowUtils;
+  if (typeof utils?.loadSheetUsingURIString !== 'function' || sheetLoaded.has(view)) return;
+  sheetLoaded.add(view);
+  utils.loadSheetUsingURIString('data:text/css;charset=utf-8,' + encodeURIComponent(DESK_CONTROL_SHEET), utils.AUTHOR_SHEET);
+}
+
 /** The pref as a tri-state: true / false when explicitly set to that boolean, null when unset, unreadable, or another type. */
 function prefState(prefs) {
   try {
@@ -35,7 +56,7 @@ export function designVirtualOn(prefs, capability) {
 export function applyDesignVirtual(rootEl, on) {
   const next = on === true;
   try {
-    if (next) rootEl?.classList?.add(DESIGN_VIRTUAL_CLASS);
+    if (next) { loadDeskControlSheet(rootEl); rootEl?.classList?.add(DESIGN_VIRTUAL_CLASS); }
     else if (rootEl?.classList?.contains(DESIGN_VIRTUAL_CLASS)) rootEl.classList.remove(DESIGN_VIRTUAL_CLASS);
   } catch {}
   return next;
@@ -47,17 +68,24 @@ export function applyDesignVirtual(rootEl, on) {
  */
 export function watchDesignVirtual({ prefs, rootEl, onUnload } = {}) {
   let capability = null; // null = not reported
-  const sync = () => applyDesignVirtual(rootEl, designVirtualOn(prefs, capability));
+  const listeners = new Set();
+  const sync = () => {
+    const before = isOn(), on = applyDesignVirtual(rootEl, designVirtualOn(prefs, capability));
+    if (isOn() !== before) for (const listener of [...listeners]) { try { listener(); } catch {} }
+    return on;
+  };
+  // The class changes only in sync(), so a part that must redraw is told from there; one more watcher on the root would wake on every other class.
+  const onChange = listener => { listeners.add(listener); return () => { listeners.delete(listener); }; };
   // Round m (L187): the bridge capability may arrive after the start; each report re-applies (the pref still counts). Returns whether the look is on.
   const setCapability = value => { capability = value === true ? true : value === false ? false : null; return sync(); };
   // Lane n-memo2: what the root shows now, for words that differ with the look (the memo question bubble). Reads only.
   const isOn = () => { try { return rootEl?.classList?.contains(DESIGN_VIRTUAL_CLASS) === true; } catch { return false; } };
   sync();
-  if (typeof prefs?.addObserver !== 'function' || typeof prefs?.removeObserver !== 'function') return Object.assign(() => {}, { setCapability, isOn });
+  if (typeof prefs?.addObserver !== 'function' || typeof prefs?.removeObserver !== 'function') return Object.assign(() => {}, { setCapability, isOn, onChange });
   const observer = { observe(_subject, topic, name) { if (topic === 'nsPref:changed' && name === DESIGN_VIRTUAL_PREF) sync(); } };
   let attached = false;
   try { prefs.addObserver(DESIGN_VIRTUAL_PREF, observer); attached = true; } catch {}
   const stop = () => { if (!attached) return; attached = false; try { prefs.removeObserver(DESIGN_VIRTUAL_PREF, observer); } catch {} };
   if (attached) { try { onUnload?.(stop); } catch {} }
-  return Object.assign(stop, { setCapability, isOn });
+  return Object.assign(stop, { setCapability, isOn, onChange });
 }

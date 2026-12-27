@@ -71,7 +71,7 @@ test('the Chat window carries the shared bar: three dots, name, Board, one actio
   assert.deepEqual([...order].sort((a, b) => a - b), order, 'dots · grip · icon · name · Board · actions');
   assert.match(header, /el\('div', \{ class: 'egd-card-dots' \}, closeControl, minimizeControl, maximizeControl\)/);
   for (const [name, cls, title] of [['closeControl', 'egd-card-dot egd-card-dot-close egd-desk-window-control', '카드 닫기'],
-    ['maximizeControl', 'egd-card-dot egd-card-dot-max egd-desk-window-control', '카드 최대화']]) {
+    ['maximizeControl', 'egd-card-dot egd-card-dot-max egd-desk-window-control', '집중 보기']]) {
     const control = spawnBody.match(new RegExp(`    const ${name} = el\\('span', \\{[\\s\\S]*?\\n    \\}\\);`))?.[0] || '';
     assert.ok(control.includes(`class: '${cls}'`) && control.includes("role: 'button'") && control.includes("tabindex: '0'"), name);
     assert.ok(control.includes(`title: '${title}'`) && control.includes(`'aria-label': '${title}'`), `${name} is named`);
@@ -86,7 +86,7 @@ test('the Chat window carries the shared bar: three dots, name, Board, one actio
   assert.ok(!minimize.includes('egd-desk-window-control-disabled') && !minimize.includes('aria-disabled'));
   assert.match(minimize, /onclick: \(ev\) => \{ ev\.stopPropagation\(\); setCollapsed\(!isCollapsed\(\)\); \}/);
   assert.match(spawnBody, /for \(const control of \[closeControl, minimizeControl, maximizeControl\]\) \{/);
-  assert.match(spawnBody, /const maximizeLabel = maximized \? '원래 크기로' : '카드 최대화';/);
+  assert.match(spawnBody, /const maximizeLabel = maximized \? '집중 보기 종료' : '집중 보기';/);
   assert.match(spawnBody, /const minimizeLabel = collapsed \? '카드 펼치기' : '카드 접기';/);
   assert.match(spawnBody, /if \(maximized && isCollapsed\(\)\) \{ setCollapsed\(false\); return; \}/, 'a maximized Chat window is never left folded');
   assert.match(spawnBody, /if \(next && isCardFullscreen\(card\)\) toggleCardFullscreen\(card\);\n      card\.classList\.toggle\('egd-card-collapsed', next\);/);
@@ -115,7 +115,7 @@ test('the name follows the open conversation and the edges resize through the sh
   assert.match(spawnBody, /const open = codex\.activeThreadId \? getCodexThreadById\(codex, codex\.activeThreadId\) : null;/,
     'only the conversation the person opened is named, never the first room');
   assert.match(spawnBody, /ChatFrame\.chatFrameTitle\(\{ thread: open, view: normalizeHudView\(codex\.hudView\) \}\)/);
-  assert.match(spawnBody, /state\.codexBridge\.subscribe\(syncChatFrameTitle\)/);
+  assert.match(spawnBody, /const codexBridge = [^\n]*chatCardBridge\(card, state\.codexBridge\)[\s\S]*?codexBridge\.subscribe\(syncChatFrameTitle\)/, 'each card is named after its own room');
   assert.match(spawnBody, /unsubscribeFrameTitle\?\.\(\);/, 'closing the window stops the name updates');
   assert.match(spawnBody, /DESK_WINDOW_RESIZE_HITS\.map\(\(\{ cls, edges \}\) => el\('div', \{\n\s+class: `egd-card-resize-hit \$\{cls\}`,\n\s+data: \{ edges: JSON\.stringify\(edges\) \},/);
   assert.match(spawnBody, /ChatFrame\.resizeFrameRect\(resize, resize\.edges, \(ev\.clientX - resize\.x\) \/ s, \(ev\.clientY - resize\.y\) \/ s, resize\.limits\)/);

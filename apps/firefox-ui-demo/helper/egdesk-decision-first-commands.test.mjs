@@ -60,12 +60,25 @@ test('the request is one choice question over the options and "none"; decidePick
   assert.deepEqual(await decidePick({ client: clientFor(() => ({ value: 'o9', confidence: 0.99, others: [] })), message: '테스트', options }).then(r => r.status), 'engine', 'an id that is not an option is never run')
 })
 
+test('commandResultBlock: a command that could not be started is not told as one that finished', () => {
+  const block = commandResultBlock({ command: 'npm test', status: 'not_started' })
+  assert.match(block, /It was NOT run: it could not be started\./); assert.doesNotMatch(block, /It finished/)
+})
+
+test('commandResultBlock: a program in it that was ended partway (130 to 159) is told, so that what it left is looked at first', () => {
+  const died = commandResultBlock({ command: 'npm run build', status: 'ran', exitCode: 137, durationMs: 100, health: 'unhealthy', tail: 'Killed: 9' })
+  assert.match(died, /with exit code 137; EG-Desk's reading of the result: unhealthy\.\nExit code 137 usually means that a program in this command was ended partway: .*may be half done\. Check what it did before you run it again\./); assert.match(died, /Killed: 9/)
+  for (const exitCode of [0, 1, 128, 129, 160]) assert.doesNotMatch(commandResultBlock({ command: 'x', status: 'ran', exitCode }), /partway/)
+})
+
 test('commandResultBlock: facts only; a failure with counts and the last lines, a command that needs the person, a stopped one', () => {
   const failed = commandResultBlock({ command: 'npm test', status: 'ran', exitCode: 1, durationMs: 1800, health: 'unhealthy', tests: { passed: 4, failed: 1, total: 5 }, tail: 'not ok 3 - rounding\nℹ fail 1\n' })
   assert.match(failed, /^EG-Desk already ran this command for the person's message, with its own runner, before your turn; its result is below, so you need no tool call to see it\./)
   assert.match(failed, /Command: `npm test`/); assert.match(failed, /finished in 1\.8 s with exit code 1; EG-Desk's reading of the result: unhealthy\./); assert.match(failed, /counted 4 passed, 1 failed, 5 in total\./); assert.match(failed, /Last lines of its output:\nnot ok 3 - rounding\nℹ fail 1$/)
   assert.match(commandResultBlock({ command: 'npm run build', status: 'needs_person' }), /It was NOT run: it needs the person's approval first\./); assert.match(commandResultBlock({ command: 'x', status: 'stopped' }), /stopped before it finished/)
   assert.match(commandResultBlock({ command: 'git merge feature', status: 'ran', exitCode: 1, worktree: { state: 'conflict', files: ['app.txt'] } }), /files in conflict: app\.txt/); assert.equal(COMMAND_RESULT_KEY, 'egdesk_command_result')
+  const cut = commandResultBlock({ command: 'npm test', status: 'ran', stopped: true, exitCode: 143, durationMs: 120000, tail: 'ok 1\n' }), lost = commandResultBlock({ command: 'npm test', status: 'ran', exitCode: null })
+  assert.match(cut, /ran past its time limit and was ended partway/); assert.match(cut, /ok 1/); assert.match(lost, /no exit code: it may never have started/); for (const said of [cut, lost]) assert.doesNotMatch(said, /It finished|already ran/)
   assert.ok(commandResultBlock({ command: 'x', status: 'ran', exitCode: 0, tail: 'y'.repeat(5000) }).length < 1800)
 })
 

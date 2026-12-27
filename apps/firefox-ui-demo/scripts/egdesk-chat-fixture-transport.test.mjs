@@ -1273,6 +1273,9 @@ test('Claude session choice requires an offered valid rule; absent, wrong-run an
       assert.deepEqual(run.fixtureApprovalOffer.sessionRule.rules, [{ toolName: 'Bash', ruleContent: approval.command }]);
     } else assert.equal(run.fixtureApprovalOffer.sessionRule, null);
     const reply = { ...sent, approvalId: approval.approvalId, decision };
+    const allows = await request(handler, 'GET', `/chat/session-allows?conversationId=${encodeURIComponent(sent.conversationId)}&runId=${encodeURIComponent(sent.runId)}&approvalId=${encodeURIComponent(approval.approvalId)}`);
+    if (scenario === 'SESSION_APPROVAL') assert.deepEqual(allows.body.lines, [`이 명령: ${approval.command}`]);
+    else assert.equal(allows.status, 409);
     assert.equal((await request(handler, 'POST', '/chat/approval', { ...reply, runId: 'wrong' })).status, 409);
     if (scenario === 'APPROVAL_NO_SESSION') assert.equal((await request(handler, 'POST', '/chat/approval',
       { ...reply, decision: 'acceptForSession' })).status, 400);
@@ -1504,16 +1507,15 @@ test('Claude B2 capability-A/late-SSE/account-B rejects stale capture and send b
   assert.equal((await claudeCapture(restarted.handler, attachments, { expectedContextScope: scopeA })).body.code, 'CONTEXT_SCOPE_CHANGED');
 });
 
-test('Claude B2 large/truncated/binary/Reader/publish inputs fail without partial binding or a Codex fallback', async t => {
+test('Claude B2 truncated/binary/asked-Reader/publish inputs fail without partial binding or a Codex fallback', async t => {
   const { handler, info } = setup(t, { claude: true });
   const file = path.join(info.profile, 'qa-fixtures', 'claude-large.txt');
   fs.writeFileSync(file, 'QA immutable large source '.repeat(600), { flag: 'wx', mode: 0o600 });
   const inputs = [attachment('small', { path: info.artifactPath }), attachment('large', { path: file })];
   const captures = (await claudeCapture(handler, inputs)).body.captures;
   const extra = { contextSnapshotIds: captures.map(row => row.sourceId) };
-  assert.equal((await claudeSend(handler, 'CONTEXT', extra)).body.code, 'CLAUDE_CONTEXT_READER_UNSUPPORTED');
-  for (const ref of captures) assert.deepEqual((await request(handler, 'GET', contextRoute(ref.sourceId))).body.bindings, []);
   assert.equal((await claudeSend(handler, 'CONTEXT', { ...extra, contextCapabilities: { read: true, reader: true } })).body.code, 'CLAUDE_CONTEXT_READER_UNSUPPORTED');
+  for (const ref of captures) assert.deepEqual((await request(handler, 'GET', contextRoute(ref.sourceId))).body.bindings, []);
   assert.equal((await claudeSend(handler, 'CONTEXT', { ...extra, contextCapabilities: { read: true, publishBriefing: true } })).body.code, 'CONTEXT_TOOL_UNSUPPORTED');
   const truncated = attachment('truncated', { viewId: 'qa-browser' }, 'browser', 'Incomplete text');
   truncated.content.truncated = true;
@@ -1526,6 +1528,29 @@ test('Claude B2 large/truncated/binary/Reader/publish inputs fail without partia
   assert.equal(state.context.deliveries.length, 0);
   assert.equal(state.context.captureBatches, 1);
   assert.equal(state.observed.events.some(row => row.event.startsWith('reader.')), false);
+});
+
+// 앱이 하는 대로다(helper/egdesk-context-runtime.mjs prepare, egdesk-smart-read.mjs): 자료를 대신 읽는 쪽(Reader)이 준비되지 않았으면 길이로 막지 않고, 원문을 이어지는 부분으로 읽는다.
+test('Claude: Reader가 준비되지 않아도 긴 자료를 붙인 말이 나가고, 부분을 이으면 원문 그대로다', async t => {
+  for (const [why, options, config] of [['Reader 없음', { claude: true }, null], ['Reader 꺼짐', { claude: true, reader: true }, { claudeReader: false }], ['용량 모름', { claude: true, reader: true }, { claudeCapacityKnown: false }]]) {
+    const { handler, info } = setup(t, options);
+    if (config) assert.equal((await request(handler, 'POST', '/__qa/context-config', config, TOKEN)).status, 200);
+    const file = path.join(info.profile, 'qa-fixtures', 'claude-in-parts.txt');
+    const original = Array.from({ length: 700 }, (_, n) => `${n + 1}번째 줄: 합성 자료`).join('\n');
+    fs.writeFileSync(file, original, { flag: 'wx', mode: 0o600 });
+    const [captured] = (await claudeCapture(handler, [attachment('large', { path: file })])).body.captures;
+    const sent = await claudeSend(handler, 'CONTEXT', { contextSnapshotIds: [captured.sourceId], contextCapabilities: { read: true, reader: false, publishBriefing: false } });
+    assert.equal(sent.status, 202, `${why}: ${JSON.stringify(sent.body)}`);
+    const run = (await fixtureState(handler)).runs[0];
+    assert.equal((await readerRelease(handler, run, 'read')).status, 200, why);
+    const state = await fixtureState(handler), parts = state.context.deliveries.map(row => JSON.parse(row.packet.text));
+    assert.ok(parts.length > 1, `${why}: 한 번의 답에 다 들지 않는다`);
+    assert.equal(parts.map(part => part.text).join('\n'), original, why);
+    assert.deepEqual(parts.map(part => part.coverage.complete), parts.map((_, i) => i === parts.length - 1), `${why}: 마지막 부분만 다 읽었다고 한다`);
+    assert.equal(state.observed.events.some(row => row.event.startsWith('reader.')), false, why);
+    assert.equal((await readerRelease(handler, run, 'complete')).status, 200, why);
+    assert.equal((await fixtureState(handler)).runs[0].status, 'completed', why);
+  }
 });
 
 const readerRelease = (handler, run, phase) => request(handler, 'POST', '/__qa/context-release', { runId: run.runId, phase }, TOKEN);

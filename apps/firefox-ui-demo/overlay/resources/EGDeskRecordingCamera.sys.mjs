@@ -17,7 +17,7 @@ export const RECORDING_CAMERA_DEFAULTS = Object.freeze({
   margin: 24,
   topSafeInset: 64,
   // 임시 이름: 기본 위치의 아래쪽 여백(CSS px). 하단 오른쪽 컨트롤과 겹치지 않는 값으로 둔다.
-  bottomInset: 24,
+  bottomInset: 72,
 });
 
 // 임시 이름: 녹화 세션 이벤트 상태 약속(P6S-a·P6S-b 공통, round 20261215).

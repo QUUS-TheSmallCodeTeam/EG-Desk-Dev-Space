@@ -9,6 +9,8 @@ import * as Prezi from '../overlay/resources/EGDeskPreziTour.sys.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DOCS_DIR = path.resolve(__dirname, '../docs/design');
+// Share one source string so fixture closures do not retain a copy per camera setup.
+const SURFACE_SOURCE = fs.readFileSync(path.resolve(__dirname, '../overlay/JS/eg-desk-surface.uc.js'), 'utf8');
 
 // Minimal cross-realm DOM fake matching EG-Desk Node unit test conventions.
 function createFakeDocument({ reducedMotion = false } = {}) {
@@ -808,7 +810,7 @@ test('AgentCameraFollow: scoped catch-up, late completion, stale cards and simul
 test('AgentCameraFollow: live card records and task frames follow the run once, preserve up, and stop on its terminal relay', async () => {
   const BrowserStepsView = await import('../overlay/resources/EGDeskBrowserStepsView.sys.mjs');
   const SurfaceState = await import('../overlay/resources/EGDeskSurfaceState.sys.mjs');
-  const source = fs.readFileSync(path.resolve(__dirname, '../overlay/JS/eg-desk-surface.uc.js'), 'utf8');
+  const source = SURFACE_SOURCE;
   function block(first, last) {
     const i = source.indexOf(first), j = source.indexOf(last, i + 1);
     assert.ok(i >= 0 && j > i, first);
@@ -917,7 +919,7 @@ async function followSurface({ sameLead = false, reducedMotion = false, storedRe
   const RecoveryState = await import('../overlay/resources/EGDeskRecoveryState.sys.mjs');
   const ViewportExtras = await import('../overlay/resources/EGDeskViewportExtras.sys.mjs');
   const SurfaceState = await import('../overlay/resources/EGDeskSurfaceState.sys.mjs');
-  const source = fs.readFileSync(path.resolve(__dirname, '../overlay/JS/eg-desk-surface.uc.js'), 'utf8');
+  const source = SURFACE_SOURCE;
   const part = (first, last) => {
     const i = source.indexOf(first), j = source.indexOf(last, i + 1);
     assert.ok(i >= 0 && j > i, first);
@@ -976,6 +978,8 @@ async function followSurface({ sameLead = false, reducedMotion = false, storedRe
     // harness defines neither, so the ReferenceError for ChromeUtils fell into the catch and then threw again on TAG (57 failures).
     // The rail controller has its own suite (egdesk-card-scroll-rail.test.mjs); here the module is a no-op stub, so no rail is created.
     TAG: '[eg-desk-surface]', ChromeUtils: { importESModule: () => ({}) },
+    // The camera fixture has no edge context bar or look subscription.
+    ensureOption1EdgeContextBar: () => null, edgeContextBarLookStop: null, designVirtualWatch: null,
     WheelEvent: { DOM_DELTA_LINE: 1, DOM_DELTA_PAGE: 2 }, performance: { now: () => tick },
     safeViewportRect: () => ({ left: 0, top: 0, width: 1440, height: 900 }), prefersReducedMotion: () => reducedMotion,
     persistentEntityGeometry: () => ({ x: 2300, y: 820, width: 840, height: 620 }),
@@ -1673,7 +1677,7 @@ for (const action of ['board', 'room', 'roomRound', 'sameBoardRoom', 'boardRoomF
 // Keep the real preference serialization and metadata sync. Only the backing
 // preference is in memory; the old fixture's no-op writes hide stale IDs.
 async function boardRestoreWithPrefs(h, activeAgendaId) {
-  const source = fs.readFileSync(path.resolve(__dirname, '../overlay/JS/eg-desk-surface.uc.js'), 'utf8');
+  const source = SURFACE_SOURCE;
   const part = (first, last) => {
     const start = source.indexOf(first), end = source.indexOf(last, start + 1);
     assert.ok(start >= 0 && end > start, first);

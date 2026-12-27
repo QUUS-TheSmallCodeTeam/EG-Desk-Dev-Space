@@ -6,7 +6,12 @@ import { DatabaseSync } from 'node:sqlite';
 import { hasSymlinkAncestorSync, isOwnedAndPrivate, isPrivateSqliteFile } from './egdesk-private-files.mjs';
 import { assertPatchedSqliteRuntime, enableSqliteWalMode } from './egdesk-sqlite-runtime.mjs';
 import { planSeedImport } from './egdesk-ontology-seed-plan.mjs';
+import { capabilityView, capabilityWorkspace, planCapabilityChange, planCapabilitySnapshot } from './egdesk-ontology-capabilities.mjs';
 import { findNearDuplicateSubjects, normalizeSubjectKey } from './egdesk-ontology-lint.mjs';
+import { CORRECTED_VALUE_CODE, correctedValue, untoldFacts } from './egdesk-corrected-value.mjs';
+import { UPKEEP_SOURCE, dateTakenBackIds, isExpiredNode, isPutAwayNode, validExpiresAt } from './egdesk-memory-expiry.mjs';
+import { isRuleFact, mayPutAway } from './egdesk-memory-tidy.mjs';
+import { relativeRootPath } from './egdesk-event-bus.mjs';
 
 export const ONTOLOGY_STORE_SCHEMA_VERSION = 1;
 const APPLICATION_ID = 0x45474f4e; // EGON; separate from the imported graph's schemaVersion.
@@ -61,17 +66,47 @@ function isHardProhibitedStoreNode(node) {
 function isProhibitedStoreNode(node) {
   return Boolean(isHardProhibitedStoreNode(node) || (node && typeof node === 'object' && STORE_PROHIBITED_STATES.has(normProhibitStoreKey(node.memoryPolicy))));
 }
-function collectStoreBlockedIds(graph) {
+function collectStoreBlockedIds(graph, ruleIds = rule => [rule?.factId ?? rule?.nodeId ?? rule?.targetId ?? rule?.id]) {
   const blocked = new Set();
   for (const list of [graph?.prohibitions, graph?.tombstones, graph?.doNotRemember, graph?.forbidRules]) {
     if (!Array.isArray(list)) continue;
     for (const rule of list) {
-      const id = typeof rule === 'string' ? rule : (rule?.factId ?? rule?.nodeId ?? rule?.targetId ?? rule?.id);
-      if (typeof id === 'string' && id) blocked.add(id);
+      for (const id of typeof rule === 'string' ? [rule] : ruleIds(rule)) {
+        if (typeof id === 'string' && id.trim()) blocked.add(id.trim());
+      }
     }
   }
   return blocked;
 }
+const factTargetOf = node => (typeof node?.about === 'string' && node.about) || (typeof node?.subjectId === 'string' && node.subjectId) || null;
+// Same Agent, same thing, exact same characters already standing: forgetting or undoing does not bring the older row back beside it.
+function standingSameValue(graph, node, excluding, restored) {
+  if (!node || node.type !== 'fact' || typeof node.value !== 'string') return null;
+  const about = factTargetOf(node);
+  if (!about) return null;
+  const owner = node.scope?.agentProfileId ?? null;
+  const key = JSON.stringify([owner, about, node.value]);
+  if (restored?.has(key) && restored.get(key)?.id !== node.id) return restored.get(key);
+  const blocked = collectStoreBlockedIds(graph);
+  return graph.nodes.find(other => other && other.id !== node.id && !excluding.has(other.id)
+    && other.type === 'fact' && !other.supersededBy && !isPutAwayNode(other)
+    && !isProhibitedStoreNode(other) && !blocked.has(other.id)
+    && factTargetOf(other) === about
+    && (other.scope?.agentProfileId ?? null) === owner
+    && other.value === node.value) ?? null;
+}
+function checkExpiresAt(value) {
+  if (value !== undefined && value !== null && !validExpiresAt(value)) fail('INVALID_ONTOLOGY_CHANGE', 'expiresAt must be an ISO date and time with a zone');
+}
+// A file as the source of a fact: only what the host itself read and counted (egdesk-memory-file-evidence.mjs), in the form the Agent wiki already uses for its sources.
+function fileEvidenceRecord(evidence) {
+  if (evidence === undefined || evidence === null) return {};
+  const { rootId, relativePath, startLine, endLine, quote, fileSha256, mtimeMs } = plain(evidence) ? evidence : {};
+  if (typeof rootId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$/.test(rootId) || !relativeRootPath(relativePath) || !Number.isInteger(startLine) || !Number.isInteger(endLine) || startLine < 1 || endLine < startLine
+    || typeof quote !== 'string' || !quote.trim() || quote.length > 2000 || !/^[0-9a-f]{64}$/.test(fileSha256 ?? '') || !Number.isFinite(mtimeMs)) fail('INVALID_ONTOLOGY_CHANGE', 'fileEvidence must be evidence the host verified');
+  return { sourceRef: `file://${rootId}/${relativePath}`, fileEvidence: { rootId, relativePath, startLine, endLine, quote, fileSha256, mtimeMs } };
+}
+const SHELVE_REASONS = new Set(['duplicate', 'source_missing', 'said_outdated']);
 function clipSafe(text, max, ellipsis = true) {
   if (typeof text !== 'string' || text.length <= max) return text;
   let end = ellipsis ? Math.max(1, max - 1) : max;
@@ -471,14 +506,18 @@ export class OntologyStore {
   #db;
   #runtime;
   #closed = false;
-  constructor({ dbPath, fastOpen = false } = {}) { // EGDESK_PERF_FAST_BRIDGE_BOOT (default off)
+  #correctedValues;
+  // correctedValues (flag EGDESK_MEMBRAIN_CORRECTED_VALUES, default off; only with EGDESK_MEMBRAIN_CONFLICT): () => true while a value the person corrected is watched for when a fact is written, and told only as
+  // what the current one was before (the readers see it on the graph: correctedValues.on). Off: what is written, forgotten and read is what it was without it.
+  constructor({ dbPath, fastOpen = false, correctedValues = null } = {}) { // EGDESK_PERF_FAST_BRIDGE_BOOT (default off)
+    this.#correctedValues = typeof correctedValues === 'function' ? correctedValues : null;
     // Must precede opening or creating any persistent file; never bypassed in tests.
     this.#runtime = assertPatchedSqliteRuntime();
     const location = safePath(dbPath);
     this.dbPath = location.filename;
     try {
       this.#db = new DatabaseSync(this.dbPath);
-      this.#db.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;');
+      this.#db.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; PRAGMA secure_delete=ON;'); // what is removed is overwritten, as in the chat store and the Agent wiki
       this.#db.exec('BEGIN IMMEDIATE');
       const version = this.#db.prepare('PRAGMA user_version').get().user_version;
       const application = this.#db.prepare('PRAGMA application_id').get().application_id;
@@ -502,6 +541,7 @@ export class OntologyStore {
       fail('ONTOLOGY_STORE_CORRUPT', 'Ontology store could not be opened; existing data was not reset', 500, cause);
     }
   }
+  #watching() { return this.#correctedValues?.() === true; }
   #open() { if (this.#closed) fail('ONTOLOGY_STORE_CLOSED', 'Ontology store is closed', 409); }
   #read(action) {
     const nested = this.#db.isTransaction;
@@ -525,6 +565,8 @@ export class OntologyStore {
       if (!row) return null;
       const graph = JSON.parse(row.envelope_json);
       for (const [name, [table]] of Object.entries(COLLECTIONS)) graph[name] = this.#db.prepare(`SELECT payload_json FROM ${table} ORDER BY position`).all().map(item => JSON.parse(item.payload_json));
+      // The mark the readers go by; written back with the next change, so a chain found broken stays so when the log row that says it is gone.
+      if (this.#watching()) graph.correctedValues = { on: true, ...untoldFacts(graph) }; else if (graph.correctedValues) graph.correctedValues.on = false;
       return graph;
     } catch (cause) { fail('ONTOLOGY_STORE_CORRUPT', 'Stored ontology graph is unreadable; it was not reset', 500, cause); } });
   }
@@ -693,10 +735,18 @@ export class OntologyStore {
       for (const { record } of entry.added ?? []) if (record?.type === 'fact') {
         const reserved = new Set();
         forbidFactWrite(graph, record.scope?.agentProfileId, record.about, [record.value, record.displayFact, record.body], reserved);
+        this.#refuseCorrected(graph, { about: record.about, owner: record.scope?.agentProfileId ?? null, values: [record.value, record.displayFact], said: (entry.provenance?.evidence ?? []).map(item => item?.quote ?? '').join('\n') });
         if (reserved.has(record.id)) fail('MEMORY_PROHIBITED', 'prohibited', 409);
       }
       this.#writeChanges(graph, entry.changes, 'after', entry); this.#db.exec('COMMIT'); return { changeId: entry.changeId };
     } catch (e) { this.#db.exec('ROLLBACK'); throw e; }
+  }
+  // A write that says again a value the person had corrected is refused only without any words from the person (an engine or Agent writing back on its own).
+  // With the person's message it is written like any other fact, never dropped by text heuristics: whether it replaces the current one is the decision model's answer, and without that answer both stand.
+  #refuseCorrected(graph, { about, owner = null, values, said }) {
+    if (!this.#watching() || (typeof said === 'string' && said.trim())) return;
+    const list = values.filter(value => typeof value === 'string' && value.trim());
+    if (correctedValue(graph, { about, owner, values: list })) fail(CORRECTED_VALUE_CODE, 'This value was corrected; it cannot be written back without the person\'s words', 409);
   }
   #withVerifiedGraphTx(
     fn,
@@ -732,6 +782,145 @@ export class OntologyStore {
       try { this.#db.exec('ROLLBACK'); } catch { /* preserve original error */ }
       throw cause;
     }
+  }
+
+  // ---- Memory upkeep (flag EGDESK_MEMORY_UPKEEP, default off; the only caller is egdesk-memory-upkeep.mjs) ----
+  // Nothing is deleted: a fact gets a status and a date, its words stay, and revertChange() takes the marks off byte for byte (absentBefore).
+  #upkeepEntry(kind, provenance, changes, extra = {}) {
+    return { changeId: `chg-${sha256(`${kind}\0${Date.now()}\0${Math.random()}`).slice(0, 16)}`, at: new Date().toISOString(), kind, subjectId: null, snapshotId: null,
+      provenance: JSON.parse(jsonText({ source: UPKEEP_SOURCE, auto: true, ...provenance })), changes, ...extra };
+  }
+  // Facts whose expiresAt has passed are marked status 'expired'. With none due the store is not written and no log row is made.
+  // One the person took back (the change that put it away was reverted) is not put away again: its due time is dropped instead (reads leave it aside from the moment it was taken back).
+  expireOverdueFacts({ nowMs = Date.now(), provenance = {}, expectedGraphHash } = {}) {
+    this.#open();
+    if (!Number.isFinite(nowMs)) fail('INVALID_ONTOLOGY_CHANGE', 'nowMs must be a time');
+    const noop = { status: 'noop', expiredCount: 0, expiredIds: [] };
+    const overdue = graph => { const blocked = collectStoreBlockedIds(graph);
+      return (graph?.nodes ?? []).filter(node => node?.type === 'fact' && !node.supersededBy && node.status !== 'expired' && !isPutAwayNode(node) && isExpiredNode(node, nowMs) && !isProhibitedStoreNode(node) && !blocked.has(node.id)); };
+    if (!overdue(this.readGraph()).length) return noop;
+    return this.#withVerifiedGraphTx(graph => {
+      const list = overdue(graph);
+      if (!list.length) return noop;
+      const takenBack = dateTakenBackIds(graph);
+      const kept = list.filter(node => takenBack.has(node.id)), due = list.filter(node => !takenBack.has(node.id));
+      if (kept.length) {
+        const changes = kept.map(node => buildNodePatch(node, { expiresAt: null }));
+        this.#writeChanges(graph, changes, 'after', this.#upkeepEntry('memory_restore', provenance, changes, { reason: 'expiry_taken_back' }));
+      }
+      const result = { status: due.length ? 'expired' : 'kept', expiredCount: due.length, expiredIds: due.map(node => node.id), ...(kept.length ? { keptIds: kept.map(node => node.id) } : {}) };
+      if (!due.length) return result;
+      const expiredAt = new Date(nowMs).toISOString();
+      const changes = due.map(node => buildNodePatch(node, { status: 'expired', expiredAt }));
+      const entry = this.#upkeepEntry('expire_overdue', provenance, changes);
+      this.#writeChanges(graph, changes, 'after', entry);
+      return { ...result, changeId: entry.changeId };
+    }, { expectedGraphHash, provenance });
+  }
+
+  // items: [{ id, reason: 'duplicate' | 'source_missing' | 'said_outdated', keptBy?, evidence? }]. Each is asked again inside the transaction: only an automatic record nobody confirmed is put away
+  // (a rule only when the person's own words say so), and never one the person took back. One change record for the whole batch.
+  shelveFacts({ items, provenance = {}, expectedGraphHash } = {}) {
+    this.#open();
+    if (!Array.isArray(items) || items.length > 500) fail('INVALID_ONTOLOGY_CHANGE', 'items must be a list of at most 500');
+    for (const item of items) { textId(item?.id, 'items.id'); if (!SHELVE_REASONS.has(item.reason)) fail('INVALID_ONTOLOGY_CHANGE', 'Unknown reason to put a fact away'); }
+    if (!items.length) return { status: 'noop', shelvedIds: [], skipped: [] };
+    return this.#withVerifiedGraphTx(graph => {
+      const byId = new Map(graph.nodes.map(node => [node.id, node])), blocked = collectStoreBlockedIds(graph);
+      const takenBack = new Set((graph.membrainLog ?? []).filter(row => row?.kind === 'memory_shelve' && row.revertedAt).flatMap(row => (row.changes ?? []).map(change => change.key)));
+      const skipped = [], changes = [], shelvedAt = new Date().toISOString();
+      for (const { id, reason, keptBy, evidence } of items) {
+        const node = byId.get(id), skip = why => skipped.push({ id, reason: why });
+        if (node?.type !== 'fact' || isProhibitedStoreNode(node) || blocked.has(id)) skip('unknown_fact');
+        else if (node.supersededBy || isPutAwayNode(node) || changes.some(change => change.key === id)) skip('already_away');
+        else if (node.keptByPerson === true || takenBack.has(id)) skip('taken_back');
+        else if (isRuleFact(graph, node) && reason !== 'said_outdated') skip('rule_requires_user_speech');
+        else if (!mayPutAway(graph, node, { rules: reason === 'said_outdated' })) skip('protected_by_person');
+        else changes.push(buildNodePatch(node, { status: 'shelved', shelvedAt, shelvedReason: reason, ...(typeof keptBy === 'string' ? { shelvedKeptBy: keptBy } : {}), ...(plain(evidence) ? { shelvedEvidence: JSON.parse(jsonText(evidence)) } : {}) }));
+      }
+      if (!changes.length) return { status: 'noop', shelvedIds: [], skipped };
+      const entry = this.#upkeepEntry('memory_shelve', provenance, changes);
+      this.#writeChanges(graph, changes, 'after', entry);
+      return { status: 'shelved', changeId: entry.changeId, shelvedIds: changes.map(change => change.key), skipped };
+    }, { expectedGraphHash, provenance });
+  }
+
+  // Brings a fact that was put away back. keep (the person asked): it is not put away again, for its date either, and a due time that has passed by nowMs goes, whatever it was put away for.
+  // Without keep (its reason to be away is gone) the date still counts, unless the date was the reason.
+  restoreFact({ factId, keep = true, nowMs = Date.now(), provenance = {}, expectedGraphHash } = {}) {
+    this.#open();
+    textId(factId, 'factId');
+    return this.#withVerifiedGraphTx(graph => {
+      const node = graph.nodes.find(item => item.id === factId);
+      if (node?.type !== 'fact' || isProhibitedStoreNode(node) || collectStoreBlockedIds(graph).has(factId)) fail('ONTOLOGY_CHANGE_REFUSED', 'Unknown fact', 404);
+      if (!isPutAwayNode(node)) return { status: 'noop', factId };
+      const cleared = Object.fromEntries(['expiredAt', 'shelvedAt', 'shelvedReason', 'shelvedKeptBy', 'shelvedEvidence'].filter(field => Object.hasOwn(node, field)).map(field => [field, null]));
+      const changes = [buildNodePatch(node, { status: null, ...cleared, ...(node.status === 'expired' || (keep === true && isExpiredNode(node, nowMs)) ? { expiresAt: null } : {}), ...(keep === true ? { keptByPerson: true } : {}) })];
+      const entry = this.#upkeepEntry('memory_restore', provenance, changes);
+      this.#writeChanges(graph, changes, 'after', entry);
+      return { status: 'restored', factId, changeId: entry.changeId };
+    }, { expectedGraphHash, provenance });
+  }
+
+  // Two facts of the same thing say different things and nothing written says so: only the disagreement is added, in the form applyFactNote() gives it. Neither fact changes.
+  noteDisagreement({ factId, againstId, provenance = {}, expectedGraphHash } = {}) {
+    this.#open();
+    textId(factId, 'factId'); textId(againstId, 'againstId');
+    return this.#withVerifiedGraphTx(graph => {
+      const blocked = collectStoreBlockedIds(graph), find = id => graph.nodes.find(node => node.id === id && node.type === 'fact' && !node.supersededBy && !isProhibitedStoreNode(node) && !blocked.has(id));
+      const fact = find(factId), against = find(againstId);
+      if (!fact || !against || fact === against || factTargetOf(fact) !== factTargetOf(against) || (fact.scope?.agentProfileId ?? null) !== (against.scope?.agentProfileId ?? null)) fail('ONTOLOGY_CHANGE_REFUSED', 'Unknown fact', 404);
+      if (graph.edges.some(edge => edge.relation === 'contradicts' && ((edge.source === factId && edge.target === againstId) || (edge.source === againstId && edge.target === factId)))) return { status: 'noop' };
+      const entry = this.#upkeepEntry('memory_disagreement', provenance, [], { aboutConceptId: factTargetOf(fact) });
+      const link = { id: `${factId}:contradicts:${againstId}`, source: factId, target: againstId, relation: 'contradicts', declaredBy: null, kind: 'contradicts', at: entry.at, newSource: { changeId: entry.changeId }, oldSource: null };
+      entry.added = [{ collection: 'edges', key: link.id, record: link }];
+      this.#writeChanges(graph, [], 'after', entry);
+      return { status: 'noted', changeId: entry.changeId };
+    }, { expectedGraphHash, provenance });
+  }
+
+  readCapabilities({root} = {}) {
+    const graph = this.readGraph();
+    if (!graph) fail('ONTOLOGY_NOT_INITIALIZED', 'Ontology has no canonical database yet', 409);
+    return { graphHash: sha256(JSON.stringify(graph)), ...capabilityView(graph, {root}) };
+  }
+
+  // Host-side measurements use the store directly. The HTTP entry point has a
+  // separate, closed set of probes and accepts no client-authored observation.
+  recordCapability({ record, expectedGraphHash } = {}, {root} = {}) {
+    this.#open();
+    if (typeof expectedGraphHash !== 'string' || !/^[a-f0-9]{64}$/.test(expectedGraphHash)) fail('CAPABILITY_INVALID', 'A graph revision is required');
+    return this.#withVerifiedGraphTx(graph => {
+      const result = planCapabilityChange(graph, record, capabilityWorkspace(root));
+      if (result.unchanged) return { ...result, graphHash: expectedGraphHash };
+      const { id, subjectId, snapshotId, changes, added } = result;
+      const changeId = 'chg-' + randomBytes(8).toString('hex');
+      const entry = { changeId, kind: 'capability_evidence', at: new Date().toISOString(), subjectId, snapshotId,
+        provenance: { source: record.source, sourceHash: record.sourceHash }, changes, added };
+      this.#writeChanges(graph, changes, 'after', entry);
+      const committed = this.readCapabilities({root});
+      if (!committed.records.some(row => row.id === id)) fail('CAPABILITY_UNAVAILABLE', 'Evidence is not public', 409);
+      return { changeId, id, subjectId, snapshotId, graphHash: committed.graphHash };
+    }, { expectedGraphHash, deferForeignKeys: true });
+  }
+
+  // Explicitly compose verified occurrences on the host. The API that accepts
+  // untrusted document text cannot promote it to a measured part of a system.
+  recordCapabilitySnapshot(input, { root } = {}) {
+    this.#open();
+    const expectedGraphHash = input?.expectedGraphHash;
+    if (typeof expectedGraphHash !== 'string' || !/^[a-f0-9]{64}$/.test(expectedGraphHash)) fail('CAPABILITY_INVALID', 'A graph revision is required');
+    return this.#withVerifiedGraphTx(graph => {
+      const result = planCapabilitySnapshot(graph, input, {root});
+      if (result.unchanged) return {...result,graphHash:expectedGraphHash};
+      const {id,subjectId,snapshotId,changes,added} = result;
+      const changeId = 'chg-' + randomBytes(8).toString('hex');
+      const entry = {changeId,kind:'capability_snapshot',at:new Date().toISOString(),subjectId,snapshotId,
+        provenance:{source:'ontology'},changes,added};
+      this.#writeChanges(graph, changes, 'after', entry);
+      const committed=this.readGraph();
+      return {changeId,id,subjectId,snapshotId,graphHash:sha256(JSON.stringify(committed))};
+    }, { expectedGraphHash, deferForeignKeys: true });
   }
 
   changeLog() {
@@ -779,6 +968,11 @@ export class OntologyStore {
       const target = graph.snapshots.find(item => item.snapshotId === snapshotId);
       if (!target) fail('ONTOLOGY_CHANGE_REFUSED', 'Unknown snapshot', 404);
       if (target.timeSlice !== 'future' || target.status !== 'planned') fail('ONTOLOGY_CHANGE_REFUSED', 'Only a planned snapshot can change', 409);
+      // Completing or editing free text cannot produce a typed measurement or
+      // change its recorded source. Cancellation can safely retain that source.
+      if (kind !== 'cancel' && graph.nodes.some(n => n.id === target.id && (n.capability || n.capabilitySubject))) {
+        fail('ONTOLOGY_CHANGE_REFUSED', 'Record a new capability plan or observation with its source', 409);
+      }
       const patches = [], added = [];
       const slicePatch = (snap, timeSlice, status, newBody) => {
         const label = relabel(snap.label, snap.timeSlice, timeSlice);
@@ -821,6 +1015,7 @@ export class OntologyStore {
         const old = presents[0];
         const doc = graph.nodes.find(node => node.id === target.id);
         const oldDoc = graph.nodes.find(node => node.id === old.id);
+        if (oldDoc?.capability || oldDoc?.capabilitySubject) fail('ONTOLOGY_CHANGE_REFUSED', 'A capability observation needs new measured evidence', 409);
         const promoted = relabel(target.label, 'future', 'present');
         slicePatch(old, 'past', 'superseded', typeof oldDoc.body === 'string' ? retitle(oldDoc.body, old.label, relabel(old.label, 'present', 'past')) : undefined);
         slicePatch(target, 'present', 'observed', retitle(body, doc.label, promoted, true));
@@ -896,8 +1091,13 @@ export class OntologyStore {
   // Round o (lane ONTOCONFLICT, flag EGDESK_MEMBRAIN_CONFLICT): conflict { mode: 'replace'|'conflict', priors: [{ id, source }] } (aboutConceptId only, at most 3 earlier facts of the same thing and scope) adds, in the SAME change record,
   // one edge new fact --supersedes--> earlier fact (mode replace: the earlier node also gets supersededBy / supersededAt; its value and text stay) or --contradicts--> (mode conflict: both stay, nothing else changes).
   // The edge carries the date and both sources. Existing formats only (edge payload and node payload are free JSON); revertChange() puts the earlier node back byte for byte (absentBefore) and removes the edges.
-  applyFactNote({ aboutConceptId, newConcept, label, text, displayFact, scope = null, provenance, expectedGraphHash, conflict = null } = {}) {
+  // expiresAt (flag EGDESK_MEMORY_UPKEEP): when the fact stops being told; the key is absent when it is not given.
+  // fileEvidence (same flag): the saved file the value was read from, as the host verified it.
+  // said (only read while correctedValues is on): the person's words this fact was made from. A value the person had corrected is refused without them.
+  applyFactNote({ aboutConceptId, newConcept, label, text, displayFact, scope = null, provenance, expectedGraphHash, conflict = null, said = null, expiresAt, fileEvidence } = {}) {
     this.#open();
+    checkExpiresAt(expiresAt);
+    const fromFile = fileEvidenceRecord(fileEvidence);
     if (newConcept !== undefined) {
       if (aboutConceptId !== undefined) fail('INVALID_ONTOLOGY_CHANGE', 'give aboutConceptId or newConcept, not both');
       if (!plain(newConcept) || typeof newConcept.label !== 'string' || !newConcept.label.trim() || newConcept.label !== newConcept.label.trim() || newConcept.label.normalize('NFC').length > MAX_CONCEPT_LABEL || /[\r\n\0]/.test(newConcept.label)) fail('INVALID_ONTOLOGY_CHANGE', 'A new thing needs a one-line label of 1..' + MAX_CONCEPT_LABEL + ' characters');
@@ -933,6 +1133,7 @@ export class OntologyStore {
         if (target.scope != null && !(scope && target.scope.agentProfileId === scope.agentProfileId)) fail('ONTOLOGY_CHANGE_REFUSED', 'Unknown concept', 404);
       }
       forbidFactWrite(graph, scope?.agentProfileId, aboutConceptId, [text, cleanDisplayFact], taken);
+      if (!createdThing) this.#refuseCorrected(graph, { about: aboutConceptId, owner: scope?.agentProfileId ?? null, values: [text, cleanDisplayFact], said });
       const id = allocateFactId(taken);
       const firstLine = text.split('\n').map(line => line.trim()).find(line => line && !line.startsWith('#')) ?? label;
       const record = { id, label, type: 'fact', layer: target.layer ?? 'virtual', summary: clipSafe(firstLine, 160),
@@ -940,6 +1141,8 @@ export class OntologyStore {
         subjectId: null, snapshotId: null, timeSlice: null, snapshotStatus: null, continuesFrom: null, rootRef: null, occurrences: [], referenceEdges: [], wikiLinks: [],
         body: '# ' + label + '\n\n' + text.trim(), about: aboutConceptId, value: text.trim(),
         ...(cleanDisplayFact ? { displayFact: cleanDisplayFact } : {}),
+        ...(expiresAt == null ? {} : { expiresAt }), ...fromFile,
+        ...(fromFile.fileEvidence && provenance.judged?.kind === 'guide' ? { rule: true } : {}), // the change log is bounded: a rule taken from a file says so itself, or the file could change it later
         ...(scope ? { scope: { agentProfileId: scope.agentProfileId, agentLabel: scope.agentLabel ?? null } } : {}) };
       const edge = { id: id + ':about:' + aboutConceptId, source: id, target: aboutConceptId, relation: 'about', declaredBy: null, kind: 'fact' };
       const entry = {
@@ -959,7 +1162,8 @@ export class OntologyStore {
           const link = { id: id + ':' + relation + ':' + old.id, source: id, target: old.id, relation, declaredBy: null, kind: relation, at: entry.at,
             newSource: { changeId: entry.changeId }, oldSource: plain(prior.source) ? JSON.parse(jsonText(prior.source)) : null };
           entry.added.push({ collection: 'edges', key: link.id, record: link });
-          if (conflict.mode === 'replace') entry.changes.push({ collection: 'nodes', key: old.id, before: {}, after: { supersededBy: id, supersededAt: entry.at }, absentBefore: ['supersededBy', 'supersededAt'] });
+          const by = provenance.source === UPKEEP_SOURCE ? { supersededSource: UPKEEP_SOURCE } : {}; // isReplacedByUpkeep
+          if (conflict.mode === 'replace') entry.changes.push({ collection: 'nodes', key: old.id, before: {}, after: { supersededBy: id, supersededAt: entry.at, ...by }, absentBefore: ['supersededBy', 'supersededAt', ...Object.keys(by)] });
         }
       }
       this.#writeChanges(graph, entry.changes, 'after', entry);
@@ -970,7 +1174,8 @@ export class OntologyStore {
   // Round m (L182, flag EGDESK_MEMBRAIN_MULTI_THING): one message states facts about several things. things: [{ aboutConceptId } | { newConcept: { label, body } }, each with label and text], at most 6, written in
   // ONE transaction and ONE change record whose `added` lists every new concept, fact node and about edge, so revertChange() removes them all at once. A thing may be attached by id (an existing concept) or
   // created; two entries naming the same concept are refused. Scope and checks are those of applyFactNote.
-  applyFactNotes({ things, scope = null, provenance, expectedGraphHash } = {}) {
+  // While correctedValues is on, only a line that brings back a value the person forgot is left out and the rest is written (skippedCount); a record of nothing else is refused.
+  applyFactNotes({ things, scope = null, provenance, expectedGraphHash, said = null } = {}) {
     this.#open();
     if (!Array.isArray(things) || things.length < 1 || things.length > 6) fail('INVALID_ONTOLOGY_CHANGE', 'A multi-thing fact needs 1..6 things');
     for (const item of things) {
@@ -994,7 +1199,7 @@ export class OntologyStore {
     return this.#withVerifiedGraphTx(graph => {
       const taken = new Set(graph.nodes.map(node => node.id));
       const added = [], aboutIds = [], seen = new Set();
-      let createdCount = 0;
+      let createdCount = 0, skippedCount = 0, leftOut = null;
       for (const item of things) {
         let target, aboutConceptId;
         if (item.newConcept !== undefined) {
@@ -1005,7 +1210,6 @@ export class OntologyStore {
             path: 'ontology/concepts/' + thingId + '.md', ontologyPath: 'concepts/' + thingId + '.md', relations: {}, relationEdges: [], viewCells: [], subjectId: null, snapshotId: null, timeSlice: null, snapshotStatus: null,
             continuesFrom: null, rootRef: null, occurrences: [], referenceEdges: [], wikiLinks: [], body: concept.body.trim(), ...(scope ? { scope: { agentProfileId: scope.agentProfileId, agentLabel: scope.agentLabel ?? null } } : {}) };
           aboutConceptId = thingId;
-          added.push({ collection: 'nodes', key: thingId, record: target }); createdCount += 1;
         } else {
           aboutConceptId = item.aboutConceptId;
           target = graph.nodes.find(node => node.id === aboutConceptId);
@@ -1014,8 +1218,16 @@ export class OntologyStore {
           if (target.scope != null && !(scope && target.scope.agentProfileId === scope.agentProfileId)) fail('ONTOLOGY_CHANGE_REFUSED', 'Unknown concept', 404);
           if (seen.has(aboutConceptId)) fail('INVALID_ONTOLOGY_CHANGE', 'Two facts name the same thing; give one fact per thing');
         }
-        seen.add(aboutConceptId); aboutIds.push(aboutConceptId);
-        forbidFactWrite(graph, scope?.agentProfileId, aboutConceptId, [item.text, item.displayFact], taken);
+        seen.add(aboutConceptId);
+        try {
+          forbidFactWrite(graph, scope?.agentProfileId, aboutConceptId, [item.text, item.displayFact], taken);
+          if (item.newConcept === undefined) this.#refuseCorrected(graph, { about: aboutConceptId, owner: scope?.agentProfileId ?? null, values: [item.text, item.displayFact], said });
+        } catch (error) {
+          if (!this.#watching() || error?.code !== 'MEMORY_PROHIBITED') throw error;
+          leftOut = error; skippedCount += 1; continue;
+        }
+        if (item.newConcept !== undefined) { added.push({ collection: 'nodes', key: aboutConceptId, record: target }); createdCount += 1; }
+        aboutIds.push(aboutConceptId);
         const id = allocateFactId(taken); taken.add(id);
         const text = item.text.trim();
         const firstLine = text.split('\n').map(line => line.trim()).find(line => line && !line.startsWith('#')) ?? item.label;
@@ -1028,13 +1240,14 @@ export class OntologyStore {
         const edge = { id: id + ':about:' + aboutConceptId, source: id, target: aboutConceptId, relation: 'about', declaredBy: null, kind: 'fact' };
         added.push({ collection: 'nodes', key: id, record }, { collection: 'edges', key: edge.id, record: edge });
       }
+      if (!aboutIds.length) throw leftOut;
       const entry = {
         changeId: 'chg-' + sha256(provenance.confirmationId + '\0' + aboutIds.join(',') + '\0' + Date.now() + '\0' + Math.random()).slice(0, 16),
         at: new Date().toISOString(), kind: 'fact_note', subjectId: null, snapshotId: null, aboutConceptId: aboutIds[0],
         provenance: JSON.parse(jsonText(scope ? { ...provenance, scope: 'agent', agentProfileId: scope.agentProfileId } : provenance)), changes: [], added,
       };
       this.#writeChanges(graph, [], 'after', entry);
-      return { changeId: entry.changeId, kind: 'fact_note', aboutConceptId: aboutIds[0], aboutConceptIds: aboutIds, changed: added.length, nodeId: null, createdCount };
+      return { changeId: entry.changeId, kind: 'fact_note', aboutConceptId: aboutIds[0], aboutConceptIds: aboutIds, changed: added.length, nodeId: null, createdCount, ...(skippedCount ? { skippedCount } : {}) };
     }, { expectedGraphHash });
   }
 
@@ -1113,6 +1326,10 @@ export class OntologyStore {
         subjectId = subject.existingId;
         const own = graph.snapshots.filter(item => item.subjectId === subjectId);
         if (!own.length) fail('ONTOLOGY_CHANGE_REFUSED', 'Unknown subject', 404);
+        // Generic prose cannot supply a measured state or revise the evidence timeline.
+        if (graph.nodes.some(node => node.subjectId === subjectId && (node.capability || node.capabilitySubject))) {
+          fail('ONTOLOGY_CHANGE_REFUSED', 'Record a capability plan or observation with its source', 409);
+        }
         const presents = own.filter(item => item.timeSlice === 'present');
         if (presents.length > 1 || (presents[0] && presents[0].status !== 'observed')) fail('ONTOLOGY_CHANGE_REFUSED', 'The subject needs at most one observed present snapshot', 409);
         previous = presents[0] ?? null;
@@ -1275,15 +1492,22 @@ export class OntologyStore {
       if (!plain(scope)) fail('INVALID_ONTOLOGY_CHANGE', 'scope must be an object');
       textId(scope.agentProfileId, 'scope.agentProfileId');
     }
-    return this.#withVerifiedGraphTx(graph => {
+    const done = this.#withVerifiedGraphTx(graph => {
       const fact = graph.nodes.find(node => node.id === factId);
       if (!fact || fact.type !== 'fact') fail('ONTOLOGY_CHANGE_REFUSED', 'Unknown fact', 404);
       if (scope ? fact.scope?.agentProfileId !== scope.agentProfileId : fact.scope != null) fail('ONTOLOGY_CHANGE_REFUSED', 'Unknown fact', 404);
       const nowIso = new Date().toISOString();
       const aboutId = (typeof fact.about === 'string' && fact.about) || (typeof fact.subjectId === 'string' && fact.subjectId) || null;
       const salt = randomBytes(16).toString('hex');
-      graph.prohibitions = [...(Array.isArray(graph.prohibitions) ? graph.prohibitions : []), { factId: fact.id, salt,
-        hashes: [...new Set([fact.value, fact.displayFact].filter(v => typeof v === 'string').flatMap(v => factDigestsForValue(salt, fact.scope?.agentProfileId, aboutId, v)))] }];
+      const factOwner = fact.scope?.agentProfileId ?? null;
+      const existingProhibitions = Array.isArray(graph.prohibitions) ? graph.prohibitions : [];
+      const valuesOfFact = node => {
+        const vals = [node.value, node.displayFact].filter(v => typeof v === 'string' && v.trim());
+        if (!vals.length && typeof node.summary === 'string' && node.summary.trim()) vals.push(node.summary);
+        return vals;
+      };
+      const forbidHashes = [...new Set(valuesOfFact(fact).flatMap(v => factDigestsForValue(salt, factOwner, aboutId, v)))];
+      const forbidHashSet = new Set(forbidHashes);
       const removedNodes = new Set([fact.id]);
       const removedEdgeIds = new Set();
       const removed = [];
@@ -1292,20 +1516,63 @@ export class OntologyStore {
         removedEdgeIds.add(edge.id);
         removed.push({ collection: 'edges', key: edge.id });
       };
-      for (const edge of graph.edges) {
-        if (edge.source === fact.id || edge.target === fact.id || edge.declaredBy === fact.id) addRemovedEdge(edge);
-      }
+      const matchesExistingProhibition = (nodeOwner, nodeAbout, vals) => existingProhibitions.some(rule => (
+        rule?.salt
+        && Array.isArray(rule.hashes)
+        && rule.hashes.length > 0
+        && vals.some(v => [nodeOwner, ...(nodeOwner ? [null] : [])].some(sc => factDigestsForValue(rule.salt, sc, nodeAbout, v).some(h => rule.hashes.includes(h))))
+      ));
+      const matchesForbiddenContent = node => {
+        if (!node || node.type !== 'fact') return false;
+        const nodeAbout = (typeof node.about === 'string' && node.about) || (typeof node.subjectId === 'string' && node.subjectId) || null;
+        const nodeOwner = node.scope?.agentProfileId ?? null;
+        const vals = valuesOfFact(node);
+        if (!vals.length) return false;
+        if (nodeAbout === aboutId && nodeOwner === factOwner && vals.some(v => factDigestsForValue(salt, nodeOwner, nodeAbout, v).some(h => forbidHashSet.has(h)))) return true;
+        if (nodeOwner === factOwner && matchesExistingProhibition(nodeOwner, nodeAbout, vals)) return true;
+        return false;
+      };
+      const extraProhibitions = [];
       const restoredChanges = [];
-      for (const node of graph.nodes) {
-        if (node.id !== fact.id && node.supersededBy === fact.id) {
-          restoredChanges.push({ collection: 'nodes', key: node.id, before: { supersededBy: node.supersededBy, supersededAt: node.supersededAt ?? null }, after: { supersededBy: null, supersededAt: null } });
+      const restoredValues = new Map();
+      const nodesById = new Map(graph.nodes.map(node => [node.id, node]));
+      const queue = [fact.id];
+      const seenRemoved = new Set([fact.id]);
+      while (queue.length) {
+        const curId = queue.shift();
+        for (const node of graph.nodes) {
+          if (seenRemoved.has(node.id) || node.supersededBy !== curId) continue;
+          if (matchesForbiddenContent(node)) {
+            seenRemoved.add(node.id);
+            removedNodes.add(node.id);
+            extraProhibitions.push({ factId: node.id, salt, hashes: [] });
+            queue.push(node.id);
+          } else {
+            let later = this.#watching() ? nodesById.get(curId)?.supersededBy : null; // a later value stands: the one before the forgotten one is still replaced, not a value of today again
+            while (removedNodes.has(later)) later = nodesById.get(later).supersededBy;
+            const same = !nodesById.has(later) && this.#watching() ? standingSameValue(graph, node, removedNodes, restoredValues) : null;
+            const keptBy = nodesById.has(later) ? later : same?.id ?? null;
+            if (!keptBy && this.#watching() && typeof node.value === 'string') {
+              const about = factTargetOf(node);
+              if (about) restoredValues.set(JSON.stringify([node.scope?.agentProfileId ?? null, about, node.value]), node);
+            }
+            restoredChanges.push({ collection: 'nodes', key: node.id, before: { supersededBy: node.supersededBy, supersededAt: node.supersededAt ?? null }, after: keptBy ? { supersededBy: keptBy } : { supersededBy: null, supersededAt: null } });
+          }
         }
       }
+      for (const edge of graph.edges) {
+        if (removedNodes.has(edge.source) || removedNodes.has(edge.target) || removedNodes.has(edge.declaredBy)) addRemovedEdge(edge);
+      }
+      graph.prohibitions = [
+        ...(Array.isArray(graph.prohibitions) ? graph.prohibitions : []),
+        { factId: fact.id, salt, hashes: forbidHashes },
+        ...extraProhibitions,
+      ];
       const log = Array.isArray(graph.membrainLog) ? graph.membrainLog : [];
       const creatorRow = log.find(row => !row?.revertedAt && ['fact_note', 'person_record'].includes(row?.kind) && Array.isArray(row.added) && row.added.some(item => item?.collection === 'nodes' && item.key === fact.id)) ?? null;
       let removedConceptId = null;
       if (aboutId && creatorRow && creatorRow.added.some(item => item?.collection === 'nodes' && item.key === aboutId)) {
-        const aboutUsedElsewhere = graph.nodes.some(node => node.id !== fact.id && node.id !== aboutId && (node.about === aboutId || node.subjectId === aboutId))
+        const aboutUsedElsewhere = graph.nodes.some(node => !removedNodes.has(node.id) && node.id !== aboutId && (node.about === aboutId || node.subjectId === aboutId))
           || graph.snapshots.some(snap => snap.id === aboutId || snap.subjectId === aboutId)
           || graph.occurrences.some(occ => occ.conceptId === aboutId)
           || graph.edges.some(edge => !removedEdgeIds.has(edge.id) && !(edge.kind === 'observation' && edge.relation === 'discussed_at') && (edge.source === aboutId || edge.target === aboutId || edge.declaredBy === aboutId));
@@ -1385,6 +1652,9 @@ export class OntologyStore {
       this.#writeChanges(graph, restoredChanges, 'after', entry);
       return { changeId: entry.changeId, kind: 'forbid', targetId: fact.id, aboutConceptId: aboutId, ...(removedConceptId ? { removedConceptId } : {}), ...(creatorRow?.revertedAt === nowIso ? { revertedChangeId: creatorRow.changeId } : {}), changed: restoredChanges.length + removed.length };
     }, { expectedGraphHash, provenance });
+    // The write-ahead log still holds the pages of before: empty it now. With a reader in the way it is left to the next checkpoint.
+    try { this.#db.exec('PRAGMA busy_timeout=0'); this.#db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get(); } catch { /* the forgetting itself is done */ } finally { this.#db.exec('PRAGMA busy_timeout=5000'); }
+    return done;
   }
 
   resolveFactConflict({ keepFactId, supersedeFactIds = null, provenance = {}, expectedGraphHash } = {}) {
@@ -1397,13 +1667,69 @@ export class OntologyStore {
       const nodesById = new Map(graph.nodes.map(node => [node.id, node]));
       const keepFact = nodesById.get(keepFactId);
       if (!keepFact || keepFact.type !== 'fact') fail('ONTOLOGY_CHANGE_REFUSED', 'Unknown fact', 404);
+      const blockedIds = collectStoreBlockedIds(graph, rule => [
+        rule?.factId, rule?.nodeId, rule?.targetId, rule?.id, rule?.subjectId, rule?.conceptId,
+      ]);
+      const scopeOwnerOf = node => {
+        if (!node || node.scope === undefined || node.scope === null) return { ok: true, owner: null };
+        if (!plain(node.scope) || typeof node.scope.agentProfileId !== 'string' || !node.scope.agentProfileId.trim()) return { ok: false, owner: null };
+        return { ok: true, owner: node.scope.agentProfileId };
+      };
+      const keepScope = scopeOwnerOf(keepFact);
+      if (!keepScope.ok) fail('ONTOLOGY_CHANGE_REFUSED', 'Unknown fact', 404);
+      const keepOwner = keepScope.owner;
+      // An explicit request must fail atomically; automatic traversal skips incompatible neighbors.
+      const peerCompatibility = (node, required = false) => {
+        const scope = scopeOwnerOf(node);
+        if (!node || node.type !== 'fact' || !scope.ok || scope.owner !== keepOwner) {
+          if (required) fail('ONTOLOGY_CHANGE_REFUSED', 'Unknown conflicting fact', 404);
+          return 'incompatible';
+        }
+        const subjects = new Set([node.about, node.subjectId, node.aboutConceptId].filter(id => typeof id === 'string' && id));
+        if ([node.id, ...subjects].some(id => blockedIds.has(id) || isProhibitedStoreNode(nodesById.get(id)))) {
+          if (required) fail('ONTOLOGY_CHANGE_REFUSED', 'Prohibited fact cannot be resolved', 409);
+          return 'incompatible';
+        }
+        const vals = [node.value, node.displayFact].filter(v => typeof v === 'string' && v.trim());
+        if (!vals.length && typeof node.summary === 'string' && node.summary.trim()) vals.push(node.summary);
+        if (!subjects.size) subjects.add(null);
+        try {
+          for (const id of subjects) forbidFactWrite(graph, keepOwner, id, vals, new Set());
+        } catch (e) {
+          if (!required && e.code === 'MEMORY_PROHIBITED') return 'prohibited_value';
+          throw e;
+        }
+        return 'compatible';
+      };
+      const isCompatiblePeer = (node, required = false) => peerCompatibility(node, required) === 'compatible';
+      const isSkippableProhibitedLink = node => this.#watching() && peerCompatibility(node, false) === 'prohibited_value';
+      const findChainHead = startId => {
+        const visited = new Set([keepFactId]);
+        let curId = startId;
+        let headId = null;
+        while (curId && !visited.has(curId)) {
+          visited.add(curId);
+          const curNode = nodesById.get(curId);
+          if (isCompatiblePeer(curNode)) {
+            headId = curId;
+            curId = typeof curNode.supersededBy === 'string' && curNode.supersededBy ? curNode.supersededBy : null;
+            continue;
+          }
+          if (isSkippableProhibitedLink(curNode)) {
+            curId = typeof curNode.supersededBy === 'string' && curNode.supersededBy ? curNode.supersededBy : null;
+            continue;
+          }
+          break;
+        }
+        return headId;
+      };
+      isCompatiblePeer(keepFact, true);
       const peerSet = new Set();
       if (Array.isArray(supersedeFactIds)) {
         for (const pid of supersedeFactIds) {
           textId(pid, 'supersedeFactIds[]');
           if (pid === keepFactId) fail('INVALID_ONTOLOGY_CHANGE', 'Cannot supersede a fact with itself');
-          const peer = nodesById.get(pid);
-          if (!peer || peer.type !== 'fact') fail('ONTOLOGY_CHANGE_REFUSED', 'Unknown conflicting fact', 404);
+          isCompatiblePeer(nodesById.get(pid), true);
           peerSet.add(pid);
         }
       } else {
@@ -1418,28 +1744,19 @@ export class OntologyStore {
             else if (edge.target === curId) otherId = edge.source;
             if (!otherId || bfsSeen.has(otherId)) continue;
             const otherNode = nodesById.get(otherId);
-            if (!otherNode || otherNode.type !== 'fact') continue;
+            if (!isCompatiblePeer(otherNode)) continue;
             bfsSeen.add(otherId);
             peerSet.add(otherId);
             bfsQueue.push(otherId);
           }
         }
-        if (typeof keepFact.supersededBy === 'string' && keepFact.supersededBy && nodesById.get(keepFact.supersededBy)?.type === 'fact') {
+        if (typeof keepFact.supersededBy === 'string' && keepFact.supersededBy) {
           // Follow multi-hop supersededBy chain (cycle-safe) to locate the active head so restoring an older fact never creates a cycle.
-          const visited = new Set([keepFactId]);
-          let curId = keepFact.supersededBy;
-          let headId = curId;
-          while (curId && !visited.has(curId)) {
-            visited.add(curId);
-            const curNode = nodesById.get(curId);
-            if (!curNode || curNode.type !== 'fact') break;
-            headId = curId;
-            curId = typeof curNode.supersededBy === 'string' && curNode.supersededBy ? curNode.supersededBy : null;
-          }
+          const headId = findChainHead(keepFact.supersededBy);
           if (headId && headId !== keepFactId) peerSet.add(headId);
         }
         for (const node of graph.nodes) {
-          if (node?.type === 'fact' && node.id !== keepFactId && node.supersededBy === keepFactId) {
+          if (node.id !== keepFactId && node.supersededBy === keepFactId && isCompatiblePeer(node)) {
             const hasReverseContradict = graph.edges.some(e => e?.relation === 'contradicts' && ((e.source === keepFactId && e.target === node.id) || (e.source === node.id && e.target === keepFactId)));
             if (hasReverseContradict) peerSet.add(node.id);
           }
@@ -1453,6 +1770,10 @@ export class OntologyStore {
       const removed = [];
       const removedEdgeIds = new Set();
       const directSupersederId = typeof keepFact.supersededBy === 'string' && keepFact.supersededBy ? keepFact.supersededBy : null;
+      const directSuperseder = directSupersederId ? nodesById.get(directSupersederId) : null;
+      if (directSupersederId && !isCompatiblePeer(directSuperseder) && !(isSkippableProhibitedLink(directSuperseder) && findChainHead(directSupersederId))) {
+        fail('ONTOLOGY_CHANGE_REFUSED', 'Unknown conflicting fact', 404);
+      }
       const conflictGroupSet = new Set([keepFactId, ...peerSet]);
       graph.edges.forEach((edge, index) => {
         if (!edge) return;
@@ -1466,7 +1787,7 @@ export class OntologyStore {
       removed.reverse();
       const changes = [];
       const keepUpdates = { humanDecision: true, decisionOwner: 'person' };
-      if (directSupersederId && (peerSet.has(directSupersederId) || nodesById.get(directSupersederId)?.type === 'fact')) {
+      if (directSupersederId) {
         keepUpdates.supersededBy = null;
         keepUpdates.supersededAt = null;
       }
@@ -1509,8 +1830,9 @@ export class OntologyStore {
   }
 
   // Phase 8: direct person-verified memory capture from Ontology UI (transactional, 100% lossless-reversible via revertChange).
-  recordPersonFact({ subjectId = null, subjectTitle = '', factText = '', category = '', timeSlice = 'present', note = '', provenance = {}, expectedGraphHash } = {}) {
+  recordPersonFact({ subjectId = null, subjectTitle = '', factText = '', category = '', timeSlice = 'present', note = '', provenance = {}, expectedGraphHash, expiresAt } = {}) {
     this.#open();
+    checkExpiresAt(expiresAt);
     const cleanSubjectId = typeof subjectId === 'string' && subjectId.trim() ? subjectId.trim() : null;
     const cleanSubjectTitle = typeof subjectTitle === 'string' ? subjectTitle.normalize('NFC').trim() : '';
     if (!cleanSubjectId && !cleanSubjectTitle) fail('INVALID_ONTOLOGY_CHANGE', 'subjectId or subjectTitle is required');
@@ -1600,6 +1922,7 @@ export class OntologyStore {
         target = createdSubject;
       }
       const resolvedSubjectId = target.id;
+      forbidFactWrite(graph, null, resolvedSubjectId, [cleanFactText, cleanNote || null], taken);
       const normFactText = value => String(value ?? '').normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase();
       const wantedFactKey = normFactText(cleanFactText);
       const existingDup = !createdSubject
@@ -1607,6 +1930,7 @@ export class OntologyStore {
           node
           && node.type === 'fact'
           && !node.supersededBy
+          && !isPutAwayNode(node)
           && !node.prohibited
           && !node.forbidden
           && node.scope == null
@@ -1623,7 +1947,6 @@ export class OntologyStore {
           subjectId: resolvedSubjectId,
         };
       }
-      forbidFactWrite(graph, null, resolvedSubjectId, [cleanFactText, cleanNote || null], taken);
       const factLabel = cleanCategoryRaw || target.label || cleanSubjectTitle || resolvedSubjectId;
       const factId = allocateFactId(taken);
       taken.add(factId);
@@ -1656,6 +1979,7 @@ export class OntologyStore {
         humanDecision: true,
         decisionOwner: 'person',
         ...(cleanNote ? { note: cleanNote } : {}),
+        ...(expiresAt == null ? {} : { expiresAt }),
       };
       const aboutEdge = {
         id: factId + ':about:' + resolvedSubjectId,
@@ -1730,6 +2054,8 @@ export class OntologyStore {
       const targetSubject = resolvedSubjectId ? (graph.nodes.find(node => node?.id === resolvedSubjectId) || null) : null;
       const oldSlice = ['past', 'present', 'future'].includes(oldFact.timeSlice) ? oldFact.timeSlice : 'present';
       const nextSlice = ['past', 'present', 'future'].includes(timeSlice) ? timeSlice : oldSlice;
+      const taken = new Set(graph.nodes.map(node => node.id));
+      forbidFactWrite(graph, null, resolvedSubjectId || oldFact.id, [cleanFactText, cleanNote || null], taken);
       const normFactText = value => String(value ?? '').normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase();
       const oldValText = typeof oldFact.value === 'string' && oldFact.value.trim() ? oldFact.value : oldFact.summary;
       const wantedFactKey = normFactText(cleanFactText);
@@ -1748,6 +2074,7 @@ export class OntologyStore {
           && node.id !== oldFact.id
           && node.type === 'fact'
           && !node.supersededBy
+          && !isPutAwayNode(node)
           && !node.prohibited
           && !node.forbidden
           && node.scope == null
@@ -1764,8 +2091,6 @@ export class OntologyStore {
           subjectId: resolvedSubjectId,
         };
       }
-      const taken = new Set(graph.nodes.map(node => node.id));
-      forbidFactWrite(graph, null, resolvedSubjectId || oldFact.id, [cleanFactText, cleanNote || null], taken);
       const factLabel = (typeof oldFact.label === 'string' && oldFact.label.trim())
         || targetSubject?.label
         || resolvedSubjectId
@@ -2173,6 +2498,19 @@ export class OntologyStore {
       let rewiredEdges = 0;
 
       const snapshotDocIds = new Set(graph.snapshots.map(s => s?.id).filter(Boolean));
+      const reservedForMerge = new Set();
+      for (const node of graph.nodes) {
+        if (!node || node.type !== 'fact' || node.id === sourceId || node.id === targetId) continue;
+        const willMove = node.about === sourceId || node.aboutConceptId === sourceId || (node.subjectId === sourceId && !snapshotDocIds.has(node.id));
+        if (!willMove) continue;
+        const vals = [node.value, node.displayFact].filter(v => typeof v === 'string' && v.trim());
+        if (!vals.length && typeof node.summary === 'string' && node.summary.trim()) vals.push(node.summary);
+        const owner = node.scope === undefined || node.scope === null
+          ? null
+          : (plain(node.scope) && typeof node.scope.agentProfileId === 'string' && node.scope.agentProfileId.trim() ? node.scope.agentProfileId : null);
+        if (node.scope != null && owner === null) fail('ONTOLOGY_CHANGE_REFUSED', 'Fact with malformed scope cannot be merged', 409);
+        forbidFactWrite(graph, owner, targetId, vals, reservedForMerge);
+      }
       for (const node of graph.nodes) {
         if (!node || node.id === sourceId || node.id === targetId) continue;
         const updates = {};
@@ -2340,8 +2678,20 @@ export class OntologyStore {
       for (const removed of entry.removed ?? []) {
         if (graph[removed.collection].some(item => item[Object.values(COLLECTIONS[removed.collection][1])[0]] === removed.key)) fail('ONTOLOGY_CHANGED_SINCE', 'The rows changed after this change; it was not reverted', 409);
       }
-      const removedNodeIds = new Set((entry.added ?? []).filter(item => item?.collection === 'nodes').map(item => item.key));
       const alreadyRemovedEdgeIds = new Set((entry.added ?? []).filter(item => item?.collection === 'edges').map(item => item.key));
+      // The first report can have introduced a concept that independent reports
+      // now share. Keep its identity and its other links when undoing that report.
+      // Preserve the original log entry as the receipt for the actual write.
+      let undoAdded = entry.added ?? [];
+      if (entry.kind === 'capability_evidence' || entry.kind === 'capability_snapshot') {
+        const removedRefs = new Set(undoAdded.filter(item => item.collection === 'occurrences').map(item => item.key));
+        undoAdded = undoAdded.filter(item => {
+          if (item.collection !== 'nodes' || item.record.type !== 'canonical_concept') return true;
+          return !graph.edges.some(edge => !alreadyRemovedEdgeIds.has(edge.id) && (edge.source === item.key || edge.target === item.key))
+            && !graph.occurrences.some(occ => !removedRefs.has(occ.refId) && occ.conceptId === item.key);
+        });
+      }
+      const removedNodeIds = new Set(undoAdded.filter(item => item?.collection === 'nodes').map(item => item.key));
       const extraRemove = removedNodeIds.size
         ? graph.edges
           .filter(edge => edge && edge.kind === 'observation' && edge.relation === 'discussed_at' && !alreadyRemovedEdgeIds.has(edge.id) && (removedNodeIds.has(edge.source) || removedNodeIds.has(edge.target)))
@@ -2349,9 +2699,124 @@ export class OntologyStore {
         : [];
       entry.revertedAt = new Date().toISOString();
       if (provenance !== undefined) entry.revertedBy = JSON.parse(jsonText(provenance));
-      this.#writeChanges(graph, entry.changes, 'before', entry, extraRemove);
+      const watching = this.#watching();
+      const repairDangling = watching || Boolean(graph.correctedValues);
+      const nodesById = repairDangling ? new Map(graph.nodes.map(node => [node.id, node])) : null;
+      const nextSurviving = startId => {
+        let cur = startId;
+        const seen = new Set();
+        while (typeof cur === 'string' && cur && !seen.has(cur)) {
+          seen.add(cur);
+          if (!removedNodeIds.has(cur)) return nodesById.has(cur) ? cur : null;
+          cur = nodesById.get(cur)?.supersededBy ?? null;
+        }
+        return null;
+      };
+      const reSupersededIds = new Set();
+      const plannedSupersededBy = repairDangling ? new Map() : null;
+      if (repairDangling) {
+        for (const node of graph.nodes) {
+          if (!node || removedNodeIds.has(node.id)) continue;
+          plannedSupersededBy.set(node.id, typeof node.supersededBy === 'string' && node.supersededBy ? node.supersededBy : null);
+        }
+        for (const change of entry.changes) {
+          if (change.collection !== 'nodes' || removedNodeIds.has(change.key)) continue;
+          if (typeof change.before?.supersededBy === 'string' && change.before.supersededBy) {
+            reSupersededIds.add(change.key);
+            plannedSupersededBy.set(change.key, nextSurviving(change.before.supersededBy));
+          } else if (Object.hasOwn(change.after ?? {}, 'supersededBy')
+            || Object.hasOwn(change.before ?? {}, 'supersededBy')
+            || (Array.isArray(change.absentBefore) && change.absentBefore.includes('supersededBy'))) {
+            plannedSupersededBy.set(change.key, null);
+          }
+        }
+      }
+      const standingExcluded = repairDangling && reSupersededIds.size ? new Set([...removedNodeIds, ...reSupersededIds]) : removedNodeIds;
+      const createsCycle = (fromId, toId) => {
+        if (typeof toId !== 'string' || !toId) return false;
+        let cur = toId;
+        const seen = new Set();
+        while (typeof cur === 'string' && cur && !seen.has(cur)) {
+          if (cur === fromId) return true;
+          seen.add(cur);
+          cur = plannedSupersededBy.get(cur) ?? null;
+        }
+        return false;
+      };
+      const restoredValues = new Map();
+      const handledSupersededIds = new Set();
+      const mappedChanges = repairDangling ? entry.changes.map(change => {
+        if (change.collection !== 'nodes') return change;
+        const touchesSuperseded = Object.hasOwn(change.after ?? {}, 'supersededBy')
+          || Object.hasOwn(change.before ?? {}, 'supersededBy')
+          || (Array.isArray(change.absentBefore) && change.absentBefore.includes('supersededBy'));
+        if (touchesSuperseded) handledSupersededIds.add(change.key);
+        const node = nodesById.get(change.key);
+        if (typeof change.before?.supersededBy === 'string' && change.before.supersededBy) {
+          const rawSurviving = nextSurviving(change.before.supersededBy);
+          const surviving = rawSurviving && !createsCycle(change.key, rawSurviving) ? rawSurviving : null;
+          if (surviving === change.before.supersededBy) {
+            plannedSupersededBy.set(change.key, surviving);
+            return change;
+          }
+          const candidateSame = !surviving && watching ? standingSameValue(graph, node, standingExcluded, restoredValues) : null;
+          const same = candidateSame && !createsCycle(change.key, candidateSame.id) ? candidateSame : null;
+          const keptBy = surviving ?? same?.id ?? null;
+          plannedSupersededBy.set(change.key, keptBy);
+          if (!keptBy && watching && node?.type === 'fact' && typeof node.value === 'string') {
+            const about = factTargetOf(node);
+            if (about) restoredValues.set(JSON.stringify([node.scope?.agentProfileId ?? null, about, node.value]), node);
+          }
+          const before = keptBy
+            ? { ...change.before, supersededBy: keptBy, supersededAt: entry.revertedAt }
+            : { ...change.before, supersededBy: null, supersededAt: null };
+          return { ...change, before };
+        }
+        if (!watching || typeof change.after?.supersededBy !== 'string' || change.before?.supersededBy) return change;
+        const candidateSame = standingSameValue(graph, node, standingExcluded, restoredValues);
+        const same = candidateSame && !createsCycle(change.key, candidateSame.id) ? candidateSame : null;
+        if (!same) {
+          plannedSupersededBy.set(change.key, null);
+          if (node?.type === 'fact' && typeof node.value === 'string') {
+            const about = factTargetOf(node);
+            if (about) restoredValues.set(JSON.stringify([node.scope?.agentProfileId ?? null, about, node.value]), node);
+          }
+          return change;
+        }
+        plannedSupersededBy.set(change.key, same.id);
+        const before = { ...change.before, supersededBy: same.id, supersededAt: entry.revertedAt };
+        const absentBefore = Array.isArray(change.absentBefore) ? change.absentBefore.filter(field => field !== 'supersededBy' && field !== 'supersededAt') : [];
+        return { ...change, before, ...(absentBefore.length ? { absentBefore } : { absentBefore: undefined }) };
+      }) : entry.changes;
+      const danglingChanges = [];
+      if (repairDangling && removedNodeIds.size) {
+        for (const node of graph.nodes) {
+          if (!node || node.type !== 'fact' || removedNodeIds.has(node.id) || handledSupersededIds.has(node.id)) continue;
+          if (typeof node.supersededBy !== 'string' || !removedNodeIds.has(node.supersededBy)) continue;
+          const rawLater = nextSurviving(node.supersededBy);
+          const later = rawLater && !createsCycle(node.id, rawLater) ? rawLater : null;
+          const candidateSame = !later && watching ? standingSameValue(graph, node, standingExcluded, restoredValues) : null;
+          const same = candidateSame && !createsCycle(node.id, candidateSame.id) ? candidateSame : null;
+          const keptBy = later ?? same?.id ?? null;
+          plannedSupersededBy.set(node.id, keptBy);
+          if (!keptBy && watching && typeof node.value === 'string') {
+            const about = factTargetOf(node);
+            if (about) restoredValues.set(JSON.stringify([node.scope?.agentProfileId ?? null, about, node.value]), node);
+          }
+          danglingChanges.push({
+            collection: 'nodes',
+            key: node.id,
+            before: keptBy
+              ? { supersededBy: keptBy, supersededAt: entry.revertedAt }
+              : { supersededBy: null, supersededAt: null },
+            after: { supersededBy: node.supersededBy, supersededAt: node.supersededAt ?? null },
+          });
+        }
+      }
+      const revertChanges = danglingChanges.length ? [...mappedChanges, ...danglingChanges] : mappedChanges;
+      this.#writeChanges(graph, revertChanges, 'before', { ...entry, added: undoAdded }, extraRemove);
       this.#db.exec('COMMIT');
-      return { changeId, reverted: true, changed: entry.changes.length + (entry.added?.length ?? 0) + (entry.removed?.length ?? 0) + extraRemove.length };
+      return { changeId, reverted: true, changed: revertChanges.length + undoAdded.length + (entry.removed?.length ?? 0) + extraRemove.length };
     } catch (cause) {
       try { this.#db.exec('ROLLBACK'); } catch { /* preserve original error */ }
       throw cause;
@@ -2398,6 +2863,23 @@ export class OntologyStore {
       if (side === 'before' && Array.isArray(change.absentBefore)) for (const field of change.absentBefore) delete record[field]; // round l (L117): a field the row did not have before the change
       // the snapshot's nested copies inside its document node are kept in agreement by the validator, so the patches carry them explicitly
       touched.set(`${table}\0${change.key}`, { table, columns, keyColumn, record });
+    }
+    // A single undo can restore several subjects using the same proof. Check
+    // each affected time slice after removing this change's own replacement.
+    if (side === 'before') {
+      const uniqueSlice = s => (s?.timeSlice === 'future' && s.status === 'planned')
+        || (s?.timeSlice === 'present' && s.status === 'observed');
+      const restored = new Set(changes.filter(c => c.collection === 'snapshots' && uniqueSlice(c.before)).map(c => c.key));
+      if (restored.size) {
+        const key = s => s.timeSlice + ':' + s.subjectId;
+        const affected = new Set(graph.nodes.filter(n => (n.capability || n.capabilitySubject) && restored.has(n.snapshotId)).map(key));
+        const open = new Set();
+        for (const snap of graph.snapshots) {
+          if (!uniqueSlice(snap) || !affected.has(key(snap))) continue;
+          if (open.has(key(snap))) fail('ONTOLOGY_CHANGED_SINCE', 'A newer capability snapshot is still active', 409);
+          open.add(key(snap));
+        }
+      }
     }
     const log = Array.isArray(graph.membrainLog) ? graph.membrainLog : [];
     if (side === 'after') log.push(entry);

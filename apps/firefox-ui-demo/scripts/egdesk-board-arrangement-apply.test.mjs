@@ -74,7 +74,7 @@ function rig({ mode = 'on', scenes = [calm, calm], cards, camera, answer = 'pair
   const api = createPresentationController({ equalPixels: async (a, b) => rawPixels(a) === rawPixels(b), now: () => S.now, read: k => k === 'desk' ? read() : null,
     measure: async (_k, ids) => ({ scene: ids.map((_, i) => scenes[i] ?? calm), photo: { image: PNG, width: W, height: H } }),
     readDecision: async () => { const r = await http('GET', '/decision/status'); const b = r.body;
-      return b?.configured === true && b.mode && /^[a-f0-9]{64}$/.test(b.boardRevision) ? { available: true, mode: b.mode, revision: b.boardRevision } : null; },
+      return b?.configured === true && b.mode && /^[a-f0-9]{64}$/.test(b.boardRevision) ? { available: true, mode: b.mode, revision: b.boardRevision, provider: 'openai', model: b.model } : null; },
     verifyDecisionAuthority: async () => S.grant,
     dismiss() {}, notice: m => S.notices.push(m),
     commit: (key, data) => { S.commits.push(clean({ key, ...data }));
@@ -84,7 +84,7 @@ function rig({ mode = 'on', scenes = [calm, calm], cards, camera, answer = 'pair
     request: async (path, body) => { S.paths.push(path); const r = await http('POST', path, body); if (process.env.L4_DEBUG) console.log(path, JSON.stringify(body).slice(0,700), '=>', JSON.stringify(r.body).slice(0,1400)); return r.body; } });
   const snap = () => clean({ camera: { x: world.camera.x, y: world.camera.y, zoom: world.camera.zoom },
     cards: world.cards.map(c => ({ id: c.id, rect: c.rect, z: c.z })) });
-  const refreshDecision = async () => { const r = await http('GET', '/decision/status'); S.decision = { available: true, mode: r.body.mode, revision: r.body.boardRevision }; };
+  const refreshDecision = async () => { const r = await http('GET', '/decision/status'); S.decision = { available: true, mode: r.body.mode, revision: r.body.boardRevision, provider: 'openai', model: r.body.model }; };
   const flip = async (m) => { await http('POST', '/decision/mode', { mode: m }); };
   return { api, world, S, snap, http, refreshDecision, flip, board };
 }

@@ -5,7 +5,7 @@ import { claudeFixtureOptions, assertClaudeFixturePeer, assertClaudeReady, asser
   assertClaudeQuestionUi, selectClaudeQuestionAnswers, assertClaudeAnswers, assertNoAutomaticRequests,
   assertClaudeContextBlocked, assertClaudeRateUi, CLAUDE_CONTEXT_ERROR, observeClaudeUi,
   selectClaudeInOpenEnginePicker, observeEnginePickerAnchor, assertEnginePickerAnchor,
-  CLAUDE_READER_ERROR, assertClaudeReaderBlocked, assertClaudeContextRoute, assertClaudeContextCapture,
+  assertClaudeSourceParts, assertClaudeContextRoute, assertClaudeContextCapture,
   assertClaudeImmutablePacket, selectClaudeAttachment, observeAttachmentChoices,
   observeClaudeContextInspector, assertClaudeContextInspector, observeClaudeFixtureViewport,
   assertClaudeReaderDescriptor, assertClaudeReaderProcessed, assertClaudeReaderPacket, assertClaudeReaderEnded,
@@ -197,13 +197,13 @@ function questionCard() {
   return { id: INPUT.userInputId, status: 'pending', text: INPUT.questions.map(question =>
     [question.header, question.question, ...question.options.flatMap(option => [option.label, option.description])].join(' ')).join(' '),
   options: INPUT.questions.flatMap(question => question.options.map((option, index) => ({ questionId: question.questionId,
-    optionIndex: String(index), type: question.multiSelect ? 'checkbox' : 'radio', checked: false, disabled: false }))) };
+    optionIndex: String(index), type: 'button', checked: false, disabled: false }))) };
 }
 
-test('question proof inspects actual checkbox/radio types and drives only three scoped MCP clicks', async () => {
+test('question proof inspects actual choice buttons, none pressed yet, and drives only three scoped MCP clicks', async () => {
   const card = questionCard();
   assertClaudeQuestionUi(INPUT, card);
-  for (const mutate of [row => { row.options[0].type = 'radio'; }, row => { row.options[3].type = 'checkbox'; },
+  for (const mutate of [row => { row.options[0].type = 'radio'; }, row => { row.options[3].checked = true; },
     row => { row.options[1].disabled = true; }, row => { row.options.pop(); }, row => { row.text = 'question title only'; }]) {
     const changed = clone(card); mutate(changed); assert.throws(() => assertClaudeQuestionUi(INPUT, changed));
   }
@@ -501,17 +501,20 @@ test('B3 failure/cancel proof retains accepted source but refuses false completi
   }
 });
 
-test('B3 capacity error uses the current actionable copy and retains unsent draft/source without a guessed read', () => {
-  const message = claudeContextSendErrorText('ENGINE_CAPACITY_UNKNOWN');
-  assert.ok(message.includes('용량') && message.includes('초안') && message.includes('전송하지'));
-  const before = { thread: { ...contextThread, draft: 'capacity draft', conversationId: null,
-    inputSources: [{ sourceRef: { path: sourceFile } }] }, composer: 'capacity draft', attachments: [{ id: 'large' }] };
-  const after = { ...clone(before), thread: { ...clone(before.thread), sendError: message }, alerts: [message] };
-  const start = quietFixture(), end = quietFixture();
-  end.context.captureBatches = end.context.fileCaptureOperations = 1;
-  end.observed.captures.push({ request: { ...contextRequest(), attachments: [{ sourceRef: { path: sourceFile } }] } });
-  end.observed.contextRefusals.push({ route: '/chat/send', code: 'ENGINE_CAPACITY_UNKNOWN' });
-  assertClaudeReaderBlocked(before, after, start, end, { message, code: 'ENGINE_CAPACITY_UNKNOWN' });
+test('without a Reader a large source is received in consecutive parts and nothing is left out or claimed early', () => {
+  const text = Array.from({ length: 30 }, (_, n) => `line ${n + 1}`).join('\n'), lines = text.split('\n');
+  const run = { conversationId: 'c', runId: 'r', answerId: 'c/r' }, captured = { sourceId: 'large', hash: fingerprintQaBytes(text).sha256 };
+  const part = (startLine, endLine) => {
+    const coverage = { sourceId: 'large', range: { startLine, endLine }, totalLines: 30, complete: endLine === 30, sourceTruncated: false };
+    return { fixtureOnly: true, sourceId: 'large', toolName: 'egdesk_read_source', packet: { mode: 'qa-fixture-claude-direct-read', binding: { ...run }, coverage,
+      text: JSON.stringify({ sourceHash: captured.hash, text: lines.slice(startLine - 1, endLine).join('\n'), coverage }) } };
+  };
+  assertClaudeSourceParts([part(1, 12), part(13, 24), part(25, 30)], captured, run, text);
+  for (const wrong of [[part(1, 30)], [part(1, 12), part(14, 30)], [part(1, 12), part(13, 24)], [part(13, 24), part(25, 30)]]) {
+    assert.throws(() => assertClaudeSourceParts(wrong, captured, run, text));
+  }
+  const early = [part(1, 12), part(13, 30)]; early[0].packet.coverage.complete = true;
+  assert.throws(() => assertClaudeSourceParts(early, captured, run, text));
 });
 
 function attachmentHarness(rows = [
@@ -560,29 +563,6 @@ test('B2 selection refuses ambiguous/missing/non-checkbox/foreign selection and 
   const unchanged = attachmentHarness(normal, { updateCheckbox: false });
   await assert.rejects(selectClaudeAttachment(unchanged, 'qa', 'small', ['small', 'large']));
   assert.ok(unchanged.clicks.every(selector => !selector.includes('chat-attach-confirm')));
-});
-
-test('large-source refusal keeps draft+attachment and permits only one capture, never accepted send/delivery or silent retry', () => {
-  assert.equal(claudeContextSendErrorText('CLAUDE_CONTEXT_READER_UNSUPPORTED'), CLAUDE_READER_ERROR);
-  const before = { thread: { ...contextThread, conversationId: null, draft: 'unsent large draft',
-    inputSources: [{ id: 'large', kind: 'file', sourceRef: { path: sourceFile } }] }, composer: 'unsent large draft',
-  attachments: [{ id: 'large', text: 'large source · 미전송' }] };
-  const after = { ...clone(before), thread: { ...clone(before.thread), sendError: CLAUDE_READER_ERROR }, alerts: [CLAUDE_READER_ERROR] };
-  const start = quietFixture(), end = quietFixture();
-  end.context.captureBatches = 1;
-  end.context.fileCaptureOperations = 1;
-  end.observed.captures.push({ request: { ...contextRequest(), attachments: [{ sourceRef: { path: sourceFile } }] } });
-  end.observed.contextRefusals.push({ route: '/chat/send', code: 'CLAUDE_CONTEXT_READER_UNSUPPORTED' });
-  assertClaudeReaderBlocked(before, after, start, end);
-  for (const mutate of [row => { row.ui.composer = ''; }, row => { row.ui.thread.draft = ''; },
-    row => { row.ui.thread.inputSources = []; }, row => { row.ui.attachments = []; }, row => { row.ui.alerts = []; },
-    row => { row.ui.thread.sendError = CLAUDE_CONTEXT_ERROR; }, row => { row.fixture.context.captureBatches++; },
-    row => { row.fixture.observed.sends.push({ engineId: 'codex' }); }, row => { row.fixture.runs.push({}); },
-    row => { row.fixture.context.deliveries.push({}); }, row => { row.fixture.observed.contextRefusals.push({}); },
-    row => { row.fixture.observed.captures[0].request.attachments[0].sourceRef.path = '/foreign'; }]) {
-    const changed = { ui: clone(after), fixture: clone(end) }; mutate(changed);
-    assert.throws(() => assertClaudeReaderBlocked(before, changed.ui, start, changed.fixture));
-  }
 });
 
 const readyViewport = () => ({ shellCount: 1, shell: anchorBox(500, 100, 400, 600), dock: anchorBox(300, 750, 600, 40),

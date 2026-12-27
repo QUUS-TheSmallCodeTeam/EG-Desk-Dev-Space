@@ -96,6 +96,6 @@ export async function readNowWorkspaceFile(folder, rel, limits = PREFETCH_LIMITS
 /** Selection candidates for the files of a folder: one per file, unguarded (a file delivered unchanged is held and not asked again), text read only when picked. */
 export async function workspaceCandidates(folder, limits = PREFETCH_LIMITS) {
   const files = await listWorkspaceFiles(folder, limits)
-  return files.map(file => ({ id: `workspace:${file.rel}`, kind: 'document', title: file.rel, summary: `${file.size} bytes, ${dateOf(file.mtimeMs)}`, timeSlice: 'present',
+  return files.map(file => ({ id: `workspace:${file.rel}`, kind: 'document', title: file.rel, summary: `${file.size} bytes, ${dateOf(file.mtimeMs)}`, timeSlice: 'present', changedAt: file.mtimeMs,
     loadText: () => readWorkspaceFile(folder, file, limits) }))
 }

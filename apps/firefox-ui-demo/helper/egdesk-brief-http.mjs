@@ -115,8 +115,13 @@ export function createVisualBriefHttpHandler({
   }
 
   const dismissBriefById = (res, id) => {
+    const existedBefore = typeof store.get === 'function' ? Boolean(store.get(id)) : false
     const deleted = store.dismiss(id)
     if (!deleted) {
+      if (existedBefore && typeof store.get === 'function' && store.get(id)) {
+        reply(res, 500, { ok: false, code: 'PERSIST_FAILED', error: 'Failed to persist brief store to disk' })
+        return true
+      }
       reply(res, 404, { ok: false, code: 'BRIEF_NOT_FOUND', error: `Brief '${publicText(id, 120)}' not found` })
       return true
     }
@@ -215,11 +220,12 @@ export function createVisualBriefHttpHandler({
 
       const result = store.present(payload, { replaceActive })
       if (!result.ok) {
-        reply(res, 400, {
+        const statusCode = result.code === 'PERSIST_FAILED' ? 500 : 400
+        reply(res, statusCode, {
           ok: false,
-          code: 'INVALID_BRIEF',
-          error: 'Visual Brief validation failed',
-          errors: result.errors,
+          code: result.code || 'INVALID_BRIEF',
+          error: publicText(String(result.error || ''), 2000) || 'Visual Brief validation failed',
+          ...(result.errors ? { errors: result.errors } : {}),
         })
         return true
       }
@@ -355,7 +361,9 @@ export function createVisualBriefHttpHandler({
       }
       const updated = store.updateBrief(id, patch)
       if (!updated.ok) {
-        const statusCode = updated.code === 'BRIEF_NOT_FOUND' ? 404 : 400
+        const statusCode = updated.code === 'BRIEF_NOT_FOUND' ? 404
+          : updated.code === 'PERSIST_FAILED' ? 500
+          : 400
         reply(res, statusCode, {
           ok: false,
           code: updated.code || 'INVALID_BRIEF',
@@ -396,18 +404,25 @@ export function createVisualBriefHttpHandler({
       const updated = store.updateChecklistItem(id, {
         blockId: body?.blockId,
         itemIndex: body?.itemIndex,
+        itemId: body?.itemId,
         status: body?.status,
       })
       if (!updated.ok) {
-        const statusCode = updated.code === 'BRIEF_NOT_FOUND' || updated.code === 'CHECKLIST_ITEM_NOT_FOUND' ? 404 : 400
+        const statusCode = updated.code === 'BRIEF_NOT_FOUND' || updated.code === 'CHECKLIST_ITEM_NOT_FOUND' ? 404
+          : updated.code === 'CHECKLIST_ITEM_MISMATCH' ? 409
+          : updated.code === 'PERSIST_FAILED' ? 500
+          : 400
         reply(res, statusCode, { ok: false, code: updated.code, error: publicText(String(updated.error || ''), 2000) || 'Checklist update failed' })
         return true
       }
+      const updatedBlock = (updated.brief?.blocks || []).find(b => b?.id === body.blockId)
+      const resolvedItemId = updatedBlock?.items?.[body.itemIndex]?.id || (typeof body?.itemId === 'string' ? body.itemId : null)
       safeBroadcast({
         type: 'brief.checklist.updated',
         id,
         blockId: body.blockId,
         itemIndex: body.itemIndex,
+        ...(resolvedItemId ? { itemId: resolvedItemId } : {}),
         status: body.status,
         brief: updated.brief,
         seq: updated.seq,
@@ -443,7 +458,9 @@ export function createVisualBriefHttpHandler({
       if (!updated.ok) {
         const statusCode = updated.code === 'BRIEF_NOT_FOUND' || updated.code === 'APPROVAL_BLOCK_NOT_FOUND'
           ? 404
-          : updated.code === 'ALREADY_DECIDED' ? 409 : 400
+          : updated.code === 'ALREADY_DECIDED' ? 409
+          : updated.code === 'PERSIST_FAILED' ? 500
+          : 400
         reply(res, statusCode, { ok: false, code: updated.code, error: publicText(String(updated.error || ''), 2000) || 'Approval update failed' })
         return true
       }
@@ -516,7 +533,9 @@ export function createVisualBriefHttpHandler({
         }
         const removed = store.removeBriefUserCard(id, body?.blockId)
         if (!removed.ok) {
-          const statusCode = removed.code === 'BRIEF_NOT_FOUND' || removed.code === 'BLOCK_NOT_FOUND' ? 404 : 400
+          const statusCode = removed.code === 'BRIEF_NOT_FOUND' || removed.code === 'BLOCK_NOT_FOUND' ? 404
+            : removed.code === 'PERSIST_FAILED' ? 500
+            : 400
           reply(res, statusCode, { ok: false, code: removed.code, error: publicText(String(removed.error || ''), 2000) || 'User card remove failed' })
           return true
         }
@@ -544,7 +563,9 @@ export function createVisualBriefHttpHandler({
           body: body?.body ?? body?.text,
         })
         if (!added.ok) {
-          const statusCode = added.code === 'BRIEF_NOT_FOUND' ? 404 : 400
+          const statusCode = added.code === 'BRIEF_NOT_FOUND' ? 404
+            : added.code === 'PERSIST_FAILED' ? 500
+            : 400
           reply(res, statusCode, { ok: false, code: added.code, error: publicText(String(added.error || ''), 2000) || 'User card append failed' })
           return true
         }
@@ -563,7 +584,9 @@ export function createVisualBriefHttpHandler({
         text: body?.text,
       })
       if (!updated.ok) {
-        const statusCode = updated.code === 'BRIEF_NOT_FOUND' ? 404 : 400
+        const statusCode = updated.code === 'BRIEF_NOT_FOUND' ? 404
+          : updated.code === 'PERSIST_FAILED' ? 500
+          : 400
         reply(res, statusCode, { ok: false, code: updated.code, error: publicText(String(updated.error || ''), 2000) || 'User note update failed' })
         return true
       }

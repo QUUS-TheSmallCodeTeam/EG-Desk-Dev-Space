@@ -383,3 +383,30 @@ test('CNV-05 per-card hide on a free Canvas set hides only that set; the CSS hid
   assert.match(css, /\.egd-annotation-layer\[data-card-hidden="true"\] \{ visibility: hidden !important; \}/);
   assert.doesNotMatch(css, /\.egd-annotation-bar\[data-card-hidden/, 'the bar stays to bring the marks back');
 });
+
+test('a page laid out at another width says its marks may have drifted, also when the card kept its size', () => {
+  const prior = Object.getOwnPropertyDescriptor(globalThis, 'ResizeObserver');
+  let fire = null; const watched = new Set();
+  globalThis.ResizeObserver = class { constructor(fn) { fire = fn; } observe(node) { watched.add(node); } unobserve(node) { watched.delete(node); } };
+  const h = setup();
+  try {
+    const card = h.browserCard(), wrap = card.querySelector('.egd-card-wrap');
+    card._xulBrowser = { fullZoom: 1 };
+    assert.equal(h.zone.receivePublishedAnnotation(run, published()), 'ann-1');
+    const seen = () => { const note = bar(h).querySelector('[data-testid="annotation-freshness"]');
+      return [h.doc.getElementById('egd-annotation-ann-1').dataset.freshness, note?.textContent || '']; };
+    const size = (width, height = '800px', zoom = 1) => { Object.assign(wrap.style, { width, height }); card._xulBrowser.fullZoom = zoom; fire([{ target: wrap }]); return seen(); };
+    const drifted = ['revised', '표식을 만든 뒤 페이지 내용이 바뀌어 위치가 어긋났을 수 있습니다.'];
+    assert.deepEqual(seen(), ['current', '']);
+    assert.ok(watched.has(wrap) && watched.has(card.querySelector('.egd-card-body')), 'the page and the card are both watched');
+    assert.deepEqual(size('1200px'), drifted);
+    assert.ok(watched.has(wrap), 'and still watched after it was drawn again');
+    assert.deepEqual(size('1000px'), ['current', ''], 'back at the width it was made for');
+    assert.deepEqual(size('1001px'), ['current', ''], 'rounding is no change');
+    assert.deepEqual(size('1000px', '500px'), drifted);
+    assert.deepEqual(size('1250px', '1000px', 1.25), ['current', ''], 'a zoomed page has fewer px of its own');
+  } finally {
+    h.restore();
+    if (prior) Object.defineProperty(globalThis, 'ResizeObserver', prior); else delete globalThis.ResizeObserver;
+  }
+});

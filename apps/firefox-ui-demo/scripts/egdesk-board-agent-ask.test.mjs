@@ -18,7 +18,7 @@ const tick = () => new Promise(r => setImmediate(r));
 
 // decisionMode: the host's saved Decisions mode ('on' | 'advisory' | null). The host, never the panel, decides whether a run is screened:
 // only a draft run can be (the excerpts already go to a model then).
-function harness({ policy = basePolicy, services = availability, decisionMode = 'on' } = {}) {
+function harness({ policy = basePolicy, services = availability, decisionMode = 'on', decision = 'gpt-6-luna' } = {}) {
   let current = true, tree = [], prepared, time = 1000;
   const calls = [], answers = [];
   const h = { calls, answers, get prepared() { return prepared; }, invalidate() { current = false; flow.invalidate(); },
@@ -39,7 +39,7 @@ function harness({ policy = basePolicy, services = availability, decisionMode = 
       if (endpoint === 'prepare') {
         const draft = body.mode === 'draft';
         const draftModel = draft ? 'fake-draft' : null;
-        const decisionModel = draft && decisionMode ? 'fake-decision' : null;
+        const decisionModel = draft && decisionMode ? decision : null;
         prepared = { ticket: 'test-ticket', expiresAt: 2000, mode: body.mode, decisionMode: decisionModel ? decisionMode : null,
           profileName: policy.profileName, profileRevision: policy.profileRevision, model: draftModel ?? decisionModel,
           provider: draft || decisionModel ? 'openai' : null, draftModel, decisionModel, question: body.request.question, excerpts: policy.excerpts,
@@ -81,7 +81,7 @@ test('exact consent preview, explicitly one run, the provider mode resets for a 
   assert.equal(h.find('mode-extract').checked, true); assert.equal(h.find('decision'), undefined, 'no screening checkbox');
   h.input('mode-draft', 'draft'); await h.click('prepare');
   assert.deepEqual(h.calls[1], { endpoint: 'prepare', body: { boardId: board.id, request: review, mode: 'draft' } });
-  assert.match(h.text(), /공개 가격은.*<표>.*공개 답변 지침.*한 문단.*fake-draft.*fake-decision/s);
+  assert.match(h.text(), /공개 가격은.*<표>.*공개 답변 지침.*한 문단.*fake-draft.*gpt-6-luna/s);
   assert.doesNotMatch(h.text(), /요청 파일에 든 별도 발췌|egask1|test-ticket/);
   assert.equal(h.calls.length, 2);
   h.click('back'); assert.equal(h.calls.at(-1).endpoint, 'cancel');
@@ -112,16 +112,25 @@ test('there is no screening checkbox: the panel only offers the two run modes, a
   }
   // draft preview: Decisions is named exactly when the host will screen, with the mode that applies
   const on = harness(); await on.open(true); on.input('mode-draft', 'draft'); await on.click('prepare');
-  assert.match(on.text(), /관련 항목을 고르는 데 OpenAI Decisions \(fake-decision\)도 씁니다\. 표시된 질문과 공개 발췌문 전부를 보내며, 계정 설정에 저장한 결정 모델 모드와 키를 그대로 따릅니다\./);
+  assert.match(on.text(), /관련 항목을 고르는 데 OpenAI Decisions \(gpt-6-luna\)도 씁니다\. 표시된 질문과 공개 발췌문 전부를 보내며, 계정 설정에 저장한 결정 모델 모드와 키를 그대로 따릅니다\./);
   assert.doesNotMatch(on.text(), /기록만/); assert.deepEqual(inputs(on), []);
   await on.click('run');
   assert.deepEqual(on.answers[0][1], { answer: basePolicy.excerpts[0], mode: 'draft', source: 'draft', screening: 'decision' });
   const advisory = harness({ decisionMode: 'advisory' }); await advisory.open(true); advisory.input('mode-draft', 'draft'); await advisory.click('prepare');
-  assert.match(advisory.text(), /OpenAI Decisions \(fake-decision\)도 씁니다.*지금은 ‘기록만’ 모드라 그 판단은 선택에 반영되지 않고 이 컴퓨터의 단어 일치로 고릅니다\. 그래도 전송되며 API 비용이 생길 수 있습니다\./s);
+  assert.match(advisory.text(), /OpenAI Decisions \(gpt-6-luna\)도 씁니다.*지금은 ‘기록만’ 모드라 그 판단은 선택에 반영되지 않고 이 컴퓨터의 단어 일치로 고릅니다\. 그래도 전송되며 API 비용이 생길 수 있습니다\./s);
   const off = harness({ decisionMode: null }); await off.open(true); off.input('mode-draft', 'draft'); await off.click('prepare');
-  assert.match(off.text(), /fake-draft.*별도 Decisions API에는 보내지 않습니다\./s); assert.doesNotMatch(off.text(), /fake-decision|Decisions \(/);
+  assert.match(off.text(), /fake-draft.*별도 Decisions API에는 보내지 않습니다\./s); assert.doesNotMatch(off.text(), /gpt-6-luna|Decisions \(/);
   await off.click('run');
   assert.deepEqual(off.answers[0][1], { answer: basePolicy.excerpts[0], mode: 'draft', source: 'draft' });
+});
+
+test('the preview names the company the excerpts are screened by; an unknown one is not guessed', async () => {
+  for (const [decision, words] of [['gemini-decision-2', '관련 항목을 고르는 데 Gemini (gemini-decision-2)도 씁니다.'],
+    ['gpt-6-luna', '관련 항목을 고르는 데 OpenAI Decisions (gpt-6-luna)도 씁니다.'], ['fake-decision', '관련 항목을 고르는 데 결정 모델 (fake-decision)도 씁니다.']]) {
+    const h = harness({ decision }); await h.open(true); h.input('mode-draft', 'draft'); await h.click('prepare');
+    assert.ok(h.text().includes(words), h.text());
+    if (decision !== 'gpt-6-luna') assert.doesNotMatch(h.text(), /OpenAI Decisions/);
+  }
 });
 
 test('a host reply that names Decisions outside a draft run, or without a known mode, is refused before any run', async () => {

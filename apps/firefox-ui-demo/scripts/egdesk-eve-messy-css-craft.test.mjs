@@ -1162,7 +1162,7 @@ test('Flow 9 CSS polish real Headless Gecko proof: Brief overflow menu right-edg
     root.classList.remove('egd-side-dock-left');
     const rightDock = rc('egd-side-dock');
     const rightMenu = rc('f9-vbrief-menu');
-    const chatButtons = ['f9-chat-back', 'f9-chat-engine', 'f9-chat-more', 'f9-chat-board', 'f9-chat-pin', 'f9-chat-panel']
+    const chatButtons = ['f9-chat-back', 'f9-chat-more', 'f9-chat-pin', 'f9-chat-panel']
       .map((id) => ({ id, ...rc(id) }));
 
     // Left Side-Dock
@@ -1411,7 +1411,7 @@ test('Flow 11 P0/P1 real Headless Gecko proof: Ontology overflow menu hit-test +
                         <h2 id="f11-sd-chat-title" class="egd-codex-conversation-hud-title">Codex</h2>
                         <div id="f11-sd-chat-badges" class="egd-codex-conversation-hud-badges">
                           <span id="f11-sd-chat-kind" class="egd-codex-thread-kind egd-codex-thread-kind-dm">Agent DM</span>
-                          <span id="f11-sd-chat-session" class="egd-codex-session-badge egd-codex-session-badge-fresh">새 대화</span>
+                          <span id="f11-sd-chat-session" class="egd-codex-session-badge egd-codex-session-badge-local">로컬 기록</span>
                         </div>
                       </div>
                       <button id="f11-sd-engine-chip" type="button" class="egd-codex-engine-chip" aria-expanded="true">
@@ -1521,14 +1521,15 @@ test('Flow 11 P0/P1 real Headless Gecko proof: Ontology overflow menu hit-test +
     const sdSessionEl = document.getElementById('f11-sd-chat-session');
     sdTitleEl.textContent = 'Codex';
     const sdShortSessionRect = rc('f11-sd-chat-session');
-    const sdShortEngineRect = rc('f11-sd-engine-chip');
+    const sdShortNextRect = rc('f11-sd-chat-more');
+    const sdEngineRect = rc('f11-sd-engine-chip');
     const sdShortSessionScrollW = sdSessionEl.scrollWidth;
     const sdShortSessionClientW = sdSessionEl.clientWidth;
 
     sdTitleEl.textContent = '아주 긴 프로젝트 기획 및 설계 논의 대화방';
     const sdLongSessionCs = cs('f11-sd-chat-session');
     const sdLongSessionRect = rc('f11-sd-chat-session');
-    const sdLongEngineRect = rc('f11-sd-engine-chip');
+    const sdLongNextRect = rc('f11-sd-chat-more');
     sdTitleEl.textContent = 'Codex';
 
     // 2b. Selected Engine choice note & model note colors for WCAG AA contrast check
@@ -1546,6 +1547,7 @@ test('Flow 11 P0/P1 real Headless Gecko proof: Ontology overflow menu hit-test +
     const canvasMoreEl = document.getElementById('f11-canvas-chat-more');
     const canvasMoreRect = rc('f11-canvas-chat-more');
     const canvasBoardRect = rc('f11-canvas-chat-board');
+    const canvasPinRect = rc('f11-canvas-chat-pin');
     const canvasEngineRect = rc('f11-canvas-engine-chip');
     // Move ontoCard out of the way before hit-testing canvas chat card
     ontoCard.style.display = 'none';
@@ -1566,7 +1568,8 @@ test('Flow 11 P0/P1 real Headless Gecko proof: Ontology overflow menu hit-test +
       ontoMenuHitTag,
       barOverflowByWidth,
       sdShortSessionRect,
-      sdShortEngineRect,
+      sdShortNextRect,
+      sdEngineRect,
       sdShortSessionScrollW,
       sdShortSessionClientW,
       sdLongSessionDisplay: sdLongSessionCs.display,
@@ -1574,7 +1577,7 @@ test('Flow 11 P0/P1 real Headless Gecko proof: Ontology overflow menu hit-test +
       sdLongSessionOverflowX: sdLongSessionCs.overflowX,
       sdLongSessionWhiteSpace: sdLongSessionCs.whiteSpace,
       sdLongSessionRect,
-      sdLongEngineRect,
+      sdLongNextRect,
       panelBg,
       bodyBg,
       choiceBg,
@@ -1588,6 +1591,7 @@ test('Flow 11 P0/P1 real Headless Gecko proof: Ontology overflow menu hit-test +
       sdChipTextClientH: sdChipTextEl.clientHeight,
       canvasMoreRect,
       canvasBoardRect,
+      canvasPinRect,
       canvasEngineRect,
       canvasMoreHitInsideSelf,
     };
@@ -1626,16 +1630,16 @@ test('Flow 11 P0/P1 real Headless Gecko proof: Ontology overflow menu hit-test +
       `${label} 420px Side-Dock Chat "새 대화" has 0px clip (scrollW=${snap.sdShortSessionScrollW}, clientW=${snap.sdShortSessionClientW})`,
     );
     assert.ok(
-      snap.sdShortSessionRect.right <= snap.sdShortEngineRect.left - 1,
-      `${label} 420px Side-Dock Chat "새 대화" never collides with AI 설정 (${snap.sdShortSessionRect.right} <= ${snap.sdShortEngineRect.left})`,
+      snap.sdShortSessionRect.right <= snap.sdShortNextRect.left - 1,
+      `${label} 420px Side-Dock Chat "새 대화" never collides with the more trigger (${snap.sdShortSessionRect.right} <= ${snap.sdShortNextRect.left})`,
     );
     assert.equal(snap.sdLongSessionDisplay, 'block', `${label} constrained session badge uses block display so Gecko renders ellipsis`);
     assert.equal(snap.sdLongSessionTextOverflow, 'ellipsis', `${label} constrained session badge uses text-overflow: ellipsis`);
     assert.equal(snap.sdLongSessionOverflowX, 'hidden', `${label} constrained session badge clips overflow cleanly`);
     assert.equal(snap.sdLongSessionWhiteSpace, 'nowrap', `${label} constrained session badge stays single-line`);
     assert.ok(
-      snap.sdLongSessionRect.right <= snap.sdLongEngineRect.left + 0.5,
-      `${label} long-title Side-Dock Chat session badge never collides with AI 설정 (${snap.sdLongSessionRect.right} <= ${snap.sdLongEngineRect.left})`,
+      snap.sdLongSessionRect.right <= snap.sdLongNextRect.left + 0.5,
+      `${label} long-title Side-Dock Chat session badge never collides with the more trigger (${snap.sdLongSessionRect.right} <= ${snap.sdLongNextRect.left})`,
     );
 
     // 2b. Selected Engine choice note & model note WCAG AA >= 5.0:1 contrast in Light & Dark
@@ -1670,13 +1674,11 @@ test('Flow 11 P0/P1 real Headless Gecko proof: Ontology overflow menu hit-test +
       `${label} Side-Dock Chat .egd-codex-engine-chip-text 0px vertical clip (scrollH=${snap.sdChipTextScrollH}, clientH=${snap.sdChipTextClientH})`,
     );
     assert.ok(
-      snap.canvasMoreRect.width >= 20 && snap.canvasMoreRect.right + 2 <= snap.canvasBoardRect.left,
-      `${label} undocked Canvas Chat more trigger sits cleanly left of board menu (moreRight=${snap.canvasMoreRect.right}, boardLeft=${snap.canvasBoardRect.left})`,
+      snap.canvasMoreRect.width >= 20 && snap.canvasMoreRect.right + 2 <= snap.canvasPinRect.left,
+      `${label} undocked Canvas Chat more trigger sits cleanly left of the card tools (moreRight=${snap.canvasMoreRect.right}, pinLeft=${snap.canvasPinRect.left})`,
     );
-    assert.ok(
-      snap.canvasEngineRect.right + 1 <= snap.canvasMoreRect.left,
-      `${label} undocked Canvas Chat AI 설정 sits cleanly left of more trigger (engineRight=${snap.canvasEngineRect.right}, moreLeft=${snap.canvasMoreRect.left})`,
-    );
+    // The head of a conversation is its name and faces: the engine is chosen under the name, and a card in no Board does not say so (3820f68ea).
+    for (const [name, rect] of [['AI 설정', snap.canvasEngineRect], ['AI 설정 in the Side-Dock', snap.sdEngineRect], ['소속 없음', snap.canvasBoardRect]]) assert.equal(rect.width, 0, `${label} ${name} takes no room in the head`);
     assert.equal(snap.canvasMoreHitInsideSelf, true, `${label} undocked Canvas Chat more trigger is directly clickable via elementFromPoint`);
   }
 });

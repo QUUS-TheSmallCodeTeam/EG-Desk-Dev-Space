@@ -118,10 +118,9 @@ function validReading(value, max) {
 // Display defaults are not evidence of an idle host. Preserve this distinction
 // across the bridge adapter and normalization without changing the telemetry wire shape.
 function hasHostReadings(src) {
-  return src.telemetryAvailable !== false && validReading(src.memUsedRatio, 1) && (
-    (validReading(src.cpuPct, 100) && Number.isFinite(src.diskFreeGb) && src.diskFreeGb >= 0) ||
-    (src.cpuPct == null && src.diskFreeGb == null && validReading(src.cpuLoadRatio, 1) && validReading(src.diskUsedRatio, 1))
-  )
+  const hasCpu = validReading(src.cpuPct, 100) || (src.cpuPct == null && validReading(src.cpuLoadRatio, 1))
+  const hasDisk = (Number.isFinite(src.diskFreeGb) && src.diskFreeGb >= 0) || (src.diskFreeGb == null && validReading(src.diskUsedRatio, 1))
+  return src.telemetryAvailable !== false && validReading(src.memUsedRatio, 1) && hasCpu && hasDisk
 }
 
 function normalizeTelemetry(telemetry) {
@@ -198,7 +197,8 @@ function computePhysicalSignals(t, maxWorkers) {
 }
 
 function inferWindowMs(q, remainingMs) {
-  if (Number.isFinite(q.windowStartMs) && Number.isFinite(q.resetsAtMs) && q.resetsAtMs > q.windowStartMs) {
+  if (isValidEpochMs(q.windowStartMs) && q.windowStartMs >= 1e11 &&
+      isValidEpochMs(q.resetsAtMs) && q.resetsAtMs > q.windowStartMs) {
     return q.resetsAtMs - q.windowStartMs
   }
   if (remainingMs > DAY_MS) return Math.max(remainingMs, 7 * DAY_MS)
@@ -364,6 +364,7 @@ function buildSuggestedBacklogActions(backlog, { initiative, shouldPauseBackgrou
   return actions
 }
 
+// This only holds suggestions back. Nothing in the app stops or slows work from this reading, so no sentence may say that it does.
 function buildKoreanExplanation({
   telemetry,
   physicalLoad,
@@ -379,31 +380,29 @@ function buildKoreanExplanation({
     return '기기 상태를 확인할 수 없어 배경 작업 제안을 보류합니다.'
   }
   if (telemetry.diskFreeGb < 3) {
-    return '저장 공간이 거의 남아 있지 않아 배경 작업을 잠시 멈추고 공간 확보를 우선합니다.'
+    return '저장 공간이 거의 남아 있지 않아 배경 작업 제안을 보류합니다.'
+  }
+  // A person at the desk alone keeps suggestions back, however idle the machine is, so this does not speak of its load.
+  if (telemetry.userForegroundActive) {
+    return '지금 직접 작업 중이시라 배경 작업 제안을 보류합니다.'
   }
   if (shouldPauseBackground) {
-    if (telemetry.userForegroundActive) {
-      return '지금 직접 작업 중이시고 기기 부담도 높아 배경 작업을 잠시 멈춥니다.'
-    }
-    return '기기 부담이 매우 높아 배경 작업을 잠시 멈추고 현재 작업만 안정적으로 이어갑니다.'
-  }
-  if (telemetry.userForegroundActive) {
-    return '지금 직접 작업 중이시라 방해되지 않도록 배경 속도를 조용히 낮춰 두고 있습니다.'
+    return '기기 부담이 매우 높아 배경 작업 제안을 보류합니다.'
   }
   if (physicalLoad >= 0.55) {
     if (!telemetry.onAcPower && telemetry.batteryPct <= 40) {
-      return '배터리로 사용 중이라 전력과 기기 부담을 아끼며 차분히 진행하고 있습니다.'
+      return '배터리로 사용 중이고 기기 부담이 올라가 있습니다.'
     }
     if (telemetry.diskFreeGb < 10) {
-      return '저장 공간 여유가 줄어들어 작업을 가볍게 줄여 진행하고 있습니다.'
+      return '저장 공간 여유가 줄어들고 있습니다.'
     }
-    return '기기 부담이 올라가 있어 동시 작업을 줄이고 부드럽게 속도를 낮추고 있습니다.'
+    return '기기 부담이 올라가 있습니다.'
   }
   if (depletionRisk >= 0.55) {
     if (hasPaidCreditPressure) {
-      return '유료 사용량 소모를 아끼기 위해 꼭 필요한 범위로 차분히 진행하고 있습니다.'
+      return '유료 크레딧의 남은 사용량이 줄어들고 있습니다.'
     }
-    return '사용량이 빠르게 줄어들고 있어 마감 전 고갈되지 않도록 속도를 아끼고 있습니다.'
+    return '남은 사용량이 줄어들고 있습니다.'
   }
   if (initiative >= 0.2) {
     if (autonomy === 'auto-draft') {
@@ -417,7 +416,7 @@ function buildKoreanExplanation({
   if (expiryPressure >= 0.35 && autonomy === 'off') {
     return '기기와 사용량에 여유가 있지만 자동 제안이 꺼져 있어 요청하신 작업만 진행합니다.'
   }
-  return '기기 여유와 사용량 균형이 안정적이라 평소 속도로 차분히 진행하고 있습니다.'
+  return '기기 여유와 사용량 균형이 안정적입니다.'
 }
 
 /**
@@ -748,15 +747,17 @@ function formatResourceTimestampHuman(iso) {
 
 function sanitizeResourceProjectionLabel(raw, fallback) {
   if (typeof raw !== 'string') return fallback
-  const cleaned = stripEmailAddresses(
-    raw
-      .replace(/[\u0000-\u001f\u007f]/g, ' ')
-      .replace(/\u2014/g, ', ')
+  const cleaned = safeQuotaSlice(
+    stripEmailAddresses(
+      raw
+        .replace(/[\u0000-\u001f\u007f]/g, ' ')
+        .replace(/\u2014/g, ', ')
+    )
+      .replace(PROJECTION_JARGON_RE, '')
+      .replace(/\s+/g, ' ')
+      .trim(),
+    64
   )
-    .replace(PROJECTION_JARGON_RE, '')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, 64)
   return cleaned || fallback
 }
 
@@ -780,12 +781,9 @@ function describeLocalMachineStateKorean(metrics) {
   return parts.join(' · ')
 }
 
-function describeQuotaCapacityKorean({ usedRatio, remainingRatio, perishable, isPaidCredit }) {
+function describeQuotaCapacityKorean({ usedRatio, remainingRatio, perishable }) {
   const usedPct = safePct(usedRatio)
   const remPct = safePct(remainingRatio)
-  if (isPaidCredit) {
-    return `남은 사용량 ${remPct}% (사용 ${usedPct}%) · 비소멸 유료 크레딧 보호됨`
-  }
   if (perishable) {
     return `남은 사용량 ${remPct}% (사용 ${usedPct}%) · 주기 초기화 대상`
   }
@@ -796,7 +794,7 @@ function describeQuotaResetKorean({ resetsAt, remainingRatio, perishable, isPaid
   const whenText = formatResourceTimestampHuman(resetsAt)
   const remPct = safePct(remainingRatio)
   if (isPaidCredit) {
-    return `${whenText} 기준 갱신 예정 · 비소멸 유료 크레딧 보호됨`
+    return `${whenText} 기준 갱신 예정`
   }
   if (perishable) {
     return `${whenText} 주기 초기화 예정 · 남은 사용량 ${remPct}%`
@@ -1064,7 +1062,7 @@ export function projectResourceNodesIntoOntologyGraph(rawGraph, resourceNodes) {
         : 'non_perishable_quota'
 
     const quotaLabel = sanitizeResourceProjectionLabel(raw.label, isPaidCredit ? '유료 크레딧' : '사용량 한도')
-    const capacityText = describeQuotaCapacityKorean({ usedRatio, remainingRatio, perishable, isPaidCredit })
+    const capacityText = describeQuotaCapacityKorean({ usedRatio, remainingRatio, perishable })
     const safeTimeline = sanitizeResourceTimeline(raw.timeline, {
       observedAt,
       windowStartAt,
@@ -1712,7 +1710,7 @@ function validateLocalQuotaWindowRecord(raw, { nowMs }) {
   const remainingRatio = round4(1 - usedRatio)
   const remainingPct = Math.round(remainingRatio * 1000) / 10
 
-  const resetSource = raw.resetsAtMs !== undefined ? raw.resetsAtMs : raw.resetsAt !== undefined ? raw.resetsAt : raw.resetAt
+  const resetSource = raw.resetsAtMs ?? raw.resetsAt ?? raw.resetAt
   const parsedReset = parseEpochTimestampInput(resetSource, 'resetAt')
   if (!parsedReset.ok) return parsedReset
   const resetsAtMs = parsedReset.value
@@ -1725,7 +1723,7 @@ function validateLocalQuotaWindowRecord(raw, { nowMs }) {
     windowMinutes = raw.windowMinutes
   }
 
-  const startSource = raw.windowStartMs !== undefined ? raw.windowStartMs : raw.windowStartAt
+  const startSource = raw.windowStartMs ?? raw.windowStartAt
   const parsedStart = parseEpochTimestampInput(startSource, 'windowStartAt')
   if (!parsedStart.ok) return parsedStart
   let windowStartMs = parsedStart.value
@@ -2130,9 +2128,22 @@ function quotaProviderWindowKey(entry) {
 
 function isLiveQuotaFresh(observedAt, { nowMs, liveMaxAgeMs, stale = false }) {
   if (stale === true) return false
-  if (typeof observedAt !== 'number' || !Number.isFinite(observedAt)) return true
+  if (observedAt == null || observedAt === '') return true
+  let observedMs = null
+  if (typeof observedAt === 'number') {
+    if (!isValidEpochMs(observedAt)) return false
+    observedMs = observedAt
+  } else if (typeof observedAt === 'string') {
+    const trimmed = observedAt.trim()
+    if (!trimmed) return true
+    if (!CONTROL_CHAR_RE.test(trimmed)) {
+      const parsed = Date.parse(trimmed)
+      if (isValidEpochMs(parsed)) observedMs = parsed
+    }
+  }
+  if (observedMs === null) return false
   if (!Number.isFinite(nowMs)) return true
-  const ageMs = nowMs - observedAt
+  const ageMs = nowMs - observedMs
   return ageMs <= liveMaxAgeMs
 }
 
@@ -2146,7 +2157,7 @@ function sanitizeQuotaEntry(entry, index) {
   const perishable = entry.perishable === true && !isPaidCredit && resetsAtMs !== null
   const engineId = sanitizeEngineId(entry.engineId ?? entry.id, index)
   const rawLabel = typeof entry.label === 'string'
-    ? stripEmailAddresses(entry.label.replace(/[\r\n\0]+/g, ' ')).replace(/\s+/g, ' ').trim().slice(0, 80)
+    ? safeQuotaSlice(stripEmailAddresses(entry.label.replace(/[\r\n\0]+/g, ' ')).replace(/\s+/g, ' ').trim(), 80)
     : ''
   const provider = typeof entry.provider === 'string' && entry.provider.trim() ? entry.provider.trim().toLowerCase() : null
   const windowName = typeof entry.window === 'string' && entry.window.trim() ? canonicalQuotaWindowName(entry.window) : null
@@ -2362,6 +2373,16 @@ export function extractBridgeQuotas({
         : isValidEpochMs(parsedReset)
           ? Math.round(parsedReset)
           : null
+      const startIsoSource = typeof item.windowStartAt === 'string' ? item.windowStartAt : null
+      const parsedStart = startIsoSource && !CONTROL_CHAR_RE.test(startIsoSource) ? Date.parse(startIsoSource) : NaN
+      const rawWindowStartMs = isValidEpochMs(item.windowStartMs) && item.windowStartMs >= 1e11
+        ? Math.round(item.windowStartMs)
+        : isValidEpochMs(parsedStart) && parsedStart >= 1e11
+          ? Math.round(parsedStart)
+          : null
+      const windowStartMs = rawWindowStartMs !== null && (resetsAtMs === null || rawWindowStartMs < resetsAtMs)
+        ? rawWindowStartMs
+        : null
       const usedRatio = quotaUsedRatio(item)
       const isPaidCredit = item.isPaidCredit === true
       const perishable = (item.perishable ?? item.isExpiring ?? true) === true && !isPaidCredit && resetsAtMs !== null
@@ -2372,7 +2393,7 @@ export function extractBridgeQuotas({
           window: item.window,
           label: item.label,
           usedRatio,
-          windowStartMs: item.windowStartMs,
+          windowStartMs,
           resetsAtMs,
           perishable,
           isPaidCredit,
@@ -2441,6 +2462,7 @@ export function extractOntologyBacklog({ graph = null, nearDuplicateSubjects = n
   for (const node of rawNodes) {
     if (blockedIds.has(node.id) || blockedIds.has(node.about) || blockedIds.has(node.subjectId)) continue
     if (isInactiveOntologyNode(node)) continue
+    if (activeNodeIds.has(node.id)) continue
     activeNodeIds.add(node.id)
     const type = normalizedKey(node.type)
     if (type === 'goal') activeGoals += 1
@@ -2476,11 +2498,21 @@ export function extractOntologyBacklog({ graph = null, nearDuplicateSubjects = n
 
   let unresolvedDreamQuestions = 0
   let dreamHoldCount = 0
+  const seenDreamQuestionIds = new Set()
+  const seenDreamHoldIds = new Set()
   for (const row of log) {
     if (!row || typeof row !== 'object' || row.revertedAt) continue
     if (row.kind === 'dream_question') {
-      if (!row.changeId || !resolvedQuestionIds.has(row.changeId)) unresolvedDreamQuestions += 1
+      if (typeof row.changeId === 'string' && row.changeId) {
+        if (resolvedQuestionIds.has(row.changeId) || seenDreamQuestionIds.has(row.changeId)) continue
+        seenDreamQuestionIds.add(row.changeId)
+      }
+      unresolvedDreamQuestions += 1
     } else if (row.kind === 'dream_hold') {
+      if (typeof row.changeId === 'string' && row.changeId) {
+        if (seenDreamHoldIds.has(row.changeId)) continue
+        seenDreamHoldIds.add(row.changeId)
+      }
       dreamHoldCount += 1
     }
   }
@@ -2493,7 +2525,7 @@ export function extractOntologyBacklog({ graph = null, nearDuplicateSubjects = n
     if (typeof counted === 'number' && Number.isFinite(counted)) {
       nearDuplicateTopics = Math.floor(nonNegNumber(counted, 0))
     } else if (Array.isArray(nearDuplicateSubjects.findings)) {
-      nearDuplicateTopics = nearDuplicateSubjects.findings.length
+      nearDuplicateTopics = nearDuplicateSubjects.findings.filter(f => f && typeof f === 'object' && f.kind === 'near_duplicate_subject').length
     }
   } else {
     try {
@@ -2552,14 +2584,16 @@ function formatUtcTimestampShort(ms) {
 
 function sanitizeBriefText(raw, maxLen = 140) {
   if (typeof raw !== 'string') return ''
-  return stripEmailAddresses(
-    raw
-      .replace(/[\u0000-\u001f\u007f]/g, ' ')
-      .replace(/\u2014/g, ', ')
+  return safeQuotaSlice(
+    stripEmailAddresses(
+      raw
+        .replace(/[\u0000-\u001f\u007f]/g, ' ')
+        .replace(/\u2014/g, ', ')
+    )
+      .replace(/\s+/g, ' ')
+      .trim(),
+    maxLen
   )
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, maxLen)
 }
 
 function normalizeBriefQuotaRecords({ ontologyResourceNodes, quotas, evaluation, nowMs }) {
@@ -2648,7 +2682,7 @@ function normalizeBriefQuotaRecords({ ontologyResourceNodes, quotas, evaluation,
       if (!d || typeof d !== 'object') continue
       const parsedReset = typeof d.resetsAt === 'string' ? Date.parse(d.resetsAt) : NaN
       pushRecord({
-        id: `resource:quota:${d.engineId || i}`,
+        id: `resource:quota:${d.engineId || i}:${i}`,
         engineId: d.engineId,
         label: d.label || d.engineId,
         usedRatio: d.usedRatio,
@@ -2661,17 +2695,46 @@ function normalizeBriefQuotaRecords({ ontologyResourceNodes, quotas, evaluation,
     }
   }
 
-  // Enrich expiryPressure from evaluation diagnostics when available
-  const diagByEngine = new Map()
-  if (Array.isArray(evaluation?.breakdown?.quotas)) {
-    for (const d of evaluation.breakdown.quotas) {
-      if (d && typeof d.engineId === 'string' && !diagByEngine.has(d.engineId)) {
-        diagByEngine.set(d.engineId, d)
+  // Enrich expiryPressure from evaluation diagnostics when available without
+  // collapsing duplicate engineIds or stealing exact matches from later records.
+  const diags = Array.isArray(evaluation?.breakdown?.quotas)
+    ? evaluation.breakdown.quotas.filter(d => d && typeof d === 'object' && typeof d.engineId === 'string')
+    : []
+  const usedDiagIndices = new Set()
+  const matchedDiagByRecIdx = new Array(records.length).fill(null)
+  const runDiagPass = predicate => {
+    for (let r = 0; r < records.length; r++) {
+      if (matchedDiagByRecIdx[r] !== null) continue
+      const rec = records[r]
+      const recResetIso = toSafeIsoString(rec.resetsAtMs)
+      for (let i = 0; i < diags.length; i++) {
+        if (usedDiagIndices.has(i) || diags[i].engineId !== rec.engineId) continue
+        if (predicate(rec, recResetIso, diags[i])) {
+          usedDiagIndices.add(i)
+          matchedDiagByRecIdx[r] = diags[i]
+          break
+        }
       }
     }
   }
-  for (const rec of records) {
-    const diag = diagByEngine.get(rec.engineId)
+  const sameFlags = (rec, d) =>
+    (d.perishable === true) === rec.perishable && (d.isPaidCredit === true) === rec.isPaidCredit
+  const sameRatio = (rec, d) =>
+    typeof d.usedRatio === 'number' && Math.abs(d.usedRatio - rec.usedRatio) < 1e-4
+  const sameLabel = (rec, d) =>
+    sanitizeBriefText(d.label || d.engineId, 64) === rec.label
+
+  runDiagPass((rec, iso, d) => (d.resetsAt ?? null) === iso && sameRatio(rec, d) && sameFlags(rec, d) && sameLabel(rec, d))
+  runDiagPass((rec, iso, d) => (d.resetsAt ?? null) === iso && sameRatio(rec, d) && sameFlags(rec, d))
+  runDiagPass((rec, iso, d) => (d.resetsAt ?? null) === iso && sameFlags(rec, d) && sameLabel(rec, d))
+  runDiagPass((rec, iso, d) => (d.resetsAt ?? null) === iso && sameFlags(rec, d))
+  runDiagPass((rec, _iso, d) => sameFlags(rec, d) && sameLabel(rec, d))
+  runDiagPass((rec, _iso, d) => sameFlags(rec, d))
+  runDiagPass(() => true)
+
+  for (let r = 0; r < records.length; r++) {
+    const rec = records[r]
+    const diag = matchedDiagByRecIdx[r]
     if (diag && typeof diag.expiryPressure === 'number' && Number.isFinite(diag.expiryPressure)) {
       rec.expiryPressure = clamp01(diag.expiryPressure)
     }
@@ -2725,7 +2788,7 @@ export function buildResourceUtilizationBrief({
 
   const explanation =
     sanitizeBriefText(effectiveEval.explanation, 280) ||
-    '기기 여유와 사용량 균형이 안정적이라 평소 속도로 차분히 진행하고 있습니다.'
+    '기기 여유와 사용량 균형이 안정적입니다.'
 
   const headroomPct = safePct(effectiveEval.headroom)
   const cpuPct = Math.round(Math.min(100, nonNegNumber(normTelemetry.cpuPct, 0)))
@@ -2744,7 +2807,6 @@ export function buildResourceUtilizationBrief({
   const perishableActive = quotaRecords
     .filter(q => q.perishable && Number.isFinite(q.resetsAtMs) && q.resetsAtMs > effectiveNowMs)
     .sort((a, b) => (b.expiryPressure - a.expiryPressure) || ((a.resetsAtMs ?? Infinity) - (b.resetsAtMs ?? Infinity)))
-  const paidProtected = quotaRecords.filter(q => q.isPaidCredit)
 
   const totalActionableBacklog =
     normBacklog.unresolvedConflicts +
@@ -2793,14 +2855,13 @@ export function buildResourceUtilizationBrief({
     `로컬 여유 ${headroomPct}%`,
     `동시 작업 권장 ${effectiveEval.recommendedConcurrency}개`,
     effectiveEval.shouldPauseBackground
-      ? '배경 작업 잠시 멈춤'
+      ? '배경 작업 제안 보류'
       : suggestionCount > 0
         ? `정리 제안 ${suggestionCount}건`
         : '안정 운행 중',
   ]
-  if (paidProtected.length > 0) heroBadges.push('유료 크레딧 보호됨')
 
-  // KPI 3: Perishable expiring surplus OR non-perishable paid credit protection
+  // KPI 3: the quota that resets soonest, else what is left of the first one
   let quotaKpi
   if (perishableActive.length > 0) {
     const primaryQuota = perishableActive[0]
@@ -2810,13 +2871,6 @@ export function buildResourceUtilizationBrief({
       value: `${remPct}%`,
       tone: effectiveEval.expiryPressure >= 0.5 ? 'info' : effectiveEval.depletionRisk >= 0.6 ? 'warning' : 'success',
       caption: sanitizeBriefText(`${primaryQuota.label} · ${formatRelativeReset(primaryQuota.resetsAtMs, effectiveNowMs)}`, 120),
-    }
-  } else if (paidProtected.length > 0) {
-    quotaKpi = {
-      label: '유료 크레딧 보호',
-      value: '보호됨',
-      tone: 'success',
-      caption: sanitizeBriefText(`비소멸 유료 크레딧 ${paidProtected.length}건 자동 소진 차단`, 120),
     }
   } else if (quotaRecords.length > 0) {
     const first = quotaRecords[0]
@@ -2841,7 +2895,7 @@ export function buildResourceUtilizationBrief({
       value: `${headroomPct}%`,
       tone: headroomPct >= 65 ? 'success' : headroomPct >= 35 ? 'info' : 'warning',
       caption: effectiveEval.shouldPauseBackground
-        ? '기기 부담이 높아 배경 작업을 멈추고 있습니다'
+        ? '배경 작업 제안을 보류합니다'
         : `동시 작업 권장 ${effectiveEval.recommendedConcurrency}개`,
     },
     {
@@ -2874,11 +2928,10 @@ export function buildResourceUtilizationBrief({
     if (q.isPaidCredit) {
       timelineItems.push({
         id: `tl-quota-${i + 1}`,
-        title: sanitizeBriefText(`${q.label} (비소멸 유료 크레딧 보호됨)`, 120),
+        title: sanitizeBriefText(q.label, 120),
         status: usedPct >= 80 ? 'warn' : 'done',
         time: '만료 없음',
-        badge: '비소멸 보호',
-        detail: `현재 사용 ${usedPct}% · 잔여 ${remPct}%. 유료 크레딧은 자동 배경 작업에 사용하지 않도록 보호됩니다.`,
+        detail: `현재 사용 ${usedPct}% · 잔여 ${remPct}%`,
       })
     } else if (q.perishable && Number.isFinite(q.resetsAtMs)) {
       const expired = q.resetsAtMs <= effectiveNowMs
@@ -2940,15 +2993,12 @@ export function buildResourceUtilizationBrief({
           title: '배경 작업 안내',
           tone: effectiveEval.shouldPauseBackground ? 'warning' : 'info',
           body: contextNote ?? (effectiveEval.shouldPauseBackground
-            ? '지금은 기기 부담을 줄이는 것이 우선이라 배경 작업을 잠시 멈춰 두고 있습니다. 별도로 진행할 항목이 없습니다.'
-            : paidProtected.length > 0 && perishableActive.length === 0
-              ? '비소멸 유료 크레딧이 안전하게 보호되고 있어 지금은 별도의 배경 작업이 필요하지 않습니다.'
-              : totalActionableBacklog === 0
-                ? '지금 당장 처리할 밀린 정리 항목이 없어 배경 작업이 필요하지 않습니다. 현재 작업에 편안히 집중하세요.'
-                : '지금은 기기와 할당량이 안정적으로 유지되고 있어 별도의 배경 작업이 필요하지 않습니다.'),
+            ? '지금은 배경 작업 제안을 보류합니다.'
+            : totalActionableBacklog === 0
+              ? '지금 당장 처리할 밀린 정리 항목이 없어 배경 작업이 필요하지 않습니다. 현재 작업에 편안히 집중하세요.'
+              : '지금은 기기와 할당량이 안정적으로 유지되고 있어 별도의 배경 작업이 필요하지 않습니다.'),
           bullets: [
             '모든 정리 제안은 되돌릴 수 있는 비파괴 초안 원칙을 지킵니다.',
-            '유료 크레딧은 자동 배경 작업에 절대 사용하지 않습니다.',
           ],
         }
 
@@ -2993,7 +3043,7 @@ export function buildResourceUtilizationBrief({
     {
       id: 'timeline-quotas',
       type: 'timeline',
-      title: '할당량 초기화 및 보호 일정',
+      title: '할당량 초기화 일정',
       items: timelineItems,
     },
     actionBlock,
@@ -3014,10 +3064,8 @@ export function buildResourceUtilizationBrief({
       title: '할당량 일정 확인',
       caption:
         perishableActive.length > 0
-          ? `소멸 임박 할당량 ${perishableActive.length}건과 보호 상태를 시간순으로 확인합니다.`
-          : paidProtected.length > 0
-            ? `비소멸 유료 크레딧 ${paidProtected.length}건이 자동 소진 없이 보호되고 있습니다.`
-            : '현재 로컬 기기 관측 기준과 할당량 일정을 확인합니다.',
+          ? `소멸 임박 할당량 ${perishableActive.length}건을 시간순으로 확인합니다.`
+          : '현재 로컬 기기 관측 기준과 할당량 일정을 확인합니다.',
       level: 'card',
       parentRef: '현재 자원 · 할당량 현황',
       zoomHint: 0.9,
@@ -3050,7 +3098,6 @@ export function buildResourceUtilizationBrief({
       '자원현황',
       '할당량',
       ...(perishableActive.length > 0 ? ['초기화예정'] : []),
-      ...(paidProtected.length > 0 ? ['유료보호'] : []),
       ...(suggestionCount > 0 ? ['정리제안'] : missingTelemetry ? [] : ['안정대기']),
     ].slice(0, 6),
     steps,
@@ -3094,7 +3141,9 @@ export function buildSurplusSandboxLintPlan({
   const depletionRisk = clamp01(ev.depletionRisk ?? 0)
   const hasPaidCreditPressure = ev.hasPaidCreditPressure === true
   const shouldPause = ev.shouldPauseBackground === true
-  const autonomy = typeof policy?.autonomy === 'string' ? policy.autonomy : 'suggest'
+  const autonomy = AUTONOMY_POLICIES.includes(policy?.autonomy)
+    ? policy.autonomy
+    : (AUTONOMY_POLICIES.includes(ev.breakdown?.policy?.autonomy) ? ev.breakdown.policy.autonomy : 'suggest')
 
   const wh = wikiHealth && typeof wikiHealth === 'object' ? wikiHealth : null
   const expiredCount = Math.floor(nonNegNumber(wh?.health?.expired?.count ?? wh?.expired?.count))

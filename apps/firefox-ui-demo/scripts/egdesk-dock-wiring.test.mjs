@@ -55,7 +55,7 @@ function dockHarness({ activeTool = 'select', hidden = false, selected = [], ann
         return selection.map(node => ({
           source: node,
           // A memo is a window and a mark at once; a shape is only a mark.
-          classList: { contains: name => name === 'egd-canvas-card' && !!node.window },
+          classList: { contains: name => (name === 'egd-canvas-card' && !!node.window) || (name === 'egd-side-dock-card' && !!node.docked) },
           matches: query => { assert.equal(query, '.egd-canvas-shape, .egd-memo-card'); return !node.window || !!node.memo; },
         }));
       }
@@ -89,8 +89,27 @@ test('with nothing selected the close button reads inactive, and says what it wi
   dock.setSelection([{ window: true }, { window: true }, { window: false }]);
   dock.syncDockState();
   assert.equal(dock.close.getAttribute('aria-disabled'), 'false');
-  assert.equal(dock.close.title, '선택한 카드 2개 닫기 · 표식 1개 지우기');
+  assert.equal(dock.close.title, '선택한 카드 2개 닫기 · 표식 1개 지우기 (⌫)');
   assert.equal(dock.close.getAttribute('aria-label'), dock.close.title);
+});
+
+test('the close button is there for several at once and for a card in the side panel, which has no bar with a close', () => {
+  const dock = dockHarness();
+  const needed = selection => { dock.setSelection(selection); dock.syncDockState(); return dock.close.getAttribute('data-egd-needed'); };
+  assert.equal(needed([]), 'false');
+  assert.equal(needed([{ window: true }]), 'false', 'the bar above the card closes it');
+  assert.equal(needed([{ window: false }]), 'false', 'the frame of the mark removes it');
+  assert.equal(needed([{ window: true }, { window: true }]), 'true');
+  assert.equal(needed([{ window: true }, { window: false }]), 'true');
+  assert.equal(needed([{ window: true, docked: true }]), 'true');
+});
+
+test('the close button stands beside the dock, takes no place while it is away, and keeps keyboard focus', () => {
+  const css = readFileSync(new URL('../overlay/CSS/eg-desk-surface.uc.css', import.meta.url), 'utf8');
+  const away = css.match(/^:root\.egd-design-virtual #egd-dock \.egd-dock-right:not\(:has\(> \.egd-dock-btn:is\(\[data-egd-needed="true"\], :focus-visible\)\)\),\n.*\.egd-dock-divider:has\(\+ \.egd-dock-right\) \{([^}]*)\}$/m);
+  assert.equal(away?.[1].trim(), 'display: none;');
+  assert.match(css, /^:root\.egd-design-virtual #egd-dock \.egd-dock-right \{ position: absolute; left: calc\(100% \+ 8px\);/m, 'the dock keeps its width, so no button moves');
+  assert.match(css, /@media \(max-width: 1260px\) \{\n  :root\.egd-design-virtual\.egd-side-dock-open:not\(\.egd-side-dock-collapsed\) #egd-dock \.egd-dock-right \{ position: static;/, 'where the dock scrolls, close stays in the row');
 });
 
 test('choosing a drawing tool shows it beside 선택 and returning to 선택 removes it', () => {
@@ -122,6 +141,20 @@ test('choosing a drawing tool shows it beside 선택 and returning to 선택 rem
   assert.equal(dock.hand.getAttribute('aria-pressed'), 'true');
 });
 
+test('the highlighter shows as pressed in the design bar, so the Dock adds no button for it', () => {
+  const dock = dockHarness();
+  dock.setDockTool('highlight');
+  assert.equal(dock.chip(), null);
+  dock.setDockTool('pencil');
+  assert.equal(dock.chip().dataset.id, 'pencil');
+  dock.setDockTool('highlight');
+  assert.equal(dock.chip(), null, 'the button of the tool before it leaves');
+  const hidden = dockHarness({ hidden: true, annotations: 1 });
+  hidden.setDockTool('highlight');
+  assert.equal(hidden.dockAnnotationsHidden(), false, 'it still brings hidden marks back');
+  assert.match(source, /\(dock\.querySelector\('\.egd-dock-current-tool'\) \|\| createButton\)\.focus\(\)/, 'a keyboard pick lands on a button that is there');
+});
+
 test('hiding marks sets one root attribute, drops a hidden selection, and marks the 새 카드 button', () => {
   const dock = dockHarness({ selected: [{ window: false }], annotations: 3 });
   dock.setDockAnnotationsHidden(true);
@@ -144,7 +177,7 @@ test('a hidden mark never stays selected, while selected windows do', () => {
   assert.deepEqual(dock.calls, [], 'nothing is hidden, so the selection is left alone');
   dock.setDockAnnotationsHidden(true);
   assert.deepEqual(dock.calls, [['keep-selected', 1, null]], 'the shape and the memo leave the selection, the window stays');
-  assert.equal(dock.close.title, '선택한 카드 닫기');
+  assert.equal(dock.close.title, '선택한 카드 닫기 (⌫)');
   // A later drag selection sweeps over the place where a hidden shape sits.
   dock.setSelection([{ window: false }]);
   dock.dropHiddenDockSelection();
@@ -190,12 +223,29 @@ test('Dock buttons route by kind: tools, the 새 카드 menu, windows, close', (
   assert.deepEqual(run('left', 'create'), [], 'no button falls back to an empty side panel');
 });
 
+test('the Terminal button brings an empty terminal forward and opens a new one only when there is none', () => {
+  const start = source.indexOf('  function bringEmptyTerminal() {');
+  const calls = [];
+  const card = (id, empty, { collapsed = false, ...dataset } = {}) => ({ id, dataset, classList: { contains: () => collapsed }, _reuseEmptyTerminal: () => empty });
+  const bring = cards => compileFunction(`${source.slice(start, source.indexOf('  function buildDock() {', start))}\nreturn bringEmptyTerminal();`,
+    ['document', 'state', 'focusCanvasCard', 'revealOpenCanvasCard'])(
+    { querySelectorAll: () => cards }, { boards: { activeProjectionId: 'here' } }, view => calls.push(['focus', view.id]), view => calls.push(['reveal', view.id]));
+  assert.equal(bring([card('empty', true), card('running', false)]), true);
+  assert.deepEqual(calls, [['focus', 'empty'], ['reveal', 'empty']]);
+  assert.equal(bring([card('running', false), card('elsewhere', true, { projectionId: 'other' }), card('folded', true, { collapsed: true })]), false);
+  assert.equal(calls.length, 2);
+  assert.match(source, /if \(item\.id === 'terminal' && typeof bringEmptyTerminal === 'function' && bringEmptyTerminal\(\)\) return;/);
+});
+
 test('the 새 카드 menu holds the moved windows, the drawing tools and the marks toggle', () => {
   const start = source.indexOf('    function openDockMenu(');
   const menuSource = source.slice(start, source.indexOf('    dock._openDockMenu = openDockMenu;', start));
   assert.ok(start > 0 && menuSource.length > 0);
   assert.match(menuSource, /for \(const item of DockLayout\.DOCK_NEW_CARD_ITEMS\) \{\n\s*const row = makeButton\(item, 'left', \{ className: 'egd-dock-menu-item', role: 'menuitem' \}\);/);
-  assert.match(menuSource, /for \(const item of DockLayout\.DOCK_DRAW_TOOLS\) \{\n\s*const tool = makeButton\(item, 'center', \{ className: 'egd-dock-menu-tool', role: 'menuitemradio' \}\);/);
+  assert.match(menuSource, /const menuTools = DockLayout\.DOCK_DRAW_TOOLS\.filter\(item => item\.id !== 'highlight'\);/, 'the highlighter is offered once, in the design bar');
+  assert.match(source.slice(source.indexOf('  function buildCanvasDesignBar() {')), /id: 'highlight',/);
+  assert.match(menuSource, /tools: toolCount,\n\s*activeTool: menuTools\.findIndex/, 'arrow keys count the tools the menu shows');
+  assert.match(menuSource, /for \(const item of menuTools\) \{\n\s*const tool = makeButton\(item, 'center', \{ className: 'egd-dock-menu-tool', role: 'menuitemradio' \}\);/);
   assert.match(menuSource, /role: 'menuitemcheckbox',[\s\S]*?onclick: \(\) => setDockAnnotationsHidden\(!dockAnnotationsHidden\(\)\),/);
   assert.match(menuSource, /if \(event\.key === 'Escape'\) \{\n\s*event\.preventDefault\(\);\n\s*event\.stopPropagation\(\);\n\s*closeDockMenu\(\{ restoreFocus: true \}\);/, 'Esc closes the menu and returns to its button');
   assert.match(menuSource, /DockLayout\.dockMenuMove\(\{/, 'arrow keys follow the layout view model');

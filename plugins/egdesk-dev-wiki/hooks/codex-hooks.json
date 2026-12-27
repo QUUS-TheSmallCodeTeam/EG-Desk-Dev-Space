@@ -1,0 +1,79 @@
+{
+  "description": "EG-Desk 개발 위키: 세션 시작과 요약 직후에 적용 기준, 질문과 파일과 큰 행동에 걸린 글, 하위 작업자 몫, 편집 뒤 짝 시험을 붙인다. 멈출 때 점검은 EGDESK_DEV_WIKI_STOP_CHECK=on일 때만 돈다.",
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|resume|clear|compact|fork",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/egdesk-dev-wiki\" hook SessionStart",
+            "timeout": 10,
+            "additionalContextLimit": 5000
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/egdesk-dev-wiki\" hook UserPromptSubmit",
+            "timeout": 10,
+            "additionalContextLimit": 8000
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Bash|shell|local_shell|exec_command|functions[.]exec|apply_patch|spawn_agent|followup_task|mcp__t3_code_direct__delegate_task|mcp__t3_code_direct[.]delegate_task|mcp__t3_code__t3_thread_send|mcp__t3_code[.]t3_thread_send",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/egdesk-dev-wiki\" hook PreToolUse",
+            "timeout": 5,
+            "additionalContextLimit": 4000
+          }
+        ]
+      }
+    ],
+    "SubagentStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/egdesk-dev-wiki\" hook SubagentStart",
+            "timeout": 10,
+            "additionalContextLimit": 6000
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "apply_patch",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/egdesk-dev-wiki\" hook PostToolUse",
+            "timeout": 10,
+            "additionalContextLimit": 2500
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/egdesk-dev-wiki\" hook Stop",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

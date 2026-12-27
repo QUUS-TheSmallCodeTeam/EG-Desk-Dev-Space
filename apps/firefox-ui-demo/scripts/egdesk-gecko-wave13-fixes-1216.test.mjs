@@ -383,7 +383,7 @@ test('W13-D1 (P0): _saveSeq stays non-enumerable Map across serializeDeskSnapsho
   )(
     state, doc, cloneJson, () => null, () => null, () => '보드',
     { pruneCanvasGroups: () => ({ groups: [] }) },
-    { compactDeskChatForRecord: s => s, chatSpeechOnly: m => m || [], detachNativeThread: t => t, reconcileNativeThread: t => t },
+    { compactDeskChatForRecord: s => s, chatSpeechOnly: m => m || [], detachNativeThread: t => t, reconcileNativeThread: t => t, draftsForRecord: c => c.threadDrafts },
     { trackBoardAskLifecycleSave: (_id, fn) => fn(), boardAskLifecycleBusy: () => false },
     () => ({ saveBoard: async (id, body, opts) => { savedBodies.push({ id, opts }); return { stored: 'both', revision: 1 }; } }),
     () => {}, () => {}, () => {},

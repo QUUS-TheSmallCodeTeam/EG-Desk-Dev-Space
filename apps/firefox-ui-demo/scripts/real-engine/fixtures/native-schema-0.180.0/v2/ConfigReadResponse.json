@@ -1,0 +1,261 @@
+{
+ "$schema": "http://json-schema.org/draft-07/schema#",
+ "properties": {
+  "config": {
+   "$ref": "#/definitions/Config"
+  },
+  "layers": {
+   "items": {
+    "$ref": "#/definitions/ConfigLayer"
+   },
+   "type": [
+    "array",
+    "null"
+   ]
+  },
+  "origins": {
+   "additionalProperties": {
+    "$ref": "#/definitions/ConfigLayerMetadata"
+   },
+   "type": "object"
+  }
+ },
+ "required": [
+  "config",
+  "origins"
+ ],
+ "title": "ConfigReadResponse",
+ "type": "object",
+ "definitions": {
+  "Config": {
+   "additionalProperties": true,
+   "properties": {
+    "analytics": {
+     "anyOf": [
+      {
+       "$ref": "#/definitions/AnalyticsConfig"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "approval_policy": {
+     "anyOf": [
+      {
+       "$ref": "#/definitions/AskForApproval"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "approvals_reviewer": {
+     "anyOf": [
+      {
+       "$ref": "#/definitions/ApprovalsReviewer"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "apps": {
+     "anyOf": [
+      {
+       "$ref": "#/definitions/AppsConfig"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "browser_use": {
+     "anyOf": [
+      {
+       "$ref": "#/definitions/BrowserUseConfig"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "compact_prompt": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "computer_use": {
+     "anyOf": [
+      {
+       "$ref": "#/definitions/ComputerUseConfig"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "desktop": {
+     "additionalProperties": true,
+     "type": [
+      "object",
+      "null"
+     ]
+    },
+    "developer_instructions": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "forced_chatgpt_workspace_id": {
+     "anyOf": [
+      {
+       "$ref": "#/definitions/ForcedChatgptWorkspaceIds"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "forced_login_method": {
+     "anyOf": [
+      {
+       "$ref": "#/definitions/ForcedLoginMethod"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "instructions": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "model": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "model_auto_compact_token_limit": {
+     "format": "int64",
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "model_auto_compact_token_limit_scope": {
+     "anyOf": [
+      {
+       "$ref": "#/definitions/AutoCompactTokenLimitScope"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "model_context_window": {
+     "format": "int64",
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "model_provider": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "model_reasoning_effort": {
+     "anyOf": [
+      {
+       "$ref": "#/definitions/ReasoningEffort"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "model_reasoning_summary": {
+     "anyOf": [
+      {
+       "$ref": "#/definitions/ReasoningSummary"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "model_verbosity": {
+     "anyOf": [
+      {
+       "$ref": "#/definitions/Verbosity"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "review_model": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "sandbox_mode": {
+     "anyOf": [
+      {
+       "$ref": "#/definitions/SandboxMode"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "sandbox_workspace_write": {
+     "anyOf": [
+      {
+       "$ref": "#/definitions/SandboxWorkspaceWrite"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "service_tier": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "tools": {
+     "anyOf": [
+      {
+       "$ref": "#/definitions/ToolsV2"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "web_search": {
+     "anyOf": [
+      {
+       "$ref": "#/definitions/WebSearchMode"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    }
+   },
+   "type": "object"
+  }
+ }
+}

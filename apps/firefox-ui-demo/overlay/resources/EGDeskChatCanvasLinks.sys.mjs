@@ -106,16 +106,3 @@ export function chatReturnPlan(origin, { activeThreadId = null, chat = null, saf
   const shown = left < area.right && left + box.width * zoom > area.left && top < area.bottom && top + box.height * zoom > area.top;
   return { camera: shown ? { pan: { x: pan.x, y: pan.y }, zoom } : null, scrollTop };
 }
-
-/**
- * Which Card a recommended material row outlines. 'enter' (hover or focus)
- * takes its row's ref, 'leave' clears only its own, 'clear' always clears.
- */
-export function suggestionHighlight(current, event) {
-  const ref = typeof current?.ref === 'string' && current.ref ? current.ref : null;
-  if (!event) return { ref };
-  if (event.type === 'clear') return { ref: null };
-  if (event.type === 'enter') return { ref: typeof event.ref === 'string' && event.ref ? event.ref : null };
-  if (event.type === 'leave') return { ref: ref === event.ref ? null : ref };
-  return { ref };
-}

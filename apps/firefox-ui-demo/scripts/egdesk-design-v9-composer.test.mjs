@@ -12,7 +12,6 @@ import { execGitSyncCached } from './egdesk-git-show-cache.support.mjs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readCssRules } from '../overlay/resources/EGDeskDesignTokens.sys.mjs';
-import * as Chat from '../overlay/resources/EGDeskChatState.sys.mjs';
 
 const appDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const BASE_COMMIT = 'f31e58a9';
@@ -67,10 +66,6 @@ test('the folded suggestion row rests without its Board words and close button; 
   assert.equal(media.length, 1);
   assert.deepEqual([media[0].selectors, decl(media[0])], [[HIDE], { opacity: '1' }]);
   for (const query of ['hover: none', 'prefers-contrast: more', 'forced-colors: active']) assert.ok(media[0].media.join(' ').includes(query), query);
-  // The surface writes the hooks the rule reads: data-collapsed on the section, the two classes in the head.
-  assert.match(js, /data: \{ testid: 'chat-context-suggest', threadId: thread\.id, collapsed: String\(collapsed\) \}/);
-  assert.match(js, /class: 'egd-context-suggest-board', data: \{ testid: 'chat-context-suggest-board' \}/);
-  assert.match(js, /class: 'egd-context-suggest-close'/);
 });
 
 test("'attach' and the run project are words, not pills; a run project that needs the person keeps its pill", () => {
@@ -99,82 +94,7 @@ test("'attach' and the run project are words, not pills; a run project that need
   }
 });
 
-// The suggestion head, built by the production function with a small element stub.
-const fnSource = source => {
-  const start = source.indexOf('  function buildContextSuggestions(thread, bridge) {');
-  assert.ok(start > 0);
-  return source.slice(start, source.indexOf('\n  }\n', start) + 5);
-};
-const node = (tag, props, children) => {
-  const self = { tag, props: { ...props }, children: children.flat().filter(child => child !== null && child !== undefined && child !== false), checked: false, disabled: false, listeners: {},
-    addEventListener(type, fn) { self.listeners[type] = fn; } };
-  Object.defineProperty(self, 'textContent', { get: () => self._text ?? self.children.map(child => typeof child === 'string' ? child : child.textContent).join(''), set: value => { self._text = value; } });
-  return self;
-};
-const el = (tag, props = {}, ...children) => node(tag, props, children);
-const find = (root, cls) => { const out = []; (function walk(n) { if (typeof n === 'string') return; if (String(n.props.class || '').split(' ').includes(cls)) out.push(n); n.children.forEach(walk); })(root); return out; };
-const shape = n => typeof n === 'string' ? n : { tag: n.tag, props: Object.fromEntries(Object.entries(n.props).filter(([, value]) => typeof value !== 'function')), text: n._text, children: n.children.map(shape) };
-const rowsView = { rows: [{ ref: 'egd-file-card-2', mode: 'pick', label: '보고서.md', reasonText: '지금 Board에 있는 카드', picked: false }], pickedRefs: [], bulkRefs: ['egd-file-card-2'], boardText: '지금 Board · 물류 Board' };
-const fakeChat = { chatThreadEngineId: () => 'codex', contextSuggestionRows: () => rowsView, CONTEXT_SUGGEST_TITLE: Chat.CONTEXT_SUGGEST_TITLE, contextSuggestRestTitle: Chat.contextSuggestRestTitle, CONTEXT_SUGGEST_UI_COPY: Chat.CONTEXT_SUGGEST_UI_COPY };
-const render = (source, { watch, collapsed = true, calls = [] } = {}) => {
-  const names = ['state', 'el', 'ChatState', 'document', 'contextCandidateLabel', 'contextBoardTitle', ...(watch === undefined ? [] : ['designVirtualWatch'])];
-  const build = new Function(...names, `${fnSource(source)}\nreturn buildContextSuggestions;`)(
-    { codex: { authStatus: { isLoggedIn: true } }, contextSuggest: { unsupportedUntil: 0, byThread: { room: { status: 'ready', resolution: {}, picked: [], collapsed } } } },
-    el, fakeChat, { getElementById: id => ({ id }) }, () => '보고서.md', () => '물류 Board', ...(watch === undefined ? [] : [watch]));
-  return build({ id: 'room', inputSources: [] }, { attachContextSuggestions: (...args) => calls.push(['attach', ...args]), setContextSuggestionPicked: (...args) => calls.push(['pick', ...args]),
-    toggleContextSuggestions: (...args) => calls.push(['toggle', ...args]), dismissContextSuggestions: (...args) => calls.push(['dismiss', ...args]) });
-};
-
-test('look on: the head says one short fact; folding, closing and picking work as before and nothing is attached by itself', () => {
-  assert.equal(Chat.contextSuggestRestTitle(1), '자료 1개 추천');
-  assert.equal(Chat.contextSuggestRestTitle(3), '자료 3개 추천');
-  assert.equal(Chat.CONTEXT_SUGGEST_TITLE, '이것도 붙일까요?');
-  const calls = [];
-  const folded = render(js, { watch: { isOn: () => true }, calls });
-  const toggle = find(folded, 'egd-context-suggest-toggle')[0];
-  assert.equal(toggle.textContent, '자료 1개 추천');
-  assert.equal(toggle.children.length, 1, 'one chunk');
-  assert.equal(find(folded, 'egd-context-suggest-count').length, 0);
-  assert.equal(folded.props.data.collapsed, 'true');
-  assert.equal(find(folded, 'egd-context-suggest-board')[0].textContent, '지금 Board · 물류 Board', 'the Board words stay in the DOM (drawn on hover)');
-  assert.equal(find(folded, 'egd-context-suggest-close')[0].textContent, '닫기');
-  assert.equal(find(folded, 'egd-context-suggest-row').length, 0);
-  toggle.props.onclick(); find(folded, 'egd-context-suggest-close')[0].props.onclick();
-  assert.deepEqual(calls, [['toggle', 'room'], ['dismiss', 'room']]);
-  const open = render(js, { watch: { isOn: () => true }, collapsed: false, calls });
-  assert.equal(open.props.data.collapsed, 'false');
-  const check = find(open, 'egd-context-suggest-check')[0];
-  assert.equal(check.checked, false, 'nothing is ticked by itself');
-  assert.ok(!calls.some(call => call[0] === 'attach'), 'nothing is attached by drawing');
-  check.checked = true; check.listeners.change();
-  assert.deepEqual(calls.at(-1), ['pick', 'room', 'egd-file-card-2', true]);
-  find(open, 'egd-context-suggest-add')[0].props.onclick();
-  assert.deepEqual(calls.at(-1), ['attach', 'room', ['egd-file-card-2']]);
-});
-
-test('look off (or no watcher): the head is the question and the count, the same tree as on the base commit', () => {
-  for (const watch of [undefined, null, { isOn: () => false }, {}, { isOn: () => { throw new Error('x'); } }]) {
-    const toggle = find(render(js, { watch }), 'egd-context-suggest-toggle')[0];
-    assert.deepEqual(toggle.children.map(child => [child.props.class, child.textContent]), [['egd-context-suggest-title', '이것도 붙일까요?'], ['egd-context-suggest-count', '1개']]);
-  }
-  const baseJs = baseFile('overlay/JS/eg-desk-surface.uc.js');
-  if (baseJs !== null) {
-    const normalizeD1Copy = value => typeof value === 'string'
-      ? value
-        .replaceAll('되돌릴 수 있어요', '되돌릴 수 있습니다')
-        .replaceAll('고른 자료만 붙어요', '고른 자료만 붙습니다')
-        .replaceAll('빼고 붙여요', '빼고 붙입니다')
-        .replaceAll('로그인된 페이지·Browser는 빼고 붙입니다', '로그인된 페이지·브라우저는 빼고 붙입니다')
-      : Array.isArray(value) ? value.map(normalizeD1Copy)
-        : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).map(([k, v]) => [k, normalizeD1Copy(v)])) : value;
-    for (const collapsed of [true, false]) {
-      assert.deepEqual(shape(render(js, { watch: { isOn: () => false }, collapsed })), normalizeD1Copy(shape(render(baseJs, { collapsed }))), `collapsed ${collapsed}`);
-    }
-    // Outside the suggestion head nothing in the surface changed.
-    const cut = source => source.replace(fnSource(source), '');
-    const laneJs = baseFile('overlay/JS/eg-desk-surface.uc.js', LANE_COMMIT);
-    if (laneJs !== null) assert.equal(cut(laneJs), cut(baseJs));
-  }
+test('without the block the stylesheet is the one on the base commit', () => {
   const baseCss = baseFile('overlay/CSS/eg-desk-surface.uc.css'), laneCss = baseFile('overlay/CSS/eg-desk-surface.uc.css', LANE_COMMIT);
   if (baseCss !== null && laneCss !== null) { const begin = laneCss.indexOf(BEGIN), end = laneCss.indexOf(END); assert.equal(laneCss.slice(0, begin - 1) + laneCss.slice(end + END.length + 1), baseCss, 'without the block the stylesheet is the base one'); }
 });

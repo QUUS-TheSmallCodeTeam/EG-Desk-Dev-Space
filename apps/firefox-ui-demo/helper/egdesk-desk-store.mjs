@@ -274,12 +274,31 @@ function snippetOf(text, terms) {
   const lower = text.toLowerCase()
   let at = -1, size = 0
   for (const term of terms) {
-    const found = lower.indexOf(term.toLowerCase())
-    if (found !== -1 && (at === -1 || found < at)) { at = found; size = term.length }
+    const needle = term.toLowerCase()
+    const found = lower.indexOf(needle)
+    if (found !== -1 && (at === -1 || found < at)) { at = found; size = needle.length }
   }
   if (at === -1) return null
-  const half = Math.floor((BOARD_SEARCH_LIMITS.snippetChars - size) / 2)
-  const start = Math.max(0, at - half), end = Math.min(text.length, at + size + half)
+  let origAt = at, origSize = size
+  if (lower.length !== text.length) {
+    let curLower = 0, startIdx = -1, endIdx = text.length
+    for (let i = 0; i < text.length;) {
+      const cp = text.codePointAt(i)
+      const step = cp > 0xffff ? 2 : 1
+      const partLen = text.slice(i, i + step).toLowerCase().length
+      if (startIdx === -1 && curLower + partLen > at) startIdx = i
+      curLower += partLen
+      i += step
+      if (startIdx !== -1 && curLower >= at + size) { endIdx = i; break }
+    }
+    origAt = startIdx === -1 ? 0 : startIdx
+    origSize = Math.max(0, endIdx - origAt)
+  }
+  const half = Math.max(0, Math.floor((BOARD_SEARCH_LIMITS.snippetChars - origSize) / 2))
+  let start = Math.max(0, origAt - half)
+  let end = Math.min(text.length, origSize > BOARD_SEARCH_LIMITS.snippetChars ? start + BOARD_SEARCH_LIMITS.snippetChars : origAt + origSize + half)
+  if (start > 0 && start < text.length && text.charCodeAt(start) >= 0xdc00 && text.charCodeAt(start) <= 0xdfff) start++
+  if (end > start && end < text.length && text.charCodeAt(end - 1) >= 0xd800 && text.charCodeAt(end - 1) <= 0xdbff) end--
   return `${start > 0 ? '…' : ''}${text.slice(start, end).replace(/\s+/g, ' ').trim()}${end < text.length ? '…' : ''}`
 }
 
@@ -473,9 +492,23 @@ function backup(db, filename, version) {
     db.prepare('VACUUM INTO ?').run(temporary)
     const info = lstatSync(temporary)
     if (!info.isFile() || info.isSymbolicLink() || !isOwnedAndPrivate(temporary, info, 0o077)) throw new Error('Backup is not private')
+    let copiedVersion
+    const check = new DatabaseSync(temporary, { readOnly: true })
+    try { copiedVersion = check.prepare('PRAGMA user_version').get().user_version }
+    finally { check.close() }
+    if (copiedVersion === VERSION) {
+      rmSync(temporary, { force: true })
+      return
+    }
+    if (copiedVersion > VERSION) {
+      rmSync(temporary, { force: true })
+      fail('UNSUPPORTED_STORE_VERSION', 'Existing Desk database has an unsupported schema; database was not reset', 500)
+    }
+    if (copiedVersion !== version) throw new Error('Backup version mismatch')
     renameSync(temporary, target)
   } catch (error) {
     try { rmSync(temporary, { force: true }) } catch { /* Keep original error. */ }
+    if (error?.code === 'UNSUPPORTED_STORE_VERSION') throw error
     fail('STORE_MIGRATION_FAILED', 'Desk backup failed; the database was kept unchanged', 500, { cause: error })
   }
 }
@@ -509,10 +542,18 @@ function initialize(db, filename) {
   if (db.prepare('PRAGMA quick_check').get().quick_check !== 'ok') fail('STORE_CORRUPT', 'Desk database failed integrity check; database was not reset', 500)
   const version = db.prepare('PRAGMA user_version').get().user_version
   const found = () => new Set(db.prepare("SELECT name FROM sqlite_master WHERE type IN ('table','trigger')").all().map(row => row.name))
+  const requireV2Details = () => {
+    const columns = new Set(db.prepare('PRAGMA table_info(desk_generations)').all().map(row => row.name))
+    if (V2_COLUMNS.some(name => !columns.has(name))) fail('STORE_CORRUPT', 'Desk schema is incomplete; database was not reset', 500)
+    const searchIndex = db.prepare("SELECT value FROM store_meta WHERE name='board_search'").get()?.value
+    if (!BOARD_SEARCH_INDEXES.includes(searchIndex)) fail('STORE_CORRUPT', 'Desk search index is unknown; database was not reset', 500)
+    const tableSql = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='board_search'").get()?.sql ?? ''
+    if ((searchIndex === 'fts5-trigram') !== /\bUSING\s+fts5\b/i.test(tableSql)) fail('STORE_CORRUPT', 'Desk search index does not match its schema; database was not reset', 500)
+  }
   const requireCurrent = () => {
     const names = found()
-    const columns = new Set(db.prepare('PRAGMA table_info(desk_generations)').all().map(row => row.name))
-    if ([...V3_REQUIRED, 'board_agent_ask_lifecycle'].some(name => !names.has(name)) || V2_COLUMNS.some(name => !columns.has(name))) fail('STORE_CORRUPT', 'Desk schema is incomplete; database was not reset', 500)
+    if ([...V3_REQUIRED, 'board_agent_ask_lifecycle'].some(name => !names.has(name))) fail('STORE_CORRUPT', 'Desk schema is incomplete; database was not reset', 500)
+    requireV2Details()
   }
   const migrate = (expectedVersion, steps) => {
     db.exec('BEGIN IMMEDIATE')
@@ -534,6 +575,7 @@ function initialize(db, filename) {
       try { db.exec('ROLLBACK') } catch { /* Preserve original failure. */ }
       throw error
     }
+    requireCurrent()
   }
   if (version === VERSION) {
     requireCurrent()
@@ -542,7 +584,7 @@ function initialize(db, filename) {
   if (version === 1) {
     if (V1_REQUIRED.some(name => !found().has(name))) fail('STORE_CORRUPT', 'Desk schema is incomplete; database was not reset', 500)
     backup(db, filename, 1)
-    try { migrate(1, () => { db.exec(V2_UPGRADE); createSearch(db); db.exec(V3_UPGRADE); db.exec(V4_UPGRADE) }) }
+    try { migrate(1, () => { if (V1_REQUIRED.some(name => !found().has(name))) fail('STORE_CORRUPT', 'Desk schema is incomplete; database was not reset', 500); db.exec(V2_UPGRADE); createSearch(db); db.exec(V3_UPGRADE); db.exec(V4_UPGRADE) }) }
     catch (error) {
       if (['STORE_CORRUPT', 'UNSUPPORTED_STORE_VERSION'].includes(error.code)) throw error
       fail('STORE_MIGRATION_FAILED', 'Desk records could not be upgraded; the v1 database was kept unchanged', 500, { cause: error })
@@ -551,8 +593,9 @@ function initialize(db, filename) {
   }
   if (version === 2) {
     if (V2_REQUIRED.some(name => !found().has(name))) fail('STORE_CORRUPT', 'Desk schema is incomplete; database was not reset', 500)
+    requireV2Details()
     backup(db, filename, 2)
-    try { migrate(2, () => { db.exec(V3_UPGRADE); db.exec(V4_UPGRADE) }) }
+    try { migrate(2, () => { if (V2_REQUIRED.some(name => !found().has(name))) fail('STORE_CORRUPT', 'Desk schema is incomplete; database was not reset', 500); requireV2Details(); db.exec(V3_UPGRADE); db.exec(V4_UPGRADE) }) }
     catch (error) {
       if (['STORE_CORRUPT', 'UNSUPPORTED_STORE_VERSION'].includes(error.code)) throw error
       fail('STORE_MIGRATION_FAILED', 'Desk records could not be upgraded; the v2 database was kept unchanged', 500, { cause: error })
@@ -561,8 +604,9 @@ function initialize(db, filename) {
   }
   if (version === 3) {
     if (V3_REQUIRED.some(name => !found().has(name))) fail('STORE_CORRUPT', 'Desk schema is incomplete; database was not reset', 500)
+    requireV2Details()
     backup(db, filename, 3)
-    try { migrate(3, () => db.exec(V4_UPGRADE)) }
+    try { migrate(3, () => { if (V3_REQUIRED.some(name => !found().has(name))) fail('STORE_CORRUPT', 'Desk schema is incomplete; database was not reset', 500); requireV2Details(); db.exec(V4_UPGRADE) }) }
     catch (error) {
       if (['STORE_CORRUPT', 'UNSUPPORTED_STORE_VERSION'].includes(error.code)) throw error
       fail('STORE_MIGRATION_FAILED', 'Desk records could not be upgraded; the v3 database was kept unchanged', 500, { cause: error })
@@ -584,7 +628,7 @@ function initialize(db, filename) {
 export function openDeskStore(options = {}) {
   const { dataDir, ownerScope, now = Date.now, utcOffsetMinutes = -new Date().getTimezoneOffset(), retention, autosaveMergeMs = DESK_AUTOSAVE_MERGE_MS } = options && typeof options === 'object' ? options : {}
   if (typeof dataDir !== 'string' || !dataDir || dataDir.includes('\0') || !path.isAbsolute(dataDir) || typeof ownerScope !== 'string' || !ownerScope.trim() || ownerScope.length > 512 || ownerScope.includes('\0')) fail('INVALID_STORE_SCOPE', 'Absolute dataDir and local owner scope are required')
-  if (typeof now !== 'function' || !Number.isSafeInteger(utcOffsetMinutes) || Math.abs(utcOffsetMinutes) > 24 * 60) fail('INVALID_STORE_OPTIONS', 'Invalid clock options')
+  if (typeof now !== 'function' || !Number.isSafeInteger(utcOffsetMinutes) || Math.abs(utcOffsetMinutes) > 14 * 60) fail('INVALID_STORE_OPTIONS', 'Invalid clock options')
   if (!Number.isSafeInteger(autosaveMergeMs) || autosaveMergeMs < 0 || autosaveMergeMs > DAY_MS) fail('INVALID_STORE_OPTIONS', 'autosaveMergeMs must be 0–86400000')
   const rule = retentionRule(retention)
   const owner = digest(ownerScope)
@@ -625,6 +669,7 @@ export function openDeskStore(options = {}) {
   const SUMMARY = 'generation, parent, seq, state_hash, created, reason, restored_from, card_count, shape_count, bytes, window_start, stored_bytes'
   const q = {
     head: db.prepare(`SELECT ${SUMMARY} FROM desk_generations ORDER BY generation DESC LIMIT 1`),
+    headRow: db.prepare('SELECT * FROM desk_generations ORDER BY generation DESC LIMIT 1'),
     generation: db.prepare('SELECT * FROM desk_generations WHERE generation=?'),
     // CTX-02: the '복구 기록' list also shows how many Boards were open; counted
     // from the saved text at read time (no column), like card_count at write time.
@@ -676,14 +721,20 @@ export function openDeskStore(options = {}) {
     try { const result = action(); db.exec('COMMIT'); return result }
     catch (error) { try { db.exec('ROLLBACK') } catch { /* Preserve original failure. */ } throw error }
   }
+  const readTx = action => {
+    db.exec('BEGIN')
+    try { return action() }
+    finally { try { db.exec('ROLLBACK') } catch { /* End read snapshot. */ } }
+  }
   const clock = () => {
     const ts = now()
     if (!Number.isSafeInteger(ts) || ts < 0) fail('STORE_CLOCK', 'Clock returned an invalid time', 500)
     return ts
   }
   const parse = (text, what) => { try { return JSON.parse(text) } catch { fail('STORE_CORRUPT', `Saved ${what} is unreadable; database was not reset`, 500) } }
-  // Heads another writer collided with (409). Such a head is never replaced
-  // by the autosave window, so the overwritten work stays in the journal.
+  // Heads another writer collided with (409), or that a screen loaded: its next
+  // save may come from a different Desk. Such a head is never replaced by the
+  // autosave window, so the overwritten work stays in the journal.
   const contested = new Set()
   const contest = generation => {
     if (!Number.isSafeInteger(generation)) return
@@ -706,6 +757,7 @@ export function openDeskStore(options = {}) {
   const distinctHashes = refs => new Set(refs.flatMap(ref => ref[1]))
   function generationRecord(row) {
     const state = parse(row.state_json, 'Desk state')
+    if (!plain(state)) fail('STORE_CORRUPT', 'Saved Desk state is unreadable; database was not reset', 500)
     const refs = refsIn(row.chat_refs_json)
     if (refs.length) {
       const threads = state?.chat?.threads
@@ -786,8 +838,15 @@ export function openDeskStore(options = {}) {
     boardId: row.board_id, revision: row.revision, parentRevision: row.parent_revision,
     hash: row.hash, author: row.author, revertedFrom: row.reverted_from, bytes: row.bytes, createdAt: row.created,
   })
+  function requireHeadRevision(row) {
+    const head = q.revision.get(row.board_id, row.head_revision)
+    if (!head) fail('STORE_CORRUPT', 'Saved Board revision is missing; database was not reset', 500)
+    return head
+  }
   function revisionRecord(row) {
+    if (!row) fail('STORE_CORRUPT', 'Saved Board revision is missing; database was not reset', 500)
     const body = parse(row.body_json, 'Board revision')
+    if (!plain(body)) fail('STORE_CORRUPT', 'Saved Board revision is unreadable; database was not reset', 500)
     if (contentHash(body) !== row.hash) fail('STORE_CORRUPT', 'Saved Board revision does not match its hash', 500)
     return { ...revisionSummary(row), body }
   }
@@ -1053,7 +1112,7 @@ export function openDeskStore(options = {}) {
       if (typeof value === 'string') { try { value = JSON.parse(value) } catch { fail('DESK_IMPORT_UNREADABLE', 'An earlier Board is unreadable; nothing was imported') } }
       const body = payload(value, 'board')
       const id = boardId(item.boardId)
-      const name = importTitle(item.title, value)
+      const name = importTitle(item.title, body.value)
       return { id, name, body }
     })
     if (new Set(items.map(item => item.id)).size !== items.length) fail('INVALID_DESK_IMPORT', 'Board IDs in one import must be unique')
@@ -1070,15 +1129,21 @@ export function openDeskStore(options = {}) {
     retention: rule,
     autosaveMergeMs,
     searchIndex,
-    /** The newest generation with its state, or nulls for an empty store. */
-    current() {
+    /**
+     * The newest generation with its state, or nulls for an empty store.
+     * forScreen: false marks the bridge's own reads (agents, snapshots), which never save on top of it.
+     */
+    current({ forScreen = true } = {}) {
       ensureOpen()
-      const head = q.head.get()
-      const row = head ? q.generation.get(head.generation) : null
-      return row ? { ...generationRecord(row), lastImport: lastImport() } : {
-        generation: null, parent: null, seq: null, stateHash: null, createdAt: null, reason: null,
-        restoredFrom: null, cardCount: null, shapeCount: null, bytes: null, state: null, lastImport: lastImport(),
-      }
+      const found = readTx(() => {
+        const row = q.headRow.get()
+        return row ? { ...generationRecord(row), lastImport: lastImport() } : {
+          generation: null, parent: null, seq: null, stateHash: null, createdAt: null, reason: null,
+          restoredFrom: null, cardCount: null, shapeCount: null, bytes: null, state: null, lastImport: lastImport(),
+        }
+      })
+      if (forScreen) contest(found.generation)
+      return found
     },
     /**
      * Save the screen's Desk. parentGeneration is the generation the screen last
@@ -1105,19 +1170,24 @@ export function openDeskStore(options = {}) {
     generations({ limit, before } = {}) {
       ensureOpen()
       const chosen = page(limit, before, 50, 500, 'INVALID_DESK_QUERY')
-      let rows
-      try { rows = q.page.all(chosen.before ?? Number.MAX_SAFE_INTEGER, chosen.limit + 1) }
-      catch { fail('STORE_CORRUPT', 'Saved Desk state is unreadable; database was not reset', 500) }
-      const hasMore = rows.length > chosen.limit
-      // boardCount: open Board regions at that point (boardProjections.projections), beside cardCount and shapeCount.
-      const shown = rows.slice(0, chosen.limit).map(row => ({ ...generationSummary(row), boardCount: row.board_count }))
-      return { head: q.head.get()?.generation ?? null, generations: shown, hasMore, nextBefore: hasMore ? shown.at(-1).generation : null, retention: { ...rule } }
+      return readTx(() => {
+        let rows
+        try { rows = q.page.all(chosen.before ?? Number.MAX_SAFE_INTEGER, chosen.limit + 1) }
+        catch { fail('STORE_CORRUPT', 'Saved Desk state is unreadable; database was not reset', 500) }
+        const hasMore = rows.length > chosen.limit
+        // boardCount: open Board regions at that point (boardProjections.projections), beside cardCount and shapeCount.
+        const shown = rows.slice(0, chosen.limit).map(row => ({ ...generationSummary(row), boardCount: row.board_count }))
+        return { head: q.head.get()?.generation ?? null, generations: shown, hasMore, nextBefore: hasMore ? shown.at(-1).generation : null, retention: { ...rule } }
+      })
     },
     generation(generation) {
       ensureOpen()
-      const row = q.generation.get(positive(generation, 'INVALID_DESK_GENERATION', 'generation'))
-      if (!row) fail('DESK_GENERATION_NOT_FOUND', 'Desk generation does not exist or was pruned', 404)
-      return generationRecord(row)
+      const target = positive(generation, 'INVALID_DESK_GENERATION', 'generation')
+      return readTx(() => {
+        const row = q.generation.get(target)
+        if (!row) fail('DESK_GENERATION_NOT_FOUND', 'Desk generation does not exist or was pruned', 404)
+        return generationRecord(row)
+      })
     },
     /** Publish an earlier generation's state as a new generation (reason restore). */
     restore({ generation, parentGeneration } = {}) {
@@ -1136,57 +1206,70 @@ export function openDeskStore(options = {}) {
     },
     listBoards() {
       ensureOpen()
-      if (perfBoardScaleOn()) return listBoardsFast() // EGDESK_PERF_BOARD_SCALE-P1
-      return { boards: q.boards.all(MAX_BOARDS).map(row => {
-        const body = headBody(row)
-        return { ...boardSummary(row), parentBoardId: parentOfBody(body), agents: agentsOfBodyLoose(body) }
-      }) }
+      return readTx(() => {
+        if (perfBoardScaleOn()) return listBoardsFast() // EGDESK_PERF_BOARD_SCALE-P1
+        return { boards: q.boards.all(MAX_BOARDS).map(row => {
+          const body = headBody(row)
+          return { ...boardSummary(row), parentBoardId: parentOfBody(body), agents: agentsOfBodyLoose(body) }
+        }) }
+      })
     },
     // Board tree reads (round i). Read-only; a broken parent link is seen as a top.
     boardParent(id) {
       ensureOpen()
-      const map = treeIndex()
-      const node = map.get(boardId(id))
-      return node ? node.parent : null
+      const key = boardId(id)
+      return readTx(() => {
+        const node = treeIndex().get(key)
+        return node ? node.parent : null
+      })
     },
     boardChildren(id) {
       ensureOpen()
       const key = boardId(id)
-      const map = treeIndex()
-      return [...map.values()].filter(node => node.parent === key && node.id !== key).map(node => node.id)
+      return readTx(() => {
+        const map = treeIndex()
+        return [...map.values()].filter(node => node.parent === key && node.id !== key).map(node => node.id)
+      })
     },
     boardPath(id) {
       ensureOpen()
       const key = boardId(id)
-      const map = treeIndex()
-      const self = map.get(key)
-      if (!self) return []
-      return [...ancestorsOf(map, key).reverse(), key].map(item => ({ boardId: item, title: map.get(item).title }))
+      return readTx(() => {
+        const map = treeIndex()
+        const self = map.get(key)
+        if (!self) return []
+        return [...ancestorsOf(map, key).reverse(), key].map(item => ({ boardId: item, title: map.get(item).title }))
+      })
     },
     boardAgents(id) {
       ensureOpen()
-      return treeIndex().get(boardId(id))?.agents ?? []
+      const key = boardId(id)
+      return readTx(() => treeIndex().get(key)?.agents ?? [])
     },
     boardsForAgent(profileId) {
       ensureOpen()
-      const out = []
-      for (const node of treeIndex().values()) {
-        const hit = node.agents.find(agent => agent.profileId === profileId)
-        if (hit) out.push({ boardId: node.id, scope: hit.scope })
-      }
-      return out
+      return readTx(() => {
+        const out = []
+        for (const node of treeIndex().values()) {
+          const hit = node.agents.find(agent => agent.profileId === profileId)
+          if (hit) out.push({ boardId: node.id, scope: hit.scope })
+        }
+        return out
+      })
     },
     visibleBoardsForAgent(profileId) {
       ensureOpen()
-      if (perfBoardScaleOn()) return visibleBoardsForAgentFast(profileId) // EGDESK_PERF_BOARD_SCALE-P1
-      const map = treeIndex()
-      const seen = new Set()
-      for (const node of map.values()) {
-        if (node.lifecycle !== 'active') continue
-        const hit = node.agents.find(agent => agent.profileId === profileId)
-        if (hit) for (const id of expandScope(map, node.id, hit.scope)) seen.add(id)
-      }
-      return [...seen].filter(id => map.get(id)?.lifecycle === 'active')
+      return readTx(() => {
+        if (perfBoardScaleOn()) return visibleBoardsForAgentFast(profileId) // EGDESK_PERF_BOARD_SCALE-P1
+        const map = treeIndex()
+        const seen = new Set()
+        for (const node of map.values()) {
+          if (node.lifecycle !== 'active') continue
+          const hit = node.agents.find(agent => agent.profileId === profileId)
+          if (hit) for (const id of expandScope(map, node.id, hit.scope)) seen.add(id)
+        }
+        return [...seen].filter(id => map.get(id)?.lifecycle === 'active')
+      })
     },
     // Place topics (round j, L70): ontology items that came up in turns on this Board. They live in store_meta (name `place_topics:<boardId>`), not in the
     // Board body, so a turn never adds a Board revision, and no table or user_version changes. Not part of any export or Board history.
@@ -1200,7 +1283,9 @@ export function openDeskStore(options = {}) {
       ensureOpen()
       const ts = at === undefined ? clock() : (Number.isSafeInteger(at) && at >= 0 ? at : clock())
       return tx(() => {
-        const key = requireBoard(id).board_id
+        const row = requireBoard(id)
+        if (row.lifecycle !== 'active' || askLifecycle(row).lifecycle === 'purge') fail('BOARD_NOT_ACTIVE', 'Board is not active', 409)
+        const key = row.board_id
         const name = `place_topics:${key}`
         const next = mergeTopics(normalizeTopics(q.placeTopics.get(name)?.value ?? null), picks, { turnId, at: ts, limit: PLACE_TOPIC_LIMIT })
         q.putPlaceTopics.run(name, JSON.stringify({ topics: next }))
@@ -1209,23 +1294,30 @@ export function openDeskStore(options = {}) {
     },
     board(id) {
       ensureOpen()
-      const row = q.board.get(boardId(id))
-      return row ? { ...boardSummary(row), head: revisionRecord(q.revision.get(row.board_id, row.head_revision)) } : null
+      const key = boardId(id)
+      return readTx(() => {
+        const row = q.board.get(key)
+        return row ? { ...boardSummary(row), head: revisionRecord(q.revision.get(row.board_id, row.head_revision)) } : null
+      })
     },
     // Separate narrow API used only by the Board Agent ask service.
     boardAgentAskIdentity(id) {
       ensureOpen()
-      const row = requireAskBoard(id)
-      const hash = q.boardHeadHash.get(row.board_id, row.head_revision)?.hash
-      if (!hash) fail('STORE_CORRUPT', 'Board head metadata is unavailable', 500)
-      return { revision: row.head_revision, metadataVersion: row.metadata_version, hash }
+      return readTx(() => {
+        const row = requireAskBoard(id)
+        const hash = q.boardHeadHash.get(row.board_id, row.head_revision)?.hash
+        if (!hash) fail('STORE_CORRUPT', 'Board head metadata is unavailable', 500)
+        return { revision: row.head_revision, metadataVersion: row.metadata_version, hash }
+      })
     },
     boardAgentAskPolicy(id) {
       ensureOpen()
-      const row = q.askPolicy.get(requireAskBoard(id).board_id)
-      return row ? { version: row.version, profileId: row.profile_id, profileName: row.profile_name,
-        profileRevision: row.profile_revision, profileHash: row.profile_hash, excerpts: parse(row.excerpts_json, 'Board ask policy'),
-        publicInstructions: row.public_instructions, codeDigest: row.code_digest, codeExpiresAt: row.code_expires, codeUsed: Boolean(row.code_used) } : null
+      return readTx(() => {
+        const row = q.askPolicy.get(requireAskBoard(id).board_id)
+        return row ? { version: row.version, profileId: row.profile_id, profileName: row.profile_name,
+          profileRevision: row.profile_revision, profileHash: row.profile_hash, excerpts: parse(row.excerpts_json, 'Board ask policy'),
+          publicInstructions: row.public_instructions, codeDigest: row.code_digest, codeExpiresAt: row.code_expires, codeUsed: Boolean(row.code_used) } : null
+      })
     },
     writeBoardAgentAskPolicy(id, expectedVersion, next) {
       ensureOpen()
@@ -1249,7 +1341,8 @@ export function openDeskStore(options = {}) {
     },
     boardAgentAskLifecycle(id, action, expectedVersion) {
       ensureOpen()
-      if (action === 'get') return { ...askLifecycle(requireBoard(id)), changed: false }
+      if (!['get', 'trash', 'purge', 'restore'].includes(action)) fail('BOARD_AGENT_ASK_INPUT', 'Board ask lifecycle action must be get, trash, purge or restore')
+      if (action === 'get') return readTx(() => ({ ...askLifecycle(requireBoard(id)), changed: false }))
       return tx(() => {
         const row = requireBoard(id)
         const before = askLifecycle(row)
@@ -1267,16 +1360,18 @@ export function openDeskStore(options = {}) {
     },
     boardRevisions(id, { limit, before } = {}) {
       ensureOpen()
-      const row = requireBoard(id)
       const chosen = page(limit, before, 100, 500, 'INVALID_BOARD_QUERY')
-      const rows = q.revisionSummary.all(row.board_id, chosen.before ?? Number.MAX_SAFE_INTEGER, chosen.limit + 1)
-      const hasMore = rows.length > chosen.limit
-      const shown = rows.slice(0, chosen.limit).map(revisionSummary)
-      return { boardId: row.board_id, headRevision: row.head_revision, revisions: shown, hasMore, nextBefore: hasMore ? shown.at(-1).revision : null }
+      return readTx(() => {
+        const row = requireBoard(id)
+        const rows = q.revisionSummary.all(row.board_id, chosen.before ?? Number.MAX_SAFE_INTEGER, chosen.limit + 1)
+        const hasMore = rows.length > chosen.limit
+        const shown = rows.slice(0, chosen.limit).map(revisionSummary)
+        return { boardId: row.board_id, headRevision: row.head_revision, revisions: shown, hasMore, nextBefore: hasMore ? shown.at(-1).revision : null }
+      })
     },
     boardRevision(id, revision) {
       ensureOpen()
-      return revisionRecord(requireRevision(requireBoard(id), revision))
+      return readTx(() => revisionRecord(requireRevision(requireBoard(id), revision)))
     },
     /**
      * Save a Board. expectedRevision is the head this edit started from (null
@@ -1291,7 +1386,7 @@ export function openDeskStore(options = {}) {
       if (expectedRevision === undefined) fail('INVALID_BOARD_REVISION', 'expectedRevision is required (null to create a Board)')
       const expected = nullablePositive(expectedRevision, 'INVALID_BOARD_REVISION', 'expectedRevision')
       const saved = payload(body, 'board')
-      const name = givenTitle === undefined || givenTitle === null ? titleFromBody(body) : title(givenTitle)
+      const name = givenTitle === undefined || givenTitle === null ? titleFromBody(saved.value) : title(givenTitle)
       return tx(() => {
         const row = q.board.get(key)
         checkBoardTree(new Map([[key, saved.value]]))
@@ -1300,7 +1395,7 @@ export function openDeskStore(options = {}) {
           createBoard(key, name ?? 'Board', saved, 'user', clock())
           return boardResult(key, 1, saved.hash, false, true)
         }
-        const head = q.revision.get(key, row.head_revision)
+        const head = requireHeadRevision(row)
         if (row.head_revision !== expected) {
           // Same content as the head, e.g. a retried save whose answer was lost.
           if (head.hash === saved.hash) return boardResult(key, row.head_revision, head.hash, true)
@@ -1325,7 +1420,7 @@ export function openDeskStore(options = {}) {
         const source = requireRevision(row, revision)
         const { body } = revisionRecord(source)
         if (expected !== undefined && row.head_revision !== expected) revisionConflict(row)
-        const head = q.revision.get(row.board_id, row.head_revision)
+        const head = requireHeadRevision(row)
         if (head.hash === source.hash) return { ...boardResult(row.board_id, row.head_revision, head.hash, true), revertedFrom: null }
         checkBoardTree(new Map([[row.board_id, body]]))
         const next = appendRevision(row, { json: source.body_json, hash: source.hash, bytes: source.bytes, value: body }, { revertedFrom: source.revision })
@@ -1340,17 +1435,19 @@ export function openDeskStore(options = {}) {
      */
     mergeBoard(id, { body, baseRevision, prefer = 'mine' } = {}) {
       ensureOpen()
-      const row = requireBoard(id)
       const mine = payload(body, 'board')
-      const base = revisionRecord(requireRevision(row, baseRevision))
-      const head = revisionRecord(q.revision.get(row.board_id, row.head_revision))
-      const merged = mergeBoardBodies({ base: base.body, mine: mine.value, theirs: head.body, prefer })
-      const checked = payload(merged.body, 'board')
-      checkBoardTree(new Map([[row.board_id, checked.value]]))
-      return {
-        boardId: row.board_id, baseRevision: base.revision, headRevision: row.head_revision,
-        body: merged.body, hash: checked.hash, conflicts: merged.conflicts, clean: merged.clean, unchanged: checked.hash === head.hash,
-      }
+      return readTx(() => {
+        const row = requireBoard(id)
+        const base = revisionRecord(requireRevision(row, baseRevision))
+        const head = revisionRecord(q.revision.get(row.board_id, row.head_revision))
+        const merged = mergeBoardBodies({ base: base.body, mine: mine.value, theirs: head.body, prefer })
+        const checked = payload(merged.body, 'board')
+        checkBoardTree(new Map([[row.board_id, checked.value]]))
+        return {
+          boardId: row.board_id, baseRevision: base.revision, headRevision: row.head_revision,
+          body: merged.body, hash: checked.hash, conflicts: merged.conflicts, clean: merged.clean, unchanged: checked.hash === head.hash,
+        }
+      })
     },
     /**
      * CTX-03 Board search over title, card names and memo text. Words of 3+
@@ -1376,18 +1473,20 @@ export function openDeskStore(options = {}) {
       const rank = long.length ? 'bm25(board_search, 8.0, 3.0, 1.0)'
         : `(CASE WHEN ${short.map(() => "board_search.title LIKE ? ESCAPE '\\'").join(' AND ')} THEN 0 ELSE 1 END)`
       const rankParams = long.length ? [] : short.map(like)
-      const rows = db.prepare(`SELECT board_search.board_id AS board_id, board_search.title AS indexed_title, board_search.cards AS cards, board_search.notes AS notes, ${rank} AS rank
-        FROM board_search JOIN boards ON boards.board_id = board_search.board_id
-        WHERE ${where.join(' AND ')} ORDER BY rank, boards.updated DESC, boards.board_id LIMIT ?`).all(...rankParams, ...params, size)
       const has = (text, term) => text.toLowerCase().includes(term.toLowerCase())
-      return {
-        query: terms.join(' '), index: searchIndex,
-        boards: rows.map(row => {
-          const board = q.board.get(row.board_id)
-          const fields = [['title', row.indexed_title], ['cards', row.cards], ['notes', row.notes]].filter(([, text]) => terms.some(term => has(text, term))).map(([name]) => name)
-          return { ...boardSummary(board), fields, snippet: snippetOf(row.notes, terms) ?? snippetOf(row.cards, terms) }
-        }),
-      }
+      return readTx(() => {
+        const rows = db.prepare(`SELECT board_search.board_id AS board_id, board_search.title AS indexed_title, board_search.cards AS cards, board_search.notes AS notes, ${rank} AS rank
+          FROM board_search JOIN boards ON boards.board_id = board_search.board_id
+          WHERE ${where.join(' AND ')} ORDER BY rank, boards.updated DESC, boards.board_id LIMIT ?`).all(...rankParams, ...params, size)
+        return {
+          query: terms.join(' '), index: searchIndex,
+          boards: rows.map(row => {
+            const board = q.board.get(row.board_id)
+            const fields = [['title', row.indexed_title], ['cards', row.cards], ['notes', row.notes]].filter(([, text]) => terms.some(term => has(text, term))).map(([name]) => name)
+            return { ...boardSummary(board), fields, snippet: snippetOf(row.notes, terms) ?? snippetOf(row.cards, terms) }
+          }),
+        }
+      })
     },
     /**
      * One-time import of the screen's earlier preference values. The Desk
@@ -1414,7 +1513,7 @@ export function openDeskStore(options = {}) {
         const boardResults = items.map(({ id, name, body }) => {
           const row = q.board.get(id)
           if (!row) { createBoard(id, name, body, 'import', ts); return { boardId: id, status: 'imported', revision: 1, skipReason: null } }
-          const head = q.revision.get(id, row.head_revision)
+          const head = requireHeadRevision(row)
           return head.hash === body.hash
             ? { boardId: id, status: 'unchanged', revision: row.head_revision, skipReason: null }
             : { boardId: id, status: 'skipped', revision: row.head_revision, skipReason: 'BOARD_EXISTS' }
@@ -1444,7 +1543,7 @@ export function openDeskStore(options = {}) {
       const items = boards.map(item => {
         if (!plain(item) || Object.keys(item).some(key => !['boardId', 'title', 'body'].includes(key))) fail('INVALID_DESK_IMPORT', 'Each Board needs {boardId, title?, body}')
         const body = payload(item.body, 'board')
-        return { id: boardId(item.boardId), name: importTitle(item.title, item.body), body }
+        return { id: boardId(item.boardId), name: importTitle(item.title, body.value), body }
       })
       if (new Set(items.map(item => item.id)).size !== items.length) fail('INVALID_DESK_IMPORT', 'Board IDs in one import must be unique')
       if (!desk && !items.length) fail('INVALID_DESK_IMPORT', 'Nothing to import')

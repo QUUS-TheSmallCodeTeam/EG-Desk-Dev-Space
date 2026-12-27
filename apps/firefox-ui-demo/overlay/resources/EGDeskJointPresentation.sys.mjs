@@ -1,6 +1,6 @@
 import {worksitePlans} from './EGDeskAdjacentWorkbench.sys.mjs';
 import {overallPlans,describeComposition} from './EGDeskCompositionChoice.sys.mjs';
-import {DECISION_FAILURE_COPY} from './EGDeskAccountSettingsView.sys.mjs';
+import {decisionFailureText, decisionProviderOf} from './EGDeskAccountSettingsView.sys.mjs';
 import {setSystemTimeout, clearSystemTimeout} from './EGDeskSystemTimer.sys.mjs';
 // Privileged Joint Board preview. No preferences, network primitives or direct card mutations.
 export const PRESENTATION_OPTIONS = Object.freeze({ keep: '현재 배치 유지', overview: '선택 자료 전체 보기',
@@ -8,17 +8,16 @@ export const PRESENTATION_OPTIONS = Object.freeze({ keep: '현재 배치 유지'
 export const PRESENTATION_DECISION_PATHS = Object.freeze(Object.fromEntries(['prepare', 'run', 'cancel']
   .map(k => [k, `/decision/board-presentation/${k}`])));
 const QUESTION = '요청의 목적에 맞는 내 화면 구성 한 가지를 고르세요. 근거가 없으면 현재 배치 유지입니다. 자료 내용 추론이나 권한 변경은 하지 마세요.';
-const MODEL = 'gpt-6-luna';
-const DESTINATION = 'https://api.openai.com/v1/decisions';
 const KINDS = new Set(['업무 전표', '메모', '자료', '상태표']);
 const TICKET = /^[0-9a-f]{48}$/;
 const modeOK = m => m === 'on' || m === 'advisory';
 export async function readPresentationDecision(http) {
   try {
     const {status, body} = await http('GET', '/decision/status', undefined, {timeoutMs:350});
-    if (status === 200 && body?.configured === true && body.model === MODEL && modeOK(body.mode) &&
+    const company = decisionProviderOf(body); // the company and model that would really be asked; unknown: no recommendation is offered
+    if (status === 200 && company && body.configured === true && modeOK(body.mode) &&
         typeof body.boardRevision === 'string' && /^[a-f0-9]{64}$/.test(body.boardRevision))
-      return { available:true, mode:body.mode, revision:body.boardRevision };
+      return { available:true, mode:body.mode, revision:body.boardRevision, provider:company.provider, model:company.model };
   } catch {}
   return null;
 }
@@ -34,11 +33,13 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 // Unrelated cards, content stamps, viewport and a camera Apply did not move are the user's and never invalidate it.
 const undoStillValid = (u, now) => !!u && !!now &&
   u.before.targets.every(({ id }) => { const a = u.snapshot.cards.find(c => c.id === id), c = now.cards.find(c => c.id === id);
-    return !!a && !!c && same(a.rect, c.rect) && a.z === c.z; }) &&
+    return !!a && !!c && same(a.rect, c.rect) && a.z === c.z && (a.entityKey ?? null) === (c.entityKey ?? null); }) &&
   (!u.before.camera || same(['x', 'y', 'zoom'].map(k => u.snapshot.camera[k]), ['x', 'y', 'zoom'].map(k => now.camera[k]))) &&
-  (u.before.collapse || []).every(({ id, applied }) => (now.cards.find(c => c.id === id) ?? now.folds?.find(c => c.id === id))?.collapsed === applied);
-// What a failed request says on screen: the same sentences the DM chooser shows for the same closed reasons (surface chat-choice outcomes).
-const FAILURE_NOTES = DECISION_FAILURE_COPY;
+  (u.before.collapse || []).every(({ id, applied }) => {
+    const a = u.snapshot.cards.find(c => c.id === id) ?? u.snapshot.folds?.find(c => c.id === id);
+    const c = now.cards.find(x => x.id === id) ?? now.folds?.find(x => x.id === id);
+    return c?.collapsed === applied && (a?.entityKey ?? null) === (c?.entityKey ?? null);
+  });
 const RESULT_TTL_MS = 60_000; // how long a returned preview may be applied; starts when the preview appears
 const expand = (r, n) => ({ x: r.x - n, y: r.y - n, width: r.width + 2 * n, height: r.height + 2 * n });
 const cover = rs => { const x = Math.min(...rs.map(r => r.x)), y = Math.min(...rs.map(r => r.y));
@@ -159,24 +160,25 @@ function snapshot(raw) {
     .flatMap(c => {
       if (seen.has(c.id)) return [];
       seen.add(c.id);
-      return [{ id: c.id, collapsed: c.collapsed === true, revision: c.revision, rect: rect(c.rect),z:Number.isFinite(c.z)?c.z:0,inFrame:c.inFrame!==false, title: sanitizeCardTitle(c.title),
+      return [{ id: c.id, ...(typeof c.entityKey === 'string' && c.entityKey ? { entityKey: c.entityKey } : {}), collapsed: c.collapsed === true, revision: c.revision, rect: rect(c.rect),z:Number.isFinite(c.z)?c.z:0,inFrame:c.inFrame!==false, title: sanitizeCardTitle(c.title),
         kind: KINDS.has(c.kind) ? c.kind : null, maySendDescriptor: c.maySendDescriptor === true,
         movable: c.movable === true, pinned: c.pinned !== false,
         minWidth: numeric(c.minWidth) && c.minWidth > 0 ? c.minWidth : 230,
         minHeight: numeric(c.minHeight) && c.minHeight > 0 ? c.minHeight : 150 }];
     });
-  const decision = raw.decision?.available === true && modeOK(raw.decision.mode) && typeof raw.decision.revision === 'string' && raw.decision.revision
-    ? { mode: raw.decision.mode, revision: raw.decision.revision } : null;
-  const folds = (Array.isArray(raw.folds) ? raw.folds : []).filter(f => f && typeof f.id === 'string' && f.id && !seen.has(f.id)).slice(0, 64).map(f => ({ id: f.id, collapsed: f.collapsed === true }));
+  const company = decisionProviderOf(raw.decision);
+  const decision = raw.decision?.available === true && modeOK(raw.decision.mode) && typeof raw.decision.revision === 'string' && raw.decision.revision && company?.provider === raw.decision.provider
+    ? { mode: raw.decision.mode, revision: raw.decision.revision, provider: company.provider, model: company.model } : null;
+  const folds = (Array.isArray(raw.folds) ? raw.folds : []).filter(f => f && typeof f.id === 'string' && f.id && !seen.has(f.id)).slice(0, 64).map(f => ({ id: f.id, ...(typeof f.entityKey === 'string' && f.entityKey ? { entityKey: f.entityKey } : {}), collapsed: f.collapsed === true }));
   return { revision: raw.revision, viewport: rect(raw.viewport), camera: { x, y, zoom, minZoom, maxZoom }, cards, folds,overall:raw.overall===true,topZ:numeric(raw.topZ)?raw.topZ:0,links:(Array.isArray(raw.links)?raw.links:[]).filter(e=>e&&typeof e==='object'&&seen.has(e.child)&&seen.has(e.parent)).map(({child,parent,kind})=>({child,parent,kind})),
     obstacles: raw.obstacles.filter(validRect).map(rect), decision };
 }
-export function decisionReviewPacket(p) {
+export function decisionReviewPacket(p, model) {
   const safeOptions = Array.isArray(p?.options)
     ? p.options.filter(k => typeof k === 'string' && Object.hasOwn(PRESENTATION_OPTIONS, k))
     : [];
   const safeItems = Array.isArray(p?.items) ? p.items : [];
-  return { model: MODEL, input: [{ role: 'user', content: [{ type: 'input_text', text: p?.cue },
+  return { model, input: [{ role: 'user', content: [{ type: 'input_text', text: p?.cue },
     { type: 'input_json', data: { selected: safeItems.map(({ slot, kind, focus }) => ({ slot, kind, designatedFocus: focus })),
       availableWidth: p?.wide ? '두 장 폭' : '한 장 폭' } }] }],
     questions: [{ type: 'choice', name: 'board_view', instructions: QUESTION,
@@ -251,7 +253,7 @@ export function createPresentationController(rawH) {
     const a = active, all = choices(a), job = a.job;
     return { cards: a.snapshot.cards, viewport: a.snapshot.viewport, zoom: a.snapshot.camera.zoom, selected: [...a.ids],
       focusId: a.focusId, choice: a.choice, options: Object.keys(all).filter(k => all[k]), plan: all[a.choice],
-      undo: undo?.key === a.key, decision: a.decisionBlocked ? null : a.snapshot.decision?.mode || null,
+      undo: undo?.key === a.key, decision: a.decisionBlocked ? null : a.snapshot.decision?.mode || null, provider: a.snapshot.decision?.provider || null, model: a.snapshot.decision?.model || null,
       canPrepare: !!descriptor(a), overall:a.snapshot.overall, localMs:a.localMs, photo:a.job?.phase==='review'?a.job.photo:null, phase: job?.phase || '', packet: job?.phase === 'review' ? job.packet : null,
       suggestion: a.suggestion, message: a.message };
   }
@@ -260,7 +262,7 @@ export function createPresentationController(rawH) {
   function designScene(key) {
     const s = read(key);
     return s ? { viewport: s.viewport, camera: s.camera, topZ: s.topZ, obstacles: s.obstacles, links: s.links,
-      folds: s.folds, cards: s.cards.map(c => ({ id: c.id, rect: c.rect, z: c.z, kind: c.kind, maySendDescriptor: c.maySendDescriptor, movable: c.movable, pinned: c.pinned, inFrame: c.inFrame, collapsed: c.collapsed === true, minWidth: c.minWidth, minHeight: c.minHeight })) } : null;
+      folds: s.folds.map(f => ({ id: f.id, collapsed: f.collapsed === true })), cards: s.cards.map(c => ({ id: c.id, rect: c.rect, z: c.z, kind: c.kind, maySendDescriptor: c.maySendDescriptor, movable: c.movable, pinned: c.pinned, inFrame: c.inFrame, collapsed: c.collapsed === true, minWidth: c.minWidth, minHeight: c.minHeight })) } : null;
   }
   // Canvas design check, write side: an already validated redesign (EGDeskCanvasRedesign) becomes ONE preview choice. It is treated like any model
   // result: nothing moves until the user applies it, and apply re-checks mode, key and grants and the time window, then uses the same commit / undo / history.
@@ -333,7 +335,7 @@ export function createPresentationController(rawH) {
     try {
       if (!h.verifyDecisionAuthority || await h.verifyDecisionAuthority(a.key, ids) === true) {
         const settings = h.readDecision ? await h.readDecision() : a.snapshot.decision;
-        valid = settings?.mode === a.snapshot.decision.mode && settings?.revision === a.snapshot.decision.revision;
+        valid = ['mode', 'revision', 'provider', 'model'].every(k => settings?.[k] === a.snapshot.decision[k]); // an approval is for one company and model
       }
     } catch {}
     if (!live(a, job)) return false;
@@ -370,10 +372,10 @@ export function createPresentationController(rawH) {
           p?.cue !== text || p.wide !== send.wide || p.tall !== send.tall || !same(p.options, options) ||
           !Array.isArray(p.items) || p.items.length !== canonicalItems.length ||
           !p.items.every((item,i)=>item&&Object.keys(item).length===Object.keys(canonicalItems[i]).length&&Object.entries(canonicalItems[i]).every(([k,v])=>same(item[k],v)))) {
-        discard(a); a.message = data?.status === 'disabled' && data.reason === 'budget-exceeded' ? FAILURE_NOTES.budget_exceeded : '외부 제안을 사용할 수 없습니다. 수동으로 구성을 고르세요.'; emit(); return;
+        discard(a); a.message = data?.status === 'disabled' && data.reason === 'budget-exceeded' ? decisionFailureText('budget_exceeded') : '외부 제안을 사용할 수 없습니다. 수동으로 구성을 고르세요.'; emit(); return;
       }
       job.options = [...p.options];
-      if(a.snapshot.overall){const packet=p.packet,parts=packet?.input?.[0]?.content,photo=parts?.find(x=>x.type==='input_image');const equalPhoto=job.photo===photo?.image_url||await h.equalPixels?.(job.photo,photo?.image_url);if(!live(a,job))return;if(packet?.model!==MODEL||!Array.isArray(parts)||parts.length!==3||parts[0]?.text!==text||!equalPhoto||photo?.detail!=='low'||packet.questions?.length!==1||!Array.isArray(packet.questions[0].choices)||!same(packet.questions[0].choices.map(x=>x.value),p.options.map(k=>PRESENTATION_OPTIONS[k]))){discard(a);a.message='검토 자료가 실제 요청과 일치하지 않아 전송하지 않았습니다.';emit();return;}job.photo=photo.image_url;job.packet=packet;}else job.packet=decisionReviewPacket(p);
+      if(a.snapshot.overall){const packet=p.packet,parts=packet?.input?.[0]?.content,photo=parts?.find(x=>x.type==='input_image');const equalPhoto=job.photo===photo?.image_url||await h.equalPixels?.(job.photo,photo?.image_url);if(!live(a,job))return;if(packet?.model!==a.snapshot.decision.model||!Array.isArray(parts)||parts.length!==3||parts[0]?.text!==text||!equalPhoto||photo?.detail!=='low'||packet.questions?.length!==1||!Array.isArray(packet.questions[0].choices)||!same(packet.questions[0].choices.map(x=>x.value),p.options.map(k=>PRESENTATION_OPTIONS[k]))){discard(a);a.message='검토 자료가 실제 요청과 일치하지 않아 전송하지 않았습니다.';emit();return;}job.photo=photo.image_url;job.packet=packet;}else job.packet=decisionReviewPacket(p,a.snapshot.decision.model);
       job.phase = 'review';
       job.expires = now() + data.expiresInMs;
       try { clearTimer(job.timer); } catch {}
@@ -414,7 +416,7 @@ export function createPresentationController(rawH) {
         }
       } else if (a.snapshot.decision.mode === 'advisory' && data?.status === 'advisory-only' && job.options.includes(data.suggestion)) {
         a.suggestion = data.suggestion; a.message = '참고 제안입니다. 미리보기는 바꾸지 않았습니다.';
-      } else a.message = data?.status === 'manual' && typeof data.reason === 'string' && Object.hasOwn(FAILURE_NOTES, data.reason) ? FAILURE_NOTES[data.reason] : '사용할 제안이 없습니다. 수동으로 구성을 고르세요.';
+      } else a.message = (data?.status === 'manual' && decisionFailureText(data.reason, a.snapshot.decision.provider)) || '사용할 제안이 없습니다. 수동으로 구성을 고르세요.'; // the sentences the DM chooser shows for the same closed reasons
       emit();
     } catch {
       if (live(a, job)) { discard(a); a.message = '제안을 받지 못했습니다. 다시 보내지 않았습니다.'; emit(); }
@@ -563,13 +565,13 @@ export function createJointPresentation(h) {
     const world = [];
     if (v.plan?.framing) world.push(nextFrame(v.plan.framing, 'egd-joint-presentation-mark--frame', Object.hasOwn(PRESENTATION_OPTIONS, v.choice) ? PRESENTATION_OPTIONS[v.choice] : '', v.zoom));
     for (const t of v.plan?.targets || []) world.push(nextFrame(t.rect, 'egd-joint-presentation-mark--target', (v.choice==='front'?'앞으로':v.choice==='pair'?'비교 위치':'정리할 자리')+' '+number.get(t.id), v.zoom));
-    for (const c of markers) world.push(nextFrame(c.rect, 'egd-joint-presentation-mark--selected', `${number.get(c.id)}${v.focusId === c.id ? ' · 초점' : ''}`, v.zoom));
+    for (const c of markers) world.push(nextFrame(c.rect, 'egd-joint-presentation-mark--selected', `${number.get(c.id)}${markers.length > 1 && v.focusId === c.id ? ' · 초점' : ''}`, v.zoom));
     layer.replaceChildren(...world);
     const title = make('h2', v.overall?'책상 빠른 정리':'내 화면 구성', { id: 'egd-joint-presentation-title', tabindex: '-1', ...control('title') });
     const header = make('header', null);
     header.append(title, button('닫기', 'close', () => api.close({ restoreFocus: true })));
     const help = make('p', v.overall && key === '@desk'
-      ? '공유 보드에서 열람 권한이 있어 화면에 표시된 자료와 이 컴퓨터에 저장된 개인 메모 중 정리 조건을 충족하는 항목만 대상입니다. 브라우저·대화·터미널 카드는 자동으로 정리하지 않습니다. 점선은 미리보기이며, 적용은 내 화면 위치와 배치에만 반영됩니다. 외부 사진 추천은 선택 사항입니다. 사진을 확인하고 별도로 전송을 승인해야 외부로 보냅니다.'
+      ? '공유 보드에서 열람 권한이 있어 화면에 표시된 자료와 이 컴퓨터에 저장된 개인 메모 중 정리 조건을 충족하는 항목만 대상입니다. 브라우저·대화·터미널 카드는 자동으로 정리하지 않습니다. 점선은 미리보기이며, 적용은 내 화면 위치와 배치에만 반영됩니다.' + (v.decision ? ' 외부 사진 추천은 선택 사항입니다. 사진을 확인하고 별도로 전송을 승인해야 외부로 보냅니다.' : '')
       : '캔버스의 점선은 미리보기입니다. 적용해도 다른 사람의 화면은 바뀌지 않습니다.');
     const cards = make('fieldset', null, { ...test('cards') });
     cards.append(legend(`대상 자료 (${markers.length}장 선택)`));
@@ -582,7 +584,7 @@ export function createJointPresentation(h) {
       check.addEventListener('change', () => { manualCue = ''; api.select(c.id, check.checked); });
       label.append(check, make('span', `${check.checked ? `${number.get(c.id)} · ` : ''}${c.title}${c.pinned ? ' (고정)' : ''}`));
       row.append(label);
-      if (check.checked) {
+      if (check.checked && markers.length > 1) { // with one card there is nothing to choose between
         const focus = button('초점', `focus-${i}`, () => { manualCue = ''; api.focus(c.id); });
         focus.setAttribute('aria-label', `${c.title} 초점 지정`);
         focus.setAttribute('aria-pressed', String(c.id === v.focusId));
@@ -621,12 +623,13 @@ export function createJointPresentation(h) {
       reviewTitle = make('h3', v.phase === 'review' ? '외부 전송 내용 확인' : '외부 제안 (선택 사항)', { tabindex: '-1', ...control('decision-title') });
       external.append(reviewTitle);
       if (v.phase === 'review') {
-        if(v.photo){const img=make('img',null,{src:v.photo,alt:'이번 한 번에 보낼 실제 배치 사진',...test('photo')});img.style.cssText='max-width:100%;height:auto;display:block';external.append(img,make('p','이 이미지에 보이는 자료의 글자도 OpenAI로 전달됩니다. 개인 메모를 골랐다면 저장된 메모 본문도 포함됩니다. 브라우저나 다른 사람의 화면을 찍은 사진은 아닙니다.'));}
-        external.append(make('p', `수신처: OpenAI Decisions (${DESTINATION})`),
+        const to = decisionProviderOf(v);
+        if(v.photo){const img=make('img',null,{src:v.photo,alt:'이번 한 번에 보낼 실제 배치 사진',...test('photo')});img.style.cssText='max-width:100%;height:auto;display:block';external.append(img,make('p',`이 이미지에 보이는 자료의 글자도 ${to.name}로 전달됩니다. 개인 메모를 골랐다면 저장된 메모 본문도 포함됩니다. 브라우저나 다른 사람의 화면을 찍은 사진은 아닙니다.`));}
+        external.append(make('p', `수신처: ${to.destination} (${to.endpoint})`),
           make('p', '비용: 확인하면 API 요청을 한 번 보냅니다. 연결된 API 프로젝트의 크레딧이 차감되거나 요금이 발생할 수 있으며, 정확한 금액은 전송 전에 표시되지 않습니다.', test('cost')),
           make('p', v.decision === 'advisory' ? '참고만 표시합니다. 미리보기는 바뀌지 않습니다.' : '결과가 도착해도 로컬 미리보기만 바뀝니다.'),
           make('pre', JSON.stringify(v.packet,(k,val)=>k==='image_url'?'[위에서 확인한 동일한 PNG]':val,2), { tabindex: '0', 'aria-label': '전송할 요청과 그림 위의 실제 픽셀', ...control('packet') }),
-          button('동의하고 OpenAI에 보내기', 'confirm', () => api.confirm()),
+          button(`동의하고 ${to.name}에 보내기`, 'confirm', () => api.confirm()),
           button('전송하지 않기', 'decision-cancel', () => api.cancelDecision()));
       } else if (v.phase) {
         external.append(make('p', v.phase === 'prepare' ? '로컬에서 검토할 내용을 준비하는 중입니다.' : '제안을 기다리는 중입니다.'),

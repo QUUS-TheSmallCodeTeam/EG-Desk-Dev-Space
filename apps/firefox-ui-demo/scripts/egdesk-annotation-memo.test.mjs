@@ -1959,7 +1959,7 @@ test('annotation wiring: the chat event draws the proposal without a camera move
   const module = readFileSync(new URL('../overlay/resources/surface/EGDeskSurfaceAnnotation.mjs', import.meta.url), 'utf8');
   const receive = module.slice(module.indexOf('  function receivePublishedAnnotation('), module.indexOf('  function annotationRestoredId('));
   assert.doesNotMatch(receive, /focusCanvasCard|revealOpenCanvasCard|markAgendaDirty|scheduleDeskSessionSave/, 'D-K1: arrival moves nothing and saves nothing');
-  assert.match(cnv05Core, /const annotationChips = \(typeof surfaceZones === 'undefined' \? null : surfaceZones\.annotation\?\.annotationChipsForAnswer\(message, activeThread\)\) \|\| \[\];/);
+  assert.match(cnv05Core, /const annotationChips = \(typeof surfaceZones === 'undefined' \? null : surfaceZones\.annotation\?\.annotationChipsForAnswer\(message, thread\)\) \|\| \[\];/);
   assert.match(cnv05Core, /if \(annotationChips\.length\) resultRow\.append\(\.\.\.annotationChips\);/);
 });
 
@@ -2050,12 +2050,12 @@ test('memo ask by talk (flag off): the picker decides, a picker that no longer s
   assert.match(h.notices.join(' '), /상태가 바뀌었거나 준비되지 않아 질문을 보내지 않았습니다/);
 });
 
-// Lane n-memo2 (1): the Chat bubble of a memo question shows "메모 #1", not the record id. Display only, canonical look only.
-test('memo2 display: the bubble head reads 메모 #N; any other text is unchanged', () => {
+// Lane n-memo2 (1): the Chat bubble of a memo question shows "메모", not the number no memo shows any more nor the record id. Display only, canonical look only.
+test('memo2 display: the bubble head reads 메모; any other text is unchanged', () => {
   const draft = Memo.memoAskDraft(Memo.createMemoRecord({ id: 'memo-mx4kqyt4-0ae219', seq: 1, point: { x: 1, y: 2 }, text: '회의 메모: 화요일', now: 1 }),
     { agentId: 'rio', question: '요약해줘.', target: 'Codex 132' });
   assert.equal(draft.text, '[메모 #1 · memo-mx4kqyt4-0ae219]\n\n회의 메모: 화요일\n\n대상: Codex 132\n\n질문: 요약해줘.', 'the engine text keeps the id');
-  assert.equal(Memo.memoAskDisplayText(draft.text), '메모 #1\n\n회의 메모: 화요일\n\n대상: Codex 132\n\n질문: 요약해줘.');
+  assert.equal(Memo.memoAskDisplayText(draft.text), '메모\n\n회의 메모: 화요일\n\n대상: Codex 132\n\n질문: 요약해줘.');
   assert.equal(Memo.memoAskDisplayText('[메모 · memo-a]\n\n본문'), '메모\n\n본문', 'a memo without a number');
   for (const same of ['', '안녕하세요', '앞 글 [메모 #1 · memo-a]\n뒤', '[메모 #1 · memo-a] 같은 줄 글', '[메모 #1]\n본문', '[메모 #x · memo-a]\n본문', '[메모 #1 · memo a]\n본문'])
     assert.equal(Memo.memoAskDisplayText(same), same);
@@ -2066,14 +2066,15 @@ test('memo2 display: the bubble head reads 메모 #N; any other text is unchange
 test('memo2 display: the surface shows it only while the canonical look is on; off is the stored text byte for byte', () => {
   const text = '[메모 #1 · memo-mx4kqyt4-0ae219]\n\n본문\n\n질문: 요약해줘.';
   const shown = watch => Function('designVirtualWatch', 'MemoState', `${memoSurfaceFunction('memoAskShownText')}\nreturn memoAskShownText;`)(watch, Memo)(text);
-  assert.equal(shown({ isOn: () => true }), '메모 #1\n\n본문\n\n질문: 요약해줘.');
+  assert.equal(shown({ isOn: () => true }), '메모\n\n본문\n\n질문: 요약해줘.');
   assert.equal(shown({ isOn: () => false }), text);
   assert.equal(shown(null), text, 'the look module did not load');
   assert.equal(shown({ isOn() { throw new Error('x'); } }), text);
   // Not yet declared (temporal dead zone) or absent from a test slice: the text as it is.
   assert.equal(Function(`${memoSurfaceFunction('memoAskShownText')}\nconst out = memoAskShownText('${'[메모 #1 · memo-a]'}'); let designVirtualWatch = { isOn: () => true }; return out;`)(), '[메모 #1 · memo-a]');
-  // Wiring: user bubbles and the room-list preview only; the message object and the request are never rewritten.
-  assert.equal(memoSurfaceSource.split('memoAskShownText(').length - 1, 3, 'definition, bubble, preview');
+  // Wiring: user bubbles, the room-list preview and what the list looks through only; the message object and the request are never rewritten.
+  assert.equal(memoSurfaceSource.split('memoAskShownText(').length - 1, 4, 'definition, bubble, preview, search');
+  assert.ok(memoSurfaceSource.includes("const words = String(message.role === 'user' ? memoAskShownText(content) : content)"));
   assert.ok(memoSurfaceSource.includes("if (message.role === 'user') parts.text = memoAskShownText(parts.text);"));
   assert.ok(memoSurfaceSource.includes("lastMessage.role === 'user' && typeof memoAskShownText === 'function' ? memoAskShownText(lastMessage.content) : lastMessage.content"));
   assert.equal(memoSurfaceSource.split('memoAskDisplayText').length - 1, 1, 'one use, inside memoAskShownText');
@@ -2085,7 +2086,7 @@ test('memo2 display: the request body and the stored message keep the id (unchan
   assert.equal(r.sends[0].body.message, '[메모 #2 · memo-talk]\n\n요약할 메모 본문\n\n질문: 요약해줘.');
   const stored = r.h.target().messages.find(message => message.role === 'user');
   assert.equal(stored.content, r.sends[0].body.message, 'the room keeps what was sent');
-  assert.equal(Memo.memoAskDisplayText(stored.content), '메모 #2\n\n요약할 메모 본문\n\n질문: 요약해줘.');
+  assert.equal(Memo.memoAskDisplayText(stored.content), '메모\n\n요약할 메모 본문\n\n질문: 요약해줘.');
 });
 
 // Lane n-memo2 (2): "the memo changed" is judged by the question it makes, not by the record object.

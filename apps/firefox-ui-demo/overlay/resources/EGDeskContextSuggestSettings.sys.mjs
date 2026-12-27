@@ -21,8 +21,8 @@ export const CONTEXT_SUGGEST_DEFAULT_MODE = 'always'
 export const NEVER_SUGGEST_LIMIT = 64
 
 const MODE_TEXT = Object.freeze({
-  always: Object.freeze({ label: '항상 추천', note: '입력할 때마다 지금 보이는 자료를 추천합니다. 고른 것만 붙습니다.' }),
-  firstMessage: Object.freeze({ label: '첫 메시지에서만', note: '새 대화의 첫 메시지를 쓸 때만 추천합니다. 고른 것만 붙습니다.' }),
+  always: Object.freeze({ label: '항상 추천', note: '메시지를 보낼 때마다 지금 보이는 자료가 어떤 종류인지 Agent에 함께 알립니다. 이름과 내용은 알리지 않습니다.' }),
+  firstMessage: Object.freeze({ label: '첫 메시지에서만', note: '새 대화의 첫 메시지를 보낼 때만 지금 보이는 자료가 어떤 종류인지 함께 알립니다. 이름과 내용은 알리지 않습니다.' }),
   off: Object.freeze({ label: '추천 끄기', note: '자료를 추천하지 않습니다. 직접 붙인 자료만 씁니다.' }),
 })
 const UNSAFE_TEXT_CHARS = /[\u0000-\u001f\u007f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/
@@ -101,9 +101,9 @@ export const CONTEXT_SUGGEST_FEEDBACK_TEXT = Object.freeze({
 })
 export const CONTEXT_SUGGEST_SETTINGS_TEXT = Object.freeze({
   title: '자료 추천',
-  intro: '대화 입력칸 위 \'이것도 붙일까요?\'에 무엇을 보여 줄지 정합니다.',
+  intro: '지금 보이는 자료 가운데 더 필요한 것이 있으면 Agent가 대화에서 묻습니다. 언제 물을지와 묻지 않을 곳을 정합니다.',
   listTitle: '추천하지 않을 사이트·폴더',
-  listEmpty: '없음 · 추천에서 \'추천 안 함\'을 누르거나 아래에 적어 추가합니다.',
+  listEmpty: '없음 · 아래에 적어 추가합니다.',
   inputLabel: '사이트 주소 또는 폴더 경로',
   inputPlaceholder: 'bank.example.com 또는 /Users/me/private',
   add: '추가',
@@ -181,30 +181,9 @@ export function neverSuggestEntryFromInput(text) {
   return HOST.test(host) ? { entry: Object.freeze({ kind: 'site', host }) } : { error: 'invalid' }
 }
 
-/**
- * A suggestion row's card → the entry its '추천 안 함' adds.
- * {kind:'browser', url} → site; {kind:'file', folderPath} → folder; else null.
- */
-export function neverSuggestEntryForSource(source = {}) {
-  const { kind, url, folderPath } = source && typeof source === 'object' ? source : {}
-  if (kind === 'browser') {
-    const host = siteHostFromUrl(url)
-    return host ? Object.freeze({ kind: 'site', host }) : null
-  }
-  if (kind === 'file' && isAbsolutePath(folderPath)) return Object.freeze({ kind: 'folder', path: trimFolder(folderPath) })
-  return null
-}
-
 export function neverSuggestLabel(entry) {
   if (entry?.kind === 'site' && typeof entry.host === 'string' && entry.host) return `사이트 · ${trimText(entry.host)}`
   if (entry?.kind === 'folder' && typeof entry.path === 'string' && entry.path) return `폴더 · ${trimText(entry.path)}`
-  return ''
-}
-
-// '추천 안 함' button text for a row.
-export function neverSuggestActionLabel(entry) {
-  if (entry?.kind === 'site' && typeof entry.host === 'string' && entry.host) return `${trimText(entry.host)} 추천 안 함`
-  if (entry?.kind === 'folder' && typeof entry.path === 'string' && entry.path) return '이 폴더 추천 안 함'
   return ''
 }
 

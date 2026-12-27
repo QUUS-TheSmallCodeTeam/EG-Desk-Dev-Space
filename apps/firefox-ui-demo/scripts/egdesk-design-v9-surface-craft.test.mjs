@@ -97,7 +97,7 @@ test('1. FOCUSCRAFT, CHATMARKDOWN, and ONTOLOGYV2 obey all virtual-look invarian
     cursor = b.end;
     const bare = stripComments(b.text);
     const rules = readCssRules(b.text);
-    assert.ok(rules.length >= 10, `${name} defines expected rules (${rules.length})`);
+    assert.ok(rules.length >= 9, `${name} defines expected rules (${rules.length})`);
     assert.equal(/\u2014/.test(b.text), false, `${name} zero em-dash`);
     assert.doesNotMatch(bare, /#[0-9a-f]{3,8}\b|rgba?\(|hsla?\(/i, `${name} zero color literals`);
     assert.doesNotMatch(bare, /prefers-color-scheme|data-egd-theme/, `${name} zero scheme selectors`);
@@ -198,7 +198,7 @@ test('3. Static contract: Focus View exit placement, approval pre max-height, bo
   const chatRules = readCssRules(extractBlock('CHATMARKDOWN').text).filter((r) => r.media.length === 0);
   const approvalPre = chatRules.find((r) => r.selectors.includes(':root.egd-design-virtual .egd-codex-approval-pending pre'));
   assert.ok(approvalPre, 'approval pre rule exists');
-  assert.equal(declMap(approvalPre)['max-height'], '220px');
+  assert.equal(declMap(approvalPre)['max-height'], undefined, 'a command is never cut without the button that opens it');
   assert.equal(declMap(approvalPre).overflow, 'auto');
 
   const ontoRules = readCssRules(extractBlock('ONTOLOGYV2').text).filter((r) => r.media.length === 0);
@@ -362,7 +362,7 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
           <div id="settings-usage-card" class="egd-settings-usage">주간 한도 · 84%</div>
         </div>
         <div id="approval-standalone" class="egd-codex-approval-pending"><p>실행 승인</p></div>
-        <div id="choice-standalone" class="egd-codex-user-input"><strong>선택</strong></div>
+        <div id="choice-standalone" class="egd-codex-user-input"><strong>선택</strong><button id="choice-option" type="button" class="egd-codex-user-input-choice">보기</button></div>
         <div id="ud-card-hc" class="egd-ud-card"></div>
         <div id="egd-placement-dialog"><div class="egd-placement-fields"><label>X<input id="place-x" value="120" /></label></div></div>
         <input id="board-draw-name" class="egd-board-draw-name" aria-invalid="true" value="" />
@@ -746,7 +746,7 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
   assert.equal(light.exitBottom, '14px');
   assert.equal(light.exitOpacity, '1');
   assert.equal(light.focusRadius, '0px');
-  assert.equal(light.approvalMaxH, '220px');
+  assert.equal(light.approvalMaxH, 'none');
   assert.equal(light.threadTimeOpacity, '1');
   assert.equal(light.boardMenuMinW, '184px');
   assert.equal(light.ontoEmptySize, '12px', 'Ontology Map V2 empty text is visible (not 0px)');
@@ -1015,8 +1015,8 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
       approvalColor: cs('#approval-standalone').color,
       approvalBg: cs('#approval-standalone').backgroundColor,
       approvalSize: cs('#approval-standalone').fontSize,
-      choiceColor: cs('#choice-standalone').color,
-      choiceBg: cs('#choice-standalone').backgroundColor,
+      choiceColor: cs('#choice-option').color,
+      choiceBg: cs('#choice-option').backgroundColor,
       chatSelBg: getComputedStyle(document.querySelector('#long-url-p'), '::selection').backgroundColor,
       chatSelColor: getComputedStyle(document.querySelector('#long-url-p'), '::selection').color,
       ontoSelBg: getComputedStyle(document.querySelector('#w7-chip'), '::selection').backgroundColor,

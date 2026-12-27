@@ -708,13 +708,13 @@ test('eg-desk-surface.uc.js top-level IIFE boots cleanly in mock ChromeUtils/win
   assert.ok(result.loadListeners.some((l) => l.ev === 'load'), 'boot load listener must be registered');
 
   // Verify initial state.codex.threads and buildThreadSubtitle used ChatHistoryView with zero-diff copy.
-  assert.ok(result.threadKindCalls.some((c) => c.type === 'dm' && c.label === 'Agent DM'), 'defaultCodexThreads must resolve DM label via ChatHistoryView');
+  assert.ok(result.threadKindCalls.some((c) => c.type === 'dm' && c.label === '대화'), 'defaultCodexThreads must resolve DM label via ChatHistoryView');
   const initialThreads = result.probe.state.codex.threads;
   assert.equal(initialThreads.length, 1);
-  assert.equal(initialThreads[0].subtitle, 'Agent DM · Codex');
-  assert.equal(result.probe.buildThreadSubtitle('dm', ['나', '도우미']), 'Agent DM · 도우미');
+  assert.equal(initialThreads[0].subtitle, '대화 · Codex');
+  assert.equal(result.probe.buildThreadSubtitle('dm', ['나', '도우미']), '대화 · 도우미');
   assert.equal(result.probe.buildThreadSubtitle('group', ['나', 'A', 'B']), '보드 스레드 · 멤버 3명');
-  assert.equal(result.probe.defaultCodexThreads('Agent')[0].subtitle, 'Agent DM · Agent');
+  assert.equal(result.probe.defaultCodexThreads('Agent')[0].subtitle, '대화 · Agent');
 });
 
 test('static full-file audit: zero top-level boot-path TDZ violations and zero references before const ChromeUtils.importESModule declarations', () => {

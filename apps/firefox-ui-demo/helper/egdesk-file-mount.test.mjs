@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises'
+import { link as hardLink, mkdtemp, mkdir, writeFile, readFile, rename, rm, stat, symlink, unlink, utimes } from 'node:fs/promises'
 import path from 'node:path'
 import os from 'node:os'
 import { Readable } from 'node:stream'
@@ -251,4 +251,55 @@ test('server mounts local file handler before generic/auth/context/chat/terminal
     assert.ok(mount < marker(route), `local file mount must precede ${route}`)
   }
   assert.ok(marker('const nodeRuntime = requireEGDeskNodeRuntime()') < marker('const dataDir = appDataDirectory()'))
+})
+
+test('a file picked in the native picker is captured from outside the connected folders, that one file for that one attachment only', async t => {
+  const h = await fixture(t), dir = path.dirname(h.root), outside = path.join(dir, 'picked.md'), neighbour = path.join(dir, 'neighbour.md')
+  await writeFile(outside, 'picked by hand'); await writeFile(neighbour, 'not picked')
+  const store = new ImmutableContextStore({ dataDir: path.join(dir, 'context-data'), allowedRoots: [h.root], managedFileView: h.getMount().managedFileView })
+  const capture = (file, pickedFileId, { thread = 'room-a', id = 'input-1', scopedRoot = null } = {}) => store.capture('email:a\x40example.com', thread,
+    { id, kind: 'file', label: 'x', sourceRef: { path: file }, captureScope: { type: 'file' }, ...(pickedFileId === undefined ? {} : { pickedFileId }) }, { scopedRoot })
+  const refused = (promise, code = 'SOURCE_OUTSIDE_ROOT') => assert.rejects(promise, error => error.code === code)
+  const channel = { 'x-egdesk-picker-channel': (await h.call('picker/channel', {})).body.result.token }
+  const pick = async (file, { headers = channel, thread = 'room-a', id = 'input-1' } = {}) => {
+    const begun = await h.call('picker/begin', { purpose: 'chat-file' }, headers)
+    if (begun.status !== 200) return begun
+    return h.call('picker/complete', { requestId: begun.body.result.requestId, absolutePath: file, clientThreadId: thread, attachmentId: id }, headers)
+  }
+  assert.equal((await pick(outside, { headers: {} })).status, 403, 'a pick needs the picker channel')
+  const { selectionId } = (await pick(outside)).body.result
+  const captured = await capture(outside, selectionId)
+  assert.equal((await store.inspect('email:a\x40example.com', captured.sourceId)).source.text, 'picked by hand')
+  await capture(outside, selectionId) // sending again after a failed send
+  // Everything else stays outside.
+  await refused(capture(outside)); await refused(capture(outside, 'made-up')); await refused(capture(outside, { selectionId }))
+  await refused(capture(neighbour, selectionId)); await refused(capture(outside, selectionId, { thread: 'room-b' })); await refused(capture(outside, selectionId, { id: 'input-2' }))
+  await refused(capture(outside, selectionId, { scopedRoot: h.root }))
+  assert.notEqual((await h.call('roots', { selectionId }, channel)).status, 200, 'it never opens a folder')
+  // A link is refused when it is picked, and a picked file replaced by a link leads nowhere.
+  const link = path.join(dir, 'link.md'); await symlink(neighbour, link)
+  assert.equal((await pick(link)).body.code, 'INVALID_PICKER_PATH')
+  assert.equal((await pick(dir)).body.code, 'INVALID_PICKER_PATH')
+  assert.equal((await pick(path.join(dir, 'none.md'))).body.code, 'INVALID_PICKER_PATH')
+  await rename(outside, path.join(dir, 'moved.md')); await symlink(neighbour, outside)
+  await refused(capture(outside, selectionId))
+  // Another file in its place, the same length or even the same bytes, and other bytes written into the same file.
+  await unlink(outside); await writeFile(outside, 'picked by hand'); await refused(capture(outside, selectionId), 'SOURCE_CHANGED')
+  const again = (await pick(outside)).body.result.selectionId, times = await stat(outside)
+  await capture(outside, again)
+  await writeFile(outside, 'PICKED BY HAND'); await utimes(outside, times.atime, times.mtime)
+  await refused(capture(outside, again), 'SOURCE_CHANGED')
+  // Protected places stay protected even when picked, and a restart forgets every pick.
+  await writeFile(path.join(dir, '.env'), 'x'); assert.equal((await pick(path.join(dir, '.env'))).body.code, 'INVALID_PICKER_PATH')
+  for (const name of ['.netrc', '.git-credentials', 'id_work', 'login.keychain-db', 'Cookies', 'Login Data', 'key4.db', 'logins.json', 'cookies.sqlite']) {
+    await writeFile(path.join(dir, name), 'made up'); assert.equal((await pick(path.join(dir, name))).body.code, 'INVALID_PICKER_PATH', name)
+  }
+  // A second name of any file: at the pick, or added after it.
+  await hardLink(neighbour, path.join(dir, 'second.md')); assert.equal((await pick(path.join(dir, 'second.md'))).body.code, 'INVALID_PICKER_PATH')
+  const last = (await pick(outside)).body.result.selectionId
+  await capture(outside, last)
+  await hardLink(outside, path.join(dir, 'third.md')); await refused(capture(outside, last), 'SOURCE_CHANGED'); await unlink(path.join(dir, 'third.md'))
+  await h.restart()
+  store.managedFileView = h.getMount().managedFileView
+  await refused(capture(outside, last))
 })

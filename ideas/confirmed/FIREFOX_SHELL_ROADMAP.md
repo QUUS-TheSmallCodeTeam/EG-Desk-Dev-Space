@@ -1,29 +1,29 @@
 # Firefox Shell Roadmap
 
-**작성일**: 2026-04-17
-**상태**: Confirmed — 전략 PRD 에 따른 실행 계획
-**관련**: [ADR-007](../../.claude/docs/decisions/007-firefox-shell-over-electron.md), [`FIREFOX_SHELL_STRATEGY.md`](FIREFOX_SHELL_STRATEGY.md), [`PATH_1_5_STABILIZATION.md`](../../apps/firefox-ui-demo/docs/PATH_1_5_STABILIZATION.md)
+**작성일**: 2026-04-17 (현황 동기화: 2026-12-26)
+**상태**: Confirmed - 전략 PRD에 따른 실행 계획 (현행 Firefox Shell 구현·설계 정본은 [`apps/firefox-ui-demo/docs/README.md`](../../apps/firefox-ui-demo/docs/README.md) 참조)
+**관련**: [ADR-007](../../.claude/docs/decisions/007-firefox-shell-over-electron.md), [`FIREFOX_SHELL_STRATEGY.md`](FIREFOX_SHELL_STRATEGY.md), [`apps/firefox-ui-demo/docs/README.md`](../../apps/firefox-ui-demo/docs/README.md), [`PATH_1_5_STABILIZATION.md`](../../apps/firefox-ui-demo/docs/PATH_1_5_STABILIZATION.md)
 
 ---
 
 ## Overview
 
-Firefox chrome JS shell 전환의 단계적 실행 계획. 각 phase 는 이전 산출물을 compound 하고 `Gate` (다음 phase 진입 조건) 로 제어.
+Firefox chrome JS shell 전환의 단계적 실행 계획. 각 phase 는 이전 산출물을 compound 하고 `Gate` (다음 phase 진입 조건) 로 제어. 현행 Firefox Shell 구현 기준(Spatial Canvas UX, Visual Ontology Graph + Live Agent Wiki, 단일 `egdesk` MCP 등)은 [`apps/firefox-ui-demo/docs/README.md`](../../apps/firefox-ui-demo/docs/README.md)를 따른다.
 
 ```
-Path 1 (완료)     Path 1.5              Path 2            Path 2+WASM        Path 3 (선택)
-POC runtime   ─→  POC 안정화       ─→  Portable pkg  ─→  연산 레이어 추가  ─→ Firefox fork
-inject            alpha-worthy gate      Alpha 배포         (점진)              Beta/GA
-2026-04-17        현재 우선순위          ~3주               모듈당 1주 × N      2~3주 + CI
+Path 1 (완료)     Path 1.5 (역사 단계)   현행 Firefox Shell    Path 2            Path 2+WASM        Path 3 (선택)
+POC runtime   ->  POC 안정화         ->  docs/README.md    ->  Portable pkg  ->  연산 레이어 추가  -> Firefox fork
+inject            alpha-worthy gate      기준 구현 진행 중     Alpha 배포         (점진)              Beta/GA
+2026-04-17        2026-04 기준           2026-12 현행          ~3주               모듈당 1주 × N      2~3주 + CI
 ```
 
 ---
 
-## Path 1 — Runtime Injection POC (✅ 완료, 2026-04-17)
+## Path 1 - Runtime Injection POC (완료, 2026-04-17)
 
 ### 산출물
 
-- `apps/firefox-ui-demo/` — 완전한 POC
+- `apps/firefox-ui-demo/` - 완전한 POC
 - 4-Edge Framework (Desk Rail / Dock / Preset Bag / Contextual HUD)
 - Canvas pan/zoom + Browser entity 카드 + popup capture
 - fx-autoconfig runtime injection 증명
@@ -38,15 +38,15 @@ inject            alpha-worthy gate      Alpha 배포         (점진)          
 - ✅ `Subprocess.sys.mjs` 로 임의 바이너리 spawn 가능
 - ✅ `IOUtils` 가 Node `fs` 의 ~90% 커버
 
-### Gate → Path 1.5 진입 조건
+### Gate -> Path 1.5 진입 조건
 
 - [x] Session Lead + 유저 승인 (ADR-007 Decided)
-- [x] 기존 confirmed 문서 supersede/update 완료 (Phase B)
+- [x] 기존 confirmed 문서 supersede/update 완료 (Phase B; 구 Electron/POC 문서는 이후 Phase 0 아카이브/통합 완료 -> 현행 정본 [`apps/firefox-ui-demo/docs/README.md`](../../apps/firefox-ui-demo/docs/README.md) 참조)
 - [x] 새 설계 문서 skeleton 완료 (Phase C)
 
 ---
 
-## Path 1.5 — Firefox Shell POC 안정화 (현재 우선순위)
+## Path 1.5 - Firefox Shell POC 안정화 (역사 단계; 현행 Firefox Shell 정본은 `apps/firefox-ui-demo/docs/README.md` 참조)
 
 ### 목표
 
@@ -98,7 +98,7 @@ Path 2 portable packaging 전에 `apps/firefox-ui-demo/`를 alpha-worthy local P
 
 ---
 
-## Path 2 — Portable 재패키징 (Alpha 배포)
+## Path 2 - Portable 재패키징 (Alpha 배포)
 
 ### 목표
 
@@ -158,7 +158,7 @@ Path 2 portable packaging 전에 `apps/firefox-ui-demo/`를 alpha-worthy local P
 
 ---
 
-## Path 2 + WASM — 연산 레이어 추가 (점진)
+## Path 2 + WASM - 연산 레이어 추가 (점진)
 
 ### 목표
 
@@ -197,7 +197,7 @@ Latency 민감 기능을 **in-process WASM 모듈** 로 이식해 WebSocket IPC 
 
 ---
 
-## Path 3 — Firefox Fork (Beta/GA, 선택적)
+## Path 3 - Firefox Fork (Beta/GA, 선택적)
 
 ### 목표
 
@@ -246,26 +246,26 @@ Surfer 기반 Firefox fork. 구조적 UX 변경 + 완전 독립 브랜드 + 자�
 
 ---
 
-## 비선형 경로 — 중단/철회 시나리오
+## 비선형 경로 - 중단/철회 시나리오
 
 현 계획이 잘못됐다고 판단되는 시점에 되돌릴 수 있는 지점:
 
-### Exit 1 — Path 2 Alpha 결과 실패 (사용자 반응 저조)
+### Exit 1 - Path 2 Alpha 결과 실패 (사용자 반응 저조)
 
 - **증상**: 사용자 retention 낮음, "그냥 다른 브라우저 쓰면 되잖아" 피드백
 - **대응**: Electron 복귀 고려. Path 1 chrome JS 코드 자산 (4-Edge / canvas 로직) 을 Electron renderer 로 포팅 가능 (React 재작성 필요)
 
-### Exit 2 — Mozilla trademark 이슈로 배포 불가
+### Exit 2 - Mozilla trademark 이슈로 배포 불가
 
 - **증상**: Mozilla 법무 통보
 - **대응**: 즉시 앱명 변경, 고지 강화. 최악의 경우 Path 3 으로 가속 (완전 독립 브랜드)
 
-### Exit 3 — Firefox chrome API 대규모 변경
+### Exit 3 - Firefox chrome API 대규모 변경
 
 - **증상**: Firefox 버전 X 에서 chrome JS 전반적으로 깨짐
 - **대응**: ESR 채널로 fallback + X+1 버전 대응 paused until stabilization
 
-### Exit 4 — WASM 으로 해결 안 되는 근본 성능 병목
+### Exit 4 - WASM 으로 해결 안 되는 근본 성능 병목
 
 - **증상**: 특정 UX 가 WebSocket IPC 도 WASM 도 부족
 - **대응**: Path 3 fork + Gecko patch (in-process C++ 확장). 또는 해당 기능을 별도 Electron companion app 으로 분리 (hybrid)
@@ -276,12 +276,12 @@ Surfer 기반 Firefox fork. 구조적 UX 변경 + 완전 독립 브랜드 + 자�
 
 Path 3 정착 후 고려 사항들:
 
-- **ABP 개념 Gecko 로 이식** — settled boundary, composited hit testing, action-level screenshots 등을 EG-Desk Gecko fork 에 patch
-- **Servo embed** — Servo 가 embedding API 성숙 시 대체 엔진 옵션 탐색
-- **Agent-native engine features** — EG-Desk 전용 Gecko 익스텐션 (custom JSActor, built-in agent primitives)
-- **Marketplace** — mini-app 공개 마켓, revenue share
-- **Sync / 멀티 디바이스** — Firefox Sync 프로토콜 활용 또는 자체
-- **엔터프라이즈 배포** — B2B 판매, 관리 콘솔, SSO
+- **ABP 개념 Gecko 로 이식** - settled boundary, composited hit testing, action-level screenshots 등을 EG-Desk Gecko fork 에 patch
+- **Servo embed** - Servo 가 embedding API 성숙 시 대체 엔진 옵션 탐색
+- **Agent-native engine features** - EG-Desk 전용 Gecko 익스텐션 (custom JSActor, built-in agent primitives)
+- **Marketplace** - mini-app 공개 마켓, revenue share
+- **Sync / 멀티 디바이스** - Firefox Sync 프로토콜 활용 또는 자체
+- **엔터프라이즈 배포** - B2B 판매, 관리 콘솔, SSO
 
 이 부분은 현 시점 plan 이 아니라 **long-term parking lot**.
 
@@ -291,9 +291,9 @@ Path 3 정착 후 고려 사항들:
 
 | 날짜 | 결정 | 근거 |
 |------|------|------|
-| 2026-04-15 | Electron OSR POC 완료, 한계 인식 | `docs/browser-canvas-osr-poc-2026-04-15.md` |
+| 2026-04-15 | Electron OSR POC 완료, 한계 인식 | Electron OSR POC 기록 (Phase 0 아카이브/통합 완료, Git 이력 보존; 현행 정본 `apps/firefox-ui-demo/docs/README.md` 참조) |
 | 2026-04-17 | Firefox shell pivot 확정 | ADR-007, apps/firefox-ui-demo POC |
-| TBD | Path 2 착수 시점 | 현재 미정 — 사용자 결정 |
+| TBD | Path 2 착수 시점 | 현재 미정 - 사용자 결정 |
 | TBD | Path 3 진입 여부 | Path 2+WASM 후 reassess |
 
 ---

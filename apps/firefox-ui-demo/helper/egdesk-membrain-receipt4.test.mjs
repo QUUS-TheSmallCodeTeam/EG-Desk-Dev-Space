@@ -80,7 +80,7 @@ test('6: the surface: the never-set capability is gone; the block marks the stor
   const at = text => { const i = surface.indexOf(text); assert.ok(i > 0, text); return i }
   assert.equal(surface.split('membrainLiveDrawn.add(Receipts.storedReceiptKey(message.conversationId, message.answerId))').length, 2)
   assert.match(surface, /if \(receiptBlock && autoReceipt\?\.text && typeof membrainLiveDrawn !== 'undefined'\) membrainLiveDrawn\.add\(/)
-  assert.match(surface, /const chip = Membrain\.receiptAlreadyDrawn\(chipEntry, membrainLiveDrawn, \{ key: membrainKey, conversationId: run\.conversationId, answerId: run\.answerId \}\) \? null : Membrain\.chipView\(chipEntry\);/)
+  assert.match(surface, /const chip = Membrain\.receiptAlreadyDrawn\(chipEntry, membrainLiveDrawn, \{ key: membrainKey, conversationId: run\.conversationId, answerId: run\.answerId \}\) \? null : quietMemory \? Membrain\.quietChipView\(chipEntry\) : Membrain\.chipView\(chipEntry\);/)
   // order inside one draw: reset → block marks → end chip reads
   assert.ok(at('membrainLiveDrawn = new Set();') < at('membrainLiveDrawn.add(Receipts.storedReceiptKey('))
   assert.ok(at('membrainLiveDrawn.add(Receipts.storedReceiptKey(') < at('Membrain.receiptAlreadyDrawn(chipEntry, membrainLiveDrawn'))

@@ -936,7 +936,8 @@ test('GET /v1/resource-utilization/brief enforces loopback auth, returns valid s
   assert.equal(refEdges[0].targetCardId, 'card-ontology-bridge')
   const timeline = checked.brief.blocks.find(b => b.type === 'timeline')
   assert.ok(timeline.items.some(i => i.badge === '주기 초기화'))
-  assert.ok(timeline.items.some(i => i.title.includes('비소멸 유료 크레딧 보호됨')))
+  assert.ok(timeline.items.some(i => i.time === '만료 없음'))
+  assert.doesNotMatch(JSON.stringify(checked.brief), /보호/, 'nothing holds paid credit back, so the brief does not say so')
 
   // 4. Zero PII / raw text / account credentials leaked
   assert.equal(okRes.text.includes('PRIVATE_CONVERSATION_BODY_DO_NOT_LEAK'), false)

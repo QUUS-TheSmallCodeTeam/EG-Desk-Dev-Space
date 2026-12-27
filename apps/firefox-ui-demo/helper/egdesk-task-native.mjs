@@ -283,7 +283,7 @@ export function createNativeTaskAdapter({ chat, resolveTaskInput, ledger, captur
         guard.check();
         // engineProfileId is not a send-body field: it travels on the trusted internal argument only
         const { engineProfileId: newRoomProfile, ...body } = input;
-        const accepted = newRoomProfile === undefined ? await chat.send({ ...body, requestId, clientThreadId })
+        const accepted = newRoomProfile === undefined ? await (sameThread ? chat.send({ ...body, requestId, clientThreadId }, { ownWords: true }) : chat.send({ ...body, requestId, clientThreadId }))
           : await chat.send({ ...body, requestId, clientThreadId }, { newRoomProfile });
         guard.check();
         requireValue(accepted?.accepted === true && accepted.requestId === requestId && nativeIds(accepted) &&

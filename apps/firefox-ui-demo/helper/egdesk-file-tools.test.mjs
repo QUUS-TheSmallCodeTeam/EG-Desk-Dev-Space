@@ -134,6 +134,33 @@ test('edit: deleting or replacing a whole file a person keeps asks; the yes in t
   assert.ok(!fs.existsSync(path.join(facts.root, 'notes.md')))
 })
 
+test('edit: what another program saved while an edit was on its way is not written over: the Agent is told to read it again', async t => {
+  const saved = '다른 프로그램에서 방금 저장\n'
+  // The folder is asked for twice: when the edit begins, and once more just before it is written. The other program saves in between.
+  const late = (h, run, file, save) => { let asked = 0; return Object.defineProperty({ ...run }, 'folder', { enumerable: true, get: () => { if (++asked === 2) save(path.join(h.root, file)); return h.root } }) }
+  for (const [args, save] of [
+    [{ path: 'src/app.js', mode: 'replace', oldString: 'const b = 2', newString: 'const b = 3' }, file => fs.writeFileSync(file, saved)],
+    [{ path: 'src/app.js', mode: 'diff', diff: '@@ -1,2 +1,2 @@\n const a = 1\n-const b = 2\n+const b = 20\n' }, file => fs.writeFileSync(file, saved)],
+    [{ path: 'src/new.js', mode: 'write', content: 'one\n' }, file => fs.writeFileSync(file, saved)],
+    [{ path: 'src/app.js', mode: 'replace', oldString: 'const b = 2', newString: 'const b = 3' }, file => fs.unlinkSync(file)],
+  ]) {
+    const h = setup(t), run = h.turn('c', 'T'), file = path.join(h.root, args.path)
+    const answer = await h.call(late(h, run, args.path, save), FILE_TOOL_NAMES.edit, args)
+    assert.deepEqual([answer.status, answer.code, answer.written, answer.sha256], ['stale', 'FILE_CHANGED_SINCE_READ', false, fs.existsSync(file) ? sha(saved) : undefined], args.mode)
+    assert.equal(fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null, fs.existsSync(file) ? saved : null); assert.equal(h.provider.undoRecords(run).length, 0)
+  }
+  // The same after a yes: what the person allowed was to replace or delete the file as it was then, so it is asked about again.
+  for (const args of [{ path: 'notes.md', mode: 'write', content: 'rewritten\n' }, { path: 'notes.md', mode: 'delete' }]) {
+    const h = setup(t), file = path.join(h.root, 'notes.md')
+    assert.equal((await h.call(h.turn('c', 'T1'), FILE_TOOL_NAMES.edit, args)).status, 'needs_person'); h.ledger.turnEnded({ turnId: 'T1' })
+    assert.equal((await h.ledger.readReply({ conversationId: 'c', reply: 'yes', client: replyClient(0.97, 0.01), egress: OPEN })).approved, true)
+    const run = h.turn('c', 'T2')
+    assert.equal((await h.call(late(h, run, 'notes.md', at => fs.writeFileSync(at, saved)), FILE_TOOL_NAMES.edit, args)).code, 'FILE_CHANGED_SINCE_READ', args.mode)
+    assert.equal(fs.readFileSync(file, 'utf8'), saved)
+    assert.equal((await h.call(run, FILE_TOOL_NAMES.edit, args)).status, 'needs_person'); assert.equal(fs.readFileSync(file, 'utf8'), saved)
+  }
+})
+
 test('identity and flag: the folder is the run\'s; profile and account play no part; off offers nothing; QA runs never edit', async t => {
   const results = []
   for (const extra of [{ engineProfileId: 'codex-11111111' }, { engineProfileId: 'codex-22222222', screen: 'board-2' }]) {

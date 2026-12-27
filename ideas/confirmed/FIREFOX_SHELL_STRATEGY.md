@@ -1,26 +1,26 @@
 # Firefox Shell Strategy
 
-**작성일**: 2026-04-17
-**상태**: Confirmed — 플랫폼 pivot 결정 (ADR-007)
+**작성일**: 2026-04-17 (현황 동기화: 2026-12-26)
+**상태**: Confirmed - 플랫폼 pivot 결정 (ADR-007; 현행 Firefox Shell 구현·설계 정본은 [`apps/firefox-ui-demo/docs/README.md`](../../apps/firefox-ui-demo/docs/README.md) 참조)
 **관련 ADR**: [007-firefox-shell-over-electron](../../.claude/docs/decisions/007-firefox-shell-over-electron.md)
 **관련 문서**:
-- `FIREFOX_SHELL_ROADMAP.md` — phase 별 실행 계획
-- `apps/firefox-ui-demo/` — Path 1 POC 산출물
-- `apps/firefox-ui-demo/docs/RESEARCH.md` — 경로 조사 원본
+- `FIREFOX_SHELL_ROADMAP.md` - phase 별 실행 계획
+- `apps/firefox-ui-demo/` - 현행 Firefox Shell 구현 경로
+- [`apps/firefox-ui-demo/docs/README.md`](../../apps/firefox-ui-demo/docs/README.md) - 현행 Firefox Shell 문서 정본 (구 `RESEARCH.md`는 Phase 0 아카이브/통합 완료, Git 이력 보존)
 
 ---
 
 ## 한 줄 요약
 
-EG-Desk 는 Electron + Chromium 기반에서 **Firefox chrome JS shell** 로 전환한다. 이유: canvas 안에 real browser UX 를 넣는 게 OSR POC 에서 근본 차단됐고, Firefox chrome JS 는 privileged context 라 agent 가 OS + DOM 에 동시 자연 접근 가능하다. 단계: Path 1 (POC, 현재) → Path 2 (Portable 재패키징, Alpha) → Path 2+WASM (연산 헤비) → Path 3 (Firefox fork, Beta).
+EG-Desk 는 Electron + Chromium 기반에서 **Firefox chrome JS shell** 로 전환한다. 이유: canvas 안에 real browser UX 를 넣는 게 OSR POC 에서 근본 차단됐고, Firefox chrome JS 는 privileged context 라 agent 가 OS + DOM 에 동시 자연 접근 가능하다. 단계: Path 1 (POC 완료) -> Path 1.5 (로컬 안정화 역사 단계, 현행 Firefox Shell 정본은 `apps/firefox-ui-demo/docs/README.md` 참조) -> Path 2 (Portable 재패키징, Alpha) -> Path 2+WASM (연산 헤비) -> Path 3 (Firefox fork, Beta).
 
 ---
 
-## Why — 왜 이 전환이 필요한가
+## Why - 왜 이 전환이 필요한가
 
 ### 1. Electron 으로 막힌 벽
 
-`docs/browser-canvas-osr-poc-2026-04-15.md` 결론:
+2026-04-15 Electron OSR POC 결론(원문은 Phase 0 아카이브/통합 완료, Git 이력 보존; 현행 정본은 [`apps/firefox-ui-demo/docs/README.md`](../../apps/firefox-ui-demo/docs/README.md) 참조):
 
 - **OSR + shared texture** 로 브라우저 프레임을 캔버스에 그리는 데 성공
 - 그러나 **popup, IME (한글), file chooser, focus ring, DevTools** 같은 "진짜 브라우저 UX" 는 호스트 컴포지터 문제라 canvas 안에 못 넣음
@@ -30,26 +30,26 @@ EG-Desk 는 Electron + Chromium 기반에서 **Firefox chrome JS shell** 로 전
 
 EG-Desk agent 는 세 영역에 자유 접근해야 한다:
 
-1. **웹페이지 DOM** — browsing entity 내용 조작, 폼 채우기, 스크립트 평가
-2. **OS** — 파일, 프로세스, 네트워크
-3. **Canvas UI** — 4-Edge, entity 카드, state
+1. **웹페이지 DOM** - browsing entity 내용 조작, 폼 채우기, 스크립트 평가
+2. **OS** - 파일, 프로세스, 네트워크
+3. **Canvas UI** - 4-Edge, entity 카드, state
 
 Electron 에서 이 셋은 **각기 다른 프로세스 경계** 에 있다:
 - Node (main) ↔ Chromium renderer ↔ 웹페이지 content process
 - Agent 가 웹페이지 DOM 조작하려면 `webContents.executeJavaScript` + `contextBridge` 홉 여러 번
-- Sandbox 때문에 agent 가 OS 에 직접 접근 못 함 — 매번 main 경유
+- Sandbox 때문에 agent 가 OS 에 직접 접근 못 함 - 매번 main 경유
 
 Firefox chrome JS 에선 **하나의 privileged context 에서 셋 모두 직접 접근**. JSActor 로 content 와 1-hop 소통, `Services.*` 로 OS, 같은 문서에서 canvas UI DOM 조작. Agent 의 "손" 이 짧아짐.
 
 ### 3. ABP (Chromium fork) 경로의 ROI 불일치
 
-`AGENT_BROWSER_PROTOCOL_INTEGRATION.md` 의 ABP 는 기술적으로 멋지나:
+구 Electron 시대의 ABP 검토(Phase 0 아카이브/통합 완료, Git 이력 보존; 현행 정본은 [`apps/firefox-ui-demo/docs/README.md`](../../apps/firefox-ui-demo/docs/README.md) 참조)는 기술적으로 멋지나:
 
 - Chromium 빌드 인프라 (수십 GB, 수 시간 빌드)
 - Chromium rebase 부담
-- "workspace app" 이 아닌 "custom browser product" 포지션 — EG-Desk 정체성과 어긋남
+- "workspace app" 이 아닌 "custom browser product" 포지션 - EG-Desk 정체성과 어긋남
 
-Firefox shell 은 ABP 가 제공하려던 "agent-aware capability" 의 **상당 부분을 chrome JS 내부 API 로 직접** 획득한다 — HTTP 서버 층 없이.
+Firefox shell 은 ABP 가 제공하려던 "agent-aware capability" 의 **상당 부분을 chrome JS 내부 API 로 직접** 획득한다 - HTTP 서버 층 없이.
 
 ### 4. 엔진 다변화 전략 가치
 
@@ -57,7 +57,7 @@ Chromium 독점 생태계에서 Gecko-based 제품 = 엔진 다변화 기여 + M
 
 ---
 
-## What — 어떻게 작동하는가
+## What - 어떻게 작동하는가
 
 ### 레이어 구조
 
@@ -122,11 +122,11 @@ EG-Desk 앱 (Firefox 바이너리 기반)
 
 ---
 
-## Paths — 단계적 실행 경로
+## Paths - 단계적 실행 경로
 
 각 path 는 이전 단계 산출물을 보존하며 증분 추가. 상세는 `FIREFOX_SHELL_ROADMAP.md` 참조.
 
-### Path 1 — Runtime Injection POC (✅ 완료)
+### Path 1 - Runtime Injection POC (완료)
 
 - 위치: `apps/firefox-ui-demo/`
 - 기법: fx-autoconfig 를 사용자 PC 의 Firefox 에 설치
@@ -134,14 +134,14 @@ EG-Desk 앱 (Firefox 바이너리 기반)
 - 용도: 기술 가능성 증명, 디자인 탐색
 - 시간: 투자 완료
 
-### Path 1.5 — Firefox Shell POC 안정화 (현재 우선순위)
+### Path 1.5 - Firefox Shell POC 안정화 (역사 단계; 현행 Firefox Shell 기준은 `apps/firefox-ui-demo/docs/README.md` 참조)
 
 - 변경: `apps/firefox-ui-demo/`를 alpha-worthy local POC로 고정
 - 범위: Codex HUD runtime contract, browser card lifecycle, popup/OAuth routing, terminal/helper, repeatable smoke test
 - 용도: Path 2 packaging 전에 “실제 업무 실행 surface”가 반복 검증 가능함을 증명
-- 기준: `FIREFOX_SHELL_ROADMAP.md`의 Path 1.5 gate
+- 기준: `FIREFOX_SHELL_ROADMAP.md`의 Path 1.5 gate 및 현행 구현 정본 [`apps/firefox-ui-demo/docs/README.md`](../../apps/firefox-ui-demo/docs/README.md)
 
-### Path 2 — Portable 재패키징 (Alpha 배포)
+### Path 2 - Portable 재패키징 (Alpha 배포)
 
 - 변경: Firefox 바이너리 + 우리 overlay + 번들 bun + helper 를 **단일 앱** 으로 재패키징
 - 결과물: `EGDesk.exe` / `EGDesk.app` / `EGDesk.AppImage` (사용자 PC 의 Firefox 불필요)
@@ -149,13 +149,13 @@ EG-Desk 앱 (Firefox 바이너리 기반)
 - 시간: 약 2~3 주 (브랜드 에셋, 인스톨러, 자체 updater 포함)
 - 사용자: 초기 테스터 100명 수준
 
-### Path 2 + WASM — 연산 레이어 추가 (점진)
+### Path 2 + WASM - 연산 레이어 추가 (점진)
 
 - 변경: Rust 로 연산 헤비 모듈 (vector search, parser 등) 작성 → `wasm32` 컴파일 → chrome JS 에서 `WebAssembly.instantiateStreaming` 로 로드
 - 필요시점: WebSocket IPC 가 실제 latency 병목이 될 때
 - 시간: 모듈당 1주 × N (수요 발생 순서)
 
-### Path 3 — Firefox Fork (Beta/GA)
+### Path 3 - Firefox Fork (Beta/GA)
 
 - 변경: Surfer 로 Firefox 소스 fork, patches 로 `browser.xhtml` 구조적 수정, 브랜드 완전 독립
 - 필요시점: runtime injection 으로 못 하는 구조적 UX 요구 발생 시 OR 완전 독립 브랜드 필요시
@@ -166,9 +166,9 @@ EG-Desk 앱 (Firefox 바이너리 기반)
 
 ---
 
-## 문서 재정렬 — Firefox 전환 ripple
+## 문서 재정렬 - Firefox 전환 ripple
 
-### 신규 문서 (이번 작업)
+### 신규 문서 (전환 시점 기준)
 
 | 경로 | 역할 |
 |------|------|
@@ -180,32 +180,20 @@ EG-Desk 앱 (Firefox 바이너리 기반)
 | `ideas/brainstorming/FIREFOX_CHROME_JS_PATTERNS.md` | Chrome JS 개발 패턴 |
 | `ideas/brainstorming/EGDESK_WASM_LAYER.md` | WASM in-process 전략 |
 
-### Supersede 배너 (in-place 보존, archive 안 함)
+### Phase 0 아카이브/통합 완료 (Git 이력 보존)
 
-- `ideas/confirmed/AGENT_BROWSER_PROTOCOL_INTEGRATION.md` — 엔진 불일치 (Chromium fork). ABP 철학은 향후 Path 3 Gecko patch 에서 일부 재도입 가능
-- `ideas/confirmed/UNIFIED_BROWSER_AUTOMATION_API.md` — CDP wrapper 층이 chrome JS 직접 API 로 대체됨
+- 2026-04 전환 시점에 supersede/update 대상으로 열거했던 구 Electron·ABP·CDP·OSR POC·경로 조사 초안 문서는 Phase 0(2026-12-13)에서 작업 트리에서 아카이브/통합 완료되었다(Git 이력 보존). 현행 Firefox Shell 설계·구현 정본은 [`apps/firefox-ui-demo/docs/README.md`](../../apps/firefox-ui-demo/docs/README.md)를 참조한다.
 
-### Update (섹션 교체 또는 Firefox shell 반영)
+### 현행 유지 문서 및 크로스 링크
 
-- `ideas/confirmed/CONTEXT_AWARE_BROWSER_AUTOMATION.md` — chrome JS 기반 구현으로 재작성
-- `ideas/confirmed/technology-stack.md` — Electron entry 수정, Firefox / fx-autoconfig / Surfer / WASM / Rust helper 추가
-- `ideas/confirmed/INFINITE_CANVAS_BROWSER_INTEGRATION.md` — XUL `<browser>` 카드 기반 업데이트
-- `ideas/confirmed/AI_TERMINAL_CHAT_INTEGRATION.md` — helper + xterm.js + WebSocket 구조 반영
-- `ideas/confirmed/EG-DESK_Spatial_Canvas_UX_Solutions.md` — Firefox chrome JS 전제 반영 (UX 본문 대부분 유효)
-- `ideas/brainstorming/APP_RUNTIME_ARCHITECTURE.md` — Firefox 기반으로 재작성
-- `ideas/brainstorming/BROWSER_ARCHITECTURE_RESEARCH.md` — `apps/firefox-ui-demo/docs/RESEARCH.md` 링크로 간소화
-- `ideas/brainstorming/ELECTRON_MAIN_PROCESS_OBSERVABILITY.md` — Firefox 등가 (Browser Console / Services.obs) 섹션 추가
-
-### Postmortem / 크로스 링크
-
-- `docs/browser-canvas-osr-poc-2026-04-15.md` 하단에 "2026-04-17: Firefox shell 방향 전환. ADR-007 참조" 섹션
-- `apps/firefox-ui-demo/README.md` 에 본 문서 링크
-- `apps/firefox-ui-demo/docs/RESEARCH.md` 는 현재 위치 유지, 본 문서에서 canonical 참조
+- `ideas/confirmed/CONTEXT_AWARE_BROWSER_AUTOMATION.md` - chrome JS 기반 구현 방향 반영
+- `ideas/confirmed/EG-DESK_Spatial_Canvas_UX_Solutions.md` - Firefox chrome JS 전제 반영 (UX 본문 대부분 유효)
+- `apps/firefox-ui-demo/README.md` - 본 문서 및 [`apps/firefox-ui-demo/docs/README.md`](../../apps/firefox-ui-demo/docs/README.md)와 상호 링크
 
 ### ADR amendments
 
-- **ADR-003** (Electron Sidebar Drag-Resize UX) — UX 패턴 유효, 구현 경로만 Firefox chrome JS. 제목 retroactive 변경 안 함 (히스토리 보존)
-- **ADR-006** (Canvas Entity Foundation) — 모델 유효, Implementation = XUL `<browser>` + `spawnBrowserCard` (참조: `apps/firefox-ui-demo/overlay/JS/eg-desk-surface.uc.js`)
+- **ADR-003** (Electron Sidebar Drag-Resize UX) - UX 패턴 유효, 구현 경로만 Firefox chrome JS. 제목 retroactive 변경 안 함 (히스토리 보존)
+- **ADR-006** (Canvas Entity Foundation) - 모델 유효, Implementation = XUL `<browser>` + `spawnBrowserCard` (참조: `apps/firefox-ui-demo/overlay/JS/eg-desk-surface.uc.js`)
 
 ---
 
@@ -258,10 +246,10 @@ Path 3 Beta 로 승격 trigger:
 
 이 pivot 은 기술 최적화가 아니라 **EG-Desk 의 존재 이유와 정렬** 된 결정:
 
-- **"Agent 가 브라우저 내부에 거주"** — Electron 은 이걸 못 함, Firefox chrome JS 가 자연 제공
-- **"Spatial canvas 가 real browser entity 를 품음"** — OSR 벽을 Firefox XUL `<browser>` 가 해결
-- **"Mini-app 생태계 = 유저가 자기 앱 실행"** — Firefox Subprocess API 로 Electron 과 동등 구현
-- **"Privacy + 엔진 다변화"** — Gecko 기반이 전략적 가치 추가
+- **"Agent 가 브라우저 내부에 거주"** - Electron 은 이걸 못 함, Firefox chrome JS 가 자연 제공
+- **"Spatial canvas 가 real browser entity 를 품음"** - OSR 벽을 Firefox XUL `<browser>` 가 해결
+- **"Mini-app 생태계 = 유저가 자기 앱 실행"** - Firefox Subprocess API 로 Electron 과 동등 구현
+- **"Privacy + 엔진 다변화"** - Gecko 기반이 전략적 가치 추가
 
 ABP 의 "agent-aware engine" 비전은 장기적으로 Path 3 Gecko patch 로 일부 이식 가능. 현 단계 ROI 는 Firefox chrome JS 경로가 압도적.
 

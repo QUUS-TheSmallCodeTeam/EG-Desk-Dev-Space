@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { createChangeReview } from '../overlay/resources/EGDeskChangeReview.mjs'
+import { CHANGE_REVIEW_LIMITS, createChangeReview, reviewActions, reviewChunks } from '../overlay/resources/EGDeskChangeReview.mjs'
 
 // Stage 2 of D-X2 (적용 후 덩어리별 되돌리기) against a fake file service that
 // in-memory conditional mutation fixture, not a filesystem capability:
@@ -160,6 +160,46 @@ test('a file the Agent created is removed only while unchanged, and its absence 
   const h = await open(edited, { changes: [created] })
   assert.equal(h.review.element.querySelectorAll('.egdesk-change-review-delete').length, 0)
   assert.match(h.review.element.textContent, /삭제를 제안하지 않습니다/)
+})
+
+test('files the review leaves out are counted from the first paint, above every button', async () => {
+  const rows = count => Array.from({ length: count }, (_, index) => ({ path: `/project/${index}.txt`, kind: 'add', diff: 'x\n' }))
+  const make = (changes, options = {}) => createChangeReview({ document, service: fakeService(new Map()), rootId: 'root-1', allowSourceMutations: true, changes, ...options })
+  const missing = review => review.element.querySelector('.egdesk-change-review-missing')?.textContent ?? null
+  const over = make(rows(CHANGE_REVIEW_LIMITS.maxFiles + 14), { fileCount: 120 })
+  assert.equal(missing(over), '이 변경의 파일 120개 가운데 70개는 여기에 없습니다. 그 파일들은 여기서 검토할 수 없습니다.')
+  const order = over.element.children.map(node => node.className)
+  assert.ok(order.findIndex(name => name.includes('egdesk-change-review-missing')) < order.indexOf('egdesk-change-review-files'))
+  await over.load()
+  assert.equal(over.snapshot().files.length, CHANGE_REVIEW_LIMITS.maxFiles)
+  assert.match(missing(over), /70개는 여기에 없습니다/, 'the line stays after the files are read')
+  // The rows alone are counted when no count came with them; an unknown number is not guessed.
+  assert.match(missing(make(rows(CHANGE_REVIEW_LIMITS.maxFiles + 1))), /파일 51개 가운데 1개는/)
+  assert.match(missing(make(rows(2), { fileCount: 1 })) ?? 'none', /none/)
+  assert.match(missing(make(rows(2), { fileCount: null })), /이 변경의 일부 파일은 여기에 없습니다/)
+  assert.equal(missing(make(rows(CHANGE_REVIEW_LIMITS.maxFiles), { fileCount: CHANGE_REVIEW_LIMITS.maxFiles })), null)
+})
+
+test('a file changed too much to compare is not said to have no change; only equal texts are', async () => {
+  const rows = (count, edit) => Array.from({ length: count }, (_, index) => `상품${index},${edit(index)}\n`).join('')
+  const over = CHANGE_REVIEW_LIMITS.maxChunks + 20
+  const cases = [
+    ['more changed places than are listed', rows(over * 3, () => 1), rows(over * 3, index => index % 3 ? 1 : 2), 'too-large|timeout'], // a busy Mac runs out of time first
+    ['one line changed in a file over 1MB', `${'x'.repeat(CHANGE_REVIEW_LIMITS.maxTextBytes)}\n옛\n`, `${'x'.repeat(CHANGE_REVIEW_LIMITS.maxTextBytes)}\n새\n`, 'too-large'],
+    ['a binary-looking text', 'a\u0000옛', 'a\u0000새', 'binary'],
+    ['equal texts', '같음\n', '같음\n', 'empty'],
+  ]
+  for (const [name, oldText, newText, status] of cases) {
+    const review = createChangeReview({ document, service: fakeService(new Map([['/p/표.csv', newText]])), rootId: 'root-1', changes: [{ path: '/p/표.csv', oldText, newText }] })
+    await review.load()
+    assert.ok(status.split('|').includes(reviewChunks(oldText, newText).status), name)
+    assert.equal(review.element.textContent.includes('지금 파일에서 다른 곳이 없습니다.'), status === 'empty', name)
+    assert.equal(review.element.textContent.includes('이 파일은 덩어리별로 나누지 못했습니다.'), status !== 'empty', name)
+  }
+  // Out of time (this depends on how busy the Mac is, so the status is given): the same, no reason of its own.
+  const target = { change: 'update', status: 'ok', beforeText: 'a' }
+  assert.equal(reviewActions(target, 'b', [], 'timeout').reason, null)
+  assert.equal(reviewActions(target, 'a', [], 'empty').reason, 'no-changes')
 })
 
 test('read-only change review does not suggest creating a file when no save capability is known', async () => {

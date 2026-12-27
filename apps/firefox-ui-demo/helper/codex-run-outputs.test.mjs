@@ -75,6 +75,16 @@ test('file diffs over the file or run limit are dropped whole, and an item updat
   assert.deepEqual(store.changes('missing'), { retained: false, turn: null, items: [], commands: [], limits: store.changes('missing').limits })
 })
 
+test('an item over the file cap says how many files the change named', () => {
+  const store = new RunOutputStore()
+  const rows = count => Array.from({ length: count }, (_, index) => ({ path: `/w/${index}.txt`, kind: { type: 'add' }, diff: 'x\n' }))
+  const read = () => { const [item] = store.changes('run', { itemId: 'edit' }).items; return [item.files.length, item.fileCount, item.truncated] }
+  store.setFileChanges('run', 'edit', rows(RUN_OUTPUT_LIMITS.filesPerItem))
+  assert.deepEqual(read(), [RUN_OUTPUT_LIMITS.filesPerItem, RUN_OUTPUT_LIMITS.filesPerItem, false])
+  store.setFileChanges('run', 'edit', rows(120), 'completed')
+  assert.deepEqual(read(), [RUN_OUTPUT_LIMITS.filesPerItem, 120, true])
+})
+
 test('a run keeps a bounded number of items and commands, and all runs together stay within the total', () => {
   const store = new RunOutputStore({ limits: { itemsPerRun: 2, commandsPerRun: 2, totalBytes: 30 } })
   for (const id of ['e1', 'e2', 'e3']) store.setFileChanges('run-a', id, [{ path: id, kind: { type: 'add' }, diff: 'x' }])

@@ -3,12 +3,14 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
+import crypto from 'node:crypto'
+import { syncBuiltinESMExports } from 'node:module'
 import { DatabaseSync } from 'node:sqlite'
 import { openOntologyStore, ONTOLOGY_STORE_SCHEMA_VERSION } from './egdesk-ontology-store.mjs'
 import { createMembrainOntology } from './egdesk-membrain-ontology.mjs'
 import { candidatesFromOntologyGraph } from './egdesk-context-setup.mjs'
 import { collectDecisionCandidates } from './egdesk-decision-candidates.mjs'
-import { AGENT_SCOPE_TEXT, agentScopeOn, graphForAgent, agentRecordsOf, nodeVisibleTo } from './egdesk-ontology-agent-scope.mjs'
+import { AGENT_SCOPE_TEXT, agentScopeOn, graphForAgent, agentRecordsOf, nodeVisibleTo, prohibitedValueFactIds } from './egdesk-ontology-agent-scope.mjs'
 import { MEMBRAIN_TEXT, chipView, entryFromPropose, createMembrainController } from '../overlay/resources/EGDeskMembrainOntology.sys.mjs'
 // The window's row builder lives inside createOntologyZone (the module scope may hold only the factory); its marked block is evaluated here on its own.
 const zoneSource = readFileSync(new URL('../overlay/resources/surface/EGDeskSurfaceOntology.mjs', import.meta.url), 'utf8')
@@ -185,4 +187,56 @@ test('ontology window rows show every Agent\'s record with its Agent; the same w
   assert.equal(rows.length, 2); assert.equal(rows[0].tag, '비용담당 전용'); assert.equal(rows[1].tag, `${AGENT_SCOPE_TEXT.unknownAgent} 전용`)
   assert.equal(agentRecordsOf(fx.store.readGraph()).length, 2)
   assert.equal(AGENT_RECORD_TEXT.title, AGENT_SCOPE_TEXT.windowTitle); assert.equal(AGENT_RECORD_TEXT.unknownAgent, AGENT_SCOPE_TEXT.unknownAgent); assert.equal(AGENT_RECORD_TEXT.tag('x'), AGENT_SCOPE_TEXT.agentTag('x'))
+})
+
+// The forgotten values (EGDESK_MEMBRAIN_CORRECTED_VALUES): every rule has its own salt, so a fact is compared by hashing it once per rule. Made-up sentences.
+const ruleDigest = (salt, owner, about, value) => crypto.createHash('sha256').update(JSON.stringify([salt, owner, about, value])).digest('hex')
+const forget = (value, about, owner = null) => { const salt = crypto.randomBytes(16).toString('hex'); return { factId: `gone-${salt}`, salt, hashes: [...new Set([value, value.replace(/\s+/g, ' ').toLowerCase()])].map(v => ruleDigest(salt, owner, about, v)) } }
+const factOf = (id, about, value, extra = {}) => ({ id, type: 'fact', about, value, ...extra })
+// every hash the module takes while act runs
+function hashesTaken(act) {
+  const own = { createHash: crypto.createHash, hash: crypto.hash }; let taken = 0
+  const put = names => { Object.assign(crypto, names); syncBuiltinESMExports() }
+  put({ createHash: (...args) => { taken += 1; return own.createHash(...args) }, hash: (...args) => { taken += 1; return own.hash(...args) } })
+  try { return { result: act(), taken } } finally { put(own) }
+}
+
+test('forgotten values: what was compared once is not compared again on the next read; a new fact or a newly forgotten value only adds itself', () => {
+  const FACTS = 400, RULES = 50
+  const facts = Array.from({ length: FACTS }, (_, i) => factOf(`f${i}`, `thing-${i % 20}`, `설치비는 ${i}만 원이야`))
+  const prohibitions = Array.from({ length: RULES }, (_, i) => forget(`설치비는 ${i * 3}만 원이야`, `thing-${i}`))
+  // the store hands out a new graph on every read
+  const read = (extra = {}) => JSON.parse(JSON.stringify({ correctedValues: { on: true }, nodes: facts, prohibitions, ...extra }))
+  const first = hashesTaken(() => prohibitedValueFactIds(read()))
+  assert.ok(first.taken >= FACTS * (RULES - 1), 'every fact against every forgotten value, once'); assert.deepEqual([...first.result], ['f0', 'f30'])
+  const again = hashesTaken(() => prohibitedValueFactIds(read()))
+  assert.deepEqual([...again.result], ['f0', 'f30']); assert.ok(again.taken <= FACTS * 2, `${again.taken} hashes for a read that changed nothing`)
+  const oneMoreFact = hashesTaken(() => prohibitedValueFactIds(read({ nodes: [...facts, factOf('new', 'thing-3', '설치비는 9만 원이야')] })))
+  assert.deepEqual([...oneMoreFact.result], ['f0', 'f30', 'new']); assert.ok(oneMoreFact.taken <= FACTS * 2 + RULES * 2, `${oneMoreFact.taken} hashes for one more fact`)
+  const oneMoreRule = hashesTaken(() => prohibitedValueFactIds(read({ prohibitions: [...prohibitions, forget('설치비는 27만 원이야', 'thing-7')] })))
+  assert.deepEqual([...oneMoreRule.result], ['f0', 'f27', 'f30']); assert.ok(oneMoreRule.taken <= FACTS * 3, `${oneMoreRule.taken} hashes for one more forgotten value`)
+  // the option off: nothing is hashed and nothing is hidden
+  for (const correctedValues of [undefined, null, {}, { on: false }, { on: 'on' }]) assert.deepEqual(hashesTaken(() => prohibitedValueFactIds(read({ correctedValues })).size), { result: 0, taken: 0 })
+})
+
+test('forgotten values: whatever was read before, each read says what comparing everything anew says', () => {
+  // the rule itself, written out: the exact or the normalized value, about the same thing, of the same Agent or common
+  const norm = value => value.normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase()
+  const plain = graph => graph.nodes.filter(node => {
+    const owner = node.scope?.agentProfileId ?? null, values = [node.value, node.displayFact].filter(v => typeof v === 'string' && v.trim()), told = values.length ? values : [node.summary].filter(v => typeof v === 'string' && v.trim())
+    const about = [node.about, node.subjectId, node.aboutConceptId].filter(Boolean)
+    return node.type === 'fact' && !(node.scope && !owner) && graph.prohibitions.some(rule => rule.salt && rule.hashes?.length && (about.length ? about : [null]).some(a => told.some(v => [owner, null].some(o => [v.trim(), norm(v)].some(w => rule.hashes.includes(ruleDigest(rule.salt, o, a, w)))))))
+  }).map(node => node.id)
+  const facts = [factOf('exact', 'install', '설치비는 52만 원이야'), factOf('spaced', 'install', ' 설치비는   52만 원이야 '), factOf('other-thing', 'ship', '설치비는 52만 원이야'), factOf('mine', 'install', 'NAS 비용', { scope: { agentProfileId: A } }),
+    factOf('theirs', 'install', 'NAS 비용', { scope: { agentProfileId: B } }), factOf('broken-scope', 'install', '설치비는 52만 원이야', { scope: {} }), { id: 'shown', type: 'fact', subjectId: 'install', displayFact: '설치비는 52만 원이야' },
+    { id: 'summary', type: 'fact', aboutConceptId: 'install', summary: '설치비는 52만 원이야' }, { id: 'no-thing', type: 'fact', value: '점심은 열두 시' }, { id: 'concept', type: 'concept_handle', about: 'install', value: '설치비는 52만 원이야' }, factOf('empty', 'install', ' ')]
+  const install = forget('설치비는 52만 원이야', 'install'), mine = forget('NAS 비용', 'install', A), lunch = forget('점심은 열두 시', null), ship = forget('설치비는 52만 원이야', 'ship'), blank = { factId: 'x', salt: install.salt, hashes: [] }
+  const seen = new Set()
+  for (const prohibitions of [[install], [install, mine], [install, mine, blank, lunch], [install], [install, lunch], [mine], [{ ...install, hashes: mine.hashes }], [install, mine, blank, lunch, ship], [ship, install], [blank], [{ factId: 'y' }, null, install], []]) {
+    for (const nodes of [facts, facts.map(node => (node.id === 'exact' ? { ...node, value: '설치비는 48만 원이야' } : node.id === 'other-thing' ? { ...node, about: 'install' } : node)), [...facts].reverse()]) {
+      const graph = { correctedValues: { on: true }, nodes, prohibitions }, want = plain({ nodes, prohibitions: prohibitions.filter(Boolean) })
+      assert.deepEqual([...prohibitedValueFactIds(graph)], want); assert.deepEqual([...prohibitedValueFactIds(graph)], want, 'read again'); want.forEach(id => seen.add(id))
+    }
+  }
+  assert.deepEqual([...seen].sort(), ['exact', 'mine', 'no-thing', 'other-thing', 'shown', 'spaced', 'summary'])
 })

@@ -19,7 +19,7 @@
 //   - Loopback HTTP only (`127.0.0.1` / `localhost` / `[::1]`).
 //   - Never reads/prints secrets, never writes global configs, bounded HTTP timeouts.
 
-import { randomBytes, timingSafeEqual } from 'node:crypto'
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -56,6 +56,16 @@ import {
   redactLocalPathsInSnippet,
   redactSensitiveText,
 } from '../overlay/resources/EGDeskTextSanitizer.sys.mjs'
+import {
+  collectRefAliases,
+  isAuthOpaqueOrInvalidHost,
+  isAuthOpaqueOrInvalidUrl,
+  isNonBrowserCardKind,
+  isSafeNonBrowserUri,
+  normalizeRefIdCanonical,
+  normalizeTokenText,
+} from './egdesk-auth-opaque.mjs'
+import { isPrivateOrOpaqueCanvasEntry, collectTransitiveDroppedCanvasIds } from './egdesk-screen-snapshot.mjs'
 
 // 임시 이름: 단일 진입점 MCP 서버 상수 및 식별자
 export const EGDESK_SINGLE_TOOL_MCP_FLAG = 'EGDESK_SINGLE_TOOL_MCP' // 임시 이름
@@ -147,7 +157,7 @@ export const EGDESK_GUIDANCE_RUNS_MAX = 8 // 임시 이름: 같은 경로에서 
 //    action 을 실행할 때의 검증과 INVALID_ARGS 오류는 항상 전체 argsSchema 를 쓰므로(오류 응답이 그 action 의 전체 argsSchema 를 돌려준다)
 //    줄인 목록으로 호출이 막히지 않고, 틀리면 바로 전체 스키마를 받는다. 한도가 없는 경로(stdio 등)는 늘 전체 목록이다.
 export const EGDESK_GUIDANCE_ACTIONS_LEVELS = Object.freeze(['full', 'trim', 'skeleton', 'names']) // 임시 이름
-export const EGDESK_GUIDANCE_ACTION_DESCRIPTION_MAX_CHARS = Object.freeze({ trim: 200, skeleton: 100, names: 80 }) // 임시 이름
+export const EGDESK_GUIDANCE_ACTION_DESCRIPTION_MAX_CHARS = Object.freeze({ trim: 200, skeleton: 100, names: 80, required: 0 }) // 임시 이름
 export const EGDESK_GUIDANCE_RULES_COMFORT_BYTES = 5000 // 임시 이름: 이 아래로 규칙을 깎아야 하면 먼저 action 목록을 줄인다(규칙 뒷부분은 다시 읽을 길이 없고 action 스키마는 오류로 다시 받는다)
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
@@ -213,13 +223,14 @@ export function sanitizeGuidanceText(raw, maxLen = 200) { // 임시 이름
   for (const re of EXTRA_GUIDANCE_SECRET_PATTERNS) {
     s = s.replace(re, '[redacted]')
   }
-  return s
+  const cleaned = s
     .replace(/[\u0000-\u001f\u007f]/g, ' ')
     .replace(SENSITIVE_EMAIL_RE, '[email]')
     .replace(/\s+/g, ' ')
     .trim()
     .toWellFormed()
-    .slice(0, maxLen)
+  const clipped = cleaned.slice(0, maxLen)
+  return clipped.isWellFormed() ? clipped : clipped.slice(0, -1)
 }
 const sanitizeText = sanitizeGuidanceText
 
@@ -441,6 +452,15 @@ export function fitEgdeskWorkingRulesToBudget(rules, {
   return { ...rules, truncated: true, readFullHow, sections: fitted }
 }
 
+// 규칙 원문을 한 줄도 못 실을 때: 절마다 제목과 원문이 있는 자리만 남긴다.
+function guidanceRulesAsTitles(rules, readFullHow) {
+  const sections = Array.isArray(rules?.sections) ? rules.sections : []
+  return { truncated: true, readFullHow, sections: sections.map(section => {
+    const range = RULE_SECTION_RANGES.get(section)
+    return { title: section.title, truncated: true, readFull: { file: section.source, ...(range ? { startLine: range.startLine, endLine: range.endLine } : {}) } }
+  }) }
+}
+
 /**
  * 임시 이름: 응답 전체의 크기(measure)가 targetBytes 이하가 되는 가장 큰 규칙 예산을 찾는다(순수 함수).
  * 예산을 올리면 응답은 대체로 커지므로 이진 탐색한다. 돌려주는 budget 은 항상 measure 로 직접 확인한 값이다.
@@ -503,9 +523,10 @@ export function compactActionsForGuidance(list, level) {
   if (level === 'full' || !Array.isArray(list)) return list
   const maxChars = EGDESK_GUIDANCE_ACTION_DESCRIPTION_MAX_CHARS[level]
   if (!Number.isSafeInteger(maxChars)) return list
-  if (level === 'names') {
+  if (level === 'names' || level === 'required') {
     return list.map(entry => {
       const required = Array.isArray(entry.argsSchema?.required) ? entry.argsSchema.required.filter(name => typeof name === 'string') : []
+      if (level === 'required') return { action: entry.action, required }
       const optional = plainObject(entry.argsSchema?.properties) ? Object.keys(entry.argsSchema.properties).filter(name => !required.includes(name)) : []
       return {
         action: entry.action,
@@ -531,6 +552,9 @@ export function compactActionsForGuidance(list, level) {
 export function buildGuidanceActionsNote(level) {
   if (level === 'full' || !Number.isSafeInteger(EGDESK_GUIDANCE_ACTION_DESCRIPTION_MAX_CHARS[level])) return null
   const max = EGDESK_GUIDANCE_ACTION_DESCRIPTION_MAX_CHARS[level]
+  if (level === 'required') {
+    return '도구 목록이 길어 action 이름과 필수 인자 이름만(required) 실었습니다. 필수 인자가 있는 action 은 args 를 {} 로 호출하면 실행되지 않고 INVALID_ARGS 오류가 그 action 의 전체 argsSchema 를 돌려줍니다.'
+  }
   if (level === 'names') {
     return `도구 목록이 길어 action 설명은 ${max}자까지, argsSchema 대신 인자 이름만(required: 필수, optional: 선택) 실었습니다. 필수 인자가 있는 action 은 args 를 {} 로 호출하면 실행되지 않고 INVALID_ARGS 오류가 그 action 의 전체 argsSchema 를 돌려줍니다.`
   }
@@ -846,10 +870,10 @@ function sanitizePublicCardHost(rawHost, policy = null) {
   if (typeof rawHost !== 'string') return { host: null, opaque: false }
   const trimmed = rawHost.trim()
   if (!trimmed) return { host: null, opaque: false }
-  if (/[\u0000-\u0020\u007f/@?#\\]/.test(trimmed)) return { host: null, opaque: true }
+  if (isAuthOpaqueOrInvalidHost(rawHost)) return { host: null, opaque: true }
   let parsed
   try {
-    parsed = new URL(`https://${trimmed}/`)
+    parsed = new URL(`https://${trimmed.normalize('NFKC')}/`)
   } catch {
     return { host: null, opaque: true }
   }
@@ -861,25 +885,36 @@ function sanitizePublicCardHost(rawHost, policy = null) {
 
 function isOpaqueCardEntry(raw, kindHint = '') {
   if (!plainObject(raw)) return false
+  // R6-8: 스냅샷·브리지와 동일한 공용 fail-closed 판정을 직접 재사용해 드리프트를 없앤다.
+  if (isPrivateOrOpaqueCanvasEntry(raw)) return true
   const policy = extractCardSecurityPolicy(raw)
   if (raw.opaque === true || policy.privateBrowsing || policy.userExcluded || policy.authRole) {
     return true
   }
-  const kind = String(raw.kind || raw.type || kindHint || '').trim().toLowerCase()
+  const kind = normalizeTokenText(raw.kind || raw.type || kindHint || '')
   const isBrowser = kind === 'browser'
+  const isExplicitNonBrowser = Boolean(raw.kind || raw.type || kindHint)
+    && (!raw.kind || isNonBrowserCardKind(raw.kind))
+    && (!raw.type || isNonBrowserCardKind(raw.type))
+    && (!kindHint || isNonBrowserCardKind(kindHint))
   const rt = plainObject(raw.runtimeState) ? raw.runtimeState : null
   const src = plainObject(raw.sourceRef) ? raw.sourceRef : null
   const urlCandidates = [
     raw.url,
     raw.uri,
+    raw.href,
     raw.lastObservedUrl,
     rt?.uri,
     rt?.url,
+    rt?.href,
     src?.uri,
     src?.url,
+    src?.href,
   ]
   for (const candidate of urlCandidates) {
     if (typeof candidate !== 'string' || !candidate.trim()) continue
+    if (isExplicitNonBrowser && isSafeNonBrowserUri(candidate)) continue
+    if (isAuthOpaqueOrInvalidUrl(candidate)) return true
     if (isBrowser) {
       if (isBlockedLiveCardUrl(candidate, policy)) return true
     } else if (/^https?:\/\//i.test(candidate.trim())) {
@@ -948,7 +983,7 @@ async function readBoundedResponseText(response, { maxBytes = EGDESK_MCP_MAX_RES
       text: new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, size)),
     }
   } catch {
-    return { ok: true, tooLarge: false, text: '' }
+    return { ok: false, tooLarge: false, invalidEncoding: true, text: '' }
   }
 }
 
@@ -1013,10 +1048,31 @@ async function fetchBridgeJson({
     }
   }
 
+  if (bodyRead.invalidEncoding) {
+    return {
+      ok: false,
+      status: response.status,
+      code: 'EGDESK_BRIDGE_INVALID_ENCODING', // 임시 이름
+      message: `EG-Desk bridge response from ${pathname} contained invalid UTF-8 bytes.`,
+      data: null,
+    }
+  }
+
   let data = null
   const text = bodyRead.text
-  if (text) {
-    try { data = JSON.parse(text) } catch { data = null }
+  if (text && text.trim()) {
+    try { data = JSON.parse(text) } catch {
+      if (response.ok) {
+        return {
+          ok: false,
+          status: response.status,
+          code: 'EGDESK_BRIDGE_INVALID_JSON', // 임시 이름
+          message: `EG-Desk bridge response from ${pathname} was not valid JSON.`,
+          data: null,
+        }
+      }
+      data = null
+    }
   }
   if (!response.ok) {
     return {
@@ -1027,21 +1083,23 @@ async function fetchBridgeJson({
       data,
     }
   }
+  if (!plainObject(data)) {
+    return {
+      ok: false,
+      status: response.status,
+      code: 'EGDESK_BRIDGE_INVALID_JSON', // 임시 이름
+      message: `EG-Desk bridge response from ${pathname} was not a valid JSON object.`,
+      data: null,
+    }
+  }
   return { ok: true, status: response.status, data }
 }
 
 // 가림(opaque) 카드 id 를 출처별 카드 목록에서 모은다. 지침 컨텍스트(summarizeBridgeContext)와 기존 도구 응답 가림(EGDESK_LEGACY_TOOL_REDACT)이 같이 쓴다.
 function collectOpaqueCardIds({ inspectCards = null, screenWindows = null, briefCards = null, deskCards = null } = {}) {
-  const ids = new Set()
-  const note = (rawId, raw, kind) => {
-    const id = sanitizeText(String(rawId || ''), 160)
-    if (id && isOpaqueCardEntry(raw, kind)) ids.add(id)
-  }
-  for (const c of Array.isArray(inspectCards) ? inspectCards : []) if (plainObject(c)) note(c.id ?? c.cardId, c, c.kind || c.type)
-  for (const w of Array.isArray(screenWindows) ? screenWindows : []) if (plainObject(w)) note(w.id, w, w.kind)
-  for (const c of Array.isArray(briefCards) ? briefCards : []) if (plainObject(c)) note(c.cardId ?? c.id, c, c.kind || c.type)
-  for (const c of Array.isArray(deskCards) ? deskCards : []) if (plainObject(c)) note(c.id, c, c.type || c.kind)
-  return ids
+  const entries = [inspectCards, screenWindows, briefCards, deskCards].filter(Array.isArray).flat().filter(plainObject)
+  const dropped = collectTransitiveDroppedCanvasIds(entries, { isDroppedEntry: item => isOpaqueCardEntry(item) })
+  return new Set([...dropped].map(id => id === null ? null : sanitizeText(id, 160)))
 }
 
 // 임시 이름: 지침 컨텍스트의 "방 범위" 단일 판정(R2-B1). 지침에 싣는 카드 목록·선택 카드에서, 다른 보드 소속이 확인된 카드는 뺀다.
@@ -1067,24 +1125,38 @@ function createGuidanceRoomScope({ rawBoard, deskState }) {
     return false
   }
   let droppedForUnknownRoom = 0
-  // 같은 id 의 데스크 상태 기록은 카드가 어느 보드 것인지의 기준이다: 보고서가 다른 보드 이름을 달아 줘도 기록이 다른 보드라면 뺀다.
+  // 같은 id 의 데스크 상태 기록은 카드가 어느 보드 것인지의 기준이다: 중복 기록도 덮어쓰지 않고 모두 보관한다(R6-9).
   const deskCardsById = new Map()
-  // 임시 이름 (Lane ONGOINGROOM): deskCardIdByThreadId
-  const deskCardIdByThreadId = new Map()
+  // 임시 이름 (Lane ONGOINGROOM): deskCardIdByThreadId -> 중복 스레드 덮어쓰기 방지용 Set 맵
+  const deskCardIdsByThreadId = new Map()
   if (Array.isArray(deskState?.cards)) {
     for (const record of deskState.cards) {
-      if (!plainObject(record) || typeof record.id !== 'string' || !record.id) continue
-      deskCardsById.set(record.id, record)
+      if (!plainObject(record)) continue
+      const aliasRes = collectRefAliases(record)
+      if (aliasRes.ids.length === 0) continue
+      for (const recordId of aliasRes.ids) {
+        const list = deskCardsById.get(recordId) || []
+        list.push(record)
+        deskCardsById.set(recordId, list)
+      }
       for (const tid of [
         record.clientThreadId,
+        record.clientBindingId,
         record.threadId,
         record.conversationId,
         record.runtimeState?.clientThreadId,
+        record.runtimeState?.clientBindingId,
         record.runtimeState?.threadId,
         record.runtimeState?.conversationId,
         record.runtimeState?.threadBinding?.clientThreadId,
+        record.runtimeState?.threadBinding?.threadId,
       ]) {
-        if (typeof tid === 'string' && tid.trim()) deskCardIdByThreadId.set(tid.trim(), record.id)
+        const key = normalizeRefIdCanonical(tid, 160)
+        if (key) {
+          const set = deskCardIdsByThreadId.get(key) || new Set()
+          for (const rid of aliasRes.ids) set.add(rid)
+          deskCardIdsByThreadId.set(key, set)
+        }
       }
     }
   }
@@ -1129,11 +1201,14 @@ function createGuidanceRoomScope({ rawBoard, deskState }) {
   const resolveWorkCardId = rawItem => {
     if (!plainObject(rawItem)) return null
     for (const cid of [rawItem.cardId, rawItem.targetCardId]) {
-      if (typeof cid === 'string' && cid.trim()) return cid.trim()
+      const norm = normalizeRefIdCanonical(cid, 160)
+      if (norm) return norm
     }
     for (const tid of [rawItem.clientThreadId, rawItem.clientBindingId, rawItem.threadId, rawItem.conversationId, rawItem.id]) {
-      if (typeof tid === 'string' && tid.trim() && deskCardIdByThreadId.has(tid.trim())) {
-        return deskCardIdByThreadId.get(tid.trim())
+      const key = normalizeRefIdCanonical(tid, 160)
+      const ids = key ? deskCardIdsByThreadId.get(key) : null
+      if (ids && ids.size > 0) {
+        return ids.values().next().value
       }
     }
     return null
@@ -1166,13 +1241,28 @@ function createGuidanceRoomScope({ rawBoard, deskState }) {
             ],
           }
         : screen
-      const own = resolveCardBoardIdentifiers(deskState, cardId, rawCard, mergedScreen)
-      const record = typeof cardId === 'string' ? deskCardsById.get(cardId) : null
-      const recordOwn = record && record !== rawCard ? resolveCardBoardIdentifiers(deskState, cardId, record) : null
-      if (own.size > 0 || (recordOwn && recordOwn.size > 0)) {
+      const idRes = collectRefAliases([cardId, rawCard])
+      if (idRes.overflow) return false
+      const candidateCardIds = idRes.ids
+      const primaryCardId = candidateCardIds[0] || ''
+      const own = resolveCardBoardIdentifiers(deskState, primaryCardId || cardId, rawCard, mergedScreen)
+      const matchedRecordOwns = []
+      for (const cid of candidateCardIds) {
+        // 입력 rawCard 와 분리해 데스크 상태(boardProjections 포함) 기준 소속을 검증한다.
+        const projOwn = resolveCardBoardIdentifiers(deskState, cid, null, null)
+        if (projOwn.size > 0) matchedRecordOwns.push(projOwn)
+        const recs = deskCardsById.get(cid)
+        if (!recs) continue
+        for (const rec of recs) {
+          if (rec === rawCard) continue
+          const rOwn = resolveCardBoardIdentifiers(deskState, cid, rec)
+          if (rOwn.size > 0) matchedRecordOwns.push(rOwn)
+        }
+      }
+      if (own.size > 0 || matchedRecordOwns.length > 0) {
         if (names.size === 0) { droppedForUnknownRoom += 1; return false }
         if (own.size > 0 && !hasAny(own)) return false
-        if (recordOwn && recordOwn.size > 0 && !hasAny(recordOwn)) return false
+        for (const rOwn of matchedRecordOwns) if (!hasAny(rOwn)) return false
         return true
       }
       return reportVerdict !== 'no'
@@ -1182,18 +1272,43 @@ function createGuidanceRoomScope({ rawBoard, deskState }) {
     admitsWork(rawItem, { reportVerdict = 'unknown' } = {}) {
       if (!plainObject(rawItem)) return false
       const cardId = resolveWorkCardId(rawItem)
-      const convBoard = resolveAuthoritativeConversationBoardId({
-        state: deskState,
-        clientThreadId: rawItem.clientThreadId || rawItem.clientBindingId || rawItem.id || null,
-        threadId: rawItem.conversationId || rawItem.threadId || null,
-      })
-      if (!scope.admits(rawItem, { cardId, reportVerdict, extraBoards: convBoard ? [convBoard] : null })) {
+      const convBoards = new Set()
+      // R6-7: 모든 후보를 clientThreadId·threadId 양쪽 필드로 교차 조회하고, 반환 보드를 개별 검증한다.
+      for (const cand of [rawItem.clientThreadId, rawItem.clientBindingId, rawItem.id, rawItem.conversationId, rawItem.threadId]) {
+        const key = normalizeRefIdCanonical(cand, 160)
+        if (!key) continue
+        const byCid = resolveAuthoritativeConversationBoardId({ state: deskState, clientThreadId: key })
+        if (byCid) convBoards.add(byCid)
+        const byTid = resolveAuthoritativeConversationBoardId({ state: deskState, threadId: key })
+        if (byTid) convBoards.add(byTid)
+      }
+      if (!scope.admits(rawItem, { cardId, reportVerdict, extraBoards: convBoards.size > 0 ? [...convBoards] : null })) {
         return false
+      }
+      for (const b of convBoards) {
+        if (!scope.admits({}, { reportVerdict, extraBoards: [b] })) return false
+      }
+      for (const extraCid of [rawItem.cardId, rawItem.targetCardId]) {
+        const res = collectRefAliases(extraCid, { maxLength: 160 })
+        if (res.overflow) return false
+        for (const norm of res.ids) {
+          if (norm !== cardId && !scope.admits({}, { cardId: norm, reportVerdict })) return false
+        }
+      }
+      for (const tid of [rawItem.clientThreadId, rawItem.clientBindingId, rawItem.threadId, rawItem.conversationId, rawItem.id]) {
+        const normTid = normalizeRefIdCanonical(tid, 160)
+        const boundIds = normTid ? deskCardIdsByThreadId.get(normTid) : null
+        if (!boundIds) continue
+        for (const boundCardId of boundIds) {
+          if (!scope.admits({}, { cardId: boundCardId, reportVerdict })) return false
+        }
       }
       if (Array.isArray(rawItem.cardIds)) {
         for (const cid of rawItem.cardIds) {
-          if (typeof cid === 'string' && cid.trim() && !scope.admits({}, { cardId: cid.trim(), reportVerdict })) {
-            return false
+          const res = collectRefAliases(cid, { maxLength: 160 })
+          if (res.overflow) return false
+          for (const norm of res.ids) {
+            if (!scope.admits({}, { cardId: norm, reportVerdict })) return false
           }
         }
       }
@@ -1229,10 +1344,24 @@ const redactLegacyText = text => (typeof text === 'string' && text ? sanitizeGui
 export function redactLegacyToolPayload(payload, { deskState = null, screenSnapshot = null, roomScoped = false, sourceReadFailed = false } = {}) { // 임시 이름
   if (!plainObject(payload)) return payload
   const state = plainObject(deskState) ? deskState : null
-  const failClosed = sourceReadFailed === true // 임시 이름 (R5-L4): 출처 읽기 실패 시 닫힌 쪽으로 host·url·제목을 비운다.
-  // 가림 판정은 출처를 합친다(지침과 같은 함수): 데스크 상태·화면 스냅샷에 로그인·사설 표시가 있으면 응답에 그 표시가 없어도 가린다.
-  const opaqueCardIds = collectOpaqueCardIds({ screenWindows: screenSnapshot?.windows, deskCards: state?.cards })
+  // 가림 판정은 출처를 합친다(지침과 같은 함수): 데스크 상태·화면 스냅샷·응답 내부 카드/프레임에 로그인·사설 표시가 있으면 같은 응답 내 중복 표시에도 전파한다.
+  // 목록의 항목과 페이지 제어값은 카드 본문이 아니다. 본문의 객체·배열 표식은 판정 전까지 보존한다.
+  const listKeys = new Set([...LEGACY_CARD_LIST_KEYS, 'frames', ...LEGACY_CONNECTION_LIST_KEYS].filter(key => Array.isArray(payload[key])))
+  const pageField = /^(?:(?:next|prev|previous|start|end)?(?:cursor|offset)|total(?:count)?|count|limit|page(?:size|number)?|hasmore)$/i
+  const ownFields = Object.fromEntries(Object.entries(payload).filter(([key, value]) =>
+    !listKeys.has(key) && !(pageField.test(key) && (value == null || typeof value !== 'object'))))
+  const payloadOpaqueCards = []
+  for (const key of LEGACY_CARD_LIST_KEYS) {
+    if (Array.isArray(payload[key])) payloadOpaqueCards.push(...payload[key])
+  }
+  const opaqueCardIds = collectOpaqueCardIds({
+    inspectCards: payloadOpaqueCards,
+    screenWindows: [...(Array.isArray(screenSnapshot?.windows) ? screenSnapshot.windows : []), ...(Array.isArray(payload.frames) ? payload.frames : [])],
+    deskCards: state?.cards,
+  })
 
+  if (opaqueCardIds.has(null)) return { opaque: true }
+  const failClosed = sourceReadFailed === true
   let roomScope = null
   let reportVerdict = 'unknown'
   if (roomScoped) {
@@ -1243,14 +1372,52 @@ export function redactLegacyToolPayload(payload, { deskState = null, screenSnaps
     reportVerdict = roomScope.reportVerdict(payload.board)
   }
 
+  const addRefIdsToSet = (targetSet, raw) => {
+    const res = collectRefAliases(raw, { maxLength: 160 })
+    let added = false
+    for (const id of res.ids) {
+      if (!targetSet.has(id)) {
+        targetSet.add(id)
+        added = true
+      }
+    }
+    return { added, overflow: res.overflow }
+  }
+  const hasEffectiveEndpointRef = raw => { // 임시 이름 (hunt-bridge)
+    const res = collectRefAliases(raw, { maxLength: 160 })
+    return res.overflow || res.hasEffective
+  }
+
+  // 가려진 객체를 전개해 반환하면 중첩 메타데이터가 그대로 남는다. 외부 참조에 필요한 스칼라만 남긴다.
+  const opaqueFields = (out, graph = false) => {
+    for (const key of Object.keys(out)) {
+      if (key === 'visibleText') out[key] = []
+      else if (LEGACY_CARD_URL_KEYS.includes(key)) out[key] = null
+      else if (LEGACY_GRAPH_TEXT_KEYS.includes(key)) out[key] = ''
+      else if (!graph && LEGACY_ENDPOINT_OBJECT_KEYS.includes(key)) delete out[key]
+      else if (!/^(?:id|cardId|frameId|windowId|viewId|boardId|kind|type|opaque|selected|focused|from|to|source|target|fromCardId|toCardId|fromFrameId|toFrameId|sourceFrameId|targetFrameId|sourceCardId|targetCardId)$/.test(key) || typeof out[key] === 'object') delete out[key]
+    }
+    out.opaque = true
+    return out
+  }
   const redactCard = (entry, { scoped }) => {
-    if (!plainObject(entry)) return entry
-    const rawId = entry.cardId ?? entry.id
-    const cardId = typeof rawId === 'string' ? rawId : (rawId == null ? '' : String(rawId))
-    if (scoped && roomScope && !roomScope.admits(entry, { cardId, reportVerdict })) return null
+    if (!plainObject(entry)) return null
+    const { ids: candidateIds, overflow: idOverflow } = collectRefAliases(entry)
+    if (scoped && roomScope) {
+      if (idOverflow) return null
+      if (candidateIds.length > 0) {
+        if (candidateIds.some(cid => !roomScope.admits(entry, { cardId: cid, reportVerdict }))) return null
+      } else if (!roomScope.admits(entry, { cardId: '', reportVerdict })) {
+        return null
+      }
+    }
     const kind = entry.kind || entry.type || ''
     const policy = extractCardSecurityPolicy(entry)
-    let opaque = failClosed || entry.opaque === true || opaqueCardIds.has(sanitizeText(cardId, 160)) || isOpaqueCardEntry(entry, kind)
+    let opaque = failClosed
+      || idOverflow
+      || entry.opaque === true
+      || candidateIds.some(cid => opaqueCardIds.has(sanitizeText(cid, 160)))
+      || isOpaqueCardEntry(entry, kind)
     let safeHost = null
     if (!opaque && typeof entry.host === 'string' && entry.host.trim()) {
       const checked = sanitizePublicCardHost(entry.host, policy)
@@ -1258,13 +1425,7 @@ export function redactLegacyToolPayload(payload, { deskState = null, screenSnaps
       else safeHost = checked.host
     }
     const out = { ...entry }
-    if (opaque) {
-      if (Object.hasOwn(out, 'title')) out.title = ''
-      for (const key of LEGACY_CARD_URL_KEYS) if (Object.hasOwn(out, key)) out[key] = null
-      if (Object.hasOwn(out, 'visibleText')) out.visibleText = []
-      out.opaque = true
-      return out
-    }
+    if (opaque) return opaqueFields(out)
     if (typeof out.title === 'string') out.title = redactLegacyText(out.title)
     if (typeof entry.host === 'string') out.host = safeHost
     for (const key of ['url', 'uri', 'path', 'lastObservedUrl']) if (typeof out[key] === 'string') out[key] = redactLegacyText(out[key])
@@ -1275,75 +1436,137 @@ export function redactLegacyToolPayload(payload, { deskState = null, screenSnaps
 
   const next = { ...payload }
   const droppedIds = new Set()
+  const cardStates = new Map()
   for (const key of LEGACY_CARD_LIST_KEYS) {
     if (!Array.isArray(payload[key])) continue
-    const kept = []
-    for (const entry of payload[key]) {
+    const states = payload[key].map(entry => {
       const redacted = redactCard(entry, { scoped: true })
       if (redacted === null) {
-        const id = entry?.cardId ?? entry?.id
-        if (typeof id === 'string') droppedIds.add(id)
-        continue
+        addRefIdsToSet(droppedIds, entry)
+        return { entry, redacted: null, allowed: false }
       }
-      kept.push(redacted)
-    }
-    next[key] = kept
-    if (key === 'cards' && Number.isSafeInteger(payload.count) && payload.count === payload.cards.length) next.count = kept.length
+      return { entry, redacted, allowed: true }
+    })
+    cardStates.set(key, states)
   }
   // 카드 하나를 읽은 응답(카드 읽기 도구)은 그 카드 자신에 같은 가림을 적용한다(방 범위는 읽기 도구가 이미 판정).
-  if ((typeof payload.cardId === 'string' || typeof payload.id === 'string') && (Object.hasOwn(payload, 'title') || Object.hasOwn(payload, 'visibleText') || LEGACY_CARD_URL_KEYS.some(key => Object.hasOwn(payload, key)))) {
-    Object.assign(next, redactCard(next, { scoped: false }))
+  const single = listKeys.size === 0
+  const ownCard = hasEffectiveEndpointRef(ownFields) || isOpaqueCardEntry(ownFields)
+  if (ownCard) {
+    // refusedCard의 고정된 제어 응답은 카드 본문이 아니다. 추가 필드는 전달하지 않는다.
+    if (single && payload.status === 'refused' && payload.readOnly === true && typeof payload.cardId === 'string'
+        && (payload.code === 'BROWSER_CARD_OPAQUE' || payload.code === 'CARD_OUT_OF_SCOPE')) {
+      return { status: payload.status, code: payload.code, cardId: payload.cardId, readOnly: true }
+    }
+    const result = redactCard(ownFields, { scoped: false })
+    if (single) return result.opaque ? result : { ...next, ...result }
+    // 목록이 붙은 카드도 같은 결과를 쓰되 독립적인 목록과 페이지 제어값은 그대로 둔다.
+    for (const key of Object.keys(ownFields)) delete next[key]
+    Object.assign(next, result)
   }
-  if (plainObject(payload.board) && typeof payload.board.title === 'string') {
+  // 임의의 메타데이터에 복제한 비공개 카드가 원본과 함께 다시 출력되지 않도록 한다.
+  for (const [key, value] of Object.entries(next)) {
+    if (listKeys.has(key) || !value || typeof value !== 'object') continue
+    const refs = collectRefAliases({ [key]: value })
+    if (refs.overflow || refs.ids.some(id => opaqueCardIds.has(sanitizeText(id, 160)))
+        || isPrivateOrOpaqueCanvasEntry({ [key]: value })) delete next[key]
+  }
+  if (plainObject(next.board) && typeof next.board.title === 'string') {
     next.board = { ...payload.board, title: redactLegacyText(payload.board.title) }
   }
   // 임시 이름 (Lane ONGOINGROOM): admitsCardId
   const admitsCardId = rawId => {
-    if (typeof rawId !== 'string' || !rawId.trim()) return true
-    const id = rawId.trim()
-    if (droppedIds.has(id)) return false
-    if (!roomScope) return true
-    return roomScope.admits({}, { cardId: id, reportVerdict })
+    const res = collectRefAliases(rawId, { maxLength: 160 })
+    if (res.overflow) return false
+    if (res.ids.length === 0) return true
+    for (const id of res.ids) {
+      if (droppedIds.has(id)) return false
+      if (roomScope && !roomScope.admits({}, { cardId: id, reportVerdict })) return false
+    }
+    return true
   }
   // desk_inspect 의 frames·connections(및 실응답의 connectors)도 같은 가림과 방 범위를 적용한다.
   // 임시 이름 (Lane ONGOINGROOM): droppedFrameIds, noteDroppedFrame
   const droppedFrameIds = new Set()
-  const noteDroppedFrame = frame => {
-    for (const fid of [frame?.id, frame?.frameId]) {
-      if (typeof fid === 'string' && fid.trim()) droppedFrameIds.add(fid.trim())
+  const noteDroppedFrame = frame => addRefIdsToSet(droppedFrameIds, frame).added
+  const admitsEndpoint = raw => {
+    if (!roomScope) return true
+    const refs = collectRefAliases(raw)
+    return !refs.overflow && refs.ids.every(id => !droppedFrameIds.has(id) && admitsCardId(id))
+  }
+  const frameList = Array.isArray(payload.frames) ? payload.frames : null
+  const frameAllowed = frameList ? frameList.map(() => true) : []
+  const maxPasses = (frameList ? frameList.length : 0) + [...cardStates.values()].reduce((s, a) => s + a.length, 0) + 2
+  let changed = true
+  for (let pass = 0; pass < maxPasses && changed; pass += 1) {
+    changed = false
+    if (frameList) {
+      for (let i = 0; i < frameList.length; i += 1) {
+        if (!frameAllowed[i]) continue
+        const frame = frameList[i]
+        if (!plainObject(frame)) continue
+        const { ids: frameCandidateIds, overflow: frameIdOverflow } = collectRefAliases(frame)
+        let drop = false
+        if (roomScope) {
+          if (frameIdOverflow) drop = true
+          if (!drop && frameCandidateIds.length > 0) {
+            if (frameCandidateIds.some(fid => !roomScope.admits(frame, { cardId: fid, reportVerdict }))) drop = true
+          } else if (!drop && !roomScope.admits(frame, { cardId: null, reportVerdict })) {
+            drop = true
+          }
+          if (!drop && !admitsEndpoint(frame)) drop = true
+          if (!drop && Array.isArray(frame.cardIds)) {
+            const hadRealIds = frame.cardIds.some(cid => hasEffectiveEndpointRef(cid))
+            const keptIds = frame.cardIds.filter(cid => !hasEffectiveEndpointRef(cid) || admitsEndpoint(cid, { kindHint: 'card' }))
+            if (hadRealIds && !keptIds.some(cid => hasEffectiveEndpointRef(cid))) drop = true
+          }
+        }
+        if (drop) {
+          frameAllowed[i] = false
+          noteDroppedFrame(frame)
+          changed = true
+        }
+      }
+    }
+    if (droppedFrameIds.size > 0 || droppedIds.size > 0) {
+      for (const states of cardStates.values()) {
+        for (const st of states) {
+          if (!st.allowed || !plainObject(st.entry)) continue
+          const { ids, overflow } = collectRefAliases(st.entry)
+          if (overflow || [...ids].some(id => droppedFrameIds.has(id) || droppedIds.has(id))) {
+            st.allowed = false
+            addRefIdsToSet(droppedIds, st.entry)
+            changed = true
+          }
+        }
+      }
     }
   }
-  if (Array.isArray(payload.frames)) {
+  for (const [key, states] of cardStates.entries()) {
+    const kept = states.filter(st => st.allowed).map(st => st.redacted)
+    next[key] = kept
+    if (key === 'cards' && Number.isSafeInteger(payload.count) && payload.count === payload.cards.length) next.count = kept.length
+  }
+  if (frameList) {
     const keptFrames = []
-    for (const frame of payload.frames) {
-      if (!plainObject(frame)) { keptFrames.push(frame); continue }
-      const frameCardId = typeof frame.cardId === 'string' && frame.cardId.trim() ? frame.cardId.trim() : null
-      const frameId = typeof (frame.id ?? frame.frameId) === 'string' ? String(frame.id ?? frame.frameId).trim() : null
-      if (roomScope) {
-        if (!roomScope.admits(frame, { cardId: frameCardId ?? frameId, reportVerdict })) {
-          noteDroppedFrame(frame)
-          continue
-        }
-        if (frameCardId && !admitsCardId(frameCardId)) {
-          noteDroppedFrame(frame)
-          continue
-        }
-      }
+    for (let i = 0; i < frameList.length; i += 1) {
+      if (!frameAllowed[i]) continue
+      const frame = frameList[i]
+      if (!plainObject(frame)) continue
       const out = { ...frame }
       if (Array.isArray(frame.cardIds)) {
-        const filteredCardIds = roomScope
-          ? frame.cardIds.filter(cid => typeof cid !== 'string' || admitsCardId(cid))
+        out.cardIds = roomScope
+          ? frame.cardIds.filter(cid => !hasEffectiveEndpointRef(cid) || admitsEndpoint(cid, { kindHint: 'card' }))
           : [...frame.cardIds]
-        if (roomScope && frame.cardIds.length > 0 && filteredCardIds.length === 0) {
-          noteDroppedFrame(frame)
-          continue
-        }
-        out.cardIds = filteredCardIds
       }
-      const frameOpaque = failClosed || frame.opaque === true || isOpaqueCardEntry(frame)
+      const { ids: frameAliasIds, overflow: frameAliasOverflow } = collectRefAliases([frame, frame.cardIds])
+      const frameOpaque = failClosed
+        || frameAliasOverflow
+        || frame.opaque === true
+        || frameAliasIds.some(fid => opaqueCardIds.has(sanitizeText(fid, 160)))
+        || isOpaqueCardEntry(frame)
       if (frameOpaque) {
-        for (const textKey of LEGACY_GRAPH_TEXT_KEYS) if (Object.hasOwn(out, textKey)) out[textKey] = ''
-        out.opaque = true
+        opaqueFields(out, true)
       } else {
         for (const textKey of LEGACY_GRAPH_TEXT_KEYS) if (typeof out[textKey] === 'string') out[textKey] = redactLegacyText(out[textKey])
       }
@@ -1351,42 +1574,13 @@ export function redactLegacyToolPayload(payload, { deskState = null, screenSnaps
     }
     next.frames = keptFrames
   }
-  // 임시 이름 (Lane ONGOINGROOM): admitsEndpoint
-  const admitsEndpoint = (raw, { kindHint = 'card' } = {}) => {
-    if (!roomScope) return true
-    if (typeof raw === 'string') {
-      const trimmed = raw.trim()
-      if (!trimmed) return true
-      if (trimmed.startsWith('frame:')) {
-        const fid = trimmed.slice('frame:'.length)
-        return !droppedFrameIds.has(fid) && !droppedFrameIds.has(trimmed)
-      }
-      const cid = trimmed.startsWith('card:') ? trimmed.slice('card:'.length) : trimmed
-      if (kindHint === 'frame') return !droppedFrameIds.has(cid)
-      if (droppedFrameIds.has(cid)) return false
-      return admitsCardId(cid)
-    }
-    if (plainObject(raw)) {
-      const kind = raw.kind === 'frame' || raw.type === 'frame' ? 'frame' : kindHint
-      for (const fid of [raw.frameId, kind === 'frame' ? raw.id : null]) {
-        if (typeof fid === 'string' && fid.trim() && droppedFrameIds.has(fid.trim())) return false
-      }
-      for (const cid of [raw.cardId, kind !== 'frame' ? raw.id : null]) {
-        if (typeof cid === 'string' && cid.trim()) {
-          if (droppedFrameIds.has(cid.trim())) return false
-          if (!admitsCardId(cid.trim())) return false
-        }
-      }
-    }
-    return true
-  }
   for (const key of LEGACY_CONNECTION_LIST_KEYS) {
     if (!Array.isArray(payload[key])) continue
     const keptConns = []
     for (const conn of payload[key]) {
-      if (!plainObject(conn)) { keptConns.push(conn); continue }
+      if (!plainObject(conn)) continue
       if (roomScope) {
-        if (!roomScope.admits(conn, { reportVerdict })) continue
+        if (!roomScope.admits(conn, { reportVerdict }) || !admitsEndpoint(conn)) continue
         let allowed = true
         for (const epKey of LEGACY_ENDPOINT_OBJECT_KEYS) {
           if (!admitsEndpoint(conn[epKey])) { allowed = false; break }
@@ -1400,15 +1594,25 @@ export function redactLegacyToolPayload(payload, { deskState = null, screenSnaps
           if (!admitsEndpoint(conn[fidKey], { kindHint: 'frame' })) { allowed = false; break }
         }
         if (!allowed) continue
-        if (Array.isArray(conn.cardIds) && conn.cardIds.some(cid => typeof cid === 'string' && !admitsCardId(cid))) {
+        if (Array.isArray(conn.cardIds) && conn.cardIds.some(cid => hasEffectiveEndpointRef(cid) && !admitsEndpoint(cid, { kindHint: 'card' }))) {
           continue
         }
       }
       const out = { ...conn }
-      const connOpaque = failClosed || conn.opaque === true || isOpaqueCardEntry(conn)
+      const connRefRes = collectRefAliases([
+        conn,
+        ...LEGACY_ENDPOINT_OBJECT_KEYS.map(k => conn[k]),
+        ...LEGACY_ENDPOINT_CARD_ID_KEYS.map(k => conn[k]),
+        ...LEGACY_ENDPOINT_FRAME_ID_KEYS.map(k => conn[k]),
+        conn.cardIds,
+      ], { maxLength: 160 })
+      const connOpaque = failClosed
+        || connRefRes.overflow
+        || conn.opaque === true
+        || connRefRes.ids.some(cid => opaqueCardIds.has(sanitizeText(cid, 160)))
+        || isOpaqueCardEntry(conn)
       if (connOpaque) {
-        for (const textKey of LEGACY_GRAPH_TEXT_KEYS) if (Object.hasOwn(out, textKey)) out[textKey] = ''
-        out.opaque = true
+        opaqueFields(out, true)
       } else {
         for (const textKey of LEGACY_GRAPH_TEXT_KEYS) if (typeof out[textKey] === 'string') out[textKey] = redactLegacyText(out[textKey])
       }
@@ -1418,17 +1622,17 @@ export function redactLegacyToolPayload(payload, { deskState = null, screenSnaps
   }
   if (droppedIds.size > 0 || roomScope) {
     for (const key of ['selectedCardIds', 'focusedCardIds']) {
-      if (Array.isArray(payload[key])) next[key] = payload[key].filter(id => admitsCardId(id))
+      if (Array.isArray(payload[key])) next[key] = payload[key].filter(id => admitsEndpoint(id, { kindHint: 'card' }))
     }
     for (const key of ['selectedCardId', 'activeCardId', 'focusedCardId']) {
-      if (typeof payload[key] === 'string' && !admitsCardId(payload[key])) next[key] = null
+      if (payload[key] != null && !admitsEndpoint(payload[key], { kindHint: 'card' })) next[key] = null
     }
   }
-  if (droppedFrameIds.size > 0) {
+  if (droppedFrameIds.size > 0 || roomScope) {
     if (Array.isArray(payload.selectedFrameIds)) {
-      next.selectedFrameIds = payload.selectedFrameIds.filter(id => !droppedFrameIds.has(id))
+      next.selectedFrameIds = payload.selectedFrameIds.filter(id => admitsEndpoint(id, { kindHint: 'frame' }))
     }
-    if (typeof payload.selectedFrameId === 'string' && droppedFrameIds.has(payload.selectedFrameId)) {
+    if (payload.selectedFrameId != null && !admitsEndpoint(payload.selectedFrameId, { kindHint: 'frame' })) {
       next.selectedFrameId = null
     }
   }
@@ -1564,7 +1768,14 @@ function summarizeBridgeContext({ origin, inspectRes, briefCtxRes, deskCurrentRe
     const prev = cardById.get(cardId) || { cardId, kind: 'card', title: '' }
     const nextKind = sanitizeText(entry.kind || prev.kind || 'card', 40) || 'card'
     const policy = rawCard ? extractCardSecurityPolicy(rawCard) : null
-    let isOpaque = prev.opaque === true || entry.opaque === true || opaqueCardIds.has(cardId) || isOpaqueCardEntry(rawCard, nextKind)
+    const aliasRes = collectRefAliases([rawId, rawCard])
+    let isOpaque = prev.opaque === true
+      || entry.opaque === true
+      || aliasRes.overflow
+      || opaqueCardIds.has(null)
+      || opaqueCardIds.has(cardId)
+      || aliasRes.ids.some(aid => opaqueCardIds.has(sanitizeText(aid, 160)))
+      || isOpaqueCardEntry(rawCard, nextKind)
     let safeHost = null
     if (!isOpaque) {
       const candidateHost = entry.host || prev.host || null
@@ -1603,7 +1814,7 @@ function summarizeBridgeContext({ origin, inspectRes, briefCtxRes, deskCurrentRe
   if (Array.isArray(inspectData?.cards)) {
     for (const c of inspectData.cards.slice(0, 60)) {
       if (!plainObject(c)) continue
-      if (!roomScope.admits(c, { cardId: c.id ?? c.cardId, reportVerdict: inspectVerdict })) continue
+      if (!roomScope.admits(c, { cardId: [c.id, c.cardId], reportVerdict: inspectVerdict })) continue
       upsertCard(c.id ?? c.cardId, {
         kind: c.kind || c.type,
         title: c.title,
@@ -1619,7 +1830,7 @@ function summarizeBridgeContext({ origin, inspectRes, briefCtxRes, deskCurrentRe
   if (Array.isArray(screenSnap?.windows)) {
     for (const w of screenSnap.windows.slice(0, 60)) {
       if (!plainObject(w)) continue
-      if (!roomScope.admits(w, { cardId: w.id, screen: w, reportVerdict: screenVerdict })) continue
+      if (!roomScope.admits(w, { cardId: [w.id, w.cardId], screen: w, reportVerdict: screenVerdict })) continue
       upsertCard(w.id, {
         kind: w.kind,
         title: w.title,
@@ -1634,7 +1845,7 @@ function summarizeBridgeContext({ origin, inspectRes, briefCtxRes, deskCurrentRe
   if (Array.isArray(briefCtxData?.cards)) {
     for (const c of briefCtxData.cards.slice(0, 60)) {
       if (!plainObject(c)) continue
-      if (!roomScope.admits(c, { cardId: c.cardId ?? c.id, reportVerdict: briefVerdict })) continue
+      if (!roomScope.admits(c, { cardId: [c.cardId, c.id], reportVerdict: briefVerdict })) continue
       upsertCard(c.cardId ?? c.id, {
         kind: c.kind || c.type,
         title: c.title,
@@ -1649,7 +1860,7 @@ function summarizeBridgeContext({ origin, inspectRes, briefCtxRes, deskCurrentRe
     // 데스크 상태는 모든 보드의 카드를 담는다: 다른 보드 소속(boardId·projection)이 확인된 카드는 싣지 않는다.
     for (const c of deskState.cards) {
       if (!plainObject(c)) continue
-      if (!roomScope.admits(c, { cardId: c.id })) continue
+      if (!roomScope.admits(c, { cardId: [c.id, c.cardId] })) continue
       upsertCard(c.id, {
         kind: c.type || c.kind,
         title: c.title || c.label || c.name || c.runtimeState?.title || '',
@@ -1738,9 +1949,10 @@ function summarizeBridgeContext({ origin, inspectRes, briefCtxRes, deskCurrentRe
   const droppedBeforeOngoing = roomScope.droppedForUnknownRoom()
   const stateVerdict = roomScope.reportVerdict(stateData?.board)
   const isOpaqueWork = rawItem => {
-    if (isOpaqueCardEntry(rawItem)) return true
+    if (opaqueCardIds.has(null) || isOpaqueCardEntry(rawItem)) return true
     const linkedCardId = roomScope.resolveWorkCardId(rawItem)
-    return Boolean(linkedCardId && opaqueCardIds.has(sanitizeText(linkedCardId, 160)))
+    const refs = collectRefAliases([linkedCardId, rawItem, rawItem.cardIds])
+    return refs.overflow || refs.ids.some(id => opaqueCardIds.has(sanitizeText(id, 160)))
   }
   const activeRuns = []
   const rawThreads = Array.isArray(stateData?.chat?.threads) ? stateData.chat.threads : []
@@ -1936,8 +2148,13 @@ export function createEgdeskMcpServer({ // 임시 이름
   const sessions = new Map() // sessionKey -> { guided: boolean, token: string | null }
   let cardRpcSeq = 0
 
-  const resolveSessionKey = sessionId =>
-    typeof sessionId === 'string' && sessionId.trim() ? sessionId.trim().slice(0, 160) : 'default'
+  const resolveSessionKey = sessionId => {
+    if (typeof sessionId !== 'string') return 'default'
+    const trimmed = sessionId.trim()
+    if (!trimmed) return 'default'
+    if (trimmed.length <= 160) return `raw:${trimmed}`
+    return `sha256:${createHash('sha256').update(trimmed).digest('hex')}`
+  }
 
   const getSession = sessionId => sessions.get(resolveSessionKey(sessionId)) || null
 
@@ -1979,6 +2196,22 @@ export function createEgdeskMcpServer({ // 임시 이름
           ok: false,
           code: oversized.code,
           message: oversized.message,
+        }
+      }
+      const invalidJson = allResults.find(r => r.code === 'EGDESK_BRIDGE_INVALID_JSON')
+      if (invalidJson) {
+        return {
+          ok: false,
+          code: invalidJson.code,
+          message: invalidJson.message,
+        }
+      }
+      const invalidEncoding = allResults.find(r => r.code === 'EGDESK_BRIDGE_INVALID_ENCODING')
+      if (invalidEncoding) {
+        return {
+          ok: false,
+          code: invalidEncoding.code,
+          message: invalidEncoding.message,
         }
       }
     }
@@ -2234,8 +2467,17 @@ export function createEgdeskMcpServer({ // 임시 이름
       }
     }
     if (bestAtLastLevel) return bestAtLastLevel.response
-    // action 목록을 마지막 단계(names)로 줄이고 카드를 모두 빼고 규칙을 최소로 줄여도 못 든다(도구 수가 비정상으로 많은 경우).
-    // 아무것도 쓸데없이 깎지 않은 응답을 돌려주고, 한도 검사(호출하는 쪽)가 그대로 오류로 알리게 한다.
+    // 규칙을 절마다 최소로 줄여도 못 든다(웹 카드 조작을 허락한 말: 도구 23~27개). 이 응답이 오류로 바뀌면 sessionToken 이 가지 않아 그 대화는
+    // 어떤 도구도 못 쓴다. 그래서 규칙은 제목과 읽는 자리만 남기고, 그래도 안 되면 action 설명도 빼고 보낸다.
+    const rulesAsTitles = guidanceRulesAsTitles(workingRules, readFullHow)
+    for (const level of ['names', 'required']) {
+      for (const cardsBudgetBytes of [EGDESK_GUIDANCE_CARDS_BUDGET_BYTES, 0]) {
+        const response = buildGuidance(rulesAsTitles, fitGuidanceContextToBudget(context, { cardsBudgetBytes, listActionName }),
+          { actionsView: compactActionsForGuidance(catalog.list, level), actionsNote: buildGuidanceActionsNote(level) })
+        if (claudeToolResultBound(response) <= target) return response
+      }
+    }
+    // 그래도 못 든다(도구 수가 비정상으로 많은 경우). 아무것도 쓸데없이 깎지 않은 응답을 돌려주고, 한도 검사(호출하는 쪽)가 그대로 오류로 알리게 한다.
     return buildGuidance(fitRules(staticBudget), fitGuidanceContextToBudget(context, { cardsBudgetBytes: EGDESK_GUIDANCE_CARDS_BUDGET_BYTES, listActionName }))
   }
 

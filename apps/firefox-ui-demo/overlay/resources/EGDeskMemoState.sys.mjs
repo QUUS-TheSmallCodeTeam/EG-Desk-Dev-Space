@@ -181,6 +181,11 @@ function normLinks(raw, ownId) {
   return links;
 }
 
+function normFoldedSize(raw) {
+  const width = Math.round(Number(raw?.width)), height = Math.round(Number(raw?.height));
+  return width >= 12 && height >= 12 && width <= MEMO_LIMITS.coordinate && height <= MEMO_LIMITS.coordinate ? { width, height } : null;
+}
+
 // A memo from the screen or a saved Board. Lenient on restore (bad replies,
 // asks and links are dropped, an over-long body is cut) but a memo without an
 // id or a place is refused. The input is not mutated.
@@ -195,6 +200,8 @@ export function normalizeMemoRecord(raw, opts) {
   if (Number.isSafeInteger(raw.seq) && raw.seq > 0) memo.seq = raw.seq;
   memo.anchor = anchor;
   memo.expanded = raw.expanded === true;
+  const foldedSize = memo.expanded ? normFoldedSize(raw.foldedSize) : null;
+  if (foldedSize) memo.foldedSize = foldedSize;
   memo.author = normAuthor(raw.author) || { kind: 'user' };
   memo.text = sliceUtf16Safe(body(raw.text), MEMO_LIMITS.text);
   const revision = memoRevision(raw.revision);
@@ -333,6 +340,71 @@ export function memoTetherSegment(memoRect, targetRect, opts) {
   return { x1, y1, x2, y2, length: roundedLen, angle };
 }
 
+// Length of the segment a-b inside a rect; a line along the rect's edge counts as outside.
+function lengthInside(a, b, rect) {
+  const dx = b.x - a.x, dy = b.y - a.y;
+  let from = 0, to = 1;
+  for (const [start, delta, low, high] of [[a.x, dx, rect.x + 1, rect.x + rect.width - 1], [a.y, dy, rect.y + 1, rect.y + rect.height - 1]]) {
+    if (!delta) { if (start <= low || start >= high) return 0; continue; }
+    const t1 = (low - start) / delta, t2 = (high - start) / delta;
+    from = Math.max(from, Math.min(t1, t2));
+    to = Math.min(to, Math.max(t1, t2));
+  }
+  return to > from ? (to - from) * Math.hypot(dx, dy) : 0;
+}
+
+const TETHER_EDGE_STEPS = [0.1, 0.3, 0.5, 0.7, 0.9];
+const edgePoints = r => TETHER_EDGE_STEPS.flatMap(t => [
+  { x: r.x + r.width * t, y: r.y, flat: true }, { x: r.x + r.width * t, y: r.y + r.height, flat: true },
+  { x: r.x, y: r.y + r.height * t, flat: false }, { x: r.x + r.width, y: r.y + r.height * t, flat: false },
+]);
+// A line that leaves almost along an edge reads as part of that edge.
+const skims = (p, dx, dy) => Math.abs(p.flat ? dy : dx) < 0.35 * Math.hypot(dx, dy);
+
+// A line that shows only between two other cards says those two are linked. So both
+// ends sit where memo and window can be seen, nothing covers the line in between, and
+// it crosses as little of the other cards as possible. null: an end is fully covered.
+export function memoTetherRoute(memoRect, targetRect, cards = []) {
+  const base = memoTetherSegment(memoRect, targetRect);
+  if (!base) return null;
+  const z = rect => (finite(rect.zIndex) ? rect.zIndex : 0);
+  const left = Math.min(memoRect.x, targetRect.x), right = Math.max(memoRect.x + memoRect.width, targetRect.x + targetRect.width);
+  const top = Math.min(memoRect.y, targetRect.y), bottom = Math.max(memoRect.y + memoRect.height, targetRect.y + targetRect.height);
+  const near = cards.filter(r => validRect(r) && r.x < right && r.x + r.width > left && r.y < bottom && r.y + r.height > top);
+  const covered = (p, rect) => near.some(r => z(r) >= z(rect) && p.x > r.x && p.x < r.x + r.width && p.y > r.y && p.y < r.y + r.height);
+  const crossing = (a, b) => near.reduce((sum, r) => sum + lengthInside(a, b, r), 0);
+  const start = { x: base.x1, y: base.y1 }, end = { x: base.x2, y: base.y2 };
+  let best = null;
+  const consider = (a, b, bias) => {
+    const length = Math.hypot(b.x - a.x, b.y - a.y);
+    if (length < 8 || (best && length + bias >= best.cost)) return;
+    if (lengthInside(a, b, memoRect) || lengthInside(a, b, targetRect)) return;
+    const cost = length + bias + crossing(a, b) * 10;
+    if (!best || cost < best.cost) best = { a, b, cost };
+  };
+  const startSeen = !covered(start, memoRect), endSeen = !covered(end, targetRect);
+  if (startSeen && endSeen) {
+    consider(start, end, 0);
+    if (best && !crossing(start, end)) return { ...base, zIndex: z(memoRect) };
+  }
+  const starts = edgePoints(memoRect).filter(p => !covered(p, memoRect));
+  const ends = edgePoints(targetRect).filter(p => !covered(p, targetRect));
+  if (startSeen) starts.push(start);
+  if (endSeen) ends.push(end);
+  for (const a of starts) for (const b of ends) {
+    const dx = b.x - a.x, dy = b.y - a.y;
+    consider(a, b, 24 + (a !== start && skims(a, dx, dy) ? 9000 : 0) + (b !== end && skims(b, dx, dy) ? 9000 : 0));
+  }
+  if (!best) return null;
+  const { a, b } = best;
+  const over = near.filter(r => z(r) >= z(memoRect) && lengthInside(a, b, r) > 0).map(z);
+  return {
+    x1: round1(a.x), y1: round1(a.y), x2: round1(b.x), y2: round1(b.y), length: round1(Math.hypot(b.x - a.x, b.y - a.y)),
+    angle: Math.round(Math.atan2(b.y - a.y, b.x - a.x) * 18000 / Math.PI) / 100,
+    zIndex: over.length ? Math.max(...over) + 1 : z(memoRect),
+  };
+}
+
 // '답 기다리는 중' elapsed text for a pending ask. '' when the ask has no time.
 export function memoWaitLabel(askedAt, now = Date.now()) {
   if (msTime(askedAt) === null || !finite(now)) return '';
@@ -372,7 +444,15 @@ export function memoPosition(memo, cards = []) {
 // The frame the memo is drawn in. Folding is a view choice and leaves
 // updatedAt alone: the memo's content did not change.
 export function memoFrame(memo) {
-  return memo?.expanded === true ? MEMO_FRAME.expanded : MEMO_FRAME.folded;
+  return memo?.expanded === true ? MEMO_FRAME.expanded : memo?.foldedSize || MEMO_FRAME.folded;
+}
+
+// Kept while the memo is open, so folding gives back the size it was left at.
+export function keepFoldedSize(memo, size) {
+  const { foldedSize, ...rest } = memo;
+  const kept = memo.expanded === true ? normFoldedSize(size) : null;
+  const usual = kept?.width === MEMO_FRAME.folded.width && kept?.height === MEMO_FRAME.folded.height;
+  return kept && !usual ? { ...rest, foldedSize: kept } : foldedSize ? rest : memo;
 }
 
 export function setMemoExpanded(memo, expanded) {
@@ -462,10 +542,18 @@ export function memoAskDraft(memo, opts) {
   return draft;
 }
 
+// What a memo is called: its first line with words in it, as a person would point at a slip of paper. Nothing is stored; a memo with
+// nothing written on it keeps its number. The number stays in the record and in the text sent to the engine.
+export function memoName(memo, max = 40) {
+  const line = String(memo?.text || '').split('\n').map(s => s.replace(/^\s*(?:#{1,6}\s+|[-*•]\s+)/, '').replace(/\s+/g, ' ').trim()).find(Boolean);
+  if (!line) return memo?.seq ? `메모 #${memo.seq}` : '메모';
+  return line.length > max ? `${sliceUtf16Safe(line, max - 1).trimEnd()}…` : line;
+}
+
 // Lane n-memo2: the Chat bubble of a memo question, as a person reads it. The first line of memoAskDraft
-// ("[메모 #1 · memo-…]") carries the record id, which means nothing on screen; shown as "메모 #1". Display only:
-// the stored message and the text sent to the engine keep the id. Any other text comes back unchanged.
-const MEMO_ASK_HEAD = /^\[(메모(?: #\d+)?) · [A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\](?=\n|$)/;
+// ("[메모 #1 · memo-…]") carries the record id and a number no memo shows any more; shown as "메모", with the memo's own words under it. Display only:
+// the stored message and the text sent to the engine keep both. Any other text comes back unchanged.
+const MEMO_ASK_HEAD = /^\[(메모)(?: #\d+)? · [A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\](?=\n|$)/;
 export function memoAskDisplayText(text) {
   return typeof text === 'string' ? text.replace(MEMO_ASK_HEAD, '$1') : text;
 }

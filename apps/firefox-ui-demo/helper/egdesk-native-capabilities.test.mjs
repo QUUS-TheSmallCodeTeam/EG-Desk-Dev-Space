@@ -259,9 +259,10 @@ test('combined startup reaches readiness only with both model and memory proofs'
   assert.equal(stopped, 1)
 })
 
-test('production spawn uses the validated argv without a shell and proves config before chat readiness', async () => {
+test('production spawn passes the validated argv on as it is and proves config before chat readiness', async () => {
   const source = await readFile(new URL('./codex-bridge-server.mjs', import.meta.url), 'utf8')
-  assert.ok(source.includes('spawn(executable, appServerLaunch.args, {'))
+  // The arguments reach the engine one by one ($@), never as shell text (helper/egdesk-engine-ends-with-bridge.test.mjs).
+  assert.ok(source.includes('const start = engineEndingWithBridge(executable, appServerLaunch.args)\n  const child = spawn(start.command, start.args, {'))
   assert.ok(source.includes('shell: false'))
   assert.ok(source.includes('qaReady: slot => slotReadiness.qaReady(slot)'))
   assert.ok(source.includes('qaReadOnly: nativeCapabilities.qaReadOnly, ready: appServerReady'))

@@ -62,6 +62,10 @@ test('D-B3: a grant lives for the conversation and ends on card, account or site
   assert.deepEqual(state(binding('https://checkout.pay.test/'), { sites: new Set(['pay.test']) }), { valid: true, reason: 'valid' }, 'an allowed site')
   assert.deepEqual(state(binding('https://elsewhere.test/')), { valid: false, reason: 'site-changed' })
   assert.deepEqual(state(binding('about:blank')), { valid: false, reason: 'site-changed' })
+  assert.deepEqual(state(binding('http://shop.example.test/cart')), { valid: false, reason: 'site-changed' }, 'allowed on https, now http')
+  assert.deepEqual(state(binding('https://shop.example.test:8443/cart')), { valid: false, reason: 'site-changed' }, 'another port may be another program')
+  assert.deepEqual(state(binding('http://checkout.pay.test/'), { sites: new Set(['pay.test']) }), { valid: false, reason: 'site-changed' }, 'http is asked again on an allowed site too')
+  assert.deepEqual(state(binding('https://checkout.pay.test:8443/'), { sites: new Set(['pay.test']) }), { valid: false, reason: 'site-changed' }, 'the question named no port')
   assert.deepEqual(state(binding('https://shop.example.test/cart', { cardEpoch: 'epoch-2' })), { valid: false, reason: 'card-changed' })
   assert.deepEqual(state(binding('https://shop.example.test/cart', { accountId: 'other' })), { valid: false, reason: 'account-changed' })
   assert.deepEqual(state(binding('https://shop.example.test/cart', { authorityEpoch: 2 })), { valid: false, reason: 'account-changed' })
@@ -71,6 +75,23 @@ test('D-B3: a grant lives for the conversation and ends on card, account or site
   assert.deepEqual(browserGrantState(grant, binding(), { now: now + BROWSER_GRANT_IDLE_MS + 1, siteForHost: eTLD }), { valid: false, reason: 'idle' })
   assert.deepEqual(browserGrantState({ ...grant, lastUsedAt: now + BROWSER_GRANT_IDLE_MS }, binding(), { now: now + BROWSER_GRANT_IDLE_MS + 1, siteForHost: eTLD }),
     { valid: true, reason: 'valid' }, 'a run that used the grant keeps it alive')
+})
+
+test('the port and https a grant was made on are part of it; http that becomes https keeps it', () => {
+  const given = url => browserGrantRecord({ clientThreadId: 'thread-1', cardId: 'card-1', current: binding(url), now: 1000, siteForHost: eTLD })
+  const holds = (from, to, sites) => browserGrantState(given(from), binding(to), { now: 1000, siteForHost: eTLD, sites }).valid
+  assert.deepEqual(['http://a.example.test/', 'https://a.example.test:8443/', 'http://127.0.0.1:18181/'].map(url => { const g = given(url); return [g.site, g.secure, g.port] }),
+    [['example.test', false, ''], ['example.test', true, '8443'], ['http://127.0.0.1:18181', false, '18181']])
+  assert.equal(holds('http://a.example.test/', 'https://a.example.test/'), true)
+  assert.equal(holds('http://a.example.test/', 'http://b.example.test/'), true)
+  assert.equal(holds('http://a.example.test:8080/', 'https://a.example.test/'), false)
+  assert.equal(holds('https://a.example.test:8443/', 'https://b.example.test:8443/x'), true)
+  assert.equal(holds('https://a.example.test:8443/', 'https://a.example.test/'), false)
+  assert.equal(holds('http://127.0.0.1:18181/', 'http://127.0.0.1:18181/b'), true)
+  assert.equal(holds('http://127.0.0.1:18181/', 'http://127.0.0.1:18182/'), false)
+  for (const url of ['http://a.example.test/', 'https://a.example.test:8443/x', 'http://127.0.0.1:18181/y', 'https://example.test/']) {
+    assert.equal(holds(url, Grant.browserGrantAddress(given(url))), true, `its own address: ${url}`)
+  }
 })
 
 test('D-B2: a Card the Agent opened records its origin and inherits the permission; nothing is recorded without a site', () => {

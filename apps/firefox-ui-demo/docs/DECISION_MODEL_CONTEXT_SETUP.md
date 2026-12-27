@@ -14,7 +14,7 @@
 | 계획이 완료·취소됐다는 보고인가, 가정 분기를 어디서 시작하나 | 결정 모델 |
 | 답변 문장, 시뮬레이션 서술, 검색어·입력 문장, 버튼을 누른 뒤 기대 효과(postcondition) | 추론 모델(Codex/Claude) |
 
-- 결정 모델: OpenAI Decisions API(`POST /v1/decisions`, `gpt-6-luna` 전용). predicate·choice·score만 반환하고 문장·인자를 만들지 않는다.
+- 결정 모델: 코드 기본 제공자는 OpenAI Decisions API(`POST /v1/decisions`, `gpt-6-luna`)이며, `EGDESK_DECISION_PROVIDER=gemini` 설정 시 Gemini(`gemini-decision-2`)로 전환할 수 있다(`EGDESK_DECISION_PROVIDER_AUTO`·`EGDESK_DECISION_FALLBACK` 기본 꺼짐). 두 제공자 모두 predicate·choice·score만 반환하고 문장·인자를 만들지 않는다.
 - 확률은 실행 권한이 아니다. 실행 가능 여부는 기존 `classifyAction`·URL 정책·카드 권한·revision 검사가 정한다.
 - 결정 호출이 실패하면 지금 방식(추론 모델이 직접 도구 호출)으로 돌아간다.
 - 키·크레딧(2026-11 기준): ChatGPT Pro($100/$200/$500)·Business 좌석의 API 크레딧이 연결한 API 조직의 project key에 적용된다. Plus는 대상 아님. API 키로 쓰는 Codex는 크레딧 대상 아님.
@@ -97,9 +97,9 @@
 <a id="session-topic-tree"></a>
 ### 같은 세션에서 어느 대화를 이어가는가 (태화 Decision Model 원안(원문 명칭 Jev)과 로컬 구현의 대응)
 
-**원출처.** 태화트랜스 Codex 대화 「jev 문서인가 skill인가 설치해줘. 전역으로」, 스레드 `01a0c300-c2c1-7b60-83de-34d730e68544` (2026-09-21 시작, 이하 KST). 9/24 00:10 사용자는 대화쌍을 늘려 ‘이어지는가’를 묻는 초기안을 냈다. 9/26 20:50에는 세부 문제 해결에 필요한 결정과 작업 분할의 **수직 구조**가 있어야 큰 목적을 놓치지 않는다고 했다. 10/1 09:54에는 그 구조로 실제 과거 대화를 복원하는 단계가 **문서 본문 판정보다 먼저**라고 바로잡았다. 10/2 22:10·22:24에는 단위를 스레드·턴·토픽·서브토픽·자료로 나누고, “T sub n 이 들어올때마다 그 T sub n 이 배정되는 토픽을 그냥 찾는거잖아”라고 정리했다. 저장소의 [Jev 브레인스토밍](../../../ideas/brainstorming/DECISION_MODEL_INTEGRATION_SUGGESTIONS.md)은 별도 문서다.
+**원출처.** 2026년 9월 21일에 시작한 설계 대화(이하 KST). 9/24 00:10 사용자는 대화쌍을 늘려 ‘이어지는가’를 묻는 초기안을 냈다. 9/26 20:50에는 세부 문제 해결에 필요한 결정과 작업 분할의 **수직 구조**가 있어야 큰 목적을 놓치지 않는다고 했다. 10/1 09:54에는 그 구조로 실제 과거 대화를 복원하는 단계가 **문서 본문 판정보다 먼저**라고 바로잡았다. 10/2 22:10·22:24에는 단위를 스레드·턴·토픽·서브토픽·자료로 나누고, “T sub n 이 들어올때마다 그 T sub n 이 배정되는 토픽을 그냥 찾는거잖아”라고 정리했다. 저장소의 [Jev 브레인스토밍](../../../ideas/brainstorming/DECISION_MODEL_INTEGRATION_SUGGESTIONS.md)은 별도 문서다.
 
-**원문의 예시.** 10/5 21:20에 당시 어시스턴트가 설명한 **기대 배정**이다. `T31`에서 대화가 온톨로지 리더 Hook으로 문서 탐색 시간을 줄이자는 목적으로 시작했다. `T70–71`은 장비 Hook 문제와 확인, `T72–74`는 그 과정에서 검사할 계정 범위를 정정한 대화다. `T75`에서 사용자가 “jev hook 흐름 정리해줘봐”라고 하면 마지막 계정 이야기의 연장도, 별개 새 토픽도 아니다. `T31`의 토픽으로 돌아가되 `T70–74`의 결정 경위를 함께 쓴다. 두 끝점만 남기면 설명에 왜 검사 범위가 바뀌었는지가 빠진다. 다른 형제 토픽까지 일괄 첨부하는 것도 아니다.
+**원문의 예시.** 10/5 21:20에 당시 어시스턴트가 설명한 **기대 배정**이다. `T31`에서 대화가 온톨로지 리더 Hook으로 문서 탐색 시간을 줄이자는 목적으로 시작했다. `T70-71`은 장비 Hook 문제와 확인, `T72-74`는 그 과정에서 검사할 계정 범위를 정정한 대화다. `T75`에서 사용자가 “jev hook 흐름 정리해줘봐”라고 하면 마지막 계정 이야기의 연장도, 별개 새 토픽도 아니다. `T31`의 토픽으로 돌아가되 `T70-74`의 결정 경위를 함께 쓴다. 두 끝점만 남기면 설명에 왜 검사 범위가 바뀌었는지가 빠진다. 다른 형제 토픽까지 일괄 첨부하는 것도 아니다.
 
 **당시 어디까지 됐나.** 9/27의 과거 재생에 대해 당시 어시스턴트는 72쌍 중 54쌍을 골랐고 부모 관계도 저장했다고 보고했다. 10/1 10:16에 같은 어시스턴트는 그 관계로 누락된 하위 대화를 되살리지는 않았다고 명시했다. 10/5 설명은 이를 보완하는 이상안이다. 54는 정답 수나 정확도가 아니며 재생은 실사용 자동 Hook 또는 EG-Desk 시험이 아니다.
 
@@ -179,7 +179,7 @@
 | 일반 Chat | `off`는 Decisions를 부르지 않는다. 별도 키가 있을 때 `advisory`는 메시지·후보로 외부 선별 후 기록만, `on`은 허용된 선택 자료를 답변 입력에 붙일 수 있다. 제한된 턴은 이 경로를 쓰지 않는다. | `helper/codex-chat-runtime.mjs`, `helper/egdesk-decision-candidates.mjs` |
 | 일반 Codex Agent DM 주제 기억 | 같은 방·수신자에 대한 별도 전송/보존 허용 뒤부터 새 턴만 배정한다. 선택한 경로는 구독 Agent 입력에 더한다. | `helper/egdesk-session-topic.mjs`, `helper/egdesk-memory-evidence.mjs`, `helper/codex-chat-runtime.mjs` |
 | 브라우저 | 키와 `on`이 있고 해당 실행의 Browser 상호작용이 허용된 경우에만 `egdesk_browser_reflex`를 제공한다. 도구가 보인다고 행동 승인이나 성공 보장이 생기지 않는다. | `helper/codex-bridge-server.mjs`, `helper/codex-browser-tool-provider.mjs` |
-| 키 보관·설정 | `[설정] → [계정] → [결정 모델 · OpenAI Decisions]`. 키를 확인할 때 외부 요청을 하며 보관은 다른 로그인·번들과 분리한다. 사용량 표시는 결제 확인이 아니다. | `helper/egdesk-decision-http.mjs`, `overlay/resources/EGDeskAccountSettingsView.sys.mjs` |
+| 키 보관·설정 | `[설정] → [계정] → [결정 모델]`. 제목에는 지금 묻는 회사 이름이 붙는다(`OpenAI Decisions` 또는 `Gemini`). 키를 확인할 때 외부 요청을 하며 보관은 다른 로그인·번들과 분리한다. 생김새로 다른 회사 것임이 분명한 키는 보내지 않고 어느 칸에 넣을지 말한다. 사용량 표시는 결제 확인이 아니다. | `helper/egdesk-decision-http.mjs`, `overlay/resources/EGDeskAccountSettingsView.sys.mjs` |
 | 시뮬레이션 | 분기 기준·저장 의사·시간선 전이 함수를 직접 시험할 수 있지만, 일반 사용자가 이 판단을 소비해 가정 분기를 생성·승격하는 화면은 연결되지 않았다. 실제 대화 포크는 별도 기능이다. | `helper/egdesk-context-setup.mjs` |
 
 ## 5. Owner 결정이 필요한 것
@@ -316,7 +316,7 @@ node --test apps/firefox-ui-demo/helper/egdesk-memory*.test.mjs
 
 ## 라운드 l: 제공자별 기준값, 대체 호출, 비교 틀, 설정 화면 (플래그 모두 기본 꺼짐, 2026-12-01)
 
-실제 앱의 결정 모델은 Gemini Decision 1(무료 키, 사용자 결정으로 데이터 조건을 알고 쓴다)이고, OpenAI는 대체용이다. 아래는 모두 플래그 뒤에 있고, 꺼짐이면 이전과 같다. 과거 라운드 l 플래그 목록(`ROUND_L_FLAGS.md`)은 Git 이력에 보존된다.
+라운드 l(2026-12-01) 당시 운영·시험 구성에서는 Gemini Decision(무료 키, 사용자 결정으로 데이터 조건을 알고 사용)을 주 제공자로, OpenAI를 대체용으로 설정해 검증했다. 실제 코드 기본값(`helper/egdesk-decision-client.mjs`)은 제공자 `openai`(`gpt-6-luna`)이고 `EGDESK_DECISION_PROVIDER_AUTO`·`EGDESK_DECISION_FALLBACK` 모두 기본 꺼짐이며, Gemini(`gemini-decision-2`)는 `EGDESK_DECISION_PROVIDER=gemini`(또는 자동·대체 플래그)로 선택 전환한다. 아래는 모두 플래그 뒤에 있고, 꺼짐이면 이전과 같다. 과거 라운드 l 플래그 목록(`ROUND_L_FLAGS.md`)은 Git 이력에 보존된다.
 
 - **제공자별 기준값과 대체 호출(L102, `EGDESK_DECISION_FALLBACK`).** 주 제공자(Gemini)가 한도·연결·시간 초과·키 오류로 실패하면 같은 질문을 다른 제공자에 한 번 더 묻는다(그 제공자 키가 저장된 때만). 제공자마다 기준값 표 전체(`PROVIDER_SETTINGS`)와 쓰지 않을 판단 종류(`rest`)를 따로 둔다. Gemini 표는 지금까지의 값 그대로이고, OpenAI 표는 아직 재지 않은 보수적 초기값이다. 호출하는 쪽은 기존 공용 기준표로 답을 읽으므로, 다른 제공자의 답은 그 제공자 자신의 기준과 같은 판정이 나오도록 구간별 선형 사상으로 다시 표현한다(`calibrateAnswers`). 호출하는 쪽 코드는 바꾸지 않았다. 분당 한도는 그 한 번만 대체하고, 하루 한도·사용 한도는 00:00 KST(또는 응답이 알려 준 시각)까지 대체로 묶는다. 대체 중에는 MemBrain 제안 종류(`membrain_plan`, `membrain_structure`, `membrain_create`, `membrain_facts`)를 쉰다. 쓸 수 있는 대체가 없으면 원래 오류가 그대로 올라가고 호출자는 결정 맥락 없이 간다. 제공자 키에 묶인 범위 이력 허가(`authorizeDispatch`)는 다른 제공자로 보내지 않는다(`evidence_unavailable`).
 - **만들기 판단의 기준값과 이름(L110).** 만들기 질문(`statement`, `subject`)과 시점 질문(`time_presence`~`time_day`)은 판단 종류 `membrain_create`로, 사실 메모 질문은 `membrain_facts`로 센다. 만들기 판단은 OpenAI 쪽에서 쉬게 두었고(Gemini만 쓴다), 비교 틀의 기본 기준도 이 값으로 맞췄다.
@@ -433,7 +433,7 @@ int/j 이후 int/k까지(라운드 k 레인 L75~L99 커밋)가 더한 *_TEXT, *_
 
 | 상수 | 키 | 문구 |
 |---|---|---|
-| CLAUDE_FORK_EPHEMERAL_TEXTS | `CLAUDE_FORK_EPHEMERAL_TEXTS.ended` | 이 일회성 대화는 Claude 프로세스가 끝나 이어갈 수 없습니다. 앱을 닫았거나 모델·추론 강도를 바꿨거나 동시에 열 수 있는 수를 넘으면 끝납니다. 이 화면의 내용은 남아 있으니, 새 대화를 열어 이어서 질문해 주세요. |
+| CLAUDE_FORK_EPHEMERAL_TEXTS | `CLAUDE_FORK_EPHEMERAL_TEXTS.ended` | 이 일회성 대화는 Claude 프로세스가 끝나 이어갈 수 없습니다. 앱을 닫거나 모델·추론 강도를 바꾸면 끝납니다. 이 화면의 내용은 남아 있으니, 새 대화를 열어 이어서 질문해 주세요. |
 | SEND_ERROR_TEXT | `SEND_ERROR_TEXT.BOARD_AGENT_ENGINE_MISMATCH` | 이 Agent는 Codex 엔진으로 저장되어 있어 Claude Board에서 부를 수 없습니다. Agent의 답할 엔진을 Claude로 바꾸거나 Codex Board에서 불러 주세요. |
 | BRIDGE_ERROR_TEXTS | `BRIDGE_ERROR_TEXTS.NATIVE_CWD_UNVERIFIED` | 이 대화를 시작한 작업 폴더가 기록되지 않아 안전하게 이어갈 수 없습니다. 새 대화로 시작해 주세요. |
 | BRIDGE_ERROR_TEXTS | `BRIDGE_ERROR_TEXTS.CWD_CHANGE_UNSUPPORTED` | Claude 대화는 시작한 폴더를 바꿀 수 없습니다. 다른 폴더에서는 새 대화로 시작해 주세요. |

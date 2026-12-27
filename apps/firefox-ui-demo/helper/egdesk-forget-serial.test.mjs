@@ -37,7 +37,7 @@ function memoryFixture(fault) {
       },
     },
     runs: new Map(), heartbeats: new Map(), heartbeatThreads: new Map(), deletedConversations: new Set(),
-    postedInstead: new Set(), stoppedCommands: new Map(), carriedInRun: new Map(), turnMemoryNoted: new Set(),
+    postedInstead: new Set(), stoppedCommands: new Map(), untoldCommands: new Map(), carriedInRun: new Map(), turnMemoryNoted: new Set(),
     turnMemoryDelivered: new Map(), contextDelivered: new Map(), turnMemoryShadow: new Map(), turnMemoryLatest: new Map(),
     conversationForgetters: new Map([
       ['pending_readings', () => { step('pending_readings'); const n = pending; pending = 0; return n }],

@@ -1,7 +1,8 @@
 import { engineWaitOptionsFromEnv } from './egdesk-engine-wait-status.mjs'
 import { stallConfigFromEnv } from './egdesk-engine-stall.mjs'
 import { registerConversationForgetters } from './egdesk-conversation-forgetters.mjs'
-import { createServer } from 'node:http'
+import { createChatPictureHttpHandler, createChatPictures } from './egdesk-chat-picture.mjs'
+import { createServer as createHttpServer } from 'node:http'
 import { spawn } from 'node:child_process'
 import { writeSync } from 'node:fs' // round 20261215 EXITFIX: graceful-exit watchdog log (flag on only)
 import { fingerprintNativeExecutable } from './codex-native-schema-probe.mjs'
@@ -24,9 +25,16 @@ import { createCodexBrowserToolProvider } from './codex-browser-tool-provider.mj
 import { fixtureBrowserQaFromEnv } from './codex-browser-fixture-qa.mjs'
 import { classifyPublicToolError } from './codex-tool-errors.mjs'
 import { extractErrorText } from './egdesk-error-text.mjs'
-import { createScreenSnapshotHttp, createScreenSnapshotStore } from './egdesk-screen-snapshot.mjs'
+import {
+  collectTransitiveDroppedCanvasIds,
+  createScreenSnapshotHttp,
+  createScreenSnapshotStore,
+  entryMatchesDroppedCanvasIds,
+  isPrivateOrOpaqueCanvasEntry,
+  normalizeCanvasRefId,
+} from './egdesk-screen-snapshot.mjs'
 import { createAccountAccessTracker, createChatHttpHandler, createComputerControlHttpHandler, createRateLimitSync, createReconnectBackoff, extractVisualBriefCanvasContext, guardBridgeRequest, guardBridgeRoute, readJsonBody, sendJson, setBridgeCors } from './codex-bridge-http.mjs'
-import { bridgeBuildState, expectedOverlayBuild, startBridgeBuild, startDeferredBridgeBuild, waitForBridgeBuild } from './egdesk-bridge-build.mjs'
+import { bridgeBuildState, bridgeFolderId, expectedOverlayBuild, startBridgeBuild, startDeferredBridgeBuild, waitForBridgeBuild } from './egdesk-bridge-build.mjs'
 import { createInheritedMcpSync } from './codex-inherited-mcp.mjs'
 import { BoundedSseClient, formatSseFrame } from './codex-bridge-sse.mjs'
 import { TerminalSessionRegistry } from './terminal-sessions.mjs'
@@ -50,8 +58,10 @@ import { openDeskStore } from './egdesk-desk-store.mjs'
 import { openBridgeSettings } from './egdesk-bridge-settings.mjs'
 import { DECISION_PROVIDERS, createDecisionBudget, createDecisionClient, decisionProviderFromEnv, decisionTopicRecipient } from './egdesk-decision-client.mjs'
 import { decisionCallLogFromEnv, recordDecisionCalls } from './egdesk-decision-call-log.mjs' // u4
+import { oneTimeRequest } from './egdesk-one-time-egress.mjs'
 import { createFallbackDecisionClient, decisionFallbackEnabled, stampCalibrationProvider } from './egdesk-decision-provider-fallback.mjs' // round l (L102)
 import { createDecisionTransport } from './egdesk-decision-transport.mjs'
+import { createDecisionRelayHttpHandler, decisionRelayEnabled } from './egdesk-decision-relay.mjs'
 import { createDecisionActivity, createDecisionWarmup, warmupConfigFromEnv } from './egdesk-decision-warmup.mjs'
 import { createGeminiTierCredentialStore, openDecisionCredentialStore, validDecisionApiKey } from './egdesk-decision-credential.mjs'
 import { createDecisionProviderUi, decisionProviderUiEnabled } from './egdesk-decision-provider-ui.mjs'
@@ -65,6 +75,8 @@ import { procedureFlagOn } from './egdesk-browser-procedure.mjs'
 import { createProcedureService } from './egdesk-browser-procedure-service.mjs'
 import { createAgentWikiRuntime, createAgentWikiHttpHandler } from './agent-wiki-runtime.mjs'
 import { createProcedureHttp } from './egdesk-browser-procedure-http.mjs'
+import { procedureAutoOn } from './egdesk-browser-procedure-auto-store.mjs'
+import { createRecordingDrafts } from './egdesk-recording-to-procedure.mjs'
 import { PROCEDURE_TALK_TOOL_NOTE, createProcedureTalk, procedureTalkOn } from './egdesk-procedure-talk.mjs'
 import { openDiskActJournal } from './egdesk-browser-procedure-disk-journal.mjs'
 import { PERSONAL_FLAGS_FILE, applyPersonalFlags, describePersonalFlags } from './egdesk-personal-flags.mjs'
@@ -72,6 +84,7 @@ import { openDecisionBudgetStore } from './egdesk-decision-budget-store.mjs'
 import { openCalibrationLog } from './egdesk-decision-calibration-log.mjs'
 import { openBriefingBindings } from './egdesk-briefing-bindings.mjs'
 import { createWikiAdapter, openWikiWrites } from './egdesk-wiki-adapter.mjs'
+import { createWikiAgentMemory, directAgentOf, wikiAgentReadOn, wikiOfEveryAgent } from './egdesk-wiki-agent-read.mjs'
 import { createNunchiConfig } from './egdesk-nunchi-runtime.mjs'
 import { resolveBridgePorts, appServerWsUrl } from './egdesk-bridge-ports.mjs'
 import { createUserGuidanceHttpHandler } from './egdesk-user-guidance.mjs'
@@ -114,12 +127,16 @@ import { createClaudeReaderEvidence } from './egdesk-claude-capacity.mjs'
 import { createClaudeProcessBudget } from './egdesk-claude-limits.mjs'
 import { ContextRuntime } from './egdesk-context-runtime.mjs'
 import { createContextHttpHandler } from './egdesk-context-http.mjs'
-import { buildCodexAppServerLaunch, cleanupActiveAsyncProbesSync, createNativeCapabilityCache, inspectNativeCapabilities, inspectNativeCapabilitiesAsync, preflightOwnedAppServer, resolveCodexExecutable, NATIVE_SCHEMA_VERSION } from './egdesk-native-capabilities.mjs'
+import { buildCodexAppServerLaunch, capabilitiesOf, cleanupActiveAsyncProbesSync, createNativeCapabilityCache, engineEndingWithBridge, inspectNativeCapabilities, inspectNativeCapabilitiesAsync, preflightOwnedAppServer, recheckUnfinishedCapabilities, resolveCodexExecutable, NATIVE_SCHEMA_VERSION } from './egdesk-native-capabilities.mjs'
 import { createSlotReadiness, isProfileSlot } from './egdesk-slot-readiness.mjs'
 import { browserSchemaReady } from './egdesk-claude-browser-route.mjs' // u5 (U19): a Claude turn's Browser tools are judged by Claude's readiness, not the Codex slot's
 import { createProfileReaders } from './egdesk-profile-readers.mjs'
 import { createProfileAccessFailures } from './egdesk-profile-access.mjs'
 import { createEGDeskFileMount, requireEGDeskNodeRuntime } from './egdesk-file-mount.mjs'
+import { agentMultiSearchOn, agentProjectsOn, agentSidePlaceOn } from './egdesk-file-http.mjs'
+import { boardMultiCollabOn } from './egdesk-board-multi-collab.mjs'
+import { agentRemindersOn, createAgentReminderService } from './egdesk-agent-reminders.mjs'
+import { createAgentReminderHttpHandler } from './egdesk-agent-reminder-http.mjs'
 import { createSystemResourceMonitor } from './system-resource-monitor.mjs'
 import { createResourceUtilizationHttpHandler } from './resource-utilization.mjs'
 import {
@@ -131,9 +148,11 @@ import {
 } from './resource-utilization.mjs'
 import { createLocalCapacity } from './egdesk-local-capacity.mjs'
 import { WORKFLOW_OWNER, openWorkflowRuntime } from './egdesk-workflow-runtime.mjs'
+import { describeOpenBrowserAwaits } from './egdesk-await-router.mjs'
 import { createPlanToolProvider } from './egdesk-plan-tool-provider.mjs'
 import { createAnnotationToolProvider } from './egdesk-annotation-tool-provider.mjs'
 import { openOntologyStore } from './egdesk-ontology-store.mjs'
+import { createWikiReader } from './egdesk-ontology-wiki-reader.mjs'
 import { createMembrainOntology } from './egdesk-membrain-ontology.mjs'
 import { createTalkResults, talkResultsOn } from './egdesk-talk-results.mjs'
 import { createSettingsTalk } from './egdesk-chat-settings-talk.mjs'
@@ -150,6 +169,8 @@ import { seedScopeFromEnv } from './egdesk-ontology-seed-scope.mjs'
 import { createDreamCandidateSelector, createDreamGate } from './egdesk-membrain-dream-gate.mjs'
 import { committedLabels } from './egdesk-host-compaction.mjs'
 import { createDream, DREAM_QUESTION_TEXT } from './egdesk-membrain-dream.mjs'
+import { memoryUpkeepOn } from './egdesk-memory-expiry.mjs'
+import { createMemoryUpkeep, followConnectedFolders } from './egdesk-memory-upkeep.mjs'
 import { TURN_READ_FLAG, createOntologyTurnRead } from './egdesk-ontology-turn-read.mjs'
 import { agentScopeOn } from './egdesk-ontology-agent-scope.mjs'
 import { createOntologyHttpHandler, ontologyHealth, openBoundOntologyStore, ontologyStoragePaths, readOntologyProfileBinding } from './egdesk-ontology-http.mjs'
@@ -319,7 +340,7 @@ catch { console.error('[egdesk-codex-bridge] ontology profile binding unavailabl
 function ensureOntologyStore() {
   if (!ontologyBinding || ontologyStore) return ontologyStore
   try {
-    ontologyStore = openBoundOntologyStore({ binding: ontologyBinding, dataDir, openStore: openOntologyStore, seedScope: seedScopeFromEnv() })
+    ontologyStore = openBoundOntologyStore({ binding: ontologyBinding, dataDir, openStore: options => openOntologyStore({ ...options, correctedValues: () => process.env.EGDESK_MEMBRAIN_CONFLICT === 'on' && process.env.EGDESK_MEMBRAIN_CORRECTED_VALUES === 'on' }), seedScope: seedScopeFromEnv() })
   } catch {
     console.error('[egdesk-codex-bridge] ontology storage unavailable; original data retained')
   }
@@ -344,7 +365,9 @@ try {
 let profileStore = null
 let profileStoreError = null
 try {
-  profileStore = openProfileStore({ dataDir: path.join(dataDir, 'chat'), ownerHash: 'local-desktop-v1' })
+  // Flag EGDESK_BOARD_MULTI_COLLAB (default off): an Agent may be saved with the Antigravity engine too.
+  if (boardMultiCollabOn()) profileStore = openProfileStore({ dataDir: path.join(dataDir, 'chat'), ownerHash: 'local-desktop-v1', antigravityProfiles: true })
+  else profileStore = openProfileStore({ dataDir: path.join(dataDir, 'chat'), ownerHash: 'local-desktop-v1' })
   profileStore.seedTemplates()
 } catch (error) {
   profileStoreError = publicText(extractErrorText(error), 1000) || 'Local profile storage failed to open'
@@ -423,16 +446,18 @@ const decisionClientBase = !decisionFallbackOn ? decisionMainClient : createFall
 // u4: developer flag EGDESK_DECISION_CALL_LOG=on (default off): every decision call is noted as a closed row (kind, start/end ms, input and cached tokens, outcome) around THE client; off, this is the client itself
 const decisionCallLog = decisionCallLogFromEnv(process.env)
 const decisionClient = recordDecisionCalls(decisionClientBase, decisionCallLog)
+// For a request whose screen named one company before the person said yes: the main provider alone, never the other one (fallback).
+const decisionNamedClient = recordDecisionCalls(decisionMainClient, decisionCallLog)
 // Round o (fixready): the same two facts modeGatedClient checks; the by-talk flows apply nothing while this is false.
 const decisionUsable = () => { try { const mode = bridgeSettings.decisionContext.mode; return (mode === 'on' || mode === 'advisory') && decisionConfigured() === true } catch { return false } }
 // Wave 46: foreground visual audit (`POST /v1/desk/visual-audit`) decision client resolver.
 // Uses the active configured decision client when configured; otherwise lazily resolves a
 // Gemini Decision 2 (`gemini-decision-2`) client when a Gemini key is present in settings or
-// GEMINI_API_KEY (without flipping global default-off provider flags). Respects explicit user
-// `bridgeSettings.decisionContext === 'off'` unless forced.
+// GEMINI_API_KEY (without flipping global default-off provider flags). Only 'on' ('사용')
+// sends visual audit requests outside; 'off' (or never chosen) and 'advisory' ('기록만') send nothing.
 let visualAuditGeminiStore = null
 let visualAuditGeminiClient = null
-function readVisualAuditGeminiKey() {
+function readSavedGeminiKey() {
   if (decisionGeminiTierOn && geminiTierStore) return geminiTierStore.getApiKey()
   if (decisionOtherStore && decisionOtherProvider === 'gemini') {
     const otherKey = decisionOtherStore.getApiKey()
@@ -447,24 +472,30 @@ function readVisualAuditGeminiKey() {
       keyFilePriority: decisionProviderUiOn,
     })
   }
-  const storeKey = visualAuditGeminiStore.getApiKey()
-  if (storeKey) return storeKey
+  return visualAuditGeminiStore.getApiKey()
+}
+function readVisualAuditGeminiKey() {
+  const savedKey = readSavedGeminiKey()
+  if (savedKey) return savedKey
   if (!decisionGeminiTierOn && typeof process.env.GEMINI_API_KEY === 'string') {
     const envKey = process.env.GEMINI_API_KEY.trim()
     if (validDecisionApiKey(envKey)) return envKey
   }
   return null
 }
-function isVisualAuditDecisionExplicitlyOff() {
+function isVisualAuditDecisionOff() {
   try {
-    return bridgeSettings.decisionContext?.saved === true && bridgeSettings.decisionContext?.mode === 'off'
+    return bridgeSettings.decisionContext.mode !== 'on'
   } catch {
-    return false
+    return true
   }
 }
-function resolveVisualAuditDecisionClient({ force = false } = {}) {
-  if (!force && isVisualAuditDecisionExplicitlyOff()) return null
+function resolveVisualAuditDecisionClient() {
+  if (isVisualAuditDecisionOff()) return null
   if (decisionConfigured()) return decisionClient
+  return resolveGeminiOnlyDecisionClient()
+}
+function resolveGeminiOnlyDecisionClient() {
   if (readVisualAuditGeminiKey() === null) return null
   if (!visualAuditGeminiClient) {
     const baseGeminiClient = createDecisionClient({
@@ -488,6 +519,15 @@ function resolveVisualAuditDecisionClient({ force = false } = {}) {
 // Developer-only flag EGDESK_TALK_JUDGMENT_LOG=on (default off, round p lane TALKQA; not a capability): every talk flow below gets a `log` callback that writes one closed stderr line per judgment (helper/egdesk-qa-talk-log.mjs). Off: no callback, no wrapper.
 const qaTalkOpt = qaTalkLogOn() ? { log: createQaTalkLog() } : {}
 const modeGatedClient = (client, gate) => (qaTalkLogOn() ? qaTimedClient(modeGatedClientBase(client, gate)) : modeGatedClientBase(client, gate))
+// The dev-wiki relay's thresholds were measured with gemini-decision-2, so it asks Gemini or nobody: the main client when that is the provider, else the Gemini-only client above.
+// Either way with a key the person saved in EG-Desk (the Gemini-only client reads it first); one that is only in GEMINI_API_KEY is for the visual audit, not for other programs.
+function resolveDecisionRelayClient() {
+  if (decisionProvider !== 'gemini') return readSavedGeminiKey() ? resolveGeminiOnlyDecisionClient() : null
+  return decisionCredentials.getApiKey() === null ? null : decisionNamedClient
+}
+// Flag EGDESK_DECISION_RELAY=on (default off): POST /v1/decision/select for other local programs (helper/egdesk-decision-relay.mjs). Off: no handler, the path stays a 404.
+const handleDecisionRelayHttp = !decisionRelayEnabled(process.env) ? null : createDecisionRelayHttpHandler({
+  client: resolveDecisionRelayClient, mode: () => bridgeSettings.decisionContext.mode, port: BRIDGE_PORT })
 // L121: the settings screen's provider block; each provider's key is checked by that provider's own client (the key is passed in, never read from a store here)
 const decisionProviderUi = !decisionProviderUiOn ? null : (() => {
   const checker = provider => createDecisionClient({ provider, getApiKey: () => null, budget: decisionBudget, fetchImpl: decisionTransport.fetch })
@@ -528,10 +568,17 @@ const claudeProfileEnv = profileId => {
   if (!dir) throw new Error('Claude account folder unavailable')
   return { ...process.env, CLAUDE_CONFIG_DIR: dir }
 }
+// Flag EGDESK_WIKI_AGENT_READ (default off: null): an Agent's work goes to that Agent's memory, and its one-to-one conversation reads it before the answer.
+const wikiAgentMemory = wikiAgentReadOn() ? createWikiAgentMemory({
+  wiki: () => agentWikiRuntime,
+  openProjects: () => localFiles.openAgentProjectReader(),
+  roomOf: run => ({ board: chat.isSavedBoardTarget(run.clientThreadId), folders: [chat.ownFolders.get(run.conversationId), chat.threads.get(run.conversationId)?.cwd], projectId: chatStore.getConversation(run.clientThreadId)?.project?.projectId ?? null }),
+}) : null
 // RT-06/CHAT-06 workflow runtime (event bus, connected-root watcher, task
 // graph). Opened after Chat below. Keep roots registered during construction
 // until both the context tracker and workflow watcher can receive them.
 let workflow = null
+let agentReminders = null // flag EGDESK_AGENT_REMINDERS (default off: stays null, so no route, no table, no timer); opened after the workflow store
 let contexts = null
 let acceptingFileRoots = true
 const pendingFileRoots = new Map()
@@ -539,12 +586,17 @@ const localFiles = createEGDeskFileMount({ dataDir, port: BRIDGE_PORT, onRootReg
   if (!acceptingFileRoots) return
   if (!contexts || !workflow) pendingFileRoots.set(root.rootId, root)
   contexts?.noteRoot(root)
-  workflow?.watchRoot(root)
-} })
+  return workflow?.watchRoot(root)
+}, onRootReleased: root => {
+  pendingFileRoots.delete(root.rootId)
+  workflow?.releaseRoot(root)
+}, onAgentProjectWithdrawn: scope => agentReminders?.cancelByAgentProject(scope) })
 const contextStore = new ImmutableContextStore({
   dataDir,
   managedFileView: localFiles.managedFileView,
   allowedRoots: process.env.EGDESK_CONTEXT_ROOTS ? process.env.EGDESK_CONTEXT_ROOTS.split(path.delimiter).filter(Boolean) : [process.cwd()],
+  // Flag EGDESK_MULTIMODAL_DOCS (default off): PDF, HWPX, XLSX and DOCX files are read as words in the File card, the search and the chat, and Antigravity takes pictures and documents.
+  ...(process.env.EGDESK_MULTIMODAL_DOCS === 'on' ? { multimodalDocs: true } : {}),
 })
 const nativeReader = new NativeReaderClient({ request: (method, params) => appServerRequest(method, params), respond: nativeRespond, getOwnerKey: () => publicAuthIdentityKey(authState) })
 // Stock get_context_usage supplies partial window/usage metadata, not the
@@ -589,6 +641,7 @@ contexts = new ContextRuntime({
   store: contextStore, reader: nativeReader, readers: { claude: claudeReader }, profileReaders, getReadCapacity: getClaudeReadCapacity,
   getOwnerKey: () => publicAuthIdentityKey(authState),
   getAuthority: hints => chat.contextAuthority(hints),
+  ...(process.env.EGDESK_MULTIMODAL_DOCS === 'on' ? { assertRoomOpen: room => chat.assertRoomProject(room) } : {}),
   // L1 c22: a run on another Codex engine profile is judged by THAT profile's server and binary (its own probe), not by the shared server being up
   schemaReady: authority => authority?.engineId === 'claude'
     ? claudeEngine.isReady() && claudeEngine.capabilities().has('dynamicTools')
@@ -620,12 +673,14 @@ const procedureJournal = {
   lastRunOnCard: (...args) => procedureDiskJournal?.lastRunOnCard(...args) ?? [],
   runs: (...args) => procedureDiskJournal?.runs(...args) ?? [],
 }
-const browserToolService = createBrowserToolService({ sendToUi: request => browserTransport.sendToUi(request), getOwnerKey: () => publicAuthIdentityKey(authState), ownerKeyFor: browserOwnerKeyFor, procedureJournal })
+const browserToolService = createBrowserToolService({ sendToUi: wikiAgentMemory ? request => { const answer = browserTransport.sendToUi(request); wikiAgentMemory.noteMove(request, answer); return answer } : request => browserTransport.sendToUi(request), getOwnerKey: () => publicAuthIdentityKey(authState), ownerKeyFor: browserOwnerKeyFor, procedureJournal })
 let procedureService = null // set once the workflow store is open, and only with the flag on
 const procedures = () => (procedureFlagOn() ? procedureService : null)
 // Flag EGDESK_PROCEDURE_BY_TALK (default off, needs EGDESK_BROWSER_PROCEDURES): a procedure is corrected by talking. The flow is made below, once the decision client exists.
 let procedureTalk = null
-const procedureHttp = createProcedureHttp({ service: procedures, port: BRIDGE_PORT, ...(procedureTalkOn() ? { talk: () => (procedureTalkOn() ? procedureTalk : null) } : {}) })
+// Flag EGDESK_BROWSER_PROCEDURE_AUTO (default off, needs EGDESK_BROWSER_PROCEDURES): a recording's step log read back as a draft. The two recording services are made below; both are asked for the one being recorded now.
+const recordingDrafts = createRecordingDrafts({ recordingsDir: () => screenRecording.snapshot().dir, activeRecordingId: () => [screenRecording.snapshot().recording?.id, recordingTimeline.status().active ? recordingTimeline.status().id : null] })
+const procedureHttp = createProcedureHttp({ service: procedures, port: BRIDGE_PORT, recordings: recordingDrafts, ...(procedureTalkOn() ? { talk: () => (procedureTalkOn() ? procedureTalk : null) } : {}) })
 const browserProvider = createCodexBrowserToolProvider({ transport: browserTransport, getOwnerKey: () => publicAuthIdentityKey(authState), ownerKeyFor: browserOwnerKeyFor, schemaReady: browserSchemaReady({ claudeLive: () => { try { return chat.claudeBrowserLive() === true } catch { return false } }, claudeReady: () => claudeEngine.isReady() && claudeEngine.capabilities().has('boundedQa'), codexReady: route => slotReadiness.qaReady(route?.engineProfileId) }), fixtureQa: fixtureBrowserQaFromEnv(process.env), service: browserToolService,
   watchPopupLoad: (cardId, url) => workflow?.watchPopupLoad(cardId, url),
   // DECISION_MODEL_CONTEXT_SETUP.md §3.3: egdesk_browser_reflex only with a key and mode 'on'.
@@ -655,6 +710,7 @@ const profileAccess = createProfileAccessFailures({ enabled: () => process.env.E
 const codexProfileServers = createCodexProfileAppServers({
   resolveHome: id => engineProfiles.ownedCodexHome(id),
   inspectCapabilities: bin => profileCapabilityCache(bin),
+  recheckCapabilities: (capabilities, { current, found }) => recheckUnfinishedCapabilities(capabilities, { current: () => !shuttingDown && current(), found: native => found(capabilitiesOf(native)) }),
   // L1 c24: a profile's reader (flag) consumes the events of its own read-only child threads; everything else goes on as before
   onNotification: (id, message) => { profileAccess.notify(id, message); if (!profileReaders.handleNotification(id, message)) codexEngine.notify(message, id) },
   onServerRequest: (id, message) => { if (!profileReaders.handleServerRequest(id, message)) codexEngine.serverRequest(message, id) },
@@ -669,6 +725,9 @@ const singleToolMcpEnabled = isSingleToolMcpEnabled(process.env)
 const codexEngine = createCodexEngineAdapter({
   request: (method, params) => appServerRequest(method, params),
   respond: nativeRespond,
+  // After an answer that ended in an error, changed settings wait for Codex to let go of the thread. Not shorter: a command Codex still runs in
+  // the background ends with the thread, and a message lets go of its thread for a second or two before it opens it again.
+  threadUnloadSeconds: 5,
   singleToolMcp: singleToolMcpEnabled,
   bridgePort: BRIDGE_PORT,
   // L1 c25: a turn/start rejection on a profile's server is recorded for THAT profile (flag EGDESK_ROOM_ACCOUNT=on); every other call passes straight through
@@ -684,8 +743,9 @@ const codexEngine = createCodexEngineAdapter({
   getThreadDelete: id => (id == null || id === CODEX_ENGINE_PROFILE_ID) && appServerReady && nativeCapabilities.threadDelete === true,
   describe: () => describeCodexEngine({
     ready: appServerReady, starting: Boolean(appServerProcess) && !appServerReady, blocked: launchConfigBlocked,
-    version: nativeCapabilities.version, versionSupported: nativeCapabilities.version ? nativeCapabilities.schemaMatch : null,
-    versionStatus: nativeCapabilities.versionStatus ?? null,
+    installed: nativeCapabilities.installed ?? null,
+    version: nativeCapabilities.version, versionSupported: nativeCapabilities.version && !nativeCapabilities.unfinished ? nativeCapabilities.schemaMatch : null,
+    versionStatus: nativeCapabilities.versionStatus ?? null, versionCheck: nativeCapabilities.askedAgain ? 'unfinished' : null,
     auth: authState, usage: usageDisplay(authState.rateLimits, Date.now()),
     residentProcesses: (appServerProcess && appServerProcess.exitCode == null ? 1 : 0) + codexProfileServers.residentCount(),
     residentLimit: MAX_ENGINE_PROFILES,
@@ -748,10 +808,11 @@ const claudeEngineStatus = createClaudeEngineStatus({
     engineStatus.check()
   },
 })
+const antigravityAdapterOptions = process.env.EGDESK_MULTIMODAL_DOCS === 'on' ? { antigravityPictures: true } : undefined
 // Google Antigravity third chat engine via official `agy acp` (Antigravity Additional Terms §6).
 // D2 default-on flag EGDESK_ENGINE_ANTIGRAVITY (opt out with =off/0/false): when off, nothing is registered, probed, or routed.
 antigravityBridge = isAntigravityEngineEnabled(process.env)
-  ? createAntigravityBridgeWiring({ engineRegistry, publicEngines, onStatusChange: () => engineStatus.check(), sendJson, dataDir, getChatStore: () => chatStore, getDeskStore: () => deskStore, getScreenSnapshot: () => screenSnapshotStore.get(), browserTransport, browserToolService, getBrowserOwnerKey: () => browserOwnerKeyFor(ANTIGRAVITY_ENGINE_PROFILE_ID), browserOwnerKeyFor, singleToolMcp: singleToolMcpEnabled, bridgePort: BRIDGE_PORT })
+  ? createAntigravityBridgeWiring({ engineRegistry, publicEngines, onStatusChange: () => engineStatus.check(), sendJson, dataDir, getChatStore: () => chatStore, getDeskStore: () => deskStore, getScreenSnapshot: () => screenSnapshotStore.get(), browserTransport, browserToolService, getBrowserOwnerKey: () => browserOwnerKeyFor(ANTIGRAVITY_ENGINE_PROFILE_ID), browserOwnerKeyFor, singleToolMcp: singleToolMcpEnabled, bridgePort: BRIDGE_PORT, adapterOptions: antigravityAdapterOptions })
   : null
 // Optional default engine override (EGDESK_DEFAULT_ENGINE=codex|claude|antigravity):
 // applies only when the requested engine is registered and runnable; default stays PROVIDER_ID ('codex').
@@ -819,7 +880,10 @@ const terminalGateConfig = ['advisory', 'on'].includes(process.env.EGDESK_TERMIN
 const IN_RUN_MESSAGES_ENABLED = process.env.EGDESK_INRUN_MESSAGES === 'on'
 const engineStall = stallConfigFromEnv(process.env) // developer flag EGDESK_ENGINE_STALL_FIRST_EVENT_MS, default off (L5 c33): { firstEventMs } or null
 const agentReloadReuse = process.env.EGDESK_AGENT_RELOAD_REUSE === 'on' // developer flag, default off (L7 c27)
+const chatPictures = createChatPictures({ dataDir, ...(process.env.EGDESK_MULTIMODAL_DOCS === 'on' ? { antigravityPictures: true } : {}) })
+const handleChatPictureHttp = createChatPictureHttpHandler({ pictures: chatPictures, port: BRIDGE_PORT })
 const chat = new CodexChatRuntime({
+  pictures: chatPictures,
   // Flag EGDESK_TALK_RESULTS_TO_ENGINE (default off): the engine is told what EG-Desk did in the conversation's last turns (the receipts the person saw). Off: no reader.
   ...(talkResultsOn() ? { talkResults: input => talkResultsReader(input) } : {}),
   localCapacity,
@@ -827,6 +891,17 @@ const chat = new CodexChatRuntime({
   contexts,
   resolveProjectWorkspace: request => localFiles.resolveProjectWorkspace(request),
   resolveRunProjectOrigin: request => localFiles.resolveRunProjectOrigin(request),
+  ...(agentProjectsOn() ? { agentProjects: {
+    inspect: args => localFiles.inspectAgentProject(args),
+    bindRoom: args => localFiles.bindAgentProjectRoom(args),
+    unbindRoom: args => localFiles.unbindAgentProjectRoom(args),
+  } } : {}),
+  ...(agentMultiSearchOn() ? { agentMultiSearch: true } : {}),
+  // Flag EGDESK_BOARD_MULTI_COLLAB (default off): whose project a file on a Board message, or an open card, is in; from this computer's own records.
+  ...(boardMultiCollabOn() ? { boardCollab: {
+    inspectFile: args => localFiles.inspectFileProjectAccess({ ...args, roots: contextStore.allowedRoots }),
+    openProjects: () => localFiles.openAgentProjectReader(),
+  } } : {}),
   procedures,
   toolProviders: [browserProvider, planProvider, annotationProvider].concat(ownToolsWiring ? ownToolsWiring.toolProviders : []),
   ...(ownToolsWiring ? { ownTools: ownToolsWiring.ownTools } : {}),
@@ -921,15 +996,21 @@ const chat = new CodexChatRuntime({
     ...(process.env.EGDESK_ONTOLOGY_EVIDENCE_FINGERPRINT === 'on' ? { ontologyEvidenceFingerprint: () => true } : {}),
     // Provisional flag EGDESK_DM_QUOTED_EVENT=on (default off): link quoted earlier DM events to original same-DM plan/report/execution records in pre-turn context setup.
     ...(process.env.EGDESK_DM_QUOTED_EVENT === 'on' ? { dmQuotedEvent: () => true } : {}),
+    // Provisional flag EGDESK_CONTEXT_TOPIC_TWO_PASS=on (default off: the key is absent): when a message moves to another topic the engine is told to set the earlier topic's items aside, and an item it already holds for this topic is not sent again.
+    ...(process.env.EGDESK_CONTEXT_TOPIC_TWO_PASS === 'on' ? { topicTwoPass: () => true } : {}),
     collect: async ({ body, context, memoryEvidenceFor, speech, quotedEventSource }) => (await collectDecisionCandidates({ body, memoryEvidenceFor, speech, clientThreadId: context.clientThreadId,
       excludeMessageId: context.localMessageId, chatStore, deskStore, ontologyStore: ensureOntologyStore,
       ontologySelfSkip: process.env.EGDESK_ONTOLOGY_SELF_SKIP === 'on',
       // Round l (L145, flag EGDESK_ONTOLOGY_SNAPSHOT_PARTS=on, default off): a snapshot's text and summary also list its parts (what the server was, not only that it was).
       ontologySnapshotParts: process.env.EGDESK_ONTOLOGY_SNAPSHOT_PARTS === 'on',
       ontologyConflictRead: process.env.EGDESK_MEMBRAIN_CONFLICT === 'on', // round o (CONFLICTREAD): superseded facts left out, contradicting facts given together
+      ...(memoryUpkeepOn() ? { ontologyExcludeExpired: true, ontologyConflictRead: true } : {}), // flag EGDESK_MEMORY_UPKEEP (default off: no key): memories whose date has passed are left out at once, and a disagreement it wrote down is told as one
       ...(process.env.EGDESK_AMBIGUITY_HINT === 'on' ? { ontologyAmbiguityHint: true } : {}),
       ...(process.env.EGDESK_ONTOLOGY_EVIDENCE_FINGERPRINT === 'on' ? { ontologyEvidenceFingerprint: true } : {}),
+      ...(process.env.EGDESK_CONTEXT_TOPIC_TWO_PASS === 'on' ? { ontologyWhenToRead: true } : {}), // the person's rules and guidelines say when they are to be read
       ...(process.env.EGDESK_DM_QUOTED_EVENT === 'on' ? { dmQuotedEvent: true, quotedEventSource } : {}),
+      // Flag EGDESK_WIKI_AGENT_READ (default off: no key): in a one-to-one conversation with an Agent, what that Agent's memory holds now and may still read.
+      ...(wikiAgentMemory ? { agentMemory: () => wikiAgentMemory.candidates({ agentId: directAgentOf({ body, context, boardRoom: chat.isSavedBoardTarget(context.clientThreadId) }), message: body?.message }) } : {}),
       // Round l (L104, flag EGDESK_ONTOLOGY_AGENT_SCOPE=on, default off: no key): this turn's Agent (a Board Thread member turn is that member's), read from the run's binding, never from the message.
       ...(agentScopeOn() ? { ontologyAgentScope: { agentProfileId: context?.profileRun?.binding?.profileId ?? context?.profileBinding?.profileId ?? context?.board?.profileId ?? null } } : {}) })).candidates,
   },
@@ -940,7 +1021,7 @@ if (computerObserve) chat.toolProviders.push(computerObserve.provider)
 if (process.env[TURN_READ_FLAG] === 'on') chat.registerToolProvider(createOntologyTurnRead({
   enabled: () => process.env[TURN_READ_FLAG] === 'on', readGraph: () => ontologyStore?.readGraph(),
   options: actor => ({ agentScope: { agentProfileId: agentScopeOn() ? actor : null }, selfSkip: process.env.EGDESK_ONTOLOGY_SELF_SKIP === 'on',
-    snapshotParts: process.env.EGDESK_ONTOLOGY_SNAPSHOT_PARTS === 'on', conflictRead: process.env.EGDESK_MEMBRAIN_CONFLICT === 'on' }),
+    snapshotParts: process.env.EGDESK_ONTOLOGY_SNAPSHOT_PARTS === 'on', conflictRead: process.env.EGDESK_MEMBRAIN_CONFLICT === 'on', ...(memoryUpkeepOn() ? { excludeExpired: true, conflictRead: true } : {}) }),
 }))
 // Owned Codex events reach only Chat on their originating profile, never
 // the shared Reader, WebSocket, default account state, or inherited MCP sync.
@@ -967,11 +1048,11 @@ if (chatStore) {
 }
 // CU-07: the user's Codex MCP servers ordinary threads inherit, by name and
 // status only; read once per app-server connection, then kept current by
-// startup notices. Bounded QA threads disable them, so their notices are skipped.
+// startup notices. Bounded QA threads and a Card message's load disable them, so their notices are skipped.
 const inheritedMcp = createInheritedMcpSync({
   request: (method, params) => appServerRequest(method, params),
   ready: () => appServerReady,
-  ignoreThread: threadId => Boolean(threadId && chat.threads.get(threadId)?.executionPolicy),
+  ignoreThread: threadId => Boolean(threadId && (chat.threads.get(threadId)?.executionPolicy || chat.cardLoadedThreads.has(threadId))),
   onChange: servers => broadcast({ type: 'mcp.inherited', v: BRIDGE_PROTOCOL_VERSION, provider: PROVIDER_ID, inheritedMcp: servers, ts: Date.now() }),
 })
 const ensureChatAuth = createChatEngineAuth({ chat, refreshCodexAccount: refreshAccountState, getCodexAuth: () => authState })
@@ -1032,6 +1113,13 @@ const workPlacement = createWorkPlacement({ client: decisionClient, mode: () => 
 // A conversation the person deleted in the surface (POST /chat/conversation/forget): besides the runtime's own per-conversation state, the
 // briefing bindings of its native conversation, the requester the window told for it, and its work-placement queue and pointer go.
 registerConversationForgetters(chat, { briefingBindings, runRequesters, workPlacement, turnMemoryConfig }) // helper/egdesk-conversation-forgetters.mjs: briefing bindings, run requesters, work placement, pending readings (c17), conversation memory (c18)
+registerConversationForgetters(chat, { chatPictures })
+if (boardMultiCollabOn()) registerConversationForgetters(chat, { boardCollab: { forgetConversation: id => chat.forgetBoardCollab(id) } }) // what a Board room's members were given
+if (wikiAgentMemory) {
+  const emitEvent = chat.emitEvent
+  chat.emitEvent = event => { emitEvent(event); wikiAgentMemory.onChatEvent(event) }
+  registerConversationForgetters(chat, { wikiAgentMemory })
+}
 registerConversationForgetters(chat, { boardPresentation: handleBoardPresentationHttp }) // drop cached briefing prefills/lastViews when a conversation is forgotten
 // The window's event streams (/events): when the last one has been gone for 10 s, nobody can read a message, so idle live sessions end
 // (a working run keeps its heartbeat). A single conversation that is closed is told by the surface: POST /chat/session/close.
@@ -1044,7 +1132,7 @@ const hudRouting = createHudRouting({ client: decisionClient, mode: () => bridge
 const handleHudRoutingHttp = createHudRoutingHttpHandler({ routing: hudRouting, enabled: hudRoutingEnabled, port: BRIDGE_PORT })
 const handleRoomAccountHttp = createRoomAccountHttpHandler({ chat, enabled: () => process.env.EGDESK_ROOM_ACCOUNT === 'on', port: BRIDGE_PORT })
 // Settings → 결정 모델 · OpenAI Decisions: key status/save/remove and the mode (works signed out).
-const handleDecisionHttp = createDecisionHttpHandler({ store: decisionCredentials, verifyKey: key => decisionClient.verifyKey(key),
+const handleDecisionHttp = createDecisionHttpHandler({ store: decisionCredentials, provider: decisionProvider, verifyKey: key => decisionClient.verifyKey(key),
   budget: decisionBudget, model: decisionClient.model, mode: bridgeSettings.decisionContext, port: BRIDGE_PORT, boardPresentation: handleBoardPresentationHttp,
   providerUi: decisionProviderUi, geminiTier: decisionGeminiTier, warmup: decisionWarmup, onSettingsChanged: () => { browserDecisionGeneration++ } })
 // Round j (L71, flag EGDESK_MEMBRAIN_ONTOLOGY=on, default off): the person's confirmation of a proposed plan change starts MemBrain's background ontology
@@ -1071,7 +1159,7 @@ if (dreamOn) {
     } } : {}) })
 }
 const membrainOntology = dreamOn || process.env.EGDESK_MEMBRAIN_ONTOLOGY === 'on'
-  ? createMembrainOntology({ dreamFor: dreamOn ? turn => chat.dreamEligible(chat.runFor(turn || {})) : null, dreamQuestions: dreamOn ? (conversationId => process.env.EGDESK_MEMORY_QUIET === 'on' ? [] : (ensureOntologyStore()?.changeLog() ?? []).filter(r => r.kind === 'dream_question' && !r.revertedAt && r.provenance.conversationId === conversationId && r.provenance.answerId).map(r=>({ answerId:r.provenance.answerId, changeId:r.changeId, state:'question', text:DREAM_QUESTION_TEXT }))) : null, enabled: () => process.env.EGDESK_MEMBRAIN_ONTOLOGY === 'on', createEnabled: () => process.env.EGDESK_MEMBRAIN_CREATE === 'on', planTime: () => process.env.EGDESK_MEMBRAIN_PLAN_TIME === 'on', planNoParts: () => process.env.EGDESK_MEMBRAIN_PLAN_NO_PARTS === 'on', factsEnabled: () => process.env.EGDESK_MEMBRAIN_FACTS === 'on', factSplit: factSplitOn, past: () => process.env.EGDESK_MEMBRAIN_PAST === 'on', replace: () => process.env.EGDESK_MEMBRAIN_REPLACE === 'on', recentContext: () => process.env.EGDESK_MEMBRAIN_RECENT_CONTEXT === 'on', completeCheck: () => process.env.EGDESK_MEMBRAIN_COMPLETE_CHECK === 'on', planSummary: () => process.env.EGDESK_MEMBRAIN_PLAN_SUMMARY === 'on', planQuestion: () => process.env.EGDESK_MEMBRAIN_PLAN_QUESTION === 'on', partialStep: () => process.env.EGDESK_MEMBRAIN_PARTIAL_STEP === 'on', structureQuestion: () => process.env.EGDESK_MEMBRAIN_STRUCTURE_QUESTION === 'on', subjectDetail: () => process.env.EGDESK_MEMBRAIN_SUBJECT_DETAIL === 'on', factTargets: () => process.env.EGDESK_MEMBRAIN_FACT_TARGETS === 'on', changeFact: () => process.env.EGDESK_MEMBRAIN_CHANGE_FACT === 'on', newThing: () => process.env.EGDESK_MEMBRAIN_NEW_THING === 'on', factRecent: () => process.env.EGDESK_MEMBRAIN_FACT_RECENT === 'on', multiThing: () => process.env.EGDESK_MEMBRAIN_MULTI_THING === 'on', rememberPrev: () => process.env.EGDESK_MEMBRAIN_REMEMBER_PREV === 'on', guide: () => process.env.EGDESK_MEMBRAIN_GUIDE === 'on', split: () => process.env.EGDESK_MEMBRAIN_SPLIT === 'on', splitBatch: () => process.env.EGDESK_MEMBRAIN_SPLIT_BATCH === 'on', research: () => process.env.EGDESK_MEMBRAIN_RESEARCH === 'on', auto: () => process.env.EGDESK_MEMBRAIN_AUTO === 'on', unsure: () => process.env.EGDESK_MEMBRAIN_UNSURE === 'on', failLine: () => process.env.EGDESK_MEMBRAIN_FAIL_LINE === 'on', failLog: qaTalkLogOn() ? line => console.error(line) : null, conflict: () => process.env.EGDESK_MEMBRAIN_CONFLICT === 'on', receiptValue: () => process.env.EGDESK_RECEIPT_VALUE === 'on', store: ensureOntologyStore,
+  ? createMembrainOntology({ oneTimeOf: turn => chat.oneTimeConversation(turn?.conversationId), dreamFor: dreamOn ? turn => chat.dreamEligible(chat.runFor(turn || {})) : null, dreamQuestions: dreamOn ? (conversationId => (ensureOntologyStore()?.changeLog() ?? []).filter(r => r.kind === 'dream_question' && !r.revertedAt && r.provenance.conversationId === conversationId && r.provenance.answerId).map(r=>({ answerId:r.provenance.answerId, changeId:r.changeId, state:'question', text:DREAM_QUESTION_TEXT }))) : null, enabled: () => process.env.EGDESK_MEMBRAIN_ONTOLOGY === 'on', createEnabled: () => process.env.EGDESK_MEMBRAIN_CREATE === 'on', planTime: () => process.env.EGDESK_MEMBRAIN_PLAN_TIME === 'on', planNoParts: () => process.env.EGDESK_MEMBRAIN_PLAN_NO_PARTS === 'on', factsEnabled: () => process.env.EGDESK_MEMBRAIN_FACTS === 'on', factSplit: factSplitOn, past: () => process.env.EGDESK_MEMBRAIN_PAST === 'on', replace: () => process.env.EGDESK_MEMBRAIN_REPLACE === 'on', recentContext: () => process.env.EGDESK_MEMBRAIN_RECENT_CONTEXT === 'on', completeCheck: () => process.env.EGDESK_MEMBRAIN_COMPLETE_CHECK === 'on', planSummary: () => process.env.EGDESK_MEMBRAIN_PLAN_SUMMARY === 'on', planQuestion: () => process.env.EGDESK_MEMBRAIN_PLAN_QUESTION === 'on', partialStep: () => process.env.EGDESK_MEMBRAIN_PARTIAL_STEP === 'on', structureQuestion: () => process.env.EGDESK_MEMBRAIN_STRUCTURE_QUESTION === 'on', subjectDetail: () => process.env.EGDESK_MEMBRAIN_SUBJECT_DETAIL === 'on', factTargets: () => process.env.EGDESK_MEMBRAIN_FACT_TARGETS === 'on', changeFact: () => process.env.EGDESK_MEMBRAIN_CHANGE_FACT === 'on', newThing: () => process.env.EGDESK_MEMBRAIN_NEW_THING === 'on', factRecent: () => process.env.EGDESK_MEMBRAIN_FACT_RECENT === 'on', multiThing: () => process.env.EGDESK_MEMBRAIN_MULTI_THING === 'on', rememberPrev: () => process.env.EGDESK_MEMBRAIN_REMEMBER_PREV === 'on', guide: () => process.env.EGDESK_MEMBRAIN_GUIDE === 'on', split: () => process.env.EGDESK_MEMBRAIN_SPLIT === 'on', splitBatch: () => process.env.EGDESK_MEMBRAIN_SPLIT_BATCH === 'on', research: () => process.env.EGDESK_MEMBRAIN_RESEARCH === 'on', auto: () => process.env.EGDESK_MEMBRAIN_AUTO === 'on', unsure: () => process.env.EGDESK_MEMBRAIN_UNSURE === 'on', failLine: () => process.env.EGDESK_MEMBRAIN_FAIL_LINE === 'on', failLog: qaTalkLogOn() ? line => console.error(line) : null, conflict: () => process.env.EGDESK_MEMBRAIN_CONFLICT === 'on', correctionFirst: () => process.env.EGDESK_MEMBRAIN_CORRECTION_FIRST === 'on', receiptValue: () => process.env.EGDESK_RECEIPT_VALUE === 'on', store: ensureOntologyStore,
     // Round l (L104, flag EGDESK_ONTOLOGY_AGENT_SCOPE): the Agent of the turn a proposal came from (its run's binding), so a DM report is written as that Agent's own record.
     agentScope: () => agentScopeOn(),
     // Round l (L109, flag EGDESK_ONTOLOGY_WINDOW_LOG, Z-FLAG-W3 default on; opt out with =off/0/false/no/disabled): the conversation's title (the room's name) goes into the change record for the ontology window.
@@ -1100,6 +1188,8 @@ const membrainOntology = dreamOn || process.env.EGDESK_MEMBRAIN_ONTOLOGY === 'on
       return { profileId, label: typeof label === 'string' && label.trim() ? label.trim().slice(0, 80) : null } },
     client: modeGatedClient(decisionClient, { mode: () => bridgeSettings.decisionContext.mode, configured: () => decisionConfigured() }),
     ...(decisionFallbackOn ? { fallbackActive: () => decisionClientBase.fallback.degraded() } : {}),
+    // The runs of a conversation that are still its own: whether the answer that was to ask the person about the memory everyone reads did, and which message an answer belongs to.
+    runsOf: conversationId => [...chat.runs.values()].filter(run => run.conversationId === conversationId && !chat.deletedRunBindings.has(run) && !(run.clientThreadId && chat.deletedConversations.has(run.clientThreadId))),
     writeText: async ({ prompt, turn, signal }) => {
       const run = chat.runFor(turn ?? {})
       return run ? chat.membrainText(run, prompt, { timeoutMs: 80_000, signal }) : null
@@ -1107,6 +1197,13 @@ const membrainOntology = dreamOn || process.env.EGDESK_MEMBRAIN_ONTOLOGY === 'on
   : null
 // Round y (O-14): execute memory cancel/forbid before turn/start under existing MemBrain AUTO flags and pass verified outcome to the engine.
 if (membrainOntology && process.env.EGDESK_MEMBRAIN_AUTO === 'on') chat.membrainPreTurn = input => membrainOntology.handlePreTurn(input)
+// Flag EGDESK_AGENT_PROJECTS: the words of an Agent's other projects go along only without what was forgotten or corrected. Whatever wrote the memory, and whether it still does: also with the MemBrain flags off.
+// No memory to read is an error, so that nothing goes along.
+if (agentProjectsOn()) chat.readMemoryGraph = () => { const store = ensureOntologyStore(); if (!store) throw new Error('memory store unavailable'); return store.readGraph() }
+// Flag EGDESK_MEMBRAIN_CORRECTION_FIRST (default off; only with AUTO): what the person corrected in this conversation goes first in the attached material, also before its record is finished (egdesk-membrain-correction-first.mjs).
+if (membrainOntology && process.env.EGDESK_MEMBRAIN_AUTO === 'on' && process.env.EGDESK_MEMBRAIN_CORRECTION_FIRST === 'on') chat.membrainCorrections = input => membrainOntology.corrections(input)
+if (chat.membrainCorrections) registerConversationForgetters(chat, { corrections: membrainOntology }) // the words waiting for their record go with the conversation
+if (chat.membrainPreTurn && agentScopeOn()) registerConversationForgetters(chat, { corrections: membrainOntology }) // so does the question whether a forgotten value also goes from the memory everyone reads (the same forgetter, once)
 // Flag EGDESK_CHAT_SETTINGS_BY_TALK (default off): a person's words that ask this conversation to answer more carefully or faster move its effort one step.
 const chatSettingsTalk = process.env.EGDESK_CHAT_SETTINGS_BY_TALK === 'on'
   ? createSettingsTalk({ ...qaTalkOpt, enabled: () => process.env.EGDESK_CHAT_SETTINGS_BY_TALK === 'on', store: () => chatStore, client: modeGatedClient(decisionClient, { mode: () => bridgeSettings.decisionContext.mode, configured: () => decisionConfigured() }) })
@@ -1187,6 +1284,20 @@ const countLiveActiveWorkers = () => {
   try { claudeTurns = Number(claudeEngine.stats?.().activeTurns) || 0 } catch {}
   return Math.max(activeChatRuns, claudeTurns)
 }
+// For the launcher: may this bridge be ended now to start newer code? Anything a person started and could lose counts: turns,
+// open terminals, a recording, a sign-in, a planned step, a request still being answered. Unreadable is null, never zero.
+const bridgeFolder = (() => { try { return bridgeFolderId() } catch { return null } })()
+let openRequests = 0
+const countRunningWork = () => {
+  try {
+    const turns = [...chat.runs.values()].filter(run => !['completed', 'interrupted', 'failed', 'cancelled'].includes(run?.status)).length
+    const engines = claudeEngine.stats().activeTurns + (antigravityBridge ? antigravityBridge.engine.stats().activeTurns : 0)
+    const others = Number(authState.loginInProgress === true) + Number(screenRecording.snapshot().status !== 'idle')
+      + Math.max(0, openRequests - clients.size - 1) // without the event streams and this very request
+    const count = Math.max(turns, engines) + terminalRegistry.active.size + (workflow?.runningTasks() ?? 0) + others
+    return Number.isInteger(count) ? count : null
+  } catch { return null }
+}
 const isLiveUserForegroundActive = () => {
   try {
     const rows = presenceMirror.snapshot()
@@ -1253,12 +1364,15 @@ const resolveLiveOntologyVpcSource = ({ originHost, resourceHost, transcriptRef 
 
 const handleOntologyHttp = createOntologyHttpHandler({ binding: () => ontologyBinding, store: ensureOntologyStore, runtime: sqliteRuntime, port: BRIDGE_PORT, membrain: membrainOntology, settingsTalk: chatSettingsTalk, boardBindTalk, runProjectTalk, ...(boardMembershipTalk ? { boardMembershipTalk } : {}), ...(showByTalk ? { showTalk: showByTalk } : {}), ...(boardOpenTalk ? { boardOpenTalk } : {}), ...(memoryShowTalk ? { memoryShowTalk } : {}), ...(memoByTalk ? { memoTalk: memoByTalk } : {}), ...(talkUndoLayout ? { talkUndoLayout } : {}),
   ...(memoryFlowTalk ? { memoryFlowTalk } : {}),
+  ...(memoryUpkeepOn() ? { upkeep: () => memoryUpkeep } : {}), // GET /ontology/upkeep/notices and the routes beside it; absent flag: unknown routes
   // Round l (L109, flag EGDESK_ONTOLOGY_WINDOW_LOG, Z-FLAG-W3 default on; opt out with =off/0/false/no/disabled): the window's MemBrain log and its revert path.
   windowLog: () => isDefaultOnFlag(process.env.EGDESK_ONTOLOGY_WINDOW_LOG),
   // Round o (ONTOLINT, flag EGDESK_ONTOLOGY_LINT, default on; opt out with =off/0/false/no/disabled): GET /ontology/lint, POST /ontology/lint/repair, and findings on the graph.
   lint: () => isDefaultOnFlag(process.env.EGDESK_ONTOLOGY_LINT),
   // Lane CONFLICT2 (EGDESK_ONTOLOGY_LOG_LINK, Z-FLAG-W3 default on; opt out with =off/0/false/no/disabled; only with the window log): a log row names its fact and links to it on the window's graph.
   logLink: () => isDefaultOnFlag(process.env.EGDESK_ONTOLOGY_LOG_LINK),
+  // A separate, host-pinned development source. No DB opens until an authorized map read.
+  wikiReader: createWikiReader(process.env, dataDir),
   // Flag EGDESK_ONTOLOGY_MAP_V2: marks /ontology/graph for the power-user ontology world debug view.
   // Enabled by default via EGDESK_ONTOLOGY_HUMAN_MAP (W2, D1 default on unless =off/0/false/no/disabled) unless explicitly disabled by EGDESK_ONTOLOGY_MAP_V2=off/0/false/no/disabled.
   mapV2: () => process.env.EGDESK_ONTOLOGY_MAP_V2 === 'on'
@@ -1273,7 +1387,7 @@ const handleOntologyHttp = createOntologyHttpHandler({ binding: () => ontologyBi
 const handleMemoryEvidenceHttp = createMemoryEvidenceHttpHandler({ port: BRIDGE_PORT,
   ensureAuth: hints => ensureChatAuth(hints, { allowIsolated: true, requireClientPair: true }),
   resolveDm: hints => chat.memoryDmAuthority(hints), captures: contextStore, getEvidence: getMemoryEvidence,
-  getMode: () => bridgeSettings.decisionContext.mode, sourceLink: () => isDefaultOnFlag(process.env.EGDESK_MEMORY_SOURCE_LINK) })
+  getMode: () => bridgeSettings.decisionContext.mode, getModel: () => decisionMainClient.model, sourceLink: () => isDefaultOnFlag(process.env.EGDESK_MEMORY_SOURCE_LINK) })
 const handleContextHttp = createContextHttpHandler(contexts, ensureChatAuth, { port: BRIDGE_PORT })
 // Like /chat/history, profiles stay editable while Codex is signed out.
 const handleProfileHttp = createProfileHttpHandler({ store: () => profileStore, port: BRIDGE_PORT })
@@ -1304,8 +1418,8 @@ const boardAgentAsk = createBoardAgentAskService({
     const key = decisionCredentials.getApiKey()
     const mode = bridgeSettings.decisionContext.mode
     if (!key || mode === 'off') return null
-    const bindingId = createHmac('sha256', boardAskBindingKey).update(JSON.stringify([key, decisionCredentials.savedAt(), mode, decisionClient.model])).digest('hex')
-    return { mode, model: decisionClient.model, client: decisionClient, bindingId }
+    const bindingId = createHmac('sha256', boardAskBindingKey).update(JSON.stringify([key, decisionCredentials.savedAt(), mode, decisionNamedClient.model])).digest('hex')
+    return { mode, model: decisionNamedClient.model, client: decisionNamedClient, bindingId }
   },
   draft: createBoardAgentDraftTransport({ readConfig: createBoardAgentDraftConfigReader({ dataDir, getDecisionApiKey: () => decisionCredentials.getApiKey() }) }),
   draftPreview: replyStyle => `${BOARD_AGENT_DRAFT_INSTRUCTIONS}\n${BOARD_AGENT_DRAFT_REPLY_STYLES[replyStyle]}`,
@@ -1320,32 +1434,64 @@ workflow = await openWorkflowRuntime({
   // L1 c25 (flag EGDESK_ROOM_ACCOUNT=on, default off; owner decision U11): a plan belongs to the account of its room's profile slot; steps, sources and the
   // delegation scope use that account. Off: roomSlotOf answers nothing and every plan uses the default sign-in, as before.
   ownerKeyFor: browserOwnerKeyFor, roomKeyed: () => process.env.EGDESK_ROOM_ACCOUNT === 'on',
+  rootInUse: rootId => contexts.usesRoot(rootId),
   roomSlotOf: origin => {
     if (process.env.EGDESK_ROOM_ACCOUNT !== 'on') return undefined
     const slot = origin?.engineProfileId ?? chat.threadEngineProfile(origin?.conversationId)
     return isProfileSlot(slot) ? slot : undefined
   },
 })
+// Flag EGDESK_MEMORY_UPKEEP (default off): the memory's upkeep, made further down, and the connected folders it may hold a file against.
+let memoryUpkeep = null
+const memoryFolder = memoryUpkeepOn() ? followConnectedFolders(workflow) : null
+// What a person asked an Agent to say again at a time they named (/chat/reminders). Deleting a conversation, archiving or deleting its Agent, or taking back its project calls off what waits there.
+if (agentRemindersOn()) {
+  agentReminders = createAgentReminderService({
+    store: () => workflow?.workflowStore?.reminders, chat, chatStore: () => chatStore, profiles: () => profileStore,
+    projectState: agentProjectsOn() ? scope => localFiles.inspectAgentProject(scope) : null,
+    broadcast: event => broadcast({ v: BRIDGE_PROTOCOL_VERSION, provider: PROVIDER_ID, ...event, ts: Date.now() }, 2),
+  })
+  registerConversationForgetters(chat, { agentReminders })
+  // It hears that a room got free, and stops before the stores close, where the workflow runtime does; an Agent's end it hears where the profile store saves it. Off, all three are as they were.
+  const { onChatEvent, close } = workflow
+  workflow.onChatEvent = event => { agentReminders.onChatEvent(event); return onChatEvent(event) }
+  workflow.close = async () => { await agentReminders.close(); return close() }
+  if (profileStore) {
+    const { lifecycle } = profileStore
+    profileStore.lifecycle = (profileId, action) => {
+      const profile = lifecycle(profileId, action)
+      try { agentReminders.onProfileLifecycle({ profileId, action }) } catch {} // the Agent has changed either way, and it is looked at again before anything is said
+      return profile
+    }
+  }
+}
+const handleAgentReminderHttp = agentReminders ? createAgentReminderHttpHandler({ service: agentReminders, port: BRIDGE_PORT }) : null
 if (procedureFlagOn() && workflow.workflowStore) {
   try {
     procedureDiskJournal = openDiskActJournal({ filename: path.join(dataDir, 'workflow-store', 'procedure-journal.sqlite') })
     registerConversationForgetters(chat, { procedureJournal: procedureDiskJournal }) // deleting a conversation drops its journaled acts
   } catch (error) { console.error('[egdesk-codex-bridge] procedure journal unavailable:', publicText(extractErrorText(error), 1000) || 'error') }
   procedureService = createProcedureService({ store: workflow.workflowStore, journal: browserToolService.procedureJournal })
+  if (procedureAutoOn() || procedureService.keepsSuggestion()) registerConversationForgetters(chat, { procedureAuto: procedureService }) // deleting a conversation drops the shorter ways seen in it that nobody took yet, also those left from when the switch was on
 }
-const detachContextServices = contexts.attachServices({ bus: workflow.bus, settings: bridgeSettings.contextSuggest, boards: deskStore })
+if (wikiAgentMemory) {
+  const watchRoot = workflow.watchRoot
+  workflow.watchRoot = root => { wikiAgentMemory.noteRoot(root); return watchRoot(root) }
+}
+const detachContextServices = contexts.attachServices({ bus: workflow.bus, settings: bridgeSettings.contextSuggest, boards: deskStore, onSourcesTracked: () => workflow.settleRoots() })
 let agentWikiRuntime = null
 if (typeof createAgentWikiRuntime === 'function') {
   try {
-    agentWikiRuntime = createAgentWikiRuntime({ dataDir })
-    agentWikiRuntime.attachWorkflowEventBus(workflow.bus, { owner: 'egdesk-local' })
+    agentWikiRuntime = createAgentWikiRuntime({ dataDir, ...(wikiAgentMemory ? { maxOpenStores: 64 } : {}) }) // on, the '기억' tab looks at every Agent's store each time it is opened
+    if (wikiAgentMemory) wikiAgentMemory.attach(workflow.bus, { owner: 'egdesk-local' })
+    else agentWikiRuntime.attachWorkflowEventBus(workflow.bus, { owner: 'egdesk-local' })
   } catch (error) {
     console.error('[egdesk-codex-bridge] agent wiki runtime unavailable:', publicText(extractErrorText(error), 1000) || 'error')
   }
 }
 const handleAgentWikiHttp = typeof createAgentWikiHttpHandler === 'function'
   ? createAgentWikiHttpHandler({
-    runtime: agentWikiRuntime,
+    runtime: wikiAgentMemory && agentWikiRuntime ? wikiOfEveryAgent(agentWikiRuntime) : agentWikiRuntime,
     enabled: () => Boolean(agentWikiRuntime),
     send: sendJson,
     readBody: readJsonBody,
@@ -1356,6 +1502,21 @@ const handleAgentWikiHttp = typeof createAgentWikiHttpHandler === 'function'
 for (const root of pendingFileRoots.values()) workflow.watchRoot(root)
 pendingFileRoots.clear()
 if (workflow.snapshot().taskError) console.error('[egdesk-codex-bridge] local task storage unavailable:', workflow.snapshot().taskError)
+// Flag EGDESK_MEMORY_UPKEEP (default off: no object, no file, no subscription, no route): memories that are wrong or past their time are put right in the background, whoever is looking.
+if (memoryUpkeepOn()) {
+  memoryUpkeep = createMemoryUpkeep({ dataDir, store: ensureOntologyStore, wiki: agentWikiRuntime, engine: request => chat.upkeepText(request), readTurn: turn => chat.upkeepWords(turn),
+    resolveRoot: memoryFolder, autoOn: () => Boolean(membrainOntology) && process.env.EGDESK_MEMBRAIN_AUTO === 'on', agentScope: agentScopeOn,
+    agentLabelOf: id => { try { const profile = profileStore?.get(id); return profile && profile.lifecycle !== 'deleted' ? (profile.active ?? profile.head)?.body?.name ?? null : null } catch { return null } },
+    notify: notice => broadcast({ type: 'memory.upkeep.notice', v: BRIDGE_PROTOCOL_VERSION, notice }), log: line => console.error(`[egdesk-codex-bridge] ${line}`) })
+  chat.memoryUpkeep = memoryUpkeep
+  registerConversationForgetters(chat, { memoryUpkeep })
+  membrainOntology?.onTurnSettled(turn => memoryUpkeep.leaveTurn(turn)) // what the person took back or asked not to keep is not written later either
+  workflow.bus.subscribe({ owner: 'egdesk-local', topics: ['file.changed'], batch: 64 }, events => { memoryUpkeep.onFilesChanged(events.map(event => event.payload)) })
+  // Shutdown closes the workflow while the stores are still open: the upkeep stops just before it, and what is left stays on its list.
+  const closeWorkflow = workflow.close
+  workflow.close = async () => { try { await memoryUpkeep.close() } catch {} return closeWorkflow.call(workflow) }
+  memoryUpkeep.sweepPending({ reason: 'startup' })
+}
 // ChatGPT plan usage of the signed-in identity, refreshed after sign-in and
 // after each turn; a failed read leaves rateLimits as it was (null at first).
 const rateLimitSync = createRateLimitSync({
@@ -1611,33 +1772,52 @@ function startAsyncNativeProbe(executable) {
       if (activeNativeProbeController === controller) activeNativeProbeController = null
       if (shuttingDown || controller.signal.aborted || generation !== nativeProbeGeneration) return
       nativeCapabilities = probed
+      if (probed.unfinished) recheckNativeCapabilities()
       engineStatus.check()
     })
     .catch(() => {
       if (activeNativeProbeController === controller) activeNativeProbeController = null
       if (shuttingDown || controller.signal.aborted || generation !== nativeProbeGeneration) return
-      nativeCapabilities = failClosedNativeCapabilities(executable)
+      nativeCapabilities = { ...failClosedNativeCapabilities(executable), unfinished: true }
+      recheckNativeCapabilities()
       engineStatus.check()
     })
 }
 // EGDESK_PERF_ASYNC_STARTUP_PROBE-END
 
+// A check that did not finish closes the tools of this process only until it is asked again (`askedAgain`: it did not finish then either, and the screen says so).
+function recheckNativeCapabilities() {
+  const child = appServerProcess
+  recheckUnfinishedCapabilities(nativeCapabilities, {
+    current: () => !shuttingDown && child != null && appServerProcess === child && nativeCapabilities.unfinished === true,
+    found: native => { nativeCapabilities = native; engineStatus.check() },
+    still: () => { nativeCapabilities = { ...nativeCapabilities, askedAgain: true }; engineStatus.check() },
+  })
+}
+
 function spawnAppServer() {
   if (appServerProcess && appServerProcess.exitCode == null && !appServerProcess.killed) return
   if (appServerLaunch.disableMemories) memoryIsolation = { status: 'pending', feature: 'memories' }
-  const executable = resolveCodexExecutable()
+  let executable
+  try { executable = resolveCodexExecutable() } catch (error) {
+    nativeCapabilities = { ...nativeCapabilities, version: null, installed: false }
+    throw error
+  }
   if (process.env.EGDESK_PERF_ASYNC_STARTUP_PROBE === 'on') { // EGDESK_PERF_ASYNC_STARTUP_PROBE (default off)
     startAsyncNativeProbe(executable)
   } else {
     nativeCapabilities = inspectNativeCapabilities({ executable })
   }
-  const child = spawn(executable, appServerLaunch.args, {
+  const start = engineEndingWithBridge(executable, appServerLaunch.args)
+  const child = spawn(start.command, start.args, {
     cwd: process.cwd(),
     env: process.env,
     shell: false,
-    stdio: ['ignore', 'pipe', 'pipe'],
+    stdio: [start.stdin, 'pipe', 'pipe'],
   })
+  child.stdin?.on('error', () => {})
   appServerProcess = child
+  recheckNativeCapabilities()
   engineStatus.check()
   child.stdout.on('data', chunk => { const text = publicText(chunk.toString(), 4000).trim(); if (text) console.log(text) })
   child.stderr.on('data', chunk => { const text = publicText(chunk.toString(), 4000).trim(); if (text) console.error(text) })
@@ -1838,7 +2018,66 @@ const handleTerminalHttp = createTerminalHttpHandler({ registry: terminalRegistr
 // Round m (L162): latest screen summary, memory only; routes and capability exist only while EGDESK_SCREEN_MAP=on (default off).
 const screenSnapshotStore = createScreenSnapshotStore()
 
-const handleScreenSnapshotHttp = createScreenSnapshotHttp({ store: screenSnapshotStore, send: sendJson, readBody: readJsonBody, broadcast: event => broadcast(event) })
+const handleScreenSnapshotHttp = createScreenSnapshotHttp({
+  store: screenSnapshotStore, readBody: readJsonBody, broadcast: event => broadcast(event),
+  send(res, status, body) {
+    if (!body?.snapshot) return sendJson(res, status, body)
+    let deskCurrent
+    try { deskCurrent = deskStore?.current({ forScreen: false }) } catch { return sendJson(res, 404, { error: 'No screen snapshot yet' }) }
+    const { safeScreenSnapshot } = filterPrivateCanvasSources({
+      deskCurrent, screenSnapshot: body.snapshot, droppedWindowIds: screenSnapshotStore.getDroppedWindowIds(),
+      windowAliasEntries: screenSnapshotStore.getWindowAliasEntries(),
+    })
+    return sendJson(res, status, { snapshot: safeScreenSnapshot })
+  },
+})
+
+// 임시 이름 (hunt-bridge): 사설·인증·제외 카드 공통 필터 (VPC deskInspector, /v1/brief/context, 오프라인 /v1/desk/inspect 공용)
+const filterPrivateCanvasSources = ({ screenSnapshot = null, deskCurrent = null, droppedWindowIds = null, hadDroppedSnapWindows = false, windowAliasEntries = null } = {}) => { // 임시 이름
+  const seedDroppedIds = new Set()
+  let hasDroppedSnapIds = hadDroppedSnapWindows === true
+  if (droppedWindowIds) {
+    for (const cid of droppedWindowIds) {
+      if (cid === null) { seedDroppedIds.add(null); hasDroppedSnapIds = true; continue }
+      const norm = normalizeCanvasRefId(cid)
+      if (norm) {
+        seedDroppedIds.add(norm)
+        hasDroppedSnapIds = true
+      }
+    }
+  }
+  const deskCards = deskCurrent?.state && typeof deskCurrent.state === 'object' && Array.isArray(deskCurrent.state.cards)
+    ? deskCurrent.state.cards
+    : null
+  const snapWindows = screenSnapshot && typeof screenSnapshot === 'object' && Array.isArray(screenSnapshot.windows)
+    ? screenSnapshot.windows
+    : null
+  const hadSnapWindows = Boolean((snapWindows && snapWindows.length > 0) || hasDroppedSnapIds)
+  const aliasEntries = Array.isArray(windowAliasEntries) ? windowAliasEntries : []
+  const aliasSet = new Set(aliasEntries)
+  const combined = [...(deskCards || []), ...(snapWindows || []), ...aliasEntries]
+  const droppedPrivateCardIds = collectTransitiveDroppedCanvasIds(combined, {
+    isDroppedEntry: entry => (aliasSet.has(entry) ? false : isPrivateOrOpaqueCanvasEntry(entry)),
+    seedDroppedIds,
+  })
+  const safeDeskCurrent = deskCards
+    ? {
+        ...deskCurrent,
+        state: {
+          ...deskCurrent.state,
+          cards: deskCards.filter(card => !isPrivateOrOpaqueCanvasEntry(card) && !entryMatchesDroppedCanvasIds(card, droppedPrivateCardIds)),
+        },
+      }
+    : deskCurrent
+  const safeScreenSnapshot = snapWindows
+    ? {
+        ...screenSnapshot,
+        controls: (screenSnapshot.controls || []).filter(c => !entryMatchesDroppedCanvasIds(c, droppedPrivateCardIds)),
+        windows: snapWindows.filter(win => !isPrivateOrOpaqueCanvasEntry(win) && !entryMatchesDroppedCanvasIds(win, droppedPrivateCardIds)),
+      }
+    : screenSnapshot
+  return { safeDeskCurrent, safeScreenSnapshot, droppedPrivateCardIds, hadSnapWindows }
+}
 
 // Visual Brief v2 (EGDESK_VISUAL_BRIEF, default on; opt out with =off/0/false/no/disabled):
 // localhost-only external/internal Visual Brief store, HTTP routes (/v1/brief/*), and live SSE push.
@@ -1854,9 +2093,25 @@ const handleVisualBriefHttp = createVisualBriefHttpHandler({
   getCanvasContext: () => {
     let screenSnapshot = null
     let deskCurrent = null
-    try { screenSnapshot = screenSnapshotStore.get() } catch {}
-    try { deskCurrent = deskStore ? deskStore.current() : null } catch {}
-    return extractVisualBriefCanvasContext({ screenSnapshot, deskCurrent })
+    let droppedWindowIds = null
+    let hadDroppedSnapWindows = false
+    let windowAliasEntries = null
+    try {
+      screenSnapshot = screenSnapshotStore.get()
+      droppedWindowIds = screenSnapshotStore.getDroppedWindowIds?.() ?? null
+      hadDroppedSnapWindows = screenSnapshotStore.hadDroppedWindows?.() === true
+      windowAliasEntries = screenSnapshotStore.getWindowAliasEntries?.() ?? null
+    } catch {}
+    try { deskCurrent = deskStore ? deskStore.current({ forScreen: false }) : null } catch {}
+    const { safeScreenSnapshot, safeDeskCurrent, hadSnapWindows } = filterPrivateCanvasSources({ screenSnapshot, deskCurrent, droppedWindowIds, hadDroppedSnapWindows, windowAliasEntries })
+    if (hadSnapWindows && (!Array.isArray(safeScreenSnapshot?.windows) || safeScreenSnapshot.windows.length === 0)) {
+      return {
+        board: { id: null, title: typeof screenSnapshot?.activeBoard === 'string' ? screenSnapshot.activeBoard.trim().slice(0, 120) : '' },
+        cards: [],
+        capturedAt: screenSnapshot?.capturedAt ?? null,
+      }
+    }
+    return extractVisualBriefCanvasContext({ screenSnapshot: safeScreenSnapshot, deskCurrent: safeDeskCurrent })
   },
 })
 
@@ -1885,8 +2140,16 @@ try {
       }
       let screenSnapshot = null
       let deskCurrent = null
-      try { screenSnapshot = screenSnapshotStore.get() } catch {}
-      try { deskCurrent = deskStore ? deskStore.current() : null } catch {}
+      let droppedWindowIds = null
+      let hadDroppedSnapWindows = false
+      let windowAliasEntries = null
+      try {
+        screenSnapshot = screenSnapshotStore.get()
+        droppedWindowIds = screenSnapshotStore.getDroppedWindowIds?.() ?? null
+        hadDroppedSnapWindows = screenSnapshotStore.hadDroppedWindows?.() === true
+        windowAliasEntries = screenSnapshotStore.getWindowAliasEntries?.() ?? null
+      } catch {}
+      try { deskCurrent = deskStore ? deskStore.current({ forScreen: false }) : null } catch {}
 
       const deskBoardIdRaw = [
         deskCurrent?.state?.agenda?.id,
@@ -1899,43 +2162,26 @@ try {
         deskCurrent?.agenda?.title,
       ].find(v => typeof v === 'string' && v.trim())?.trim() || ''
 
-      const isPrivateOrOpaqueEntry = entry => {
-        if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return true
-        if (
-          entry.opaque === true
-          || entry.authOpaque === true
-          || entry.privateDm === true
-          || entry.isOwnerPrivateDm === true
-          || entry.ownerPrivateDm === true
-          || entry.sensitive === true
-        ) return true
-        for (const field of [entry.scope, entry.kind, entry.type, entry.visibility]) {
-          if (typeof field === 'string' && VPC_FORBIDDEN_SCOPES.includes(field.trim().toLowerCase())) {
-            return true
-          }
-        }
-        const rs = entry.runtimeState && typeof entry.runtimeState === 'object' ? entry.runtimeState : {}
-        const sr = entry.sourceRef && typeof entry.sourceRef === 'object' ? entry.sourceRef : {}
-        if ([rs.uri, rs.url, rs.href, sr.uri, sr.url, sr.href, entry.uri, entry.url, entry.href].some(u => typeof u === 'string' && isAuthOpaqueUrl(u))) {
-          return true
-        }
-        return false
-      }
-
-      // Defense-in-depth: strip opaque/authOpaque/privateDm/forbidden cards from raw
-      // deskCurrent before extractVisualBriefCanvasContext drops card metadata flags.
-      let safeDeskCurrent = deskCurrent
-      if (deskCurrent?.state && typeof deskCurrent.state === 'object' && Array.isArray(deskCurrent.state.cards)) {
-        const filteredStateCards = deskCurrent.state.cards.filter(card => {
-          if (isPrivateOrOpaqueEntry(card)) return false
+      // Defense-in-depth: strip private/opaque/auth/excluded cards symmetrically across both
+      // deskCurrent and screenSnapshot before extractVisualBriefCanvasContext drops card metadata flags.
+      const { safeDeskCurrent: privacyFilteredDesk, safeScreenSnapshot: privacyFilteredSnap, hadSnapWindows } = filterPrivateCanvasSources({
+        screenSnapshot,
+        deskCurrent,
+        droppedWindowIds,
+        hadDroppedSnapWindows,
+        windowAliasEntries,
+      })
+      let safeDeskCurrent = privacyFilteredDesk
+      if (privacyFilteredDesk?.state && typeof privacyFilteredDesk.state === 'object' && Array.isArray(privacyFilteredDesk.state.cards)) {
+        const filteredStateCards = privacyFilteredDesk.state.cards.filter(card => {
           const cardBoardId = typeof card.boardId === 'string' ? card.boardId.trim() : ''
           if (cardBoardId && activeBoardId && cardBoardId !== activeBoardId) return false
           return true
         })
         safeDeskCurrent = {
-          ...deskCurrent,
+          ...privacyFilteredDesk,
           state: {
-            ...deskCurrent.state,
+            ...privacyFilteredDesk.state,
             cards: filteredStateCards,
           },
         }
@@ -1944,10 +2190,8 @@ try {
       // If screenSnapshot has windows, require positive board confirmation before attributing
       // screenSnapshot windows to deskCurrent's activeBoardId (fail closed), and pre-filter
       // individual windows for private/opaque markers, auth-opaque URLs, and foreign win.board.
-      const hasScreenWindows = Boolean(
-        screenSnapshot && typeof screenSnapshot === 'object' && Array.isArray(screenSnapshot.windows) && screenSnapshot.windows.length > 0,
-      )
-      let safeScreenSnapshot = screenSnapshot
+      const hasScreenWindows = hadSnapWindows
+      let safeScreenSnapshot = privacyFilteredSnap
       let snapBoardTitle = ''
       if (hasScreenWindows) {
         snapBoardTitle = typeof screenSnapshot.activeBoard === 'string' ? screenSnapshot.activeBoard.trim() : ''
@@ -1958,8 +2202,7 @@ try {
         ) {
           activeBoardId = null
         }
-        const filteredWindows = screenSnapshot.windows.filter(win => {
-          if (isPrivateOrOpaqueEntry(win)) return false
+        const filteredWindows = privacyFilteredSnap.windows.filter(win => {
           const winBoard = typeof win.board === 'string' ? win.board.trim() : ''
           if (winBoard) {
             const matchesDeskTitle = Boolean(deskBoardTitle) && winBoard === deskBoardTitle
@@ -1971,7 +2214,7 @@ try {
           return true
         })
         safeScreenSnapshot = {
-          ...screenSnapshot,
+          ...privacyFilteredSnap,
           windows: filteredWindows,
         }
       }
@@ -2062,13 +2305,29 @@ const handleDeskToolsHttp = createDeskToolsHttpHandler({
   getOfflineContext: () => {
     let screenSnapshot = null
     let deskCurrent = null
-    try { screenSnapshot = screenSnapshotStore.get() } catch {}
-    try { deskCurrent = deskStore ? deskStore.current() : null } catch {}
-    return sanitizeCanvasContext(extractVisualBriefCanvasContext({ screenSnapshot, deskCurrent }))
+    let droppedWindowIds = null
+    let hadDroppedSnapWindows = false
+    let windowAliasEntries = null
+    try {
+      screenSnapshot = screenSnapshotStore.get()
+      droppedWindowIds = screenSnapshotStore.getDroppedWindowIds?.() ?? null
+      hadDroppedSnapWindows = screenSnapshotStore.hadDroppedWindows?.() === true
+      windowAliasEntries = screenSnapshotStore.getWindowAliasEntries?.() ?? null
+    } catch {}
+    try { deskCurrent = deskStore ? deskStore.current({ forScreen: false }) : null } catch {}
+    const { safeScreenSnapshot, safeDeskCurrent, hadSnapWindows } = filterPrivateCanvasSources({ screenSnapshot, deskCurrent, droppedWindowIds, hadDroppedSnapWindows, windowAliasEntries })
+    if (hadSnapWindows && (!Array.isArray(safeScreenSnapshot?.windows) || safeScreenSnapshot.windows.length === 0)) {
+      return sanitizeCanvasContext({
+        board: { id: null, title: typeof screenSnapshot?.activeBoard === 'string' ? screenSnapshot.activeBoard.trim().slice(0, 120) : '' },
+        cards: [],
+        capturedAt: screenSnapshot?.capturedAt ?? null,
+      })
+    }
+    return sanitizeCanvasContext(extractVisualBriefCanvasContext({ screenSnapshot: safeScreenSnapshot, deskCurrent: safeDeskCurrent }))
   },
-  getDecisionClient: opts => resolveVisualAuditDecisionClient(opts),
-  isDecisionConfigured: opts => Boolean(resolveVisualAuditDecisionClient(opts)),
-  isDecisionModeOff: () => isVisualAuditDecisionExplicitlyOff(),
+  getDecisionClient: () => resolveVisualAuditDecisionClient(),
+  isDecisionConfigured: () => Boolean(resolveVisualAuditDecisionClient()),
+  isDecisionModeOff: () => isVisualAuditDecisionOff(),
   vpcBroker,
   vpcRegistry,
 })
@@ -2119,6 +2378,8 @@ const handleResourceUtilizationHttp = createResourceUtilizationHttpHandler({
   getPolicy: () => ({ autonomy: 'suggest', maxWorkers: 4 }),
 })
 
+// 화면이 묻는 말이 '기록 없이 시작'한 대화의 것이면 판단 모델로 나가지 않는다(egdesk-one-time-egress.mjs)
+const createServer = handle => createHttpServer(oneTimeRequest(talk => chat.namesOneTime(talk), handle))
 const bridgeServer = createServer(async (req, res) => {
   if (!req.url) {
     sendJson(res, 404, { error: 'Not found' })
@@ -2229,6 +2490,17 @@ async function dispatchBridgeRoute(req, res, url) {
   // Workflow events and task graph routes have their own loopback/Origin guard.
   if (await workflow.handle(req, res, url)) return
 
+  // Flag EGDESK_BROWSER_BACKGROUND_LIVE (default off): the sign-ins the task graph still waits on, read only, behind the server's loopback/Origin guard. Off: the address does not exist (404 below).
+  if (process.env.EGDESK_BROWSER_BACKGROUND_LIVE === 'on' && route === '/v1/workflow/browser-awaits') {
+    if (req.method !== 'GET') {
+      if (!res.destroyed && !res.writableEnded && !res.headersSent) res.setHeader('Allow', 'GET')
+      sendJson(res, 405, { code: 'METHOD_NOT_ALLOWED', error: 'Method not allowed' })
+    } else if (url.search) sendJson(res, 400, { code: 'INVALID_BROWSER_AWAITS_QUERY', error: 'This address takes no query' })
+    else if (!workflow.graph) sendJson(res, 503, { code: 'TASK_STORAGE_UNAVAILABLE', error: 'Local task storage is unavailable' })
+    else sendJson(res, 200, { ok: true, awaits: describeOpenBrowserAwaits(workflow.graph.openGates()) })
+    return
+  }
+
   // Visual Brief v2 routes (/v1/brief/*); loopback-guarded and default-on (EGDESK_VISUAL_BRIEF=off disables).
   if (await handleVisualBriefHttp(req, res, url)) return
 
@@ -2265,7 +2537,7 @@ async function dispatchBridgeRoute(req, res, url) {
     const deskToolsEnabled = isDefaultOnFlag(process.env.EGDESK_DESK_TOOLS)
     const agentWikiEnabled = Boolean(agentWikiRuntime)
     const vpcEnabled = isDefaultOnFlag(process.env.EGDESK_VPC)
-    sendJson(res, 200, { ok: true, port: BRIDGE_PORT, appServerReady, chatStorageReady: Boolean(chatStore && chat.storeHealthy), chatStorageError: chatStoreError, profileStorageReady: Boolean(profileStore), profileStorageError: profileStoreError, deskStorageReady: Boolean(deskStore), deskStorageError: deskStoreError, native: nativeCapabilities, engineConfiguration: nativePreflight, memoryIsolation, node: nodeRuntime, bridge: { buildHash: bridgeBuild.buildHash }, ontology, visualBrief: visualBriefEnabled, briefApi: visualBriefEnabled ? '/v1/brief' : null, deskTools: deskToolsEnabled, deskApi: deskToolsEnabled ? '/v1/desk' : null, agentWiki: { ready: agentWikiEnabled, api: agentWikiEnabled ? '/v1/agent-wiki' : null }, vpc: { ready: Boolean(vpcRegistry) && vpcEnabled, api: vpcEnabled ? '/v1/vpc' : null } })
+    sendJson(res, 200, { ok: true, port: BRIDGE_PORT, appServerReady, chatStorageReady: Boolean(chatStore && chat.storeHealthy), chatStorageError: chatStoreError, profileStorageReady: Boolean(profileStore), profileStorageError: profileStoreError, deskStorageReady: Boolean(deskStore), deskStorageError: deskStoreError, native: nativeCapabilities, engineConfiguration: nativePreflight, memoryIsolation, node: nodeRuntime, bridge: { buildHash: bridgeBuild.buildHash }, process: { pid: process.pid, folderId: bridgeFolder, work: countRunningWork(), screens: clients.size }, ontology, visualBrief: visualBriefEnabled, briefApi: visualBriefEnabled ? '/v1/brief' : null, deskTools: deskToolsEnabled, deskApi: deskToolsEnabled ? '/v1/desk' : null, agentWiki: { ready: agentWikiEnabled, api: agentWikiEnabled ? '/v1/agent-wiki' : null }, vpc: { ready: Boolean(vpcRegistry) && vpcEnabled, api: vpcEnabled ? '/v1/vpc' : null } })
     return
   }
 
@@ -2325,12 +2597,25 @@ async function dispatchBridgeRoute(req, res, url) {
         channelContext: true,
         ...(browserSteps.enabled() ? { browserSteps: true } : {}),
         ...(procedureFlagOn() ? { browserProcedures: true } : {}),
+        ...(procedureAutoOn() ? { browserProcedureAuto: true } : {}),
+        ...(chatPictures ? { chatPictures: true } : {}),
+        // Documents open in the File card and go to the chat, and Antigravity takes pictures, only while this is listed (EGDESK_MULTIMODAL_DOCS=on, default off).
+        ...(process.env.EGDESK_MULTIMODAL_DOCS === 'on' ? { multimodalDocs: true } : {}),
         // Flag EGDESK_PROCEDURE_BY_TALK (default off): the screen rests the procedure editor behind "고급" and asks whether a finished turn's message corrects the conversation's procedure.
         ...(procedureTalkOn() && decisionUsable() ? { procedureByTalk: true } : {}),
         // Round i (L64): drawing a Board on the canvas; the screen asks nothing else of the bridge (flag EGDESK_BOARD_DRAW=on, default off).
         ...(process.env.EGDESK_BOARD_DRAW === 'on' ? { boardDraw: true } : {}),
         // Round i (L65): the screen draws Agents on Boards only while this is listed (EGDESK_BOARD_AGENTS=on, default off).
         ...(process.env.EGDESK_BOARD_AGENTS === 'on' ? { boardAgents: true } : {}),
+        // The list of conversations has one row per Agent instead of one per room only while this is listed (EGDESK_AGENT_CHAT_LIST=on, default off); screen only.
+        ...(process.env.EGDESK_AGENT_CHAT_LIST === 'on' ? { agentChatList: true } : {}),
+        // Projects can be given to an Agent (/v1/files/projects/entrust and the routes beside it) only while this is listed (EGDESK_AGENT_PROJECTS=on, default off, and only with the list by Agent above).
+        ...(agentProjectsOn() ? { agentProjects: true } : {}),
+        // The screen may ask to keep a reminder (/chat/reminders) only while this is listed (EGDESK_AGENT_REMINDERS=on, default off, and only with the list by Agent above).
+        ...(agentRemindersOn() ? { agentReminders: true } : {}),
+        ...(agentSidePlaceOn() ? { agentSidePlace: true } : {}),
+        // The screen may send to several projects of an Agent at once, search through its talk, and attach past words only while this is listed (EGDESK_AGENT_MULTI_SEARCH=on, default off, and only with EGDESK_AGENT_PROJECTS=on).
+        ...(agentMultiSearchOn() ? { agentMultiSearch: true } : {}),
         // Round i (L67): the screen sends placeBoardId (the Board a chat card sits on) only while this is listed (EGDESK_PLACE_CONTEXT=on, default off).
         ...(process.env.EGDESK_PLACE_CONTEXT === 'on' ? { placeContext: true } : {}),
         // Round j (L71): the screen may offer the plan-change confirmation (POST /ontology/transitions/*) only while this is listed (EGDESK_MEMBRAIN_ONTOLOGY=on, default off).
@@ -2382,9 +2667,12 @@ async function dispatchBridgeRoute(req, res, url) {
         ...(isDefaultOnFlag(process.env.EGDESK_SPAWN_BACK) ? { spawnBack: true } : {}),
         ...(isDefaultOnFlag(process.env.EGDESK_REOPEN_CLOSED) ? { reopenClosed: true } : {}),
         ...(isDefaultOnFlag(process.env.EGDESK_BOARD_OPEN_ICON) ? { boardOpenIcon: true } : {}),
-        ...(process.env.EGDESK_MEMORY_QUIET === 'on' ? { memoryQuiet: true } : {}),
+        // Flag EGDESK_MEMORY_QUIET (default on; opt out with =off/0/false/no/disabled): a memory record is one line under its own answer with its undo, and nothing to close.
+        ...(isDefaultOnFlag(process.env.EGDESK_MEMORY_QUIET) ? { memoryQuiet: true } : {}),
+        // Flag EGDESK_MEMORY_UPKEEP (default off): the screen listens for the one line about a memory that could not be put right (memory.upkeep.notice) only while this is listed.
+        ...(memoryUpkeepOn() ? { memoryUpkeep: true } : {}),
         ...(isDefaultOnFlag(process.env.EGDESK_MENU_IN_VIEW) ? { menuInView: true } : {}),
-        // Flag EGDESK_RUN_PROJECT_BY_TALK (default off): the screen hides the run project chip behind one origin line and asks before a send whether the message names another project.
+        // Flag EGDESK_RUN_PROJECT_BY_TALK (default off): the screen asks before a send whether the message names another project.
         ...(runProjectTalk && decisionUsable() ? { runProjectTalk: true } : {}),
         // Flag EGDESK_MEMO_ASK_BY_TALK (default off): a memo question names its Agent with @이름 and the picker hides.
         ...(process.env.EGDESK_MEMO_ASK_BY_TALK === 'on' && decisionUsable() ? { memoAskByTalk: true } : {}),
@@ -2407,6 +2695,8 @@ async function dispatchBridgeRoute(req, res, url) {
         ...(isDefaultOnFlag(process.env.EGDESK_LONG_WAIT_LINE) ? { longWaitLine: true } : {}),
         // Round k (L78): the screen offers the Board consent choice only while this is listed (EGDESK_BOARD_CONSENT=on, default off).
         ...(process.env.EGDESK_BOARD_CONSENT === 'on' ? { boardConsent: true } : {}),
+        // Members of one Board room on different engines, with sources and open cards for each of them; only while this is listed (EGDESK_BOARD_MULTI_COLLAB=on, default off).
+        ...(process.env.EGDESK_BOARD_MULTI_COLLAB === 'on' ? { boardMultiCollab: true } : {}),
         // Round l (L126): the consent menu lists the two topic choices only while this is listed (EGDESK_BOARD_TOPIC=on and EGDESK_BOARD_CONSENT=on, default off).
         ...(process.env.EGDESK_BOARD_CONSENT === 'on' && process.env.EGDESK_BOARD_TOPIC === 'on' ? { boardTopic: true } : {}),
         // Round m (L187): the screen turns the 'virtual' look on while this is listed (EGDESK_DESIGN_VIRTUAL=on); since 12-01 the look is on by default, so 'off' reports false and an unset env adds no key.
@@ -2491,6 +2781,8 @@ async function dispatchBridgeRoute(req, res, url) {
         ...(decisionGeminiTierOn ? { decisionGeminiTier: true } : {}),
         // Visual Brief v2 (EGDESK_VISUAL_BRIEF, default on; opt out with =off/0/false/no/disabled): external/internal visual brief endpoints (/v1/brief/*), SSE brief.presented push, and rich 8-block canvas/side-dock renderer.
         ...(isDefaultOnFlag(process.env.EGDESK_VISUAL_BRIEF) ? { visualBrief: true } : {}),
+        // Top 4 (EGDESK_DESK_AUTHORING_PLUS, default off): direct widget structure/variant editing, human Storyline authoring + snapshot persistence + step feedback -> chat draft, and native widget routing for Resource/Ontology briefs (legacy Visual Brief files untouched).
+        ...(process.env.EGDESK_DESK_AUTHORING_PLUS === 'on' ? { deskAuthoringPlus: true } : {}),
         // Viewport Side-Dock (EGDESK_SIDE_DOCK, default on; opt out with =off/0/false/no/disabled): fixed 1x right-side viewport dock for pinning Chat, Visual Brief, Memo, Ontology, or Tool cards alongside Canvas and Focus Mode.
         ...(isDefaultOnFlag(process.env.EGDESK_SIDE_DOCK) ? { sideDock: true } : {}),
         // Lane P1 (임시 이름: EGDESK_CARD_CHROME_LAYER, default on; opt out with =off/0/false/no/disabled): fixed screen-size card chrome layer outside #egd-canvas-layer transform.
@@ -2547,6 +2839,8 @@ async function dispatchBridgeRoute(req, res, url) {
         ...(process.env.EGDESK_WHEEL_BY_INPUT === 'on' ? { wheelByInput: true } : {}),
         // Lane P2F (임시 이름: EGDESK_CAMERA_FOCUS_ZOOM, default on; opt out with =off/0/false/no/disabled): Focus View and Maximize frame the card by camera zoom and pan (Lane P2); off returns to the 1x crisp focus stage of before P2 (screen only).
         ...(isDefaultOnFlag(process.env.EGDESK_CAMERA_FOCUS_ZOOM) ? { cameraFocusZoom: true } : {}),
+        // A closed Browser card a sign-in, an Agent or a download still needs can keep its page running out of sight and come back as it was only while this is listed (EGDESK_BROWSER_BACKGROUND_LIVE=on, default off).
+        ...(process.env.EGDESK_BROWSER_BACKGROUND_LIVE === 'on' ? { browserBackgroundLive: true } : {}),
         desk: deskStore ? ['local-store', 'generations', 'restore', 'board-revisions', 'board-revert', 'prefs-import'] : ['local-store-unavailable'],
         portable: [
           ...(deskStore ? ['export', 'inspect', 'import-as-new', 'passphrase', 'exports-list', 'attachments', 'file-drafts'] : ['local-store-unavailable']),
@@ -2706,6 +3000,7 @@ async function dispatchBridgeRoute(req, res, url) {
 
   if (await handleComputerControlHttp(req, res, url)) return
   if (await handleDecisionHttp(req, res, url)) return
+  if (handleDecisionRelayHttp && await handleDecisionRelayHttp(req, res, url)) return
   if (await handleBoardPresentationHttp(req, res, url)) return
   if (await handleWorkPlacementHttp(req, res, url)) return
   if (await handleHudRoutingHttp(req, res, url)) return
@@ -2725,6 +3020,8 @@ async function dispatchBridgeRoute(req, res, url) {
   if (await handleBoardAgentAskHttp(req, res, url)) return
   if (await handlePortableHttp(req, res, url)) return
   if (await handleContextHttp(req, res, url)) return
+  if (await handleAgentReminderHttp?.(req, res, url)) return
+  if (await handleChatPictureHttp(req, res, url)) return
   if (await handleChatHttp(req, res, url)) return
 
   // ── Terminal endpoints ──
@@ -2748,6 +3045,7 @@ bridgeServer.on('upgrade', (_req, socket) => {
   try { socket.destroy() } catch {}
 })
 
+bridgeServer.prependListener('request', (_req, res) => { openRequests++; res.once('close', () => { openRequests-- }) })
 bridgeServer.on('error', (error) => {
   if (error?.code === 'EADDRINUSE') {
     // 이미 다른 브리지가 떠 있음 — 자동 기동(런처)과의 이중 실행은 정상 시나리오
@@ -2773,6 +3071,7 @@ bridgeServer.listen(BRIDGE_PORT, '127.0.0.1', () => {
   void connectToAppServer()
   void claudeEngineStatus.refresh()
   void antigravityBridge?.refresh()
+  void agentReminders?.start()
 })
 
 let shuttingDown = false

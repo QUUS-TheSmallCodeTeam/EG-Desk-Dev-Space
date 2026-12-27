@@ -186,10 +186,19 @@ function personality(value) {
   if (avoid.length) result.avoid = avoid
   return result
 }
-function model(value) {
+// EGDESK_BOARD_MULTI_COLLAB: Antigravity has one shared login, no account slots of its own and no effort list (antigravity-engine-auth.mjs).
+const ANTIGRAVITY_SLOT = 'antigravity-default', ANTIGRAVITY_MODEL = /^(?!.*\.\.)[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/
+function antigravityModel({ engine, modelId = null, effort = null, engineProfileId }) {
+  if (modelId !== null && (typeof modelId !== 'string' || !ANTIGRAVITY_MODEL.test(modelId))) fail('INVALID_PROFILE', 'model.modelId is invalid')
+  if (effort !== null) fail('INVALID_PROFILE', 'model.effort is not supported by Antigravity')
+  if (engineProfileId !== undefined && engineProfileId !== ANTIGRAVITY_SLOT) fail('INVALID_PROFILE', 'model.engineProfileId must be the shared Antigravity login')
+  return { engine, modelId, effort, ...(engineProfileId === undefined ? {} : { engineProfileId }) }
+}
+function model(value, antigravityProfiles = false) {
   if (value === undefined || value === null) return null
   shape(value, ['engine', 'modelId', 'effort', 'engineProfileId'], 'model')
   const { engine, engineProfileId } = value
+  if (antigravityProfiles === true && engine === 'antigravity') return antigravityModel(value)
   if (!PROFILE_ENGINES.includes(engine)) fail('INVALID_PROFILE', 'model.engine must be codex or claude')
   // AGENT-08: modelId null keeps the engine's own default model; the engine still decides who answers.
   const modelId = value.modelId === undefined ? null : value.modelId
@@ -223,7 +232,7 @@ export function normalizeToolCeiling(value) {
 }
 
 /** Canonical public body: fixed keys in fixed order, so equal input gives equal JSON and hash. */
-export function normalizeProfileBody(input) {
+export function normalizeProfileBody(input, { antigravityProfiles = false } = {}) {
   shape(input, BODY_KEYS, 'profile body')
   const body = {
     name: line(input.name, 'name', { min: 1, max: 40 }),
@@ -233,7 +242,7 @@ export function normalizeProfileBody(input) {
     expertise: list(input.expertise, 'expertise', { max: 8, itemMax: 80 }),
     instructions: block(input.instructions, 'instructions', 8000),
     toolPreferences: list(input.toolPreferences, 'toolPreferences', { max: 20, itemMax: 64, pattern: /^[A-Za-z0-9_.:-]+$/ }),
-    model: model(input.model),
+    model: model(input.model, antigravityProfiles),
   }
   // No ceiling keeps the bytes (and hash) a body had before AGENT-04, so an
   // older revision re-saved unchanged is still "unchanged".
@@ -281,8 +290,8 @@ const EXAMPLE_NOTICE = '아래 대화는 말투와 답하는 모양만 보여 �
  * (+ what not to do) → tool limits → user instructions. A body without
  * examples or avoid composes exactly what it did before those fields existed.
  */
-export function composeDeveloperInstructions(input) {
-  const body = normalizeProfileBody(input)
+export function composeDeveloperInstructions(input, options) {
+  const body = normalizeProfileBody(input, options)
   const { tone, traits, speechNotes, examples: shown = [], avoid = [] } = body.personality
   const limits = body.toolCeiling ? CEILING_KEYS.map(axis => CEILING_DIRECTIVES[axis][body.toolCeiling[axis]]).filter(Boolean) : []
   const sections = [
@@ -318,8 +327,8 @@ const DIFF_FIELDS = [
   ['owner', body => body.owner ?? ''],
 ]
 /** Field-level changes as an array of fixed-key records. */
-export function diffProfileBodies(fromBody, toBody) {
-  const before = normalizeProfileBody(fromBody), after = normalizeProfileBody(toBody)
+export function diffProfileBodies(fromBody, toBody, options) {
+  const before = normalizeProfileBody(fromBody, options), after = normalizeProfileBody(toBody, options)
   const changes = []
   const missingFrom = (items, others) => { const keys = new Set(others.map(item => JSON.stringify(item))); return items.filter(item => !keys.has(JSON.stringify(item))) }
   for (const [field, read] of DIFF_FIELDS) {
@@ -468,8 +477,8 @@ export function copyName(name) {
 
 // ---- Avatar photos (D-A3): check the container, keep only what draws the picture ----
 const imageFail = message => fail('INVALID_PROFILE_IMAGE', message)
-function imageSide(width, height) {
-  if (!(width >= 1 && height >= 1 && width <= MAX_AVATAR_IMAGE_SIDE && height <= MAX_AVATAR_IMAGE_SIDE)) imageFail(`Image must be 1–${MAX_AVATAR_IMAGE_SIDE} pixels on each side`)
+function imageSide(width, height, maxSide) {
+  if (!(width >= 1 && height >= 1 && width <= maxSide && height <= maxSide)) imageFail(`Image must be 1–${maxSide} pixels on each side`)
 }
 const startsWithText = (data, text) => data.length >= text.length && data.toString('latin1', 0, text.length) === text
 
@@ -486,7 +495,7 @@ function pngPasses({ width, height, interlace, bitsPerPixel }) {
     .filter(pass => pass.columns && pass.rows)
     .map(pass => ({ rows: pass.rows, rowBytes: 1 + Math.ceil(pass.columns * bitsPerPixel / 8) }))
 }
-function cleanPng(input) {
+function cleanPng(input, maxSide) {
   const kept = [PNG_SIGNATURE], idat = []
   let offset = PNG_SIGNATURE.length, header = null, palette = false, idatClosed = false, ended = false
   while (!ended) {
@@ -502,7 +511,7 @@ function cleanPng(input) {
       const [depth, colorType, compression, filter, interlace] = data.subarray(8)
       if (!PNG_DEPTHS.get(colorType)?.includes(depth) || compression !== 0 || filter !== 0 || interlace > 1) imageFail('PNG header is not supported')
       header = { width: data.readUInt32BE(0), height: data.readUInt32BE(4), colorType, interlace, bitsPerPixel: depth * PNG_CHANNELS.get(colorType) }
-      imageSide(header.width, header.height)
+      imageSide(header.width, header.height, maxSide)
     } else if (type === 'acTL' || type === 'fcTL' || type === 'fdAT') imageFail('Moving images cannot be used as an avatar')
     else if (type === 'IDAT') {
       if (idatClosed) imageFail('PNG image data must be in one run')
@@ -572,7 +581,7 @@ function orientationSegment(orientation) {
   segment.writeUInt16BE(orientation, 28) // bytes 32-35 stay 0: no next IFD
   return segment
 }
-function cleanJpeg(input) {
+function cleanJpeg(input, maxSide) {
   const parts = []
   let offset = 2, frame = null, scans = 0, orientation = 1, jfif = null
   for (;;) {
@@ -596,7 +605,7 @@ function cleanJpeg(input) {
       const components = payload[5]
       if (frame || payload[0] !== 8 || ![1, 3, 4].includes(components) || payload.length !== 6 + 3 * components) imageFail('JPEG frame is not supported')
       frame = { height: payload.readUInt16BE(1), width: payload.readUInt16BE(3) }
-      imageSide(frame.width, frame.height)
+      imageSide(frame.width, frame.height, maxSide)
       parts.push(segment)
     } else if (JPEG_TABLES.has(marker)) parts.push(segment)
     else if (marker === 0xda) {
@@ -611,7 +620,7 @@ function cleanJpeg(input) {
   }
   if (!frame || !scans) imageFail('JPEG has no image data')
   const head = [Buffer.from([0xff, 0xd8]), ...(jfif ? [jfif] : []), ...(orientation === 1 ? [] : [orientationSegment(orientation)])]
-  return { mediaType: 'image/jpeg', bytes: Buffer.concat([...head, ...parts, Buffer.from([0xff, 0xd9])]), width: frame.width, height: frame.height }
+  return { mediaType: 'image/jpeg', bytes: Buffer.concat([...head, ...parts, Buffer.from([0xff, 0xd9])]), width: frame.width, height: frame.height, ...(orientation === 1 ? {} : { orientation }) }
 }
 
 function webpPicture({ fourcc, data }) {
@@ -631,7 +640,7 @@ function webpChunk(fourcc, data) {
   header.writeUInt32LE(data.length, 4)
   return Buffer.concat([header, data, data.length & 1 ? Buffer.alloc(1) : Buffer.alloc(0)])
 }
-function cleanWebp(input) {
+function cleanWebp(input, maxSide) {
   const end = 8 + input.readUInt32LE(4)
   if (end < 20 || end > input.length) imageFail('WebP is damaged')
   const chunks = []
@@ -646,7 +655,7 @@ function cleanWebp(input) {
   if (chunks.some(chunk => chunk.fourcc === 'ANIM' || chunk.fourcc === 'ANMF')) imageFail('Moving images cannot be used as an avatar')
   if (pictures.length !== 1) imageFail('WebP must hold exactly one picture')
   const size = webpPicture(pictures[0])
-  imageSide(size.width, size.height)
+  imageSide(size.width, size.height, maxSide)
   let kept
   if (chunks[0].fourcc === 'VP8X') {
     const header = chunks[0].data
@@ -668,20 +677,30 @@ function cleanWebp(input) {
 }
 
 /**
- * Checks one PNG/JPEG/WebP photo (≤ 512 KB, ≤ 2048 px a side, not moving) and
- * returns it written again without metadata → {mediaType, bytes, width, height}.
- * The type comes from the bytes; a declared mediaType must agree with them.
+ * Checks one PNG/JPEG/WebP picture that does not move and returns it written
+ * again without metadata (place, camera, time, comments, thumbnails) →
+ * {mediaType, bytes, width, height, orientation?}. orientation is named only for a
+ * JPEG that still needs turning. The type comes from the bytes; a declared
+ * mediaType must agree with them. The avatar photo and a picture sent in a
+ * conversation (egdesk-chat-picture.mjs) share this; only the limits differ.
  */
-export function sanitizeAvatarImage(input, declaredType) {
+export function cleanPicture(input, { declaredType, maxBytes, maxSide }) {
   const bytes = Buffer.isBuffer(input) ? input : input instanceof Uint8Array ? Buffer.from(input.buffer, input.byteOffset, input.byteLength) : null
   if (!bytes || !bytes.length) imageFail('Image is empty')
-  if (bytes.length > MAX_AVATAR_IMAGE_BYTES) fail('PROFILE_IMAGE_TOO_LARGE', `Image must be at most ${MAX_AVATAR_IMAGE_BYTES / 1024} KB`, 413)
+  if (bytes.length > maxBytes) fail('PROFILE_IMAGE_TOO_LARGE', `Image must be at most ${maxBytes / 1024} KB`, 413)
   const detected = bytes.length >= 8 && bytes.subarray(0, 8).equals(PNG_SIGNATURE) ? 'image/png'
     : bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff ? 'image/jpeg'
       : bytes.length >= 12 && startsWithText(bytes, 'RIFF') && bytes.toString('latin1', 8, 12) === 'WEBP' ? 'image/webp' : null
   if (!detected) imageFail('Only PNG, JPEG and WebP images can be used')
   if (declaredType !== undefined && declaredType !== detected) imageFail('Image type does not match its contents')
-  return detected === 'image/png' ? cleanPng(bytes) : detected === 'image/jpeg' ? cleanJpeg(bytes) : cleanWebp(bytes)
+  const cleaned = detected === 'image/png' ? cleanPng(bytes, maxSide) : detected === 'image/jpeg' ? cleanJpeg(bytes, maxSide) : cleanWebp(bytes, maxSide)
+  if (cleaned.bytes.length > maxBytes) fail('PROFILE_IMAGE_TOO_LARGE', `Image must be at most ${maxBytes / 1024} KB`, 413)
+  return cleaned
+}
+/** One avatar photo: ≤ 512 KB, ≤ 2048 px a side. */
+export function sanitizeAvatarImage(input, declaredType) {
+  const { mediaType, bytes, width, height } = cleanPicture(input, { declaredType, maxBytes: MAX_AVATAR_IMAGE_BYTES, maxSide: MAX_AVATAR_IMAGE_SIDE })
+  return { mediaType, bytes, width, height }
 }
 function avatarUpload(input) {
   if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).some(key => key !== 'mediaType' && key !== 'imageBase64')) imageFail('Send {mediaType, imageBase64}')
@@ -775,6 +794,7 @@ function initialize(db) {
   if (db.prepare('PRAGMA quick_check').get().quick_check !== 'ok') fail('STORE_CORRUPT', 'Profile database failed integrity check; database was not reset', 500)
   const readVersion = () => {
     const version = db.prepare('PRAGMA user_version').get().user_version
+    if (version < 0) fail('UNSUPPORTED_STORE_VERSION', 'Existing profile database has an unsupported schema; database was not reset', 500)
     if (version > VERSION) fail('UNSUPPORTED_STORE_VERSION', 'Profile database was made by a newer EG-Desk; database was not reset', 500)
     return version
   }
@@ -808,9 +828,10 @@ function initialize(db) {
  * defaultToolPreset: the TOOL_CEILING_PRESETS id createDraft uses when the caller names none
  * (D-A1 is undecided, so it stays 'open' = no ceiling unless Main changes it here).
  */
-export function openProfileStore({ dataDir, ownerHash, defaultToolPreset = DEFAULT_TOOL_PRESET } = {}) {
+export function openProfileStore({ dataDir, ownerHash, defaultToolPreset = DEFAULT_TOOL_PRESET, antigravityProfiles = false } = {}) {
   if (typeof dataDir !== 'string' || !dataDir || dataDir.includes('\0') || !path.isAbsolute(dataDir) || typeof ownerHash !== 'string' || !ownerHash.trim() || ownerHash.length > 512 || ownerHash.includes('\0')) fail('INVALID_STORE_SCOPE', 'Absolute dataDir and local owner scope are required')
   const defaultPreset = toolPreset(defaultToolPreset, 'defaultToolPreset')
+  const engines = { antigravityProfiles: antigravityProfiles === true } // EGDESK_BOARD_MULTI_COLLAB: which engines an Agent of this store may name
   const owner = digest(ownerHash)
   const targetDir = path.resolve(dataDir)
   if (hasSymlinkAncestorSync(targetDir)) fail('INVALID_STORE_SCOPE', 'Profile directory must be private and not a symlink')
@@ -862,6 +883,11 @@ export function openProfileStore({ dataDir, ownerHash, defaultToolPreset = DEFAU
     try { const result = action(); db.exec('COMMIT'); return result }
     catch (error) { try { db.exec('ROLLBACK') } catch { /* Preserve original failure. */ } throw error }
   }
+  const readTx = action => {
+    db.exec('BEGIN')
+    try { return action() }
+    finally { try { db.exec('ROLLBACK') } catch { /* End read snapshot. */ } }
+  }
   const now = () => Date.now()
   const conflict = (message, row, head) => fail('PROFILE_REVISION_CONFLICT', message, 409, { headRevision: head?.revision ?? null, activeRevision: row?.active_revision ?? null })
   const lifecycleConflict = (message, row) => fail('PROFILE_LIFECYCLE_CONFLICT', message, 409, { lifecycle: row.lifecycle })
@@ -873,6 +899,7 @@ export function openProfileStore({ dataDir, ownerHash, defaultToolPreset = DEFAU
     if (digest(row.body_json) !== row.hash) fail('STORE_CORRUPT', 'Saved profile revision does not match its hash', 500)
     let body
     try { body = JSON.parse(row.body_json) } catch { fail('STORE_CORRUPT', 'Saved profile revision is unreadable; database was not reset', 500) }
+    if (!body || typeof body !== 'object' || Array.isArray(body)) fail('STORE_CORRUPT', 'Saved profile revision is unreadable; database was not reset', 500)
     return { profileId: row.profile_id, revision: row.revision, parentRevision: row.parent_revision, hash: row.hash, author: row.author, createdAt: row.created_at, body }
   }
   const summaryOf = row => ({ profileId: row.profile_id, revision: row.revision, parentRevision: row.parent_revision, hash: row.hash, author: row.author, createdAt: row.created_at })
@@ -898,10 +925,15 @@ export function openProfileStore({ dataDir, ownerHash, defaultToolPreset = DEFAU
     if (!found) fail('PROFILE_REVISION_NOT_FOUND', 'Profile revision does not exist', 404)
     return found
   }
-  function view(row) {
-    const head = record(q.head.get(row.id))
+  function requireHead(row) {
+    const head = q.head.get(row.id)
     if (!head) fail('STORE_CORRUPT', 'Saved profile has no revisions; database was not reset', 500)
+    return head
+  }
+  function view(row) {
+    const head = record(requireHead(row))
     const active = row.active_revision === null ? null : record(q.revision.get(row.id, row.active_revision))
+    if (row.active_revision !== null && !active) fail('STORE_CORRUPT', 'Saved active profile revision is missing; database was not reset', 500)
     const source = sourceOf(row)
     return {
       id: row.id, lifecycle: row.lifecycle, origin: row.origin,
@@ -961,14 +993,19 @@ export function openProfileStore({ dataDir, ownerHash, defaultToolPreset = DEFAU
     list({ includeArchived = false } = {}) {
       ensureOpen()
       if (typeof includeArchived !== 'boolean') fail('INVALID_PROFILE_QUERY', 'includeArchived must be boolean')
-      const rows = db.prepare(`SELECT * FROM profiles WHERE owner_hash=? AND lifecycle NOT IN (${includeArchived ? "'deleted'" : "'deleted','archived'"}) ORDER BY created_at, rowid LIMIT ?`).all(owner, MAX_PROFILE_ROWS)
-      return { profiles: rows.map(summary) }
+      return readTx(() => {
+        const rows = db.prepare(`SELECT * FROM profiles WHERE owner_hash=? AND lifecycle NOT IN (${includeArchived ? "'deleted'" : "'deleted','archived'"}) ORDER BY created_at, rowid LIMIT ?`).all(owner, MAX_PROFILE_ROWS)
+        return { profiles: rows.map(summary) }
+      })
     },
-    get(id) { ensureOpen(); const row = q.profile.get(profileId(id), owner); return row ? view(row) : null },
-    getRevision(id, revision) { ensureOpen(); return revisionOf(requireProfile(id), revision) },
+    get(id) { ensureOpen(); const key = profileId(id); return readTx(() => { const row = q.profile.get(key, owner); return row ? view(row) : null }) },
+    getRevision(id, revision) { ensureOpen(); return readTx(() => revisionOf(requireProfile(id), revision)) },
     revisions(id) {
-      ensureOpen(); const row = requireProfile(id)
-      return { profileId: row.id, revisions: db.prepare('SELECT * FROM profile_revisions WHERE profile_id=? ORDER BY revision DESC LIMIT ?').all(row.id, MAX_REVISIONS).map(summaryOf) }
+      ensureOpen()
+      return readTx(() => {
+        const row = requireProfile(id)
+        return { profileId: row.id, revisions: db.prepare('SELECT * FROM profile_revisions WHERE profile_id=? ORDER BY revision DESC LIMIT ?').all(row.id, MAX_REVISIONS).map(summaryOf) }
+      })
     },
     /**
      * A new user draft. options.toolPreset (a TOOL_CEILING_PRESETS id, else the
@@ -981,7 +1018,7 @@ export function openProfileStore({ dataDir, ownerHash, defaultToolPreset = DEFAU
       const chosen = options.toolPreset === undefined || options.toolPreset === null ? defaultPreset : toolPreset(options.toolPreset)
       shape(body, BODY_KEYS, 'profile body')
       const filled = chosen.toolCeiling && (body.toolCeiling === undefined || body.toolCeiling === null) ? { ...body, toolCeiling: chosen.toolCeiling } : body
-      const normalized = normalizeProfileBody(filled)
+      const normalized = normalizeProfileBody(filled, engines)
       const json = JSON.stringify(normalized), hash = digest(json)
       return tx(() => { requireAvatarAsset(normalized); return insertDraft(json, hash, [], now()) })
     },
@@ -1004,8 +1041,8 @@ export function openProfileStore({ dataDir, ownerHash, defaultToolPreset = DEFAU
       return tx(() => {
         const row = requireProfile(id)
         if (row.lifecycle === 'deleted') lifecycleConflict('A deleted profile cannot be duplicated', row)
-        const from = revisionOf(row, revision === undefined || revision === null ? row.active_revision ?? q.head.get(row.id).revision : revision)
-        const body = normalizeProfileBody({ ...from.body, name: name === undefined || name === null ? copyName(from.body.name) : name })
+        const from = revisionOf(row, revision === undefined || revision === null ? row.active_revision ?? requireHead(row).revision : revision)
+        const body = normalizeProfileBody({ ...from.body, name: name === undefined || name === null ? copyName(from.body.name) : name }, engines)
         requireAvatarAsset(body)
         const json = JSON.stringify(body), ts = now()
         const entry = { kind: 'duplicate', origin: row.origin, profileId: row.id, revision: from.revision, hash: from.hash, name: from.body.name, at: ts }
@@ -1023,7 +1060,7 @@ export function openProfileStore({ dataDir, ownerHash, defaultToolPreset = DEFAU
       ensureOpen()
       if (!IMPORT_FORMATS.includes(format)) fail('INVALID_PROFILE', 'Profile import format is not supported')
       if (flavor !== undefined && (format !== 'md' || !IMPORT_FLAVORS.includes(flavor))) fail('INVALID_PROFILE', 'Profile import flavor is not supported')
-      const normalized = portableProfileBody(normalizeProfileBody(body))
+      const normalized = portableProfileBody(normalizeProfileBody(body, engines))
       const json = JSON.stringify(normalized), hash = digest(json)
       return tx(() => {
         const ts = now()
@@ -1033,10 +1070,12 @@ export function openProfileStore({ dataDir, ownerHash, defaultToolPreset = DEFAU
     /** One saved revision to write out as a file (default: active, else latest). Deleted profiles are not exported. */
     exportRevision(id, revision) {
       ensureOpen()
-      const row = requireProfile(id)
-      if (row.lifecycle === 'deleted') lifecycleConflict('A deleted profile cannot be exported', row)
-      const chosen = revisionOf(row, revision === undefined || revision === null ? row.active_revision ?? q.head.get(row.id).revision : revision)
-      return { profileId: row.id, lifecycle: row.lifecycle, revision: chosen.revision, hash: chosen.hash, body: chosen.body }
+      return readTx(() => {
+        const row = requireProfile(id)
+        if (row.lifecycle === 'deleted') lifecycleConflict('A deleted profile cannot be exported', row)
+        const chosen = revisionOf(row, revision === undefined || revision === null ? row.active_revision ?? requireHead(row).revision : revision)
+        return { profileId: row.id, lifecycle: row.lifecycle, revision: chosen.revision, hash: chosen.hash, body: chosen.body }
+      })
     },
     /**
      * D-A3: keep one avatar photo {mediaType, imageBase64} → {assetId, mediaType,
@@ -1072,12 +1111,12 @@ export function openProfileStore({ dataDir, ownerHash, defaultToolPreset = DEFAU
     saveDraft(id, body, expectedRevision) {
       ensureOpen()
       const expected = revisionNumber(expectedRevision, 'expectedRevision')
-      const normalized = normalizeProfileBody(body)
+      const normalized = normalizeProfileBody(body, engines)
       const json = JSON.stringify(normalized), hash = digest(json)
       return tx(() => {
         const row = requireProfile(id)
         if (!['draft', 'active', 'disabled'].includes(row.lifecycle)) lifecycleConflict('Restore this profile before editing it', row)
-        const head = q.head.get(row.id)
+        const head = requireHead(row)
         if (head.revision !== expected) {
           // A retried save of the same edit returns the revision it already made.
           if (head.parent_revision === expected && head.hash === hash && head.author === 'user') return saved(row, head.revision, hash, true)
@@ -1112,22 +1151,28 @@ export function openProfileStore({ dataDir, ownerHash, defaultToolPreset = DEFAU
     restore(id) { ensureOpen(); return transition(id, 'restore') },
     delete(id) { ensureOpen(); return transition(id, 'delete') },
     diff(id, fromRevision, toRevision) {
-      ensureOpen(); const row = requireProfile(id)
-      const from = revisionOf(row, fromRevision), to = revisionOf(row, toRevision)
-      return { profileId: row.id, from: from.revision, to: to.revision, changes: diffProfileBodies(from.body, to.body) }
+      ensureOpen()
+      return readTx(() => {
+        const row = requireProfile(id)
+        const from = revisionOf(row, fromRevision), to = revisionOf(row, toRevision)
+        return { profileId: row.id, from: from.revision, to: to.revision, changes: diffProfileBodies(from.body, to.body, engines) }
+      })
     },
     /** What a Run needs: composed instructions plus the binding to record. */
     runProfile(id, revision) {
-      ensureOpen(); const row = requireProfile(id)
-      if (row.lifecycle !== 'active' || row.active_revision === null) fail('PROFILE_NOT_RUNNABLE', 'Profile is not active', 409, { lifecycle: row.lifecycle })
-      const chosen = revisionOf(row, revision === undefined ? row.active_revision : revision)
-      return {
-        binding: profileBinding({ id: row.id }, chosen),
-        developerInstructions: composeDeveloperInstructions(chosen.body),
-        model: chosen.body.model,
-        // A revision saved before AGENT-04 has no field: no ceiling.
-        toolCeiling: normalizeToolCeiling(chosen.body.toolCeiling),
-      }
+      ensureOpen()
+      return readTx(() => {
+        const row = requireProfile(id)
+        if (row.lifecycle !== 'active' || row.active_revision === null) fail('PROFILE_NOT_RUNNABLE', 'Profile is not active', 409, { lifecycle: row.lifecycle })
+        const chosen = revisionOf(row, revision === undefined ? row.active_revision : revision)
+        return {
+          binding: profileBinding({ id: row.id }, chosen),
+          developerInstructions: composeDeveloperInstructions(chosen.body, engines),
+          model: chosen.body.model,
+          // A revision saved before AGENT-04 has no field: no ceiling.
+          toolCeiling: normalizeToolCeiling(chosen.body.toolCeiling),
+        }
+      })
     },
     /** First run only: insert example templates as active. Never re-seeds after deletion. */
     seedTemplates(templates = PROFILE_TEMPLATES) {
@@ -1136,7 +1181,7 @@ export function openProfileStore({ dataDir, ownerHash, defaultToolPreset = DEFAU
       const prepared = templates.map(item => {
         shape(item, ['id', 'body'], 'template')
         if (profileId(item.id).startsWith('prof-')) fail('INVALID_PROFILE_ID', 'Template IDs cannot use the user profile prefix')
-        const body = normalizeProfileBody(item.body)
+        const body = normalizeProfileBody(item.body, engines)
         if (body.avatar?.kind === 'image') fail('INVALID_PROFILE', 'Templates cannot use an avatar image')
         const json = JSON.stringify(body)
         return { id: item.id, body, json, hash: digest(json) }
@@ -1152,7 +1197,7 @@ export function openProfileStore({ dataDir, ownerHash, defaultToolPreset = DEFAU
             const head = record(q.head.get(row.id))
             if (!head || head.revision !== 1 || head.author !== 'template') continue
             if (head.body.name !== legacy.name || head.body.role !== legacy.role) continue
-            const nextBody = normalizeProfileBody({ ...head.body, name: item.body.name, role: item.body.role })
+            const nextBody = normalizeProfileBody({ ...head.body, name: item.body.name, role: item.body.role }, engines)
             const nextJson = JSON.stringify(nextBody)
             const nextHash = digest(nextJson)
             if (nextHash === head.hash) continue

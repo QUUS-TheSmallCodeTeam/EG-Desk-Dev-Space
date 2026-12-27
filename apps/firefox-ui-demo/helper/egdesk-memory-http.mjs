@@ -163,7 +163,7 @@ export function memorySourceFor(evidence, scope, id, runs, conversationId) {
 }
 
 /** Bridge mount: if (await handleMemory(req, res, url)) return. No provider/server import. */
-export function createMemoryEvidenceHttpHandler({ port = 39218, ensureAuth, resolveDm, captures, getEvidence, getMode = () => 'off', sourceLink = () => false } = {}) {
+export function createMemoryEvidenceHttpHandler({ port = 39218, ensureAuth, resolveDm, captures, getEvidence, getMode = () => 'off', getModel = () => null, sourceLink = () => false } = {}) {
   return async (req, res, url) => {
     const raw = typeof req.url === 'string' ? req.url : '', path = url?.pathname ?? raw.split(/[?#]/, 1)[0]
     const ours = s => s === ROOT || s.startsWith(ROOT + '/')
@@ -202,6 +202,9 @@ export function createMemoryEvidenceHttpHandler({ port = 39218, ensureAuth, reso
           need(handle(row?.id) && label(row.label, 80) && typeof row.automatic === 'boolean' && !ids.has(row.id)); ids.add(row.id)
           return { id: row.id, label: row.label, automatic: row.automatic, ...sourceOf(row.id) }
         }), decisionMode: ['off', 'advisory', 'on'].includes(mode) ? mode : 'off' }
+        // The model that is asked (a model word only): the window says which company the text would go to.
+        const model = getModel()
+        if (typeof model === 'string' && /^[a-z0-9][a-z0-9._-]{0,79}$/i.test(model)) result.decisionModel = model
         if (typeof evidence.speechConsentState === 'function') result.speechAllowed = after(evidence.speechConsentState(scope))
         if (typeof evidence.topicConsentState === 'function') Object.assign(result, publicTopicState(evidence, resolved, ctx, route))
         const recent = resolved.recentEvidence?.()

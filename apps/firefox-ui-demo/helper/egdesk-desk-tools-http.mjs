@@ -118,31 +118,66 @@ function stripDangerousKeysDeep(val, depth = 0, maxDepth = 8, seen = new Set(), 
   }
 }
 
-function redactLiveInspectDeep(val, depth = 0, maxDepth = 12) {
+function redactLiveInspectDeep(val, depth = 0, maxDepth = 12, seen = new Set(), budget = { nodes: 0, maxNodes: 16384 }) {
   if (depth > maxDepth) return null
+  if (budget.nodes >= budget.maxNodes) return null
+  budget.nodes += 1
   if (typeof val === 'string') return redactLocalPathsAndSecrets(val)
-  if (Array.isArray(val)) {
-    return val.slice(0, 256).map(item => redactLiveInspectDeep(item, depth + 1, maxDepth))
-  }
-  if (isPlainObject(val)) {
-    const out = {}
-    for (const [k, v] of Object.entries(val)) {
-      if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue
-      if (v === undefined) continue
-      out[k] = redactLiveInspectDeep(v, depth + 1, maxDepth)
-    }
-    return out
-  }
   if (typeof val === 'number' || typeof val === 'boolean' || val === null) return val
-  return null
+  if (typeof val !== 'object') return null
+  if (seen.has(val)) return null
+  seen.add(val)
+  try {
+    if (Array.isArray(val)) {
+      const cap = Math.min(val.length, 256)
+      const out = []
+      for (let i = 0; i < cap; i += 1) {
+        if (budget.nodes >= budget.maxNodes) break
+        out.push(redactLiveInspectDeep(val[i], depth + 1, maxDepth, seen, budget))
+      }
+      return out
+    }
+    if (isPlainObject(val)) {
+      const out = {}
+      for (const [k, v] of Object.entries(val)) {
+        if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue
+        if (v === undefined) continue
+        if (budget.nodes >= budget.maxNodes) break
+        out[k] = redactLiveInspectDeep(v, depth + 1, maxDepth, seen, budget)
+      }
+      return out
+    }
+    return null
+  } finally {
+    seen.delete(val)
+  }
+}
+
+function safeDescribeValue(raw, maxLen = 40) {
+  if (typeof raw === 'string') return publicText(raw, maxLen)
+  if (raw === null || typeof raw === 'number' || typeof raw === 'boolean' || typeof raw === 'undefined' || typeof raw === 'symbol') {
+    return publicText(String(raw), maxLen)
+  }
+  return typeof raw
 }
 
 function canonicalEndpointKey(ep) {
   if (typeof ep === 'string') {
-    const kind = ep.startsWith('ef-') || ep.startsWith('frame:') ? 'frame' : 'card'
-    return `${kind}:${ep.replace(/^(card|frame):/, '')}`
+    const lower = ep.toLowerCase()
+    const stripped = ep.replace(/^(?:(?:card|frame):)+/i, '')
+    const kind = lower.startsWith('card:')
+      ? 'card'
+      : (lower.startsWith('frame:') || stripped.startsWith('ef-') ? 'frame' : 'card')
+    return `${kind}:${stripped || ep}`
   }
-  return `${ep.kind === 'frame' ? 'frame' : 'card'}:${ep.id}`
+  const lowerId = ep.id.toLowerCase()
+  const stripped = ep.id.replace(/^(?:(?:card|frame):)+/i, '')
+  const explicitKind = ep.kind === 'frame' || ep.kind === 'card' ? ep.kind : null
+  const inferredKind = lowerId.startsWith('card:')
+    ? 'card'
+    : (lowerId.startsWith('frame:') || stripped.startsWith('ef-') ? 'frame' : 'card')
+  const kind = explicitKind || inferredKind
+  return `${kind}:${stripped || ep.id}`
 }
 
 function isPlainObject(v) {
@@ -155,6 +190,12 @@ function clampInt(raw, min, max) {
   const n = typeof raw === 'number' ? raw : Number(raw)
   if (!Number.isFinite(n)) return null
   return Math.max(min, Math.min(max, Math.round(n)))
+}
+
+function hasInvalidDeskAxis(raw) {
+  if (!isPlainObject(raw)) return false
+  return ['x', 'y'].some(key => Object.hasOwn(raw, key)
+    && (clampInt(raw[key], -20000, 20000) === null || !Number.isSafeInteger(Math.round(Number(raw[key])))))
 }
 
 function normalizeGeometry(raw, { requireXY = false } = {}) {
@@ -179,18 +220,39 @@ function isAntiTextDump(val) {
   return trimmed.length > 420 || trimmed.split('\n').filter(l => l.trim()).length > 8
 }
 
+function parseEndpointPrefixes(rawId) {
+  const m = /^((?:(?:card|frame):)+)/i.exec(rawId)
+  if (!m) return { ok: true, prefixKind: null, stripped: rawId }
+  const tokens = m[1].toLowerCase().split(':').filter(Boolean)
+  const unique = new Set(tokens)
+  if (unique.size > 1) return { ok: false, prefixKind: null, stripped: '' }
+  const stripped = rawId.slice(m[1].length)
+  if (!stripped || BLOCKED_SAFE_ID_NAMES.has(stripped.toLowerCase())) {
+    return { ok: false, prefixKind: null, stripped: '' }
+  }
+  return { ok: true, prefixKind: tokens[0], stripped }
+}
+
 function normalizeEndpoint(raw) {
   if (typeof raw === 'string') {
     const id = cleanSafeId(raw, 96)
-    return id || null
+    if (!id) return null
+    const parsed = parseEndpointPrefixes(id)
+    if (!parsed.ok) return null
+    return parsed.prefixKind ? `${parsed.prefixKind}:${parsed.stripped}` : parsed.stripped
   }
   if (!isPlainObject(raw)) return null
-  const id = cleanSafeId(raw.id || '', 96)
-  if (!id) return null
-  const out = {
-    kind: raw.kind === 'frame' || raw.type === 'frame' ? 'frame' : 'card',
-    id,
-  }
+  const rawId = cleanSafeId(raw.id || '', 96)
+  if (!rawId) return null
+  const rawKind = raw.kind === 'frame' || raw.kind === 'card' ? raw.kind : null
+  const rawType = raw.type === 'frame' || raw.type === 'card' ? raw.type : null
+  if (rawKind && rawType && rawKind !== rawType) return null
+  const explicitKind = rawKind || rawType
+  const parsed = parseEndpointPrefixes(rawId)
+  if (!parsed.ok) return null
+  if (explicitKind && parsed.prefixKind && explicitKind !== parsed.prefixKind) return null
+  const kind = explicitKind || parsed.prefixKind || (parsed.stripped.startsWith('ef-') ? 'frame' : 'card')
+  const out = { kind, id: parsed.stripped }
   if (ALLOWED_CONNECTOR_SIDES.has(raw.side)) out.side = raw.side
   return out
 }
@@ -211,26 +273,46 @@ function redactLocalPathsAndSecrets(raw) {
     .replace(/(?<![A-Za-z0-9._/])(?:\/Users\/|\/home\/|\/private\/(?:var|tmp)\/|\/tmp\/|\/var\/folders\/|[A-Za-z]:[\\/]Users[\\/])[^\s"'<>|]+/gi, '[local-path]')
 }
 
-function sanitizeOfflineContextDeep(ctx, depth = 0) {
-  if (depth > 8 || !isPlainObject(ctx)) return {}
-  const out = {}
-  for (const [k, v] of Object.entries(ctx)) {
-    if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue
-    if (typeof v === 'string') {
-      out[k] = cleanText(redactLocalPathsAndSecrets(v), 160)
-    } else if (Array.isArray(v)) {
-      out[k] = v.slice(0, 48).map((item) => {
-        if (typeof item === 'string') return cleanText(redactLocalPathsAndSecrets(item), 160)
-        if (isPlainObject(item)) return sanitizeOfflineContextDeep(item, depth + 1)
-        return item
-      })
-    } else if (isPlainObject(v)) {
-      out[k] = sanitizeOfflineContextDeep(v, depth + 1)
-    } else if (typeof v === 'number' || typeof v === 'boolean' || v === null) {
-      out[k] = v
+function sanitizeOfflineValue(val, depth, seen, budget) {
+  if (depth > 8 || budget.nodes >= budget.maxNodes) return null
+  budget.nodes += 1
+  if (typeof val === 'string') return cleanText(redactLocalPathsAndSecrets(val), 160)
+  if (typeof val === 'number' || typeof val === 'boolean' || val === null) return val
+  if (typeof val !== 'object') return null
+  if (seen.has(val)) return null
+  seen.add(val)
+  try {
+    if (Array.isArray(val)) {
+      const cap = Math.min(val.length, 48)
+      const arr = []
+      for (let i = 0; i < cap; i += 1) {
+        if (budget.nodes >= budget.maxNodes) break
+        arr.push(sanitizeOfflineValue(val[i], depth + 1, seen, budget))
+      }
+      return arr
     }
+    if (isPlainObject(val)) {
+      const out = {}
+      for (const [k, v] of Object.entries(val)) {
+        if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue
+        if (budget.nodes >= budget.maxNodes) break
+        if (v === undefined) continue
+        if (typeof v === 'function' || typeof v === 'symbol') continue
+        out[k] = sanitizeOfflineValue(v, depth + 1, seen, budget)
+      }
+      return out
+    }
+    return null
+  } finally {
+    seen.delete(val)
   }
-  return out
+}
+
+function sanitizeOfflineContextDeep(ctx, depth = 0, seen = new Set(), budget = { nodes: 0, maxNodes: 16384 }) {
+  if (depth > 8 || !isPlainObject(ctx)) return {}
+  if (seen.has(ctx) || budget.nodes >= budget.maxNodes) return {}
+  const res = sanitizeOfflineValue(ctx, depth, seen, budget)
+  return isPlainObject(res) ? res : {}
 }
 
 function isPrivateOrLoopbackIpv4(a, b, c) {
@@ -244,6 +326,41 @@ function isPrivateOrLoopbackIpv4(a, b, c) {
   return false
 }
 
+function parseIpv6Groups(raw) {
+  const withoutZone = raw.split('%')[0]
+  if (!withoutZone) return null
+  const halves = withoutZone.split('::')
+  if (halves.length > 2) return null
+  const expandSide = (side, allowIpv4) => {
+    if (!side) return []
+    const parts = side.split(':')
+    const out = []
+    for (let i = 0; i < parts.length; i += 1) {
+      const part = parts[i]
+      if (part.includes('.')) {
+        if (!allowIpv4 || i !== parts.length - 1) return null
+        const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(part)
+        if (!m) return null
+        const octets = [Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4])]
+        if (octets.some(n => n > 255)) return null
+        out.push((octets[0] << 8) | octets[1], (octets[2] << 8) | octets[3])
+      } else {
+        if (!/^[0-9a-f]{1,4}$/i.test(part)) return null
+        out.push(parseInt(part, 16))
+      }
+    }
+    return out
+  }
+  const left = expandSide(halves[0], halves.length === 1)
+  if (!left) return null
+  if (halves.length === 1) return left.length === 8 ? left : null
+  const right = expandSide(halves[1], true)
+  if (!right) return null
+  const missing = 8 - (left.length + right.length)
+  if (missing < 1) return null
+  return [...left, ...new Array(missing).fill(0), ...right]
+}
+
 function isUnsafeBrowserCardHost(hostname) {
   if (typeof hostname !== 'string') return true
   const lower = hostname.trim().toLowerCase()
@@ -253,20 +370,32 @@ function isUnsafeBrowserCardHost(hostname) {
   const bare = host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host
   if (!bare) return true
   if (bare.includes(':')) {
-    const noZone = bare.split('%')[0]
-    if (!noZone) return true
-    if (noZone === '::' || noZone === '::1') return true
-    const mapped = /^(?:0*:){0,5}(?:ffff|0000):(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/i.exec(noZone)
-    if (mapped) return isPrivateOrLoopbackIpv4(Number(mapped[1]), Number(mapped[2]), Number(mapped[3]))
-    const mappedHex = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(noZone)
-    if (mappedHex) {
-      const hi = parseInt(mappedHex[1], 16), lo = parseInt(mappedHex[2], 16)
+    const groups = parseIpv6Groups(bare)
+    if (!groups) return true
+    const allZeroPrefix6 = groups[0] === 0 && groups[1] === 0 && groups[2] === 0 && groups[3] === 0 && groups[4] === 0 && groups[5] === 0
+    if (allZeroPrefix6 && groups[6] === 0 && (groups[7] === 0 || groups[7] === 1)) return true
+    if ((groups[0] & 0xfe00) === 0xfc00) return true
+    if ((groups[0] & 0xffc0) === 0xfe80) return true
+    if ((groups[0] & 0xffc0) === 0xfec0) return true
+    if ((groups[0] & 0xff00) === 0xff00) return true
+    if (groups[0] === 0x0100 && groups[1] === 0 && groups[2] === 0 && groups[3] === 0) return true
+    if (groups[0] === 0x2001 && groups[1] === 0x0db8) return true
+    if (groups[0] === 0x2001 && groups[1] === 0x0002 && groups[2] === 0) return true
+    if (groups[0] === 0x0064 && groups[1] === 0xff9b && groups[2] === 0x0001) return true
+    const isV4Mapped = groups[0] === 0 && groups[1] === 0 && groups[2] === 0 && groups[3] === 0 && groups[4] === 0 && groups[5] === 0xffff
+    const isV4Translated = groups[0] === 0 && groups[1] === 0 && groups[2] === 0 && groups[3] === 0 && groups[4] === 0xffff && groups[5] === 0
+    const isNat64 = groups[0] === 0x0064 && groups[1] === 0xff9b && groups[2] === 0 && groups[3] === 0 && groups[4] === 0 && groups[5] === 0
+    if (isV4Mapped || isV4Translated || allZeroPrefix6 || isNat64) {
+      return isPrivateOrLoopbackIpv4((groups[6] >> 8) & 0xff, groups[6] & 0xff, (groups[7] >> 8) & 0xff)
+    }
+    if (groups[0] === 0x2001 && groups[1] === 0x0000) {
+      const hi = groups[6] ^ 0xffff
+      const lo = groups[7] ^ 0xffff
       return isPrivateOrLoopbackIpv4((hi >> 8) & 0xff, hi & 0xff, (lo >> 8) & 0xff)
     }
-    const firstHex = parseInt(noZone.split(':')[0] || '0', 16)
-    if (!Number.isFinite(firstHex)) return true
-    if ((firstHex & 0xfe00) === 0xfc00 || (firstHex & 0xffc0) === 0xfe80 || (firstHex & 0xffc0) === 0xfec0 || (firstHex & 0xff00) === 0xff00) return true
-    if (/^(?:0+:){6,7}0*[01]$/.test(noZone)) return true
+    if (groups[0] === 0x2002) {
+      return isPrivateOrLoopbackIpv4((groups[1] >> 8) & 0xff, groups[1] & 0xff, (groups[2] >> 8) & 0xff)
+    }
     return false
   }
   const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(bare)
@@ -309,6 +438,7 @@ export function validateDeskArrangePayload(body) {
       if (!isPlainObject(raw)) continue
       const cardId = cleanSafeId(raw.cardId || '', 96)
       if (!cardId) continue
+      if (hasInvalidDeskAxis(raw)) return { ok: false, error: '숫자 좌표(x, y)가 필요합니다.' }
       const geom = normalizeGeometry(raw)
       if (!geom) continue
       placements.push({ cardId, ...geom })
@@ -320,7 +450,7 @@ export function validateDeskArrangePayload(body) {
     for (const raw of body.frames.slice(0, 16)) {
       if (!isPlainObject(raw)) continue
       if (raw.action !== undefined && !ALLOWED_FRAME_ACTIONS.has(raw.action)) {
-        return { ok: false, error: `허용되지 않은 frame action입니다: "${publicText(String(raw.action), 40)}"` }
+        return { ok: false, error: `허용되지 않은 frame action입니다: "${safeDescribeValue(raw.action, 40)}"` }
       }
       const action = raw.action === undefined ? 'create' : raw.action
       const item = { action }
@@ -396,7 +526,7 @@ export function validateDeskArrangePayload(body) {
       return {
         ok: false,
         reason: 'invalid-arrange-mode',
-        error: `허용되지 않은 arrange mode입니다: "${publicText(String(body.mode), 40)}". manual 또는 storyline만 허용됩니다.`,
+        error: `허용되지 않은 arrange mode입니다: "${safeDescribeValue(body.mode, 40)}". manual 또는 storyline만 허용됩니다.`,
       }
     }
   }
@@ -426,7 +556,7 @@ export function validateDeskArrangePayload(body) {
         return {
           ok: false,
           reason: 'invalid-storyline-template',
-          error: `허용되지 않은 storyline template입니다: "${publicText(String(body.template), 40)}". row, grid, hub-and-spoke, compare-pair, swimlane, hero-grid 중 하나여야 합니다.`,
+          error: `허용되지 않은 storyline template입니다: "${safeDescribeValue(body.template, 40)}". row, grid, hub-and-spoke, compare-pair, swimlane, hero-grid 중 하나여야 합니다.`,
         }
       }
       template = body.template.trim().toLowerCase()
@@ -735,11 +865,18 @@ export function validateDeskConnectPayload(body) {
     if (!id) return { ok: false, error: '수정할 커넥터 id가 필요합니다.' }
     const patch = {}
     if (body.label !== undefined) {
-      const label = cleanText(body.label, 32)
-      if (!label) return { ok: false, reason: 'decorative-arrow-blocked', error: '커넥터 라벨을 비울 수 없습니다.' }
-      if (label.split(/\s+/).filter(Boolean).length > 6) {
+      const rawLabel = typeof body.label === 'string'
+        ? body.label
+            .replace(/\r/g, '')
+            .replace(/[\t\n\f\v\u0085]+/g, ' ')
+            .replace(/[\u0000-\u0008\u000e-\u001f\u007f-\u009f\u034f\u115f\u1160\u17b4\u17b5\u180e\u2800\u3164\ufe00-\ufe0f\uffa0]|\p{Cf}/gu, '')
+            .trim()
+        : ''
+      if (!rawLabel) return { ok: false, reason: 'decorative-arrow-blocked', error: '커넥터 라벨을 비울 수 없습니다.' }
+      if (rawLabel.split(/\s+/).filter(Boolean).length > 6) {
         return { ok: false, reason: 'label-too-verbose', error: '커넥터 라벨은 간결한 1~3단어 전달물 명칭을 사용하세요.' }
       }
+      const label = cleanText(rawLabel, 32)
       patch.label = label
     }
     if (body.state !== undefined) {
@@ -764,17 +901,24 @@ export function validateDeskConnectPayload(body) {
   if (canonicalEndpointKey(from) === canonicalEndpointKey(to)) {
     return { ok: false, error: '서로 다른 두 카드 또는 프레임 ID가 필요합니다.' }
   }
-  const label = cleanText(body.label || '', 32)
-  if (!label) {
+  const rawLabel = typeof body.label === 'string'
+    ? body.label
+        .replace(/\r/g, '')
+        .replace(/[\t\n\f\v\u0085]+/g, ' ')
+        .replace(/[\u0000-\u0008\u000e-\u001f\u007f-\u009f\u034f\u115f\u1160\u17b4\u17b5\u180e\u2800\u3164\ufe00-\ufe0f\uffa0]|\p{Cf}/gu, '')
+        .trim()
+    : ''
+  if (!rawLabel) {
     return {
       ok: false,
       reason: 'decorative-arrow-blocked',
       error: '의미 없는 빈 화살표는 생성할 수 없습니다. 1~3단어 전달물·인과 라벨(label)을 지정하세요.',
     }
   }
-  if (label.split(/\s+/).filter(Boolean).length > 6) {
+  if (rawLabel.split(/\s+/).filter(Boolean).length > 6) {
     return { ok: false, reason: 'label-too-verbose', error: '커넥터 라벨은 간결한 1~3단어 전달물 명칭을 사용하세요.' }
   }
+  const label = cleanText(rawLabel, 32)
   const state = ALLOWED_CONNECTOR_STATES.has(body.state) ? body.state : 'idle'
   const direction = body.direction === 'bidirectional' ? 'bidirectional' : 'forward'
   const kind = ['causal', 'deliverable', 'reference', 'flow'].includes(body.kind) ? body.kind : 'causal'
@@ -896,6 +1040,8 @@ export function validateDeskAnnotatePayload(body) {
       }
     }
   }
+
+  if (hasInvalidDeskAxis(body.geometry)) return { ok: false, error: `${kind} 주석에는 숫자 좌표(x, y)가 필요합니다.` }
 
   // Optional contextual placement controls (only emitted on payload when provided to preserve backward compatibility).
   const placementExtras = {}
@@ -1330,34 +1476,109 @@ function parseVpcRequestContext(req) {
   }
 }
 
-function extractDeclaredBoardIdsFromObj(obj) {
-  if (!isPlainObject(obj)) return []
+function extractDeclaredBoardIdsWithMeta(root, { maxDepth = 12, maxNodes = 16384 } = {}) {
   const out = []
+  const state = { nodes: 0, truncated: false }
+  const seen = new Set()
   const add = (val) => {
     if (typeof val === 'string' && val.trim()) out.push(val.trim())
   }
-  add(obj.boardId)
-  add(obj.activeBoardId)
-  if (isPlainObject(obj.board)) {
-    add(obj.board.id)
-    add(obj.board.boardId)
-  }
-  if (isPlainObject(obj.topographySummary)) {
-    add(obj.topographySummary.boardId)
-    if (isPlainObject(obj.topographySummary.board)) {
-      add(obj.topographySummary.board.id)
-      add(obj.topographySummary.board.boardId)
+  const walk = (val, depth) => {
+    if (!val || typeof val !== 'object') return
+    if (depth > maxDepth || state.nodes >= maxNodes) {
+      state.truncated = true
+      return
     }
-  }
-  if (isPlainObject(obj.geometryAudit)) {
-    add(obj.geometryAudit.boardId)
-    if (Array.isArray(obj.geometryAudit.elements)) {
-      for (const el of obj.geometryAudit.elements.slice(0, 256)) {
-        if (isPlainObject(el)) add(el.boardId)
+    if (seen.has(val)) return
+    state.nodes += 1
+    seen.add(val)
+    try {
+      if (Array.isArray(val)) {
+        if (val.length > 256) state.truncated = true
+        const cap = Math.min(val.length, 256)
+        for (let i = 0; i < cap; i += 1) {
+          walk(val[i], depth + 1)
+          if (state.truncated) return
+        }
+        return
       }
+      if (!isPlainObject(val)) return
+      add(val.boardId)
+      add(val.activeBoardId)
+      if (Array.isArray(val.boardIds)) {
+        const collectBoardIdsList = (arr, listDepth) => {
+          if (listDepth > maxDepth || state.nodes >= maxNodes || arr.length > 256) {
+            state.truncated = true
+            return
+          }
+          if (seen.has(arr)) return
+          state.nodes += 1
+          seen.add(arr)
+          try {
+            for (const entry of arr) {
+              if (typeof entry === 'string') add(entry)
+              else if (Array.isArray(entry)) {
+                collectBoardIdsList(entry, listDepth + 1)
+                if (state.truncated) return
+              }
+            }
+          } finally {
+            seen.delete(arr)
+          }
+        }
+        collectBoardIdsList(val.boardIds, depth + 1)
+      }
+      if (isPlainObject(val.board)) {
+        add(val.board.id)
+        add(val.board.boardId)
+      }
+      if (Array.isArray(val.boards)) {
+        const collectBoardsList = (arr, listDepth) => {
+          if (listDepth > maxDepth || state.nodes >= maxNodes || arr.length > 256) {
+            state.truncated = true
+            return
+          }
+          if (seen.has(arr)) return
+          state.nodes += 1
+          seen.add(arr)
+          try {
+            for (const b of arr) {
+              if (isPlainObject(b)) {
+                add(b.id)
+                add(b.boardId)
+              } else if (Array.isArray(b)) {
+                collectBoardsList(b, listDepth + 1)
+                if (state.truncated) return
+              }
+            }
+          } finally {
+            seen.delete(arr)
+          }
+        }
+        collectBoardsList(val.boards, depth + 1)
+      }
+      for (const [k, v] of Object.entries(val)) {
+        if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue
+        if (v && typeof v === 'object') {
+          walk(v, depth + 1)
+          if (state.truncated) return
+        }
+      }
+    } finally {
+      seen.delete(val)
     }
   }
-  return [...new Set(out)]
+  if (isPlainObject(root)) walk(root, 0)
+  return { boardIds: [...new Set(out)], truncated: state.truncated }
+}
+
+function parseQueryBoardIds(url) {
+  const seen = []
+  for (const raw of url.searchParams.getAll('boardId')) {
+    const trimmed = typeof raw === 'string' ? raw.trim() : ''
+    if (trimmed && !seen.includes(trimmed)) seen.push(trimmed)
+  }
+  return seen
 }
 
 export function createDeskToolsHttpHandler({
@@ -1504,7 +1725,7 @@ export function createDeskToolsHttpHandler({
     return { ok: true }
   }
 
-  function authorizeVpcDirectRoute(vpcCtx, { requiredTools, queryBoardId = '' } = {}) {
+  function authorizeVpcDirectRoute(vpcCtx, { requiredTools, queryBoardId = '', queryBoardIds = [] } = {}) {
     if (!vpcCtx.ok) {
       return {
         ok: false,
@@ -1555,8 +1776,9 @@ export function createDeskToolsHttpHandler({
         error: 'Lease permits no board IDs',
       }
     }
-    if (queryBoardId) {
-      const boardRes = checkVpcBoardAllowed(queryBoardId, allowBoardIdSet)
+    const allQueryBoards = queryBoardIds.length ? queryBoardIds : (queryBoardId ? [queryBoardId] : [])
+    for (const qbid of allQueryBoards) {
+      const boardRes = checkVpcBoardAllowed(qbid, allowBoardIdSet)
       if (!boardRes.ok) return boardRes
     }
     return {
@@ -1617,7 +1839,16 @@ export function createDeskToolsHttpHandler({
     }
     const resolvedBoardIds = []
     for (const obj of objects) {
-      for (const bid of extractDeclaredBoardIdsFromObj(obj)) {
+      const scanned = extractDeclaredBoardIdsWithMeta(obj)
+      if (scanned.truncated) {
+        return {
+          ok: false,
+          status: 403,
+          code: 'BOARD_NOT_PERMITTED',
+          error: 'Board scope scan exceeded safety bounds; failing closed',
+        }
+      }
+      for (const bid of scanned.boardIds) {
         const resCheck = checkVpcBoardAllowed(bid, allowBoardIdSet)
         if (!resCheck.ok) return resCheck
         resolvedBoardIds.push(bid)
@@ -1625,13 +1856,18 @@ export function createDeskToolsHttpHandler({
     }
     if (checkOfflineActive) {
       const offline = safeOfflineSnapshot()
-      const offlineBoardId = typeof offline?.board?.id === 'string'
-        ? offline.board.id.trim()
-        : (typeof offline?.boardId === 'string' ? offline.boardId.trim() : '')
-      if (offlineBoardId) {
-        const offCheck = checkVpcBoardAllowed(offlineBoardId, allowBoardIdSet)
+      const offlineActiveIds = [
+        offline?.board?.id,
+        offline?.board?.boardId,
+        offline?.boardId,
+        offline?.activeBoardId,
+      ]
+      for (const rawBid of offlineActiveIds) {
+        const bid = typeof rawBid === 'string' ? rawBid.trim() : ''
+        if (!bid) continue
+        const offCheck = checkVpcBoardAllowed(bid, allowBoardIdSet)
         if (!offCheck.ok) return offCheck
-        resolvedBoardIds.push(offlineBoardId)
+        resolvedBoardIds.push(bid)
       }
     }
     if (requirePositive && resolvedBoardIds.length === 0) {
@@ -1712,7 +1948,8 @@ export function createDeskToolsHttpHandler({
         return true
       }
       if (vpcCtx.present) {
-        const queryBoardId = url.searchParams.get('boardId')?.trim() || ''
+        const queryBoardIds = parseQueryBoardIds(url)
+        const queryBoardId = queryBoardIds[0] || ''
         if (!vpcCtx.ok) {
           recordExternalVpcReceipt(null, {
             vpcId: vpcCtx.vpcId || '<invalid>',
@@ -1741,6 +1978,28 @@ export function createDeskToolsHttpHandler({
         const effectiveLeaseRevision = vpcCtx.hasExplicitRevision
           ? vpcCtx.leaseRevision
           : (session ? session.leaseRevision : 0)
+        if (session && queryBoardIds.length > 1) {
+          const leaseCheck = activeRegistry.isLeaseActive(vpcCtx.vpcId, { expectedRevision: effectiveLeaseRevision })
+          const allowTools = Array.isArray(leaseCheck.session?.lease?.allowTools) ? leaseCheck.session.lease.allowTools : []
+          if (leaseCheck.active && allowTools.includes('desk_inspect')) {
+            const allowBoardIdSet = new Set(Array.isArray(leaseCheck.session?.lease?.allowBoardIds) ? leaseCheck.session.lease.allowBoardIds : [])
+            for (const qbid of queryBoardIds) {
+              const check = checkVpcBoardAllowed(qbid, allowBoardIdSet)
+              if (!check.ok) {
+                recordExternalVpcReceipt(activeBroker, {
+                  vpcId: vpcCtx.vpcId,
+                  resourceHost: leaseCheck.session?.resourceHost,
+                  tool: 'desk_inspect',
+                  ok: false,
+                  code: check.code,
+                  boardId: qbid,
+                })
+                send(res, check.status, { ok: false, code: check.code, error: redactLocalPathsAndSecrets(check.error) })
+                return true
+              }
+            }
+          }
+        }
         const feedRes = await activeBroker.executeFeed({
           vpcId: vpcCtx.vpcId,
           leaseRevision: effectiveLeaseRevision,
@@ -1775,7 +2034,7 @@ export function createDeskToolsHttpHandler({
       const reply = await dispatchSurfaceRpc('inspect', {})
       if (!reply.ok) {
         const offline = safeOfflineSnapshot()
-        send(res, 200, { ...offline, ok: true, live: false, fallbackReason: reply.code || reply.error })
+        send(res, 200, { ...offline, ok: true, live: false, fallbackReason: reply.code || (reply.error ? redactLocalPathsAndSecrets(reply.error) : undefined) })
         return true
       }
       const safeResult = isPlainObject(reply.result) ? redactLiveInspectDeep(reply.result) : {}
@@ -1789,12 +2048,14 @@ export function createDeskToolsHttpHandler({
         return true
       }
 
-      const queryBoardId = url.searchParams.get('boardId')?.trim() || ''
+      const queryBoardIds = parseQueryBoardIds(url)
+      const queryBoardId = queryBoardIds[0] || ''
       let vpcAuth = null
       if (vpcCtx.present) {
         vpcAuth = authorizeVpcDirectRoute(vpcCtx, {
           requiredTools: ['desk_inspect', 'board_read'],
           queryBoardId,
+          queryBoardIds,
         })
         if (!vpcAuth.ok) {
           recordExternalVpcReceipt(null, {
@@ -1954,7 +2215,7 @@ export function createDeskToolsHttpHandler({
         send(res, replyStatus, {
           ok: false,
           code: reply.code || undefined,
-          reason: reply.reason || undefined,
+          reason: reply.reason ? redactLocalPathsAndSecrets(reply.reason) : undefined,
           error: reply.error ? redactLocalPathsAndSecrets(reply.error) : 'Desk visual audit failed',
         })
         return true
@@ -2015,78 +2276,93 @@ export function createDeskToolsHttpHandler({
         : (Array.isArray(reply.result?.repairSuggestions) ? reply.result.repairSuggestions : [])
 
       let rawAudit
-      if (checked.payload.runDecisionAudit === false) {
-        if (!geometryAudit?.ok) {
-          rawAudit = await runTwoLayerVisualAudit({
-            geometryAudit,
-            decisionClient: null,
-          })
+      try {
+        if (checked.payload.runDecisionAudit === false) {
+          if (!geometryAudit?.ok) {
+            rawAudit = await runTwoLayerVisualAudit({
+              geometryAudit,
+              decisionClient: null,
+            })
+          } else {
+            rawAudit = {
+              ok: true,
+              pass: true,
+              status: 'layer_a_only',
+              stage: 'layer_a_geometry',
+              geometryAudit,
+              decisionAudit: null,
+              failedElements: [],
+              boardIssues: [],
+              revisionHints: [],
+              usage: null,
+              latencyMs: 0,
+              decisionCalls: 0,
+            }
+          }
         } else {
-          rawAudit = {
-            ok: true,
-            pass: true,
-            status: 'layer_a_only',
-            stage: 'layer_a_geometry',
-            geometryAudit,
-            decisionAudit: null,
-            failedElements: [],
-            boardIssues: [],
-            revisionHints: [],
-            usage: null,
-            latencyMs: 0,
-            decisionCalls: 0,
+          // Only '사용' (on) sends visual audit outside: neither '끔' nor '기록만' passes (forceDecisionAudit is still accepted, and changes nothing).
+          const decisionModeOff = typeof isDecisionModeOff === 'function' && Boolean(isDecisionModeOff())
+          if (decisionModeOff && geometryAudit?.ok === true) {
+            rawAudit = {
+              ok: false,
+              pass: false,
+              status: 'decision_unavailable',
+              stage: 'layer_b_decision',
+              geometryAudit,
+              decisionAudit: null,
+              failedElements: [],
+              boardIssues: [],
+              revisionHints: ['The person does not have the decision model set to use (decision_mode_off), so nothing was sent out and the content was not judged. The overlap and clipping check on this computer did run; pass runDecisionAudit: false for that check only.'],
+              decisionError: {
+                code: 'decision_mode_off',
+                message: 'Decision model mode is not enabled for use in bridge settings',
+                retryable: false,
+              },
+              usage: null,
+              latencyMs: 0,
+              decisionCalls: 0,
+            }
+          } else {
+            // Off with an overlap or clipping defect comes here too: that answer needs no client, and none is handed over.
+            const activeDecision = decisionModeOff ? null
+              : typeof getDecisionClient === 'function' ? getDecisionClient() : decisionClient
+            const configured = typeof isDecisionConfigured === 'function'
+              ? Boolean(isDecisionConfigured())
+              : Boolean(activeDecision)
+            const effectiveClient = configured ? activeDecision : null
+            const layoutPhotoArg = typeof checked.payload.layoutPhotoSummary === 'string'
+              && /^data:image\//i.test(checked.payload.layoutPhotoSummary)
+              ? { dataUrl: checked.payload.layoutPhotoSummary, detail: 'low' }
+              : (checked.payload.layoutPhotoSummary ?? null)
+            rawAudit = await runTwoLayerVisualAudit({
+              geometryAudit,
+              goal: checked.payload.goal,
+              evidenceItems: checked.payload.evidenceItems,
+              topographySummary,
+              layoutPhotoSummary: layoutPhotoArg,
+              decisionClient: effectiveClient,
+              timeoutMs: effectiveDecisionTimeoutMs,
+            })
           }
         }
-      } else {
-        const forceDecision = !vpcAuth && (
-          checked.payload.forceDecisionAudit === true
-          || process.env.EGDESK_VISUAL_AUDIT_FORCE_DECISION === 'on'
-        )
-        const decisionModeOff = !forceDecision
-          && typeof isDecisionModeOff === 'function'
-          && Boolean(isDecisionModeOff())
-        if (decisionModeOff && geometryAudit?.ok === true) {
-          rawAudit = {
+      } catch (err) {
+        const auditFailCode = 'VISUAL_AUDIT_FAILED' // 임시 이름: visual audit unexpected error code
+        if (vpcAuth) {
+          recordExternalVpcReceipt(vpcAuth.activeBroker, {
+            vpcId: vpcCtx.vpcId,
+            resourceHost: vpcAuth.session?.resourceHost,
+            tool: 'desk_audit_visual',
             ok: false,
-            pass: false,
-            status: 'decision_unavailable',
-            stage: 'layer_b_decision',
-            geometryAudit,
-            decisionAudit: null,
-            failedElements: [],
-            boardIssues: [],
-            revisionHints: ['Decision model mode is explicitly turned off in bridge settings (decision_mode_off); enable decision context or pass runDecisionAudit: false for Layer A only.'],
-            decisionError: {
-              code: 'decision_mode_off',
-              message: 'Decision model mode is explicitly turned off in bridge settings',
-              retryable: false,
-            },
-            usage: null,
-            latencyMs: 0,
-            decisionCalls: 0,
-          }
-        } else {
-          const activeDecision = typeof getDecisionClient === 'function'
-            ? getDecisionClient({ force: forceDecision })
-            : decisionClient
-          const configured = typeof isDecisionConfigured === 'function'
-            ? Boolean(isDecisionConfigured({ force: forceDecision }))
-            : Boolean(activeDecision)
-          const effectiveClient = configured ? activeDecision : null
-          const layoutPhotoArg = typeof checked.payload.layoutPhotoSummary === 'string'
-            && /^data:image\//i.test(checked.payload.layoutPhotoSummary)
-            ? { dataUrl: checked.payload.layoutPhotoSummary, detail: 'low' }
-            : (checked.payload.layoutPhotoSummary ?? null)
-          rawAudit = await runTwoLayerVisualAudit({
-            geometryAudit,
-            goal: checked.payload.goal,
-            evidenceItems: checked.payload.evidenceItems,
-            topographySummary,
-            layoutPhotoSummary: layoutPhotoArg,
-            decisionClient: effectiveClient,
-            timeoutMs: effectiveDecisionTimeoutMs,
+            code: auditFailCode,
+            boardId: resolvedVisualBoardId,
           })
         }
+        send(res, 500, {
+          ok: false,
+          code: auditFailCode,
+          error: redactLocalPathsAndSecrets(extractErrorText(err)) || 'Desk visual audit failed',
+        })
+        return true
       }
 
       let effectiveVisualSession = vpcAuth?.session || null
@@ -2180,12 +2456,14 @@ export function createDeskToolsHttpHandler({
 
     const op = route.slice('/v1/desk/'.length)
     const auditTool = `desk_${op}`
-    const queryBoardId = url.searchParams.get('boardId')?.trim() || ''
+    const queryBoardIds = parseQueryBoardIds(url)
+    const queryBoardId = queryBoardIds[0] || ''
     let vpcAuth = null
     if (vpcCtx.present) {
       vpcAuth = authorizeVpcDirectRoute(vpcCtx, {
         requiredTools: ['desk_write', auditTool],
         queryBoardId,
+        queryBoardIds,
       })
       if (!vpcAuth.ok) {
         recordExternalVpcReceipt(null, {
@@ -2290,9 +2568,54 @@ export function createDeskToolsHttpHandler({
     }
 
     if (op === 'arrange' && checked.payload.mode === 'storyline' && checked.payload.dryRun === true) {
-      const dryPlan = await runStorylineDryPlan(checked.payload, {
-        offlineContext: vpcAuth ? null : safeOfflineSnapshot(),
-      })
+      let dryPlan
+      try {
+        dryPlan = await runStorylineDryPlan(checked.payload, {
+          offlineContext: vpcAuth ? null : safeOfflineSnapshot(),
+        })
+      } catch (err) {
+        const planFailCode = 'STORYLINE_PLAN_FAILED' // 임시 이름: storyline planning error code
+        if (vpcAuth) {
+          recordExternalVpcReceipt(vpcAuth.activeBroker, {
+            vpcId: vpcCtx.vpcId,
+            resourceHost: vpcAuth.session?.resourceHost,
+            tool: auditTool,
+            ok: false,
+            code: planFailCode,
+            boardId: queryBoardId || null,
+          })
+        }
+        send(res, 500, {
+          ok: false,
+          code: planFailCode,
+          error: redactLocalPathsAndSecrets(extractErrorText(err)) || 'Storyline dry-run planning failed',
+        })
+        return true
+      }
+      let effectiveDrySession = vpcAuth?.session || null
+      if (vpcAuth) {
+        const postLease = vpcAuth.activeRegistry.isLeaseActive(vpcCtx.vpcId, {
+          expectedRevision: vpcAuth.effectiveLeaseRevision,
+        })
+        if (!postLease.active) {
+          const midFlightCode = resolveMidFlightLeaseCode(postLease)
+          recordExternalVpcReceipt(vpcAuth.activeBroker, {
+            vpcId: vpcCtx.vpcId,
+            resourceHost: vpcAuth.session?.resourceHost,
+            tool: auditTool,
+            ok: false,
+            code: midFlightCode,
+            boardId: queryBoardId || null,
+          })
+          send(res, statusForVpcErrorCode(midFlightCode), {
+            ok: false,
+            code: midFlightCode,
+            error: 'Lease invalidated mid-flight; dry-run plan dropped',
+          })
+          return true
+        }
+        effectiveDrySession = postLease.session || effectiveDrySession
+      }
       const safeDryPlan = redactLiveInspectDeep(dryPlan)
       const dryPlanOk = Boolean(safeDryPlan?.ok)
       const responsePayload = {
@@ -2304,11 +2627,11 @@ export function createDeskToolsHttpHandler({
       if (vpcAuth) {
         try {
           const bytesFed = Buffer.byteLength(JSON.stringify(responsePayload), 'utf8')
-          const effectiveMaxBytes = resolveEffectiveVpcMaxBytes(vpcAuth.session)
+          const effectiveMaxBytes = resolveEffectiveVpcMaxBytes(effectiveDrySession)
           if (bytesFed > effectiveMaxBytes) {
             const deniedReceipt = recordExternalVpcReceipt(vpcAuth.activeBroker, {
               vpcId: vpcCtx.vpcId,
-              resourceHost: vpcAuth.session?.resourceHost,
+              resourceHost: effectiveDrySession?.resourceHost,
               tool: auditTool,
               ok: false,
               code: 'PAYLOAD_TOO_LARGE',
@@ -2326,7 +2649,7 @@ export function createDeskToolsHttpHandler({
           }
           const receipt = recordExternalVpcReceipt(vpcAuth.activeBroker, {
             vpcId: vpcCtx.vpcId,
-            resourceHost: vpcAuth.session?.resourceHost,
+            resourceHost: effectiveDrySession?.resourceHost,
             tool: auditTool,
             ok: dryPlanOk,
             code: dryPlanOk ? 'OK' : 'DRY_PLAN_FAILED',
@@ -2359,15 +2682,28 @@ export function createDeskToolsHttpHandler({
           boardId: queryBoardId || null,
         })
       }
-      const offlineExtra = op === 'arrange' && checked.payload.mode === 'storyline'
-        ? {
-            dryPlan: redactLiveInspectDeep(
-              await buildStorylineDryPlan(checked.payload, {
-                offlineContext: vpcAuth ? null : safeOfflineSnapshot(),
-              }),
-            ),
+      let offlineExtra = {}
+      if (op === 'arrange' && checked.payload.mode === 'storyline') {
+        try {
+          const offlinePlan = await runStorylineDryPlan(checked.payload, {
+            offlineContext: vpcAuth ? null : safeOfflineSnapshot(),
+          })
+          if (vpcAuth) {
+            const postLease = vpcAuth.activeRegistry.isLeaseActive(vpcCtx.vpcId, {
+              expectedRevision: vpcAuth.effectiveLeaseRevision,
+            })
+            if (postLease.active) {
+              const safePlan = redactLiveInspectDeep(offlinePlan)
+              const bytes = Buffer.byteLength(JSON.stringify({ dryPlan: safePlan }), 'utf8')
+              if (bytes <= resolveEffectiveVpcMaxBytes(postLease.session || vpcAuth.session)) {
+                offlineExtra = { dryPlan: safePlan }
+              }
+            }
+          } else {
+            offlineExtra = { dryPlan: redactLiveInspectDeep(offlinePlan) }
           }
-        : {}
+        } catch {}
+      }
       send(res, 503, {
         ok: false,
         code: 'DESK_SURFACE_OFFLINE',
@@ -2384,9 +2720,71 @@ export function createDeskToolsHttpHandler({
       && (!Array.isArray(checked.payload.placements) || checked.payload.placements.length === 0)
       && ((checked.payload.cardIds?.length || 0) > 0 || (checked.payload.items?.length || 0) > 0)
     ) {
-      const computedPlan = await buildStorylineDryPlan(checked.payload, {
-        offlineContext: vpcAuth ? null : safeOfflineSnapshot(),
-      })
+      let computedPlan
+      try {
+        computedPlan = await runStorylineDryPlan(checked.payload, {
+          offlineContext: vpcAuth ? null : safeOfflineSnapshot(),
+        })
+      } catch (err) {
+        const planFailCode = 'STORYLINE_PLAN_FAILED' // 임시 이름: storyline planning error code
+        if (vpcAuth) {
+          recordExternalVpcReceipt(vpcAuth.activeBroker, {
+            vpcId: vpcCtx.vpcId,
+            resourceHost: vpcAuth.session?.resourceHost,
+            tool: auditTool,
+            ok: false,
+            code: planFailCode,
+            boardId: queryBoardId || null,
+          })
+        }
+        send(res, 500, {
+          ok: false,
+          code: planFailCode,
+          error: redactLocalPathsAndSecrets(extractErrorText(err)) || 'Storyline planning failed',
+        })
+        return true
+      }
+      if (vpcAuth) {
+        const preDispatchLease = vpcAuth.activeRegistry.isLeaseActive(vpcCtx.vpcId, {
+          expectedRevision: vpcAuth.effectiveLeaseRevision,
+        })
+        if (!preDispatchLease.active) {
+          const midFlightCode = resolveMidFlightLeaseCode(preDispatchLease)
+          recordExternalVpcReceipt(vpcAuth.activeBroker, {
+            vpcId: vpcCtx.vpcId,
+            resourceHost: vpcAuth.session?.resourceHost,
+            tool: auditTool,
+            ok: false,
+            code: midFlightCode,
+            boardId: queryBoardId || null,
+          })
+          send(res, statusForVpcErrorCode(midFlightCode), {
+            ok: false,
+            code: midFlightCode,
+            error: 'Lease invalidated mid-flight before surface dispatch',
+          })
+          return true
+        }
+      }
+      if (!isPlainObject(computedPlan) || !Array.isArray(computedPlan.placements)) {
+        const planFailCode = 'STORYLINE_PLAN_FAILED' // 임시 이름: storyline planning error code
+        if (vpcAuth) {
+          recordExternalVpcReceipt(vpcAuth.activeBroker, {
+            vpcId: vpcCtx.vpcId,
+            resourceHost: vpcAuth.session?.resourceHost,
+            tool: auditTool,
+            ok: false,
+            code: planFailCode,
+            boardId: queryBoardId || null,
+          })
+        }
+        send(res, 500, {
+          ok: false,
+          code: planFailCode,
+          error: 'Storyline planning returned invalid placements',
+        })
+        return true
+      }
       forwardPayload = {
         ...checked.payload,
         placements: computedPlan.placements,
@@ -2414,7 +2812,7 @@ export function createDeskToolsHttpHandler({
       send(res, replyStatus, {
         ok: false,
         code: reply.code || undefined,
-        reason: reply.reason || undefined,
+        reason: reply.reason ? redactLocalPathsAndSecrets(reply.reason) : undefined,
         error: reply.error ? redactLocalPathsAndSecrets(reply.error) : 'Desk command failed',
       })
       return true

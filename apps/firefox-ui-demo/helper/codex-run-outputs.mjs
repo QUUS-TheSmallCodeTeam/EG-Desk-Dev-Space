@@ -134,7 +134,7 @@ export class RunOutputStore {
       }
       entry.items.set(itemId, {
         itemId, status: STATUS.has(status) ? status : previous?.status || 'inProgress',
-        files, truncated: changes.length > filesPerItem, bytes,
+        files, fileCount: changes.length, truncated: changes.length > filesPerItem, bytes,
       })
       entry.fileBytes += bytes
     })
@@ -220,6 +220,8 @@ export class RunOutputStore {
   /**
    * Public copy for GET /chat/run-changes. With itemId only that item's files
    * (turn null). Diff text is redacted; omitted says why a diff is missing.
+   * fileCount is how many files the change named, so a reader can say how many
+   * the kept list leaves out.
    */
   changes(key, options = {}) {
     const itemId = options && typeof options === 'object' ? (options.itemId ?? null) : null
@@ -229,7 +231,7 @@ export class RunOutputStore {
       retained: Boolean(entry),
       turn: !itemId && entry?.turn ? { diff: redact(entry.turn.diff), bytes: entry.turn.bytes, omitted: entry.turn.omitted } : null,
       items: items.map(item => ({
-        itemId: item.itemId, status: item.status, truncated: item.truncated,
+        itemId: item.itemId, status: item.status, truncated: item.truncated, fileCount: item.fileCount,
         files: item.files.map(file => ({ path: publicText(file.path, 4096), kind: file.kind, movePath: file.movePath === null ? null : publicText(file.movePath, 4096), diff: redact(file.diff), bytes: file.bytes, omitted: file.omitted })),
       })),
       commands: !itemId && entry ? [...entry.commands.values()].map(output => ({ itemId: output.itemId, totalBytes: output.totalBytes, complete: output.complete })) : [],

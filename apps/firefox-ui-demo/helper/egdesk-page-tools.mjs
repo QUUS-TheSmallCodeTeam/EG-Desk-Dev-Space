@@ -208,9 +208,11 @@ export function createPageToolsProvider({ mode = () => 'off', browser = null, le
 
   async function ask(run, { command, reason, identity }) {
     if (typeof ledger?.check !== 'function') return { unavailable: true }
+    const target = { turnId: run.runId, cwd: '/', command, identity }
     let decision
-    try { decision = await ledger.check({ sessionId: run.conversationId, turnId: run.runId, cwd: '/', command, floor: [reason], identity, own: 'page' }) } catch { return { unavailable: true } }
-    if (decision?.decision === 'allow' || decision?.decision === 'none') return { allowed: true }
+    try { decision = await ledger.check({ sessionId: run.conversationId, ...target, floor: [reason], own: 'page' }) } catch { return { unavailable: true } }
+    if (decision?.decision === 'allow') return { allowed: true, came: outcome => { try { ledger.came?.({ ...target, outcome }) } catch { /* shown only */ } } }
+    if (decision?.decision === 'none') return { allowed: true }
     if (decision?.decision === 'deny') { let gate = { status: 'needs_person' }; try { gate = JSON.parse(decision.note).egdesk_command_gate ?? gate } catch { /* closed default */ } return { gate } }
     return { unavailable: true }
   }
@@ -336,15 +338,16 @@ export function createPageToolsProvider({ mode = () => 'off', browser = null, le
     if (link && !parseSafePageWebUrl(element.href, L.urlChars)) return respond(true, { status: 'refused', code: 'PAGE_URL_INVALID' })
     if (!link && !expectText) return respond(true, { status: 'needs_expect_text', cardId, label, written: false })
     const reason = verdict.why === 'unproven' || verdict.why === undefined ? 'page_press_unproven' : `page_${verdict.why}`
-    const decision = await ask(run, { command: `press "${label}" on ${hostOf(snapshot.url)}`, reason, identity: `page:press:${hostOf(snapshot.url)}:${sha(`${args.ref}|${label}`)}` }) // u8 (D24): the person approves pressing THIS control on THIS site; the words the engine expects to see afterwards (expectText) are not part of what was approved, so the engine's retry may word them differently
+    const decision = await ask(run, { command: `press "${label}" on ${hostOf(snapshot.url)}`, reason, identity: `page:press:${hostOf(snapshot.url).slice(0, 120)}:${sha(JSON.stringify([cardId, snapshot.documentId ?? null, snapshot.url, args.ref, label]))}` }) // u8 (D24): the person approves pressing THIS control of THIS page (a ref counts only within its document: the same list on another page, or in another Card, is asked about again); the words the engine expects to see afterwards (expectText) are not part of what was approved, so the engine's retry may word them differently
     const demotedAsk = checkStillInteractive(run, cardId)
-    if (demotedAsk) return demotedAsk
+    if (demotedAsk) { decision.came?.('unused'); return demotedAsk }
     if (decision.unavailable) return respond(false, { error: { code: 'PAGE_APPROVAL_UNAVAILABLE' } })
     if (decision.gate) return respond(true, { ...decision.gate, kind: 'press', cardId, label, written: false })
     const tool = link ? 'egdesk_browser_navigate' : 'egdesk_browser_click'
     const args2 = link ? { ...base, url: element.href, postcondition: { kind: 'url', value: element.href } } : { ...base, ref: element.ref, expectedTarget: expectedTargetOf(element), postcondition: { kind: 'visible-text', value: expectText } }
     const done = await call(run, event, tool, args2, 'press')
     const outcome = link ? await landed(run, event, cardId, done, { expected: element.href, from: snapshot.url }) : null
+    decision.came?.(done.ok || outcome ? 'done' : 'unknown') // refused or failed: whether the page took the press is not known here
     if (outcome) return landedPress(run, cardId, { status: 'pressed', via: 'approved', cardId, label }, outcome)
     return result(done, { status: 'pressed', via: 'approved', cardId, label }, run, cardId)
   }
@@ -361,6 +364,8 @@ export function createPageToolsProvider({ mode = () => 'off', browser = null, le
 
   function result(done, body, run, cardId) {
     last.delete(`${run?.runId ?? run?.answerId}/${cardId}`) // the page may have changed: the next action observes again
+    // The person's permission is over: nothing on the page would change that, so it is not asked to look again.
+    if (!done.ok && done.data?.error?.code === 'BROWSER_INTERACTION_NOT_GRANTED') return respond(true, { ...body, status: 'refused', code: done.data.error.code, forYouOnly: done.data.error.message })
     if (!done.ok) return respond(true, { ...body, status: 'not_done', code: done.data?.error?.code ?? 'PAGE_ACTION_FAILED', ...(done.data?.error?.actionGate ? { actionGate: done.data.error.actionGate } : {}), ...(typeof done.data?.error?.staleBy === 'string' ? { staleBy: done.data.error.staleBy } : {}), next: 'read_again' }) // staleBy (L6 a1): the provider's closed word for a "not sent"
     return respond(true, { ...body, outcome: done.data?.status ?? null, next: 'read_again', forYouOnly: INTERNAL_NOTE })
   }

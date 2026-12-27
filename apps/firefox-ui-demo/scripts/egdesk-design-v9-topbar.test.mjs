@@ -68,6 +68,13 @@ test('the states the surface writes: only a good record is "saved"; a failure an
   assert.match(js, /status\.querySelector\('\.egd-rail-record-retry'\)\.hidden = !view\.retry;/);
 });
 
+test('a good record says nothing, also under the pointer; a failed one is not touched by that rule', () => {
+  const polish = css.slice(css.indexOf('/* EGD-DESIGN-V9-R1222-POLISH-BEGIN'), css.indexOf('/* EGD-DESIGN-V9-R1222-POLISH-END */'));
+  const naming = readCssRules(polish).filter(rule => rule.selectors.some(selector => selector.includes('egd-rail-record-status')));
+  assert.deepEqual(naming.map(rule => [rule.selectors, rule.declarations, rule.media]),
+    [[[':root.egd-design-virtual #egd-desk-rail .egd-rail-left > .egd-rail-record-status[data-state="saved"]'], [['display', 'none']], []]]);
+});
+
 test('pointing at the bar, keyboard focus or an open popup brings them back', () => {
   const [record, ring] = hiding;
   assert.ok(record.startsWith(':root.egd-design-virtual #egd-desk-rail:not(:hover) .egd-rail-left:not(:focus-within) > '), record);

@@ -739,7 +739,7 @@ exit 97
   fs.mkdirSync(path.dirname(rtBin), { recursive: true });
   fs.symlinkSync(process.execPath, rtBin);
   const rCb = spawnSync('/bin/bash', ['scripts/run-codex-bridge.sh'], {
-    cwd: bridgeRoot, encoding: 'utf8', env: { PATH: '/usr/bin:/bin', CDPATH: decoy },
+    cwd: bridgeRoot, encoding: 'utf8', env: { PATH: '/usr/bin:/bin', CDPATH: decoy, EGDESK_DATA_DIR: path.join(dir, 'bridge-data') },
   });
   assert.equal(rCb.status, 0, rCb.stderr);
 });

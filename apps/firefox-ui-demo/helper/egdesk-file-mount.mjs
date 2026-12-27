@@ -1,7 +1,7 @@
 import { lstatSync } from 'node:fs'
 import { isBuiltin } from 'node:module'
 import path from 'node:path'
-import { createEGDeskFileHttpAdapter } from './egdesk-file-http.mjs'
+import { agentProjectsOn, createEGDeskFileHttpAdapter } from './egdesk-file-http.mjs'
 import { createEGDeskNativeCreateOnlyAdapter } from './egdesk-file-native.mjs'
 import { FileSurfaceError } from './egdesk-file-service.mjs'
 import { PINNED_NODE_VERSION } from './egdesk-node-runtime.mjs'
@@ -41,7 +41,7 @@ function assertNotSymlinkIfPresent(target, label) {
 // Product-local file authority is intentionally not derived from Codex auth,
 // HTTP body fields, or the subscription account. The adapter owns body bounds.
 export function createEGDeskFileMount(options = {}) {
-  const { dataDir, port = 39218, nativeExecutable, nodeRuntime = {}, platform = process.platform, createHttpAdapter = createEGDeskFileHttpAdapter, createNativeAdapter = createEGDeskNativeCreateOnlyAdapter, onRootRegistered = null } = options && typeof options === 'object' ? options : {}
+  const { dataDir, port = 39218, nativeExecutable, nodeRuntime = {}, platform = process.platform, createHttpAdapter = createEGDeskFileHttpAdapter, createNativeAdapter = createEGDeskNativeCreateOnlyAdapter, onRootRegistered = null, onRootReleased = null, onAgentProjectWithdrawn = null } = options && typeof options === 'object' ? options : {}
   const runtime = requireEGDeskNodeRuntime(nodeRuntime)
   const pathImpl = platform === 'win32' ? path.win32 : path.posix
   const hasAbs = typeof dataDir === 'string' && !dataDir.includes('\0') && (path.isAbsolute(dataDir) || pathImpl.isAbsolute(dataDir))
@@ -80,7 +80,7 @@ export function createEGDeskFileMount(options = {}) {
   }
   // onRootRegistered({rootId, absolutePath}) lets the bridge watch a connected
   // root (RT-06); it is backend-only and never sees a renderer-supplied path.
-  const adapter = createHttpAdapter({ draftDirectory, localOwnerScope: 'egdesk-local', createOnlyAdapter, port, ...(onRootRegistered ? { onRootRegistered } : {}) })
+  const adapter = createHttpAdapter({ draftDirectory, localOwnerScope: 'egdesk-local', createOnlyAdapter, port, ...(onRootRegistered ? { onRootRegistered } : {}), ...(onRootReleased ? { onRootReleased } : {}), ...(agentProjectsOn() ? { agentProjects: true, ...(onAgentProjectWithdrawn ? { onAgentProjectWithdrawn } : {}) } : {}), ...(process.env.EGDESK_MULTIMODAL_DOCS === 'on' ? { multimodalDocs: true } : {}) })
   // Backend-only bridge from local file authority into immutable context.
   // Renderer bodies provide opaque references, never bytes, paths or an owner.
   const managedFileView = Object.freeze({
@@ -89,6 +89,8 @@ export function createEGDeskFileMount(options = {}) {
       const { captureRef, assertActive } = args && typeof args === 'object' ? args : {}
       return adapter.resolveCaptureSource({ ownerScope: 'egdesk-local', captureRef, assertActive })
     },
+    resolvePickedFile: ({ selectionId, clientThreadId, attachmentId, path: file } = {}) =>
+      adapter.resolvePickedFile?.({ ownerScope: 'egdesk-local', selectionId, clientThreadId, attachmentId, path: file }) ?? null,
   })
   return {
     runtime,
@@ -103,6 +105,24 @@ export function createEGDeskFileMount(options = {}) {
     resolveRunProjectOrigin: args => {
       const { origin, assertActive } = args && typeof args === 'object' ? args : {}
       return adapter.resolveRunProjectOrigin({ ownerScope: 'egdesk-local', origin, assertActive })
+    },
+    inspectAgentProject: args => {
+      const { agentId, projectId } = args && typeof args === 'object' ? args : {}
+      return adapter.inspectAgentProject?.({ ownerScope: 'egdesk-local', agentId, projectId }) ?? null
+    },
+    openAgentProjectReader: async () => (await adapter.openAgentProjectReader?.({ ownerScope: 'egdesk-local' })) ?? null,
+    // roots: the folders the app itself may read (EGDESK_CONTEXT_ROOTS), from the bridge and never from a request.
+    inspectFileProjectAccess: args => {
+      const { clientThreadId, attachmentId, path: file, pickedFileId, captureRef, roots } = args && typeof args === 'object' ? args : {}
+      return adapter.inspectFileProjectAccess({ ownerScope: 'egdesk-local', clientThreadId, attachmentId, path: file, pickedFileId, captureRef, roots })
+    },
+    bindAgentProjectRoom: args => {
+      const { agentId, projectId, roomId } = args && typeof args === 'object' ? args : {}
+      return adapter.bindAgentProjectRoom({ ownerScope: 'egdesk-local', agentId, projectId, roomId })
+    },
+    unbindAgentProjectRoom: args => {
+      const { roomId } = args && typeof args === 'object' ? args : {}
+      return adapter.unbindAgentProjectRoom?.({ ownerScope: 'egdesk-local', roomId }) ?? false
     },
     handle: (req, res, url) => adapter.handle(req, res, { url }),
     close: () => adapter.close(),

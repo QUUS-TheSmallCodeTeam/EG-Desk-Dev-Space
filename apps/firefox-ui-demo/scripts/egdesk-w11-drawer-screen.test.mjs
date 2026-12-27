@@ -13,6 +13,8 @@ function section(start, end) {
   return source.slice(a, b);
 }
 function probe() {
+  // '닫기' (trash) stands beside the dock only while several are chosen, so each view is measured with none and with two.
+  const marks = [0, 1].map(() => { const mark = document.createElement('div'); mark.style.display = 'none'; document.body.append(mark); return mark; });
   const dock = buildDock();
   document.body.append(dock);
   bridgeUnifiedDebugDrawerField({ capabilities: { unifiedDebugDrawer: true } });
@@ -22,17 +24,20 @@ function probe() {
   if (trigger && !trigger.isConnected) document.body.append(trigger);
   trigger.click();
   const drawer = document.getElementById('egd-unified-debug-drawer');
-  const samples = [0.35, 1].map(zoom => {
+  const samples = [0.35, 1].flatMap(zoom => [0, 2].map(chosen => {
+    for (const mark of marks) mark.className = chosen ? 'egd-entity-selected' : '';
+    syncDockState();
     document.documentElement.style.setProperty('--egd-camera-zoom', zoom);
     document.querySelector('#egd-canvas-layer').style.transform = `scale(${zoom})`;
     const gap = dock.getBoundingClientRect().top - drawer.getBoundingClientRect().bottom;
-    const buttons = [...dock.querySelectorAll('.egd-dock-btn')];
+    const buttons = [...dock.querySelectorAll('.egd-dock-btn')].filter(btn => btn.checkVisibility({ visibilityProperty: true }));
     const hits = buttons.filter(btn => {
       const r = btn.getBoundingClientRect();
       return r.width > 0 && r.height > 0 && btn.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
     }).length;
-    return { gap, hits, count: buttons.length };
-  });
+    const edges = buttons.map(btn => btn.getBoundingClientRect());
+    return { chosen, gap, hits, ids: buttons.map(btn => btn.dataset.id), inside: edges.every(r => r.left >= 0 && r.right <= innerWidth) };
+  }));
   const panel = drawer.querySelector('[role="tabpanel"]');
   panel.focus();
   const focused = document.activeElement === panel;
@@ -76,12 +81,14 @@ const rows = await (async () => {
   }
 })();
 const needsRenderer = { skip: rows === null && 'gate guard blocks the renderer' };
-test('W11 dock: both viewport sizes and camera zooms leave all eight centers clickable', needsRenderer, t => {
+test('W11 dock: both viewport sizes and camera zooms leave every button that is seen clickable, with nothing chosen and with several', needsRenderer, t => {
   t.diagnostic(JSON.stringify(rows));
   assert.deepEqual(rows.map(row => row?.size), [[1280, 720], [1024, 640]], JSON.stringify(rows));
   for (const row of rows) for (const sample of row.samples) {
-    assert.equal(sample.count, 8);
-    assert.equal(sample.hits, 8, JSON.stringify(sample));
+    const seven = ['chat', 'memo', 'browser', 'terminal', 'select', 'hand', 'create'];
+    assert.deepEqual(sample.ids, sample.chosen ? [...seven, 'trash'] : seven);
+    assert.equal(sample.hits, sample.ids.length, JSON.stringify(sample));
+    assert.equal(sample.inside, true, JSON.stringify(sample));
     assert.ok(sample.gap >= 1, JSON.stringify(sample));
   }
 });

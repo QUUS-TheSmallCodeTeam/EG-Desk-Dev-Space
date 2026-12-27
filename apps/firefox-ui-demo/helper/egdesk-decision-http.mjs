@@ -1,7 +1,7 @@
 import { guardBridgeRequest, readJsonBody, sendJson } from './codex-bridge-http.mjs'
 import { DECISION_GEMINI_TIERS } from './egdesk-bridge-settings.mjs'
 import { DECISION_ERROR_CODES } from './egdesk-decision-client.mjs'
-import { validDecisionApiKey } from './egdesk-decision-credential.mjs'
+import { decisionKeyCompany, validDecisionApiKey } from './egdesk-decision-credential.mjs'
 
 const KNOWN_VERIFICATION_STATUSES = new Set(['verified', 'not_verified', 'unreachable', ...DECISION_ERROR_CODES])
 
@@ -61,7 +61,8 @@ export function createDecisionGeminiTier(options = {}) {
 // A key the provider authenticated but that has no usable balance (no_credit),
 // is stopped by a spend or usage limit (spend_limit_reached)
 // or is momentarily rate limited is saved and reported, so the person can
-// claim credits later without typing it again. With a key already saved, only a
+// claim credits later without typing it again. A key whose shape is plainly another company's
+// (DECISION_KEY_IS_GEMINI, _OPENAI, _OTHER) is refused before anything is sent. With a key already saved, only a
 // verified key replaces it (DECISION_KEY_NOT_REPLACED keeps the old one).
 
 const SAVE_ON = new Set(['verified', 'no_credit', 'spend_limit_reached', 'rate_limited'])
@@ -72,7 +73,8 @@ const ROUTES = new Set(['/decision/status', '/decision/credential', '/decision/m
 // Revoke Board grants synchronously after each successful save, before returning status.
 // onSettingsChanged is the existing notifier for the other Decisions surfaces.
 export function createDecisionHttpHandler(options = {}) {
-  const { store, verifyKey, budget = null, model = null, mode = null, modes = ['off', 'advisory', 'on'], port = 39218, onSettingsChanged = () => {}, boardPresentation = null, warmup = null, providerUi = null, geminiTier = null } = options && typeof options === 'object' ? options : {}
+  // provider: the company of `store` ('openai' | 'gemini'), for the one key field of a screen without the provider block.
+  const { store, verifyKey, provider = null, budget = null, model = null, mode = null, modes = ['off', 'advisory', 'on'], port = 39218, onSettingsChanged = () => {}, boardPresentation = null, warmup = null, providerUi = null, geminiTier = null } = options && typeof options === 'object' ? options : {}
   if (!store || typeof verifyKey !== 'function') throw new TypeError('store and verifyKey are required')
   const modeStatus = () => (mode ? { mode: mode.mode, saved: mode.saved, persisted: mode.persisted, modes: [...modes] } : null)
   const geminiTierStatus = () => (geminiTier ? geminiTier.status() : null)
@@ -138,7 +140,7 @@ export function createDecisionHttpHandler(options = {}) {
       }
       // L121 / Z-GEMINI-DUAL-KEY: with providerUi or geminiTier the credential routes name a provider (body.provider on POST, ?provider= on DELETE); without both, `store` and `verifyKey` as before.
       const body0 = req.method === 'POST' ? await readJsonBody(req, { maxBytes: BODY_LIMIT }) : null
-      let target = { store, verifyKey }
+      let target = { store, verifyKey, company: provider }
       if (providerUi || geminiTier) {
         const providerMsg = geminiTier && providerUi ? 'provider must be gemini, openai, gemini_paid or gemini_free'
           : providerUi ? 'provider must be gemini or openai'
@@ -163,7 +165,7 @@ export function createDecisionHttpHandler(options = {}) {
             sendJson(res, 400, { error: providerMsg, code: 'DECISION_PROVIDER_INVALID' })
             return true
           }
-          target = { store: picked, verifyKey: tierPicked ? geminiTier.verify(word) : providerUi.verify(word) }
+          target = { store: picked, verifyKey: tierPicked ? geminiTier.verify(word) : providerUi.verify(word), company: word === 'openai' ? 'openai' : 'gemini' }
           if (picked.source === 'file') { sendJson(res, 409, { error: 'The key file is in use and is not overwritten', code: 'DECISION_KEY_FILE_IN_USE' }); return true }
         } else if (target.store.source === 'file') {
           sendJson(res, 409, { error: 'The key file is in use and is not overwritten', code: 'DECISION_KEY_FILE_IN_USE' })
@@ -173,6 +175,9 @@ export function createDecisionHttpHandler(options = {}) {
       if (req.method === 'POST') {
         const body = body0
         if (!Object.hasOwn(body, 'apiKey') || !validDecisionApiKey(body.apiKey)) { sendJson(res, 400, { error: 'This does not look like an API key', code: 'DECISION_KEY_INVALID' }); return true }
+        // Checking a key means sending it. One that is plainly another company's is never sent: the screen says where it belongs.
+        const keyCompany = decisionKeyCompany(body.apiKey)
+        if (keyCompany && target.company && keyCompany !== target.company) { sendJson(res, 400, { error: 'This key belongs to another provider and was not sent', code: `DECISION_KEY_IS_${keyCompany.toUpperCase()}` }); return true }
         if (!target.store.writable) { sendJson(res, 409, { error: 'The key cannot be saved on this computer', code: 'DECISION_STORE_UNAVAILABLE', store: target.store.status }); return true }
         const verified = await target.verifyKey(body.apiKey)
         if (!SAVE_ON.has(verified?.status)) {

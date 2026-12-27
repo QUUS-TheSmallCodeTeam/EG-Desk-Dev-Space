@@ -25,6 +25,7 @@
  * never count. A gate naming a card needs that card as the opener.
  */
 import { defaultSiteForHost } from './egdesk-browser-url-policy.mjs'
+import { maskSecrets } from './egdesk-secret-mask.mjs'
 
 export const POPUP_LOGIN_FOLLOW_MS = 30000
 const MAX_PENDING_POPUP_CLOSES = 64
@@ -173,6 +174,79 @@ export function popupLoginFollowUp(gate, close, follow, { windowMs = POPUP_LOGIN
   if (follow.seq !== undefined && close.seq !== undefined && !(follow.seq > close.seq)) return false
   const site = siteOf(gate.origin)
   return !!site && site === siteOf(follow.payload.origin)
+}
+
+export const MAX_OPEN_BROWSER_AWAITS = 64
+
+function exactWebOrigin(origin) {
+  if (!nonEmptyStr(origin)) return false
+  try {
+    const url = new URL(origin)
+    return (url.protocol === 'http:' || url.protocol === 'https:') && url.origin === origin
+  } catch { return false }
+}
+
+/**
+ * The sign-ins a task graph still waits on, from graph.openGates(). Read only,
+ * for the screen (EGDESK_BROWSER_BACKGROUND_LIVE): oauth gates that have not
+ * expired, in the order given, at most MAX_OPEN_BROWSER_AWAITS, each with only
+ * { graphId, taskId, gateId, origin, pathPrefix, cardId, expiresAt }.
+ * cardId is null when the gate takes any card; expiresAt is null when the gate
+ * carries no fixed time (a timeoutMs wait is dropped once the graph calls it
+ * expired). A gate the router could never match (an address with a query, a
+ * malformed card) is left out, and a token inside a path is masked.
+ */
+export function describeOpenBrowserAwaits(openGates = []) {
+  const awaits = []
+  if (!Array.isArray(openGates)) return awaits
+  // A secret may stand in a path in percent code ("alice%40corp.example"), also twice over or beside a broken code: the part that says one once it is read
+  // as words is masked whole. A part still in code after four turns is masked too.
+  const readAsWords = text => text.replace(/(?:%[0-9a-f]{2})+/gi, run => Buffer.from(run.replaceAll('%', ''), 'hex').toString())
+  const hidesSecret = text => {
+    for (let said = text, turn = 0; turn < 4; turn += 1) {
+      if (maskSecrets(said) !== said) return true
+      const next = readAsWords(said)
+      if (next === said) return false
+      said = next
+    }
+    return true
+  }
+  const shownPath = path => maskSecrets(path).split('/').map(part => part.includes('%') && hidesSecret(part) ? '[token]' : part).join('/')
+  for (const open of openGates) {
+    if (awaits.length >= MAX_OPEN_BROWSER_AWAITS) break
+    const gate = open?.gate
+    if (gate?.kind !== 'oauth' || open.expired === true) continue
+    if (!nonEmptyStr(open.graphId) || !nonEmptyStr(open.taskId) || !nonEmptyStr(gate.gateId)) continue
+    if (!exactWebOrigin(gate.origin) || !pathWithin(gate.pathPrefix, gate.pathPrefix)) continue
+    const cardId = gate.cardId ?? null
+    if (cardId !== null && !nonEmptyStr(cardId)) continue
+    const expiresAt = nonEmptyStr(gate.expiresAt) && Number.isFinite(Date.parse(gate.expiresAt)) ? gate.expiresAt : null
+    awaits.push({ graphId: open.graphId, taskId: open.taskId, gateId: gate.gateId, origin: gate.origin,
+      pathPrefix: shownPath(gate.pathPrefix), cardId, expiresAt })
+  }
+  return awaits
+}
+
+/**
+ * Is a Browser card ({ cardId?, openerCardId?, origin? }) one of those waited
+ * on? The first rule with a match decides, and only its rows come back:
+ *   card    the gate names this card
+ *   opener  the gate names the card that opened this one
+ *   origin  the gate names no card and waits on exactly this origin
+ * -> { matched, matchKind: 'card' | 'opener' | 'origin' | null, awaits }
+ */
+export function matchesBrowserAwaitTarget(awaits = [], candidate = {}) {
+  const rows = Array.isArray(awaits) ? awaits.filter(row => row && typeof row === 'object') : []
+  const rules = [
+    ['card', candidate?.cardId, (row, value) => row.cardId === value],
+    ['opener', candidate?.openerCardId, (row, value) => row.cardId === value],
+    ['origin', candidate?.origin, (row, value) => row.cardId == null && row.origin === value],
+  ]
+  for (const [matchKind, value, matches] of rules) {
+    const found = nonEmptyStr(value) ? rows.filter(row => matches(row, value)) : []
+    if (found.length) return { matched: true, matchKind, awaits: found }
+  }
+  return { matched: false, matchKind: null, awaits: [] }
 }
 
 /**

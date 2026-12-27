@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createCodexBrowserToolProvider } from './codex-browser-tool-provider.mjs'
 import { BrowserToolTransport } from './codex-browser-tool-transport.mjs'
-import { boundedFieldValue, createBrowserToolService } from './egdesk-browser-tool-runtime.mjs'
+import { BROWSER_INTERACTION_TOOL_NAMES, boundedFieldValue, createBrowserToolService } from './egdesk-browser-tool-runtime.mjs'
 import { classifyPublicToolError } from './codex-tool-errors.mjs'
 
 import { browserStepFor } from './egdesk-browser-task-turn.mjs'
@@ -639,4 +639,16 @@ test('a waiting reflex can distinguish a refused Card site from an unanswered on
     assert.deepEqual(await scope.callTool('egdesk_browser_request_site', { cardId: 'card', site: 'example.org' }), { status })
     await assert.rejects(scope.callTool('egdesk_browser_navigate', {}), { code: 'TOOL_FAILED' })
   }
+})
+
+test('bounded run: a Card the Agent opened to be read only may be closed by it, and every other interaction stops here', async () => {
+  const { provider, calls } = fixture({})
+  const card = (cardId, more) => ({ cardId, permission: 'observe', ...more })
+  const run = { runId: 'run-1', answerId: 'answer-1', clientThreadId: 'ui-thread-1', status: 'inProgress', executionPolicy: { mode: 'browserBounded' },
+    browserBinding: { cards: [card('mine', { openedByAgent: true }), card('attached'), { cardId: 'said', permission: 'observe', openedByAgent: 'true' }] } }
+  const ask = async (cardId, tool) => JSON.parse((await provider.dispatch(run, { callId: `${cardId}-${tool}`, tool, arguments: { cardId } })).contentItems[0].text).error?.code ?? 'went on'
+  for (const tool of BROWSER_INTERACTION_TOOL_NAMES) for (const cardId of ['mine', 'attached', 'said']) {
+    assert.equal(await ask(cardId, tool), cardId === 'mine' && tool === 'egdesk_browser_close_card' ? 'went on' : 'BROWSER_INTERACTION_NOT_GRANTED', `${cardId} ${tool}`)
+  }
+  assert.deepEqual(calls.filter(([kind]) => kind === 'dispatch').map(call => call[2]), ['egdesk_browser_close_card'])
 })

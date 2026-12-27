@@ -249,9 +249,50 @@ test('workflow shutdown checks the drain deadline between synchronous deliveries
   t.mock.method(performance, 'now', () => elapsed)
   const bus = createWorkflowEventBus()
   const seen = []
-  bus.subscribe({ owner: OWNER }, event => { seen.push(event.seq); elapsed += 150 })
+  bus.subscribe({ owner: OWNER }, event => { seen.push(event.seq); elapsed += 3000 })
   for (let i = 0; i < 3; i++) bus.publish({ owner: OWNER, topic: 'auth.changed', payload: { signedIn: false } })
-  await bus.close({ drain: true })
+  assert.equal(await bus.close({ drain: true }), 1, 'says how many events were left')
   assert.deepEqual(seen, [1, 2])
   assert.equal(bus.stats().dropped, 1)
+})
+
+test('workflow shutdown lets a slow observer that keeps going finish, and other work runs between its deliveries', async () => {
+  const bus = createWorkflowEventBus()
+  const seen = [], turnsAt = []
+  let turns = 0, going = true
+  const turn = () => { turns++; if (going) setImmediate(turn) }
+  bus.subscribe({ owner: OWNER }, () => new Promise(() => {}))
+  bus.subscribe({ owner: OWNER }, event => { const end = performance.now() + 20; while (performance.now() < end); seen.push(event.seq); turnsAt.push(turns) })
+  for (let i = 0; i < 25; i++) bus.publish({ owner: OWNER, topic: 'auth.changed', payload: { signedIn: false } })
+  setImmediate(turn)
+  const left = await bus.close({ drain: true })
+  going = false
+  assert.equal(seen.length, 25, 'every event reached the slow observer')
+  assert.ok(turnsAt.at(-1) >= 20, `other work ran ${turnsAt.at(-1)} times meanwhile`)
+  assert.equal(left, 24, 'only the observer that never answers left some behind')
+})
+
+test('workflow shutdown does not take a pause of the whole process for a stuck observer', async () => {
+  const bus = createWorkflowEventBus()
+  const seen = []
+  bus.subscribe({ owner: OWNER }, event => { seen.push(event.seq) })
+  for (let i = 0; i < 3; i++) bus.publish({ owner: OWNER, topic: 'auth.changed', payload: { signedIn: false } })
+  const closing = bus.close({ drain: true })
+  await null
+  const end = performance.now() + 400; while (performance.now() < end);
+  assert.equal(await closing, 0)
+  assert.deepEqual(seen, [1, 2, 3])
+})
+
+test('the first lost event is written to the log once, however many follow', async () => {
+  const said = [], bus = createWorkflowEventBus({ maxQueue: 2, log: message => said.push(message) })
+  let release
+  const held = new Promise(resolve => { release = resolve })
+  bus.subscribe({ owner: 'local', topics: ['auth.changed'] }, () => held)
+  const publish = () => bus.publish({ topic: 'auth.changed', owner: 'local', payload: { signedIn: true } })
+  publish(); await new Promise(resolve => setImmediate(resolve))
+  publish(); publish(); assert.deepEqual(said, [], 'nothing was lost yet')
+  for (let i = 0; i < 5; i++) publish()
+  assert.equal(said.length, 1); assert.match(said[0], /being lost.* 2 waiting/); assert.equal(bus.stats().dropped, 5)
+  release(); await bus.close()
 })

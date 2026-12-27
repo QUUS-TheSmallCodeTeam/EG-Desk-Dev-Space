@@ -164,7 +164,7 @@ test('DragSnap: top edge triggers Focus snap and respects open Side-Dock inset (
   });
   assert.ok(closed);
   assert.equal(closed.zone, 'focus');
-  assert.equal(closed.label, '전체 화면');
+  assert.equal(closed.label, '집중 보기');
   assert.equal('cancelHint' in closed, false);
   assert.deepEqual(closed.previewRect, { left: 10, top: 10, width: 1420, height: 880 });
   assert.equal(closed.sideDockReservedPx, 0);
@@ -664,7 +664,7 @@ test('ZoomCraft: computeZoomOutControlScale compensates below 0.65 and clamps to
   assert.equal(ZoomCraft.computeZoomOutControlScale(Number.NaN), 1);
 });
 
-test('ZoomCraft: resolveZoomOutCardControls exposes 집중 보기, 사이드 고정, 닫기 descriptors', () => {
+test('ZoomCraft: resolveZoomOutCardControls exposes 집중 보기, 사이드 패널, 닫기 descriptors', () => {
   const normal = ZoomCraft.resolveZoomOutCardControls({ zoom: 0.85 });
   assert.equal(normal.active, false);
   assert.equal(normal.scale, 1);
@@ -675,7 +675,7 @@ test('ZoomCraft: resolveZoomOutCardControls exposes 집중 보기, 사이드 고
   assert.equal(zoomedOut.cssScaleValue, '2');
   assert.deepEqual(
     zoomedOut.actions.map(a => a.label),
-    ['집중 보기', '사이드 고정', '닫기'],
+    ['집중 보기', '사이드 패널', '닫기'],
   );
   assert.deepEqual(
     zoomedOut.actions.map(a => a.id),

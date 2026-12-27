@@ -57,6 +57,7 @@ const HANDOFF_OF = Object.freeze(Object.assign(Object.create(null), { needs_valu
   choice_needed: 'needs_user', confirm_needed: 'needs_user', need_context: 'needs_user', human_step: 'human_step', person_only_controls: 'human_step', sensitive_flow: 'human_step', login_required: 'human_step', two_factor_required: 'human_step', bot_check: 'human_step' }))
 const WORD = /^[A-Za-z][A-Za-z0-9_]{0,39}$/
 const ID = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,159}$/
+const PROCEDURE_ID = /^proc-[0-9a-f]{12,32}$/
 const short = (value, max) => (typeof value === 'string' ? safeSlice(publicText(value.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim(), max * 2), max) : '')
 const count = value => (Number.isSafeInteger(value) && value >= 0 ? value : null)
 
@@ -88,6 +89,7 @@ export function browserStepFor(event, { clientThreadId } = {}) {
     ...(['fill', 'select'].includes(op) && typeof event.displayValue === 'string' ? { displayValue: [...event.displayValue].slice(0, 40).join('') } : {}),
     ...(!unverified && op !== 'handoff' && typeof event.ok === 'boolean' ? { ok: event.ok } : {}), ...(count(event.ms) !== null ? { ms: event.ms } : {}),
     by: event.by === 'model' ? 'model' : 'decision',
-    ...(op === 'handoff' ? { status: reason } : status ? { status } : {}), ...(reason ? { reason } : {}) }
+    ...(op === 'handoff' ? { status: reason } : status ? { status } : {}), ...(reason ? { reason } : {}),
+    ...(event.via === 'procedure' && PROCEDURE_ID.test(event.procedureId ?? '') ? { via: 'procedure', procedureId: event.procedureId, ...(short(event.procedureName, 80) ? { procedureName: short(event.procedureName, 80) } : {}) } : {}) }
   return step
 }

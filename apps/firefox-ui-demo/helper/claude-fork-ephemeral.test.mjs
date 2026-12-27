@@ -346,7 +346,7 @@ test('L97: a private fork released under another active profile removes its own 
   await h.adapter.dispose()
 })
 
-test('L108: the resident limit pushes out an idle normal conversation first and never the one-time one (it would be busy-full instead)', async () => {
+test('L108: the resident limit pushes out an idle normal conversation first and never the one-time one, which does not count while it rests (r1224)', async () => {
   const h = harness({ ...ON, residentLimit: 2 })
   const one = await h.adapter.startThread({ ephemeral: true })
   await h.adapter.startTurn(say(one.thread.id, 'hi'))
@@ -357,10 +357,14 @@ test('L108: the resident limit pushes out an idle normal conversation first and 
   const normalB = await h.adapter.startThread({})
   await h.adapter.startTurn(say(normalB.thread.id, 'b'))
   await done(h, h.children[2], normalB.thread.id)
+  assert.deepEqual(h.children.map(child => child.exited), [false, false, false], 'two normal conversations rest beside it')
+  const normalC = await h.adapter.startThread({})
+  await h.adapter.startTurn(say(normalC.thread.id, 'c'))
+  await done(h, h.children[3], normalC.thread.id)
   assert.equal(h.children[0].exited, false, 'the one-time process stays')
   assert.equal(h.children[1].exited, true, 'the idle normal conversation made room')
-  // two one-time processes fill the limit: a third conversation waits instead of evicting one
   const two = await h.adapter.startThread({ ephemeral: true })
-  await h.adapter.startTurn(say(two.thread.id, 'x')).catch(() => {})
+  await h.adapter.startTurn(say(two.thread.id, 'x'))
+  assert.equal(h.children[0].exited, false, 'a second one-time conversation does not push the first out either')
   await h.adapter.dispose()
 })

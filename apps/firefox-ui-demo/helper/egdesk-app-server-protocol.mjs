@@ -1,11 +1,11 @@
-// c22: the Codex app-server 0.171 wire protocol as a schema check, for the fake app-server and the real-engine check.
-// protocol-0171.json is a subset of the JSON schema Main generated from the official binary (scripts/real-engine/extract-protocol-subset.mjs).
+// c22: the Codex app-server 0.180 wire protocol as a schema check, for the fake app-server and the real-engine check.
+// protocol-0180.json is a subset of the JSON schema Main generated from the official binary (scripts/real-engine/extract-protocol-subset.mjs).
 // validateMessage(kind, method, value) → [] or ['<json path>: <reason>']. A small draft-07 reader: $ref, type, enum, const, properties,
 // required, additionalProperties, items, oneOf / anyOf / allOf (a value matches a union when ANY branch accepts it), minimum, maximum.
 // Unknown keywords are ignored, so a message passes when nothing in the subset forbids it; the check cannot say the real binary accepts it.
 import fs from 'node:fs'
 
-export const PROTOCOL_FIXTURE = new URL('../scripts/real-engine/protocol-0171.json', import.meta.url)
+export const PROTOCOL_FIXTURE = new URL('../scripts/real-engine/protocol-0180.json', import.meta.url)
 let loaded = null
 export const loadProtocol = () => loaded ??= JSON.parse(fs.readFileSync(PROTOCOL_FIXTURE, 'utf8'))
 
@@ -95,7 +95,7 @@ export function validateMessage(kind, method, value) {
   if (typeof kind !== 'string' || typeof method !== 'string') return ['$: invalid message kind or method']
   const protocol = loadProtocol(), key = `${kind}:${method}`
   const schema = Object.hasOwn(protocol.messages, key) ? protocol.messages[key] : null
-  if (!schema) return [`$: no ${kind} ${method} in the 0.171 subset`]
+  if (!schema) return [`$: no ${kind} ${method} in the 0.180 subset`]
   const errors = []
   check(schema, value, '$', protocol.definitions, errors)
   return errors

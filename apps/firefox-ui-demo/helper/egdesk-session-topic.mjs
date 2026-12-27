@@ -161,13 +161,16 @@ function encodePacket(ordered, aliases, required) {
  * user input, the single decision call, and any subsequent persistence/dispatch.
  * Keys are exact host identifiers kept in local Maps; only per-call aliases
  * appear in outgoing metadata. Historical text is sent verbatim as evidence.
+ * includeRouteMeta (switch EGDESK_CONTEXT_TOPIC_TWO_PASS, default off): the resolved route also says which kind it was and which topic the
+ * turn before had ({ routeKind: 'cold' | 'continue' | 'split' | 'separate', previousTopic }), for the host only. The request is the same.
  */
-export function planSessionTopic(source) {
+export function planSessionTopic(source, { includeRouteMeta = false } = {}) {
   const graph = snapshot(source)
   if (!graph) return null
   const { currentKey, rows, origins } = graph
+  const routeMeta = kind => (includeRouteMeta === true ? { routeKind: kind, previousTopic: rows.at(-1)?.origin.key ?? null } : {})
   if (!rows.length) return { input: [], questions: [], resolve: answers =>
-    plain(answers) && Reflect.ownKeys(answers).length === 0 ? { topic: currentKey, parent: null, needs: [], packet: null } : null }
+    plain(answers) && Reflect.ownKeys(answers).length === 0 ? { topic: currentKey, parent: null, needs: [], packet: null, ...routeMeta('cold') } : null }
 
   const window = inputWindow(rows, origins)
   if (!window) return null
@@ -212,7 +215,7 @@ export function planSessionTopic(source) {
     const packet = encodePacket(ordered, aliases, required)
     if (required.size && packet === null) return null
     return { topic: route.kind === 'continue' ? route.origin.key : currentKey,
-      parent: route.kind === 'split' ? route.origin.key : null, needs: direct.map(row => row.key), packet }
+      parent: route.kind === 'split' ? route.origin.key : null, needs: direct.map(row => row.key), packet, ...routeMeta(route.kind) }
   }
   return { input, questions, resolve }
 }

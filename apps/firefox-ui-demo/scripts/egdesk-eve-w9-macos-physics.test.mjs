@@ -607,7 +607,7 @@ test('3. Minimized 96x96 tiles: keyboard tabindex/Enter/Space, favicon onerror f
 
 test('4. Drag-to-Snap pure 1-gesture physical labels (zero keyboard hint) and blur teardown across all 3 card drag loops', () => {
   assert.equal('cancelHint' in DragSnap.DRAG_SNAP_LABELS, false, 'zero mid-drag keyboard cancelHint in labels');
-  assert.equal(DragSnap.DRAG_SNAP_LABELS.focus, '전체 화면');
+  assert.equal(DragSnap.DRAG_SNAP_LABELS.focus, '집중 보기');
   assert.equal(DragSnap.DRAG_SNAP_LABELS.sideDockLeft, '왼쪽 고정');
   assert.equal(DragSnap.DRAG_SNAP_LABELS.sideDockRight, '오른쪽 고정');
   assert.equal(DragSnap.DRAG_SNAP_LABELS.sideDockStack, '스택에 추가');
@@ -622,7 +622,7 @@ test('4. Drag-to-Snap pure 1-gesture physical labels (zero keyboard hint) and bl
   });
   preview.show(focusSnap);
   const root = doc.getElementById(DragSnap.DRAG_SNAP_PREVIEW_ID);
-  assert.equal(root.querySelector('.egd-drag-snap-preview-label').textContent, '전체 화면');
+  assert.equal(root.querySelector('.egd-drag-snap-preview-label').textContent, '집중 보기');
   assert.equal(root.querySelector('.egd-drag-snap-preview-hint'), null, 'no keyboard-combo hint rendered in pill');
 
   // Pulling the card physically back out past the hysteresis band cancels snap without any key

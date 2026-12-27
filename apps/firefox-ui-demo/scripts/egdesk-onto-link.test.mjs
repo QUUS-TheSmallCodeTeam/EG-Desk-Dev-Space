@@ -474,7 +474,7 @@ test('round n: the answer mark lands on the stack inside the message row (the ro
   assert.ok(reveal.shown && reveal.shown.answerId === 'c/a');
 });
 
-test('round n: a Chat that already shows the conversation is not opened again (no re-read line under the ring); any other state opens it as before', () => {
+test('round n: a Chat that already shows the conversation is not opened again (no re-read line under the ring); any other state opens it, and the draw that opens it shows the answer', () => {
   const from = surface.indexOf('  function revealChatAnswer(source) {'), to = surface.indexOf('  function recordCameraSettleMs()');
   assert.ok(from > 0 && to > from);
   const run = (codex, extra = {}) => {
@@ -487,7 +487,27 @@ test('round n: a Chat that already shows the conversation is not opened again (n
     return calls;
   };
   assert.deepEqual(run({ activeThreadId: 't', hudView: 'conversation' }), ['front', 'apply']);
-  assert.deepEqual(run({ activeThreadId: 't', hudView: 'list' }), ['open', 'apply']);
-  assert.deepEqual(run({ activeThreadId: 'other', hudView: 'conversation' }), ['open', 'apply']);
-  assert.deepEqual(run({ activeThreadId: 't', hudView: 'conversation' }, { card: false }), ['open', 'apply'], 'a closed Chat is opened');
+  // Opening draws the log, which takes its place in the next frame: an answer shown before that frame would be moved away again (scripts/egdesk-answer-reveal-place.test.mjs).
+  assert.deepEqual(run({ activeThreadId: 't', hudView: 'list' }), ['open']);
+  assert.deepEqual(run({ activeThreadId: 'other', hudView: 'conversation' }), ['open']);
+  assert.deepEqual(run({ activeThreadId: 't', hudView: 'conversation' }, { card: false }), ['open'], 'a closed Chat is opened');
+  // That frame, run for real: the place first, then the answer that was asked for, on screen with its mark and no longer waiting.
+  const frame = surface.slice(surface.indexOf('        requestAnimationFrame(() => {\n          if (!msgEl.isConnected || pendingMessageScroll !== scrollIntent) return;'), surface.indexOf('      else pendingMessageScroll = null; // no log drawn'));
+  assert.ok(frame.includes('scrollIntent.place();') && frame.length < 900);
+  for (const open of [{ activeThreadId: 't', hudView: 'list' }, { activeThreadId: 'other', hudView: 'conversation' }]) {
+    const steps = [], frames = [], stack = { dataset: {}, classList: { add: name => steps.push(name) }, scrollIntoView: () => steps.push('answer') };
+    const row = { dataset: { messageId: 'm1', threadId: 't' }, closest: () => null, querySelector: () => stack };
+    const message = { role: 'assistant', id: 'm1', answerId: 'c/a', conversationId: 'c' }, st = { codex: { threads: [{ id: 't', conversationId: 'c', messages: [message] }], ...open } };
+    const real = new Function('state', 'document', 'window', 'ontologyRecordLinks', 'recordChatCard', 'spawnCodexChatCard', 'revealRecordChatCard', 'requestAnimationFrame', 'scrollIntent', 'syncJumpBottom',
+      `const msgEl = { isConnected: true }; let pendingMessageScroll = null;
+      function openCodexThreadFromRailSearch() { pendingMessageScroll = scrollIntent; { ${frame} }
+      ${surface.slice(from, surface.indexOf('  // What the ontology window gets for this lane'))} return revealChatAnswer;`)(
+      st, { querySelectorAll: selector => (selector === '[data-testid="chat-message"]' ? [row] : []) }, { setTimeout: () => 0 }, { answerFlashMs: () => 1200 }, () => ({ id: 'chat' }), () => {}, () => false,
+      done => frames.push(done), { place: () => steps.push('place') }, () => {});
+    assert.equal(real({ conversationId: 'c', answerId: 'c/a' }), true);
+    assert.deepEqual([steps.length, frames.length, !!real.pending], [0, 1, true], 'it waits for that frame');
+    frames[0]();
+    assert.deepEqual(steps, ['place', 'answer', 'egd-codex-answer-from-record']);
+    assert.deepEqual([stack.dataset.fromRecord, real.pending, real.shown.answerId], ['true', null, 'c/a']);
+  }
 });

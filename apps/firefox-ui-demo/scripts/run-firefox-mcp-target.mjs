@@ -77,7 +77,7 @@ export function qaFirefoxPreferences({ mode = 'automation', marionette = 2828, r
     ['devtools.debugger.prompt-connection', !automation], ['devtools.chrome.enabled', true],
     ['devtools.debugger.remote-host', '127.0.0.1'],
     ['marionette.enabled', automation], ['marionette.port', ports.marionette],
-    ['remote.prefs.recommended', false], ['browser.shell.checkDefaultBrowser', false],
+    ['remote.prefs.recommended', false], ['browser.shell.checkDefaultBrowser', false], ['accessibility.typeaheadfind.enablesound', false],
     ['browser.shell.skipDefaultBrowserCheckOnFirstRun', true], ['browser.startup.upgradeDialog.enabled', false],
     ['app.update.auto', false], ['app.update.enabled', false], ['app.update.doorhanger', false],
     ['app.update.silent', true], ['app.update.checkInstallTime', false],
@@ -91,6 +91,42 @@ export function qaFirefoxPreferences({ mode = 'automation', marionette = 2828, r
     ['termsofuse.bypassNotification', automation],
     ['widget.windows.window_occlusion_tracking.enabled', !automation],
   ]);
+}
+
+const OVERLAY_DIRS = ['JS', 'CSS', 'resources'];
+
+// A full overlay copy writes about 16 MB and one test file prepares hundreds of
+// profiles, so macOS clones the files (APFS copy-on-write) with /bin/cp -c.
+// COPYFILE_FICLONE cannot do this: Node 24 on macOS ignores it and writes a
+// full copy. Every entry is checked before anything is written. Returns true
+// when the clone was used; other systems and a failed clone use a plain copy.
+export function copyOverlay(overlay, chrome, profile, { clone = process.platform === 'darwin' } = {}) {
+  const check = (source, destination) => {
+    if (fs.lstatSync(source).isSymbolicLink()) throw new Error('Linked overlay source refused');
+    safeDestination(destination, profile);
+    return true;
+  };
+  const checkTree = (source, destination) => {
+    check(source, destination);
+    if (!fs.lstatSync(source).isDirectory()) return;
+    for (const name of fs.readdirSync(source)) checkTree(path.join(source, name), path.join(destination, name));
+  };
+  for (const name of OVERLAY_DIRS) {
+    const destInfo = safeDestination(path.join(chrome, name), profile);
+    if (destInfo && !destInfo.isDirectory()) throw new Error('Linked overlay destination refused');
+    if (clone) checkTree(path.join(overlay, name), path.join(chrome, name));
+  }
+  if (clone) {
+    try {
+      execFileSync('/bin/cp', ['-cR', ...OVERLAY_DIRS.map(name => path.join(overlay, name)), chrome],
+        { stdio: 'ignore', timeout: 30000 });
+      return true;
+    } catch {} // The plain copy below overwrites anything a failed clone left behind.
+  }
+  for (const name of OVERLAY_DIRS) {
+    fs.cpSync(path.join(overlay, name), path.join(chrome, name), { recursive: true, filter: check });
+  }
+  return false;
 }
 
 export function prepareQaFirefox(profilePath, options = {}) {
@@ -123,16 +159,7 @@ export function prepareQaFirefox(profilePath, options = {}) {
   const chrome = path.join(profile, 'chrome');
   const chromeInfo = safeDestination(chrome, profile);
   if (!chromeInfo?.isDirectory() || !isOwnedAndPrivate(chrome, chromeInfo)) throw new Error('Unsafe QA chrome directory');
-  for (const name of ['JS', 'CSS', 'resources']) {
-    const source = path.join(overlay, name), destination = path.join(chrome, name);
-    const destInfo = safeDestination(destination, profile);
-    if (destInfo && !destInfo.isDirectory()) throw new Error('Linked overlay destination refused');
-    fs.cpSync(source, destination, { recursive: true, filter(source, destination) {
-      if (fs.lstatSync(source).isSymbolicLink()) throw new Error('Linked overlay source refused');
-      safeDestination(destination, profile);
-      return true;
-    } });
-  }
+  copyOverlay(overlay, chrome, profile);
   const cssTarget = path.join(chrome, 'userChrome.css');
   const cssInfo = safeDestination(cssTarget, profile);
   if (cssInfo && (!cssInfo.isFile() || !isOwnedAndPrivate(cssTarget, cssInfo))) throw new Error('Unsafe userChrome.css refused');

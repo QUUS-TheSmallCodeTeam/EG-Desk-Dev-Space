@@ -54,16 +54,17 @@ const fingerprint = m => 't:' + createHash('sha256').update(`${norm(m.title)}|${
  */
 export function normalizeMaterials(rows) {
   const listed = (Array.isArray(rows) ? rows : []).filter(m => isObj(m) && clean(m.title, SKELETON_LIMITS.titleMax)), fresh = listed.filter(m => m.held !== true)
+  const validDateAt = m => { const at = typeof m.time?.at === 'string' ? m.time.at : typeof m.at === 'string' ? m.at : null; return at && DATE.test(at.slice(0, 10)) ? at.slice(0, 10) : null }
   // Cycle 26 (Main): twelve materials only for a long range (more dated materials than the usual eight could hold); otherwise eight, as before c25
-  const pool = fresh.length ? fresh : listed, longRange = pool.slice(0, SKELETON_LIMITS.maxMaterials).filter(m => typeof (m.time?.at ?? m.at) === 'string').length > SKELETON_LIMITS.usualMaterials
+  const pool = fresh.length ? fresh : listed, longRange = pool.slice(0, SKELETON_LIMITS.maxMaterials).filter(m => validDateAt(m) !== null).length > SKELETON_LIMITS.usualMaterials
   const usable = pool.slice(0, longRange ? SKELETON_LIMITS.maxMaterials : SKELETON_LIMITS.usualMaterials)
-  const idOf = m => (typeof m.alias === 'string' && m.alias ? m.alias : typeof m.id === 'string' ? m.id : null)
+  const idOf = m => (typeof m.alias === 'string' && m.alias ? m.alias : typeof m.id === 'string' && m.id ? m.id : null)
   const aliasOf = new Map(usable.map((m, i) => [idOf(m), 'M' + (i + 1)]).filter(([k]) => k !== null))
   return usable.map((m, i) => {
-    const at = typeof m.time?.at === 'string' ? m.time.at : typeof m.at === 'string' ? m.at : null, status = STATUS.has(m.status) ? m.status : 'unknown'
+    const status = STATUS.has(m.status) ? m.status : 'unknown'
     const links = (Array.isArray(m.links) ? m.links : []).map(l => ({ type: l?.type, to: aliasOf.get(l?.toAlias ?? l?.to) })).filter(l => LINK_TYPES.has(l.type) && l.to && l.to !== 'M' + (i + 1))
     return { alias: 'M' + (i + 1), key: typeof m.key === 'string' && /^[a-f0-9]{16,64}$/.test(m.key) ? m.key : fingerprint(m), title: clean(m.title, SKELETON_LIMITS.titleMax), text: clean(m.excerpt ?? m.text, SKELETON_LIMITS.excerptMax),
-      at: at && DATE.test(at.slice(0, 10)) ? at.slice(0, 10) : null, status, open: status === 'plan', links }
+      at: validDateAt(m), status, open: status === 'plan', links }
   })
 }
 // "These two materials are versions of one thing" is known to code from the record: a supersedes / superseded_by link, or (when the record has no link) two titles
@@ -89,11 +90,14 @@ function withTitleVersions(mats) {
 }
 // A pair the judge said is two versions of one thing: the later one (by its date; an undated plan is later; else the later alias) gets the version link.
 function withJudgedVersions(mats, pairs) {
-  for (const [a, b] of Array.isArray(pairs) ? pairs : []) {
+  for (const pair of Array.isArray(pairs) ? pairs : []) {
+    if (!Array.isArray(pair) || pair.length < 2) continue
+    const [a, b] = pair
     const x = mats.find(m => m.alias === a), y = mats.find(m => m.alias === b)
-    if (!x || !y) continue
+    if (!x || !y || x === y) continue
     const later = (x.at ?? '9999') > (y.at ?? '9999') || ((x.at ?? '9999') === (y.at ?? '9999') && Number(x.alias.slice(1)) > Number(y.alias.slice(1))) ? [x, y] : [y, x]
-    if (!later[0].links.some(l => l.to === later[1].alias && VERSION_LINKS.has(l.type))) later[0].links.push({ type: 'supersedes', to: later[1].alias, derived: 'judged' })
+    const linked = later[0].links.some(l => l.to === later[1].alias && VERSION_LINKS.has(l.type)) || later[1].links.some(l => l.to === later[0].alias && VERSION_LINKS.has(l.type))
+    if (!linked) later[0].links.push({ type: 'supersedes', to: later[1].alias, derived: 'judged' })
   }
   return mats
 }
@@ -144,11 +148,18 @@ export function versionCandidates(mats) {
 
 /** Materials that the records link to each other (any recorded link, either direction) belong to one matter. Largest group first, then by first member. */
 export function materialGroups(mats) {
-  const parent = new Map(mats.map(m => [m.alias, m.alias])), find = a => { while (parent.get(a) !== a) a = parent.get(a); return a }
-  for (const m of mats) for (const l of m.links) { const a = find(m.alias), b = find(l.to); if (a !== b) parent.set(b, a) }
+  if (!Array.isArray(mats) || !mats.length) return []
+  const valid = mats.filter(m => isObj(m) && typeof m.alias === 'string' && m.alias.length > 0)
+  const parent = new Map(valid.map(m => [m.alias, m.alias]))
+  const find = a => { let cur = a; while (parent.has(cur) && parent.get(cur) !== cur) cur = parent.get(cur); return cur }
+  for (const m of valid) for (const l of (Array.isArray(m.links) ? m.links : [])) {
+    if (!parent.has(l?.to)) continue
+    const a = find(m.alias), b = find(l.to)
+    if (a !== b) parent.set(b, a)
+  }
   const groups = new Map()
-  for (const m of mats) { const root = find(m.alias); if (!groups.has(root)) groups.set(root, []); groups.get(root).push(m) }
-  return [...groups.values()].sort((a, b) => b.length - a.length || mats.indexOf(a[0]) - mats.indexOf(b[0]))
+  for (const m of valid) { const root = find(m.alias); if (!groups.has(root)) groups.set(root, []); groups.get(root).push(m) }
+  return [...groups.values()].sort((a, b) => b.length - a.length || valid.indexOf(a[0]) - valid.indexOf(b[0]))
 }
 
 // ---------------- 2. what can be chosen at all: parts and their options, from data ----------------
@@ -187,7 +198,9 @@ export function enumerateSkeleton({ materials = [], candidates = [], currentAnsw
     const covered = new Set(), seenPairs = new Set(), start = raw.length
     for (const m of group) for (const l of m.links) {
       if (!VERSION_LINKS.has(l.type)) continue
-      const [older, newer] = l.type === 'supersedes' ? [l.to, m.alias] : [m.alias, l.to], pair = `${older}>${newer}`
+      const [older, newer] = l.type === 'supersedes' ? [l.to, m.alias] : [m.alias, l.to]
+      if (!older || !newer || older === newer || !byAlias.has(older) || !byAlias.has(newer)) continue
+      const pair = older < newer ? `${older}|${newer}` : `${newer}|${older}`
       if (seenPairs.has(pair)) continue
       seenPairs.add(pair); raw.push({ trait: 'compare', materials: [older, newer] })
     }
@@ -237,9 +250,11 @@ export function sequenceRows(catalog = BRIEFING_CATALOG) {
  * the date changes when it can (a chunk is a period), never leaving one material alone (a sequence needs two).
  */
 export function splitByPeriod(dated, max = 6) {
+  if (!Array.isArray(dated) || !dated.length) return []
+  const limit = Number.isFinite(max) && max >= 2 ? Math.floor(max) : 2
   const list = [...dated]
-  if (list.length <= max) return [list]
-  const k = Math.ceil(list.length / max), size = Math.ceil(list.length / k), out = []
+  if (list.length <= limit) return [list]
+  const k = Math.ceil(list.length / limit), size = Math.ceil(list.length / k), out = []
   const dayLength = at => list.filter(m => m.at === at).length
   let cur = []
   for (let i = 0; i < list.length; i++) {
@@ -247,15 +262,15 @@ export function splitByPeriod(dated, max = 6) {
     const next = list[i + 1]
     if (!next) break
     // keep a day whole only when the day fits one card; a longer day is cut at the near-equal size
-    const sameDay = next.at === list[i].at && dayLength(next.at) <= max
-    if (cur.length >= max || (cur.length >= size && !(sameDay && cur.length < max && list.length - i - 1 > 1))) { out.push(cur); cur = [] }
+    const sameDay = next.at === list[i].at && dayLength(next.at) <= limit
+    if (cur.length >= limit || (cur.length >= size && !(sameDay && cur.length < limit && list.length - i - 1 > 1))) { out.push(cur); cur = [] }
   }
   if (cur.length) out.push(cur)
   // a last chunk of one cannot be a sequence: move the boundary back to the previous date change when both sides keep two or more, else move one material
-  if (out.length > 1 && out.at(-1).length < 2) {
+  if (out.length > 1 && out.at(-1).length < 2 && out.at(-2).length > 1) {
     const prev = out.at(-2), last = out.at(-1)
     let j = -1
-    for (let x = prev.length - 1; x >= 2; x--) if (prev[x].at !== prev[x - 1].at && prev.length - x + last.length <= max) { j = x; break }
+    for (let x = prev.length - 1; x >= 2; x--) if (prev[x].at !== prev[x - 1].at && prev.length - x + last.length <= limit) { j = x; break }
     const moved = prev.splice(j > 0 ? j : prev.length - 1)
     out[out.length - 1] = [...moved, ...last]
   }
@@ -288,7 +303,10 @@ export function normalizeSkeletonDto(raw, catalog = BRIEFING_CATALOG) {
     if (!exactKeys(raw, ['stage', 'request', 'materials', 'cards', 'questions'], ['answer', 'board']) || !SKELETON_STAGES.includes(raw.stage) || !plain(raw.request, SKELETON_LIMITS.requestMax)) return null
     // cycle 21: the board, quoted once for the per-fact coverage questions (each question quotes only its own fact); the coverage stage only, never with the answer
     const board = raw.board === undefined ? undefined : raw.stage === 'coverage' && raw.answer === undefined ? boardFields(raw.board) : (() => { throw 0 })()
-    if (raw.questions?.some?.(q => q?.kind === 'onboard') !== (board !== undefined)) return null
+    const hasOnboard = Boolean(raw.questions?.some?.(q => q?.kind === 'onboard'))
+    const hasStated = Boolean(raw.questions?.some?.(q => q?.kind === 'stated'))
+    const hasCovers = Boolean(raw.questions?.some?.(q => q?.kind === 'covers'))
+    if (board !== undefined ? (!hasOnboard || hasCovers) : (hasOnboard || hasStated)) return null
     // the answer being laid out, for the place request only (a request like "정리해줘" refers to it)
     if (raw.answer !== undefined && (!['place', 'coverage'].includes(raw.stage) || !plain(raw.answer, SKELETON_LIMITS.answerMax))) return null
     if (raw.questions?.some?.(q => q?.kind === 'combines') && raw.answer === undefined) return null // the content question needs the answer it quotes
@@ -296,16 +314,16 @@ export function normalizeSkeletonDto(raw, catalog = BRIEFING_CATALOG) {
         !Array.isArray(raw.questions) || !raw.questions.length || raw.questions.length > SKELETON_LIMITS.maxQuestions) return null
     const mats = new Set(), cards = new Set()
     const materials = raw.materials.map(m => {
-      if (!exactKeys(m, ['alias', 'title', 'text', 'at', 'status']) || !MATERIAL_ALIAS.test(m.alias) || mats.has(m.alias) || !plain(m.title, SKELETON_LIMITS.titleMax) || (m.text !== '' && !plain(m.text, SKELETON_LIMITS.excerptMax)) ||
-          !(m.at === null || DATE.test(m.at)) || !STATUS.has(m.status)) throw 0
+      if (!exactKeys(m, ['alias', 'title', 'text', 'at', 'status']) || typeof m.alias !== 'string' || !MATERIAL_ALIAS.test(m.alias) || mats.has(m.alias) || !plain(m.title, SKELETON_LIMITS.titleMax) || (m.text !== '' && !plain(m.text, SKELETON_LIMITS.excerptMax)) ||
+          !(m.at === null || (typeof m.at === 'string' && DATE.test(m.at))) || !STATUS.has(m.status)) throw 0
       mats.add(m.alias); return { alias: m.alias, title: m.title, text: m.text, at: m.at, status: m.status }
     })
     const list = raw.cards.map(c => {
-      if (!exactKeys(c, ['alias', 'label'], ['gist']) || !TARGET_ALIAS.test(c.alias) || cards.has(c.alias) || !plain(c.label, BRIEFING_LIMITS.labelMax) || (Object.hasOwn(c, 'gist') && !plain(c.gist, BRIEFING_LIMITS.gistMax))) throw 0
+      if (!exactKeys(c, ['alias', 'label'], ['gist']) || typeof c.alias !== 'string' || !TARGET_ALIAS.test(c.alias) || cards.has(c.alias) || !plain(c.label, BRIEFING_LIMITS.labelMax) || (Object.hasOwn(c, 'gist') && !plain(c.gist, BRIEFING_LIMITS.gistMax))) throw 0
       cards.add(c.alias); return { alias: c.alias, label: c.label, ...(Object.hasOwn(c, 'gist') ? { gist: c.gist } : {}) }
     })
     const partRef = p => {
-      if (!exactKeys(p, ['part', 'trait', 'materials', 'component']) || !PART_ALIAS.test(p.part) || !TRAITS.includes(p.trait) || !Array.isArray(p.materials) || !p.materials.length || new Set(p.materials).size !== p.materials.length || !p.materials.every(a => mats.has(a))) throw 0
+      if (!exactKeys(p, ['part', 'trait', 'materials', 'component']) || typeof p.part !== 'string' || !PART_ALIAS.test(p.part) || !TRAITS.includes(p.trait) || typeof p.component !== 'string' || !Array.isArray(p.materials) || !p.materials.length || new Set(p.materials).size !== p.materials.length || !p.materials.every(a => mats.has(a))) throw 0
       const reuse = REUSE_VALUE.exec(p.component)?.[1]
       if (reuse ? !cards.has(reuse) : !(catalog.get(p.component)?.purpose?.[p.trait])) throw 0
       return { part: p.part, trait: p.trait, materials: [...p.materials], component: p.component }
@@ -320,21 +338,21 @@ export function normalizeSkeletonDto(raw, catalog = BRIEFING_CATALOG) {
         out = { kind: 'covers', board: boardFields(q.board) }
       }
       else if (q.kind === 'onboard' || q.kind === 'stated') {
-        if (!exactKeys(q, ['kind', 'fact', 'text']) || !/^F(?:[1-9]|1[0-2])$/.test(q.fact) || !plain(q.text, SKELETON_LIMITS.factMax)) throw 0
+        if (!exactKeys(q, ['kind', 'fact', 'text']) || typeof q.fact !== 'string' || !/^F(?:[1-9]|1[0-2])$/.test(q.fact) || !plain(q.text, SKELETON_LIMITS.factMax)) throw 0
         out = { kind: q.kind, fact: q.fact, text: q.text }
       }
       else if (q.kind === 'about') { if (!exactKeys(q, ['kind', 'material']) || !mats.has(q.material)) throw 0; out = { kind: 'about', material: q.material } }
       else if (q.kind === 'same') { if (!exactKeys(q, ['kind', 'materials']) || !Array.isArray(q.materials) || q.materials.length !== 2 || q.materials[0] === q.materials[1] || !q.materials.every(a => mats.has(a))) throw 0; out = { kind: 'same', materials: [...q.materials] } }
-      else if (q.kind === 'aspect') { if (!exactKeys(q, ['kind', 'part', 'materials']) || !PART_ALIAS.test(q.part) || !Array.isArray(q.materials) || q.materials.length !== 2 || q.materials[0] === q.materials[1] || !q.materials.every(a => mats.has(a))) throw 0; out = { kind: 'aspect', part: q.part, materials: [...q.materials] } }
+      else if (q.kind === 'aspect') { if (!exactKeys(q, ['kind', 'part', 'materials']) || typeof q.part !== 'string' || !PART_ALIAS.test(q.part) || !Array.isArray(q.materials) || q.materials.length !== 2 || q.materials[0] === q.materials[1] || !q.materials.every(a => mats.has(a))) throw 0; out = { kind: 'aspect', part: q.part, materials: [...q.materials] } }
       else if (q.kind === 'happened' || q.kind === 'todo' || q.kind === 'fact') { if (!exactKeys(q, ['kind', 'material']) || !mats.has(q.material)) throw 0; out = { kind: q.kind, material: q.material } }
       else if (q.kind === 'before') { if (!exactKeys(q, ['kind', 'first', 'second'])) throw 0; out = { kind: 'before', first: partRef(q.first), second: partRef(q.second) }; if (out.first.part === out.second.part) throw 0 }
       else if (q.kind === 'slot') {
-        if (!exactKeys(q, ['kind', 'part', 'row', 'text', 'material'], ['side', 'aspect', 'heading']) || !PART_ALIAS.test(q.part) || !Number.isInteger(q.row) || q.row < 1 || q.row > 12 || !plain(q.text, SKELETON_LIMITS.slotTextMax) || !mats.has(q.material) ||
+        if (!exactKeys(q, ['kind', 'part', 'row', 'text', 'material'], ['side', 'aspect', 'heading']) || typeof q.part !== 'string' || !PART_ALIAS.test(q.part) || !Number.isInteger(q.row) || q.row < 1 || q.row > 12 || !plain(q.text, SKELETON_LIMITS.slotTextMax) || !mats.has(q.material) ||
             (q.side !== undefined && q.side !== 'left' && q.side !== 'right') || (q.aspect !== undefined && !plain(q.aspect, 40)) || ((q.side === undefined) !== (q.aspect === undefined)) ||
             (q.heading !== undefined && (q.side !== undefined || !plain(q.heading, 40)))) throw 0
         out = { kind: 'slot', part: q.part, row: q.row, ...(q.side ? { side: q.side, aspect: q.aspect } : {}), ...(q.heading !== undefined ? { heading: q.heading } : {}), text: q.text, material: q.material }
       } else {
-        if (!exactKeys(q, ['kind', 'part', 'text', 'shown']) || !PART_ALIAS.test(q.part) || !plain(q.text, BRIEFING_LIMITS.textMax) || !Array.isArray(q.shown) || !q.shown.length || q.shown.length > 3) throw 0
+        if (!exactKeys(q, ['kind', 'part', 'text', 'shown']) || typeof q.part !== 'string' || !PART_ALIAS.test(q.part) || !plain(q.text, BRIEFING_LIMITS.textMax) || !Array.isArray(q.shown) || !q.shown.length || q.shown.length > 3) throw 0
         out = { kind: 'step', part: q.part, text: q.text, shown: q.shown.map(shownCard) }
       }
       const name = questionName(out)
@@ -491,12 +509,12 @@ export function recordedBefore(a, b, scene) {
   // two periods of one split sequence: their order is the split's own (code made it from the date order)
   const pa = a.period ?? scene.parts?.find(p => p.alias === a.id)?.period, pb = b.period ?? scene.parts?.find(p => p.alias === b.id)?.period
   if (pa && pb && pa.split === pb.split) return pa.index < pb.index
-  const by = new Map(scene.materials.map(m => [m.alias, m])), when = m => m.at ?? (m.open ? FUTURE : null)
+  const by = new Map((Array.isArray(scene?.materials) ? scene.materials : []).map(m => [m.alias, m])), when = m => (m ? (m.at ?? (m.open ? FUTURE : null)) : null)
   const span = item => { const dates = item.materials.map(x => when(by.get(x))); return dates.includes(null) ? null : { min: [...dates].sort()[0], max: [...dates].sort().at(-1) } }
   const sa = span(a), sb = span(b)
   if (sa && sb) { if (sa.max < sb.min) return true; if (sb.max < sa.min) return false }
   if (a.materials.some(x => b.materials.includes(x))) return null
-  const builds = (x, y) => x.materials.some(m => by.get(m).links.some(l => DERIVES.has(l.type) && y.materials.includes(l.to)))
+  const builds = (x, y) => x.materials.some(m => (by.get(m)?.links ?? []).some(l => DERIVES.has(l.type) && y.materials.includes(l.to)))
   const ab = builds(b, a), ba = builds(a, b)
   return ab && !ba ? true : ba && !ab ? false : null
 }
@@ -636,31 +654,35 @@ function readSlot(schema, value, item, reported, materials = null) {
  * reports as unfillable, or leaves out, is an issue of that item, never a reason to invent a value.
  */
 export function validateFill(guide, reply, { only = null, needTitle = false, materials = null } = {}) {
-  const byAlias = Array.isArray(materials) ? new Map(materials.map(m => [m.alias, m])) : null
-  if (!isObj(reply) || !isObj(reply.items)) return { ok: false, reason: 'not-an-object' }
-  if (Object.keys(reply).some(k => !['title', 'items', 'unfillable'].includes(k))) return { ok: false, reason: 'extra-field' }
-  const wanted = guide.items.filter(i => !only || only.has(i.id)), ids = new Set(wanted.map(i => i.id))
-  if (Object.keys(reply.items).some(k => !ids.has(k))) return { ok: false, reason: 'extra-item' }
-  // Cycle 34: a title longer than its limit is cut at a word, not a reason to refuse the whole reply (a strict output schema cannot state a length, so the schema admits it).
-  const whole = !only || needTitle, raw = clean(reply.title, 400)
-  const title = raw.length > guide.titleMax ? clean(safeSlice(raw, guide.titleMax).replace(/\s+\S*$/, '') || safeSlice(raw, guide.titleMax), guide.titleMax) : raw
-  if (whole && !title) return { ok: false, reason: 'no-title' }
-  const reported = new Set((Array.isArray(reply.unfillable) ? reply.unfillable : []).filter(u => isObj(u) && ids.has(u.item) && typeof u.slot === 'string').map(u => `${u.item}/${u.slot}`))
-  const items = {}, issues = []
-  for (const item of wanted) {
-    const got = isObj(reply.items[item.id]) ? reply.items[item.id] : {}
-    if (Object.keys(got).some(k => !['text', 'fallback', 'slots'].includes(k))) return { ok: false, reason: 'extra-field' }
-    const given = isObj(got.slots) ? got.slots : {}
-    if (Object.keys(given).some(k => !item.slots.some(s => s.name === k))) return { ok: false, reason: 'extra-slot' }
-    const out = { slots: {} }
-    for (const s of item.step) { const r = readSlot(s, s.name === 'fallback' && got.fallback === undefined ? got.text : got[s.name], item, reported.has(`${item.id}/${s.name}`)); if (r.issue) issues.push({ item: item.id, slot: s.name, kind: r.issue }); else out[s.name] = r.value }
-    for (const s of item.slots) { const r = readSlot(s, given[s.name], item, reported.has(`${item.id}/${s.name}`), byAlias); if (r.issue) issues.push({ item: item.id, slot: s.name, kind: r.issue, ...(r.long ? { long: r.long } : {}) }); else out.slots[s.name] = r.value }
-    if (out.slots.left !== undefined && out.slots.left === out.slots.right) issues.push({ item: item.id, slot: 'right', kind: 'mismatch' })
-    // c38: a sequence card names every material it shows (one row each); a card that leaves one out is a mismatch of its list, which the flow rewrites
-    if (item.shows === 'sequence') for (const s of item.slots) if (s.type === 'list' && Array.isArray(out.slots[s.name]) && s.of?.some(f => f.name === 'from') && item.materials.length <= s.max) { const named = new Set(out.slots[s.name].map(r => r.from)); if (item.materials.some(a => !named.has(a))) { issues.push({ item: item.id, slot: s.name, kind: 'mismatch' }); delete out.slots[s.name] } }
-    items[item.id] = out
+  try {
+    const byAlias = Array.isArray(materials) ? new Map(materials.map(m => [m.alias, m])) : null
+    if (!isObj(reply) || !isObj(reply.items)) return { ok: false, reason: 'not-an-object' }
+    if (Object.keys(reply).some(k => !['title', 'items', 'unfillable'].includes(k))) return { ok: false, reason: 'extra-field' }
+    const wanted = guide.items.filter(i => !only || only.has(i.id)), ids = new Set(wanted.map(i => i.id))
+    if (Object.keys(reply.items).some(k => !ids.has(k))) return { ok: false, reason: 'extra-item' }
+    // Cycle 34: a title longer than its limit is cut at a word, not a reason to refuse the whole reply (a strict output schema cannot state a length, so the schema admits it).
+    const whole = !only || needTitle, raw = clean(reply.title, 400)
+    const title = raw.length > guide.titleMax ? clean(safeSlice(raw, guide.titleMax).replace(/\s+\S*$/, '') || safeSlice(raw, guide.titleMax), guide.titleMax) : raw
+    if (whole && !title) return { ok: false, reason: 'no-title' }
+    const reported = new Set((Array.isArray(reply.unfillable) ? reply.unfillable : []).filter(u => isObj(u) && ids.has(u.item) && typeof u.slot === 'string').map(u => `${u.item}/${u.slot}`))
+    const items = {}, issues = []
+    for (const item of wanted) {
+      const got = isObj(reply.items[item.id]) ? reply.items[item.id] : {}
+      if (Object.keys(got).some(k => !['text', 'fallback', 'slots'].includes(k))) return { ok: false, reason: 'extra-field' }
+      const given = isObj(got.slots) ? got.slots : {}
+      if (Object.keys(given).some(k => !item.slots.some(s => s.name === k))) return { ok: false, reason: 'extra-slot' }
+      const out = { slots: {} }
+      for (const s of item.step) { const r = readSlot(s, s.name === 'fallback' && got.fallback === undefined ? got.text : got[s.name], item, reported.has(`${item.id}/${s.name}`)); if (r.issue) issues.push({ item: item.id, slot: s.name, kind: r.issue }); else out[s.name] = r.value }
+      for (const s of item.slots) { const r = readSlot(s, given[s.name], item, reported.has(`${item.id}/${s.name}`), byAlias); if (r.issue) issues.push({ item: item.id, slot: s.name, kind: r.issue, ...(r.long ? { long: r.long } : {}) }); else out.slots[s.name] = r.value }
+      if (out.slots.left !== undefined && out.slots.left === out.slots.right) issues.push({ item: item.id, slot: 'right', kind: 'mismatch' })
+      // c38: a sequence card names every material it shows (one row each); a card that leaves one out is a mismatch of its list, which the flow rewrites
+      if (item.shows === 'sequence') for (const s of item.slots) if (s.type === 'list' && Array.isArray(out.slots[s.name]) && s.of?.some(f => f.name === 'from') && item.materials.length <= s.max) { const named = new Set(out.slots[s.name].map(r => r.from)); if (item.materials.some(a => !named.has(a))) { issues.push({ item: item.id, slot: s.name, kind: 'mismatch' }); delete out.slots[s.name] } }
+      items[item.id] = out
+    }
+    return { ok: true, title: whole ? title : null, items, issues }
+  } catch {
+    return { ok: false, reason: 'not-an-object' }
   }
-  return { ok: true, title: whole ? title : null, items, issues }
 }
 /**
  * The questions of the check after the fill, for one item: every piece of slot text against the ONE material it cites, and the step explanation against what the step shows.
@@ -895,6 +917,7 @@ export async function runSkeletonFlow({ request = '', answer = '', materials = [
     const started = now()
     const reply = await judge.run(prepared.ticket)
     stats.judgeMs += Math.max(0, now() - started)
+    if (signal?.aborted) return { unavailable: 'aborted' }
     if (reply?.status === 'advisory-only') return { advisory: reply.verdict }
     return reply?.status === 'ok' && isObj(reply.answers) ? { answers: reply.answers } : { unavailable: reply?.reason ?? reply?.status ?? 'manual' }
   }
@@ -993,19 +1016,24 @@ export async function runSkeletonFlow({ request = '', answer = '', materials = [
     const want = fillRequest(guide, scene.materials, only, rejected, cover, long)
     stats.received.push({ turn: stats.fillTurns, keys: Object.keys(want), items: want.guide.items.map(i => `${i.id}:${i.component}`), materials: want.materials.map(m => m.alias), ...(rejected.length ? { rejected } : {}), ...(cover.length ? { cover } : {}), ...(long.length ? { long } : {}) })
     const reply = await fill(want)
+    if (signal?.aborted) return { ok: false, reason: 'aborted', failure: 'aborted' }
     return { ...validateFill(guide, reply, { only, materials: scene.materials }), failure: reply === null || reply === undefined ? failureOf() : null }
   }
   // Cycle 34 (owner rule U5): when the whole fill did not come back, ONE bounded re-design round asks for the items one by one (each reply is short, so each is asked inside
   // its own time); the title is the first piece's. Not for a single item (nothing to split) and at most SKELETON_LIMITS.pieceTurns requests; any piece unusable -> stop.
   const fillInPieces = async () => {
+    if (signal?.aborted) return { ok: false, reason: 'aborted', failure: 'aborted' }
     if (items.length < 2 || items.length > SKELETON_LIMITS.pieceTurns || stats.fillTurns >= SKELETON_LIMITS.fillTurns) return null
     stats.fillTurns++; stats.pieces = []
     const all = { ok: true, title: null, items: {}, issues: [] }
     for (const item of items) {
+      if (signal?.aborted) return { ok: false, reason: 'aborted', failure: 'aborted' }
       stats.pieceTurns = (stats.pieceTurns ?? 0) + 1
       const only = new Set([item.id]), want = fillRequest(guide, scene.materials, only)
       stats.received.push({ turn: stats.fillTurns, piece: item.id, keys: Object.keys(want), items: want.guide.items.map(i => `${i.id}:${i.component}`), materials: want.materials.map(m => m.alias) })
-      const reply = await fill(want), read = validateFill(guide, reply, { only, needTitle: true, materials: scene.materials })
+      const reply = await fill(want)
+      if (signal?.aborted) return { ok: false, reason: 'aborted', failure: 'aborted' }
+      const read = validateFill(guide, reply, { only, needTitle: true, materials: scene.materials })
       stats.pieces.push({ item: item.id, ok: read.ok, ...(read.ok ? {} : { reason: read.reason }), ...(reply === null || reply === undefined ? { failure: failureOf() } : {}) })
       if (!read.ok) return { ok: false, reason: `piece-${read.reason}`, failure: reply === null || reply === undefined ? failureOf() : null }
       all.title ??= read.title; Object.assign(all.items, read.items); all.issues.push(...read.issues)
@@ -1016,8 +1044,10 @@ export async function runSkeletonFlow({ request = '', answer = '', materials = [
   // Cycle 45 (EGDESK_BRIEFING_PREFILL=on): a prefill run, started while the answer is still being written, stops after its first fill request, whatever came back: that request is the point of it (the
   // route keeps the reply by the request's hash, egdesk-briefing-prefill.mjs). No retry, no pieces, no check, no coverage: everything that is published comes only from the run after the answer.
   if (prefill) return done(got.ok ? 'prefilled' : 'prefill-failed', { requested: true })
+  if (signal?.aborted || got.reason === 'aborted') return done('fallback-chat', { reason: 'aborted', detail: 'aborted' })
   if (!got.bound && !got.ok && got.failure !== 'timeout') got = await fillOnce(null) // one retry for a reply that is not the asked shape (not after a timeout: the same request would time out again)
-  if (!got.bound && !got.ok) { const pieces = await fillInPieces(); if (pieces) { stats.pieceRound = true; if (pieces.ok) got = pieces } } // a failed round keeps the whole fill's reason as the detail (the pieces' own are in stats.pieces)
+  if (signal?.aborted || got.reason === 'aborted') return done('fallback-chat', { reason: 'aborted', detail: 'aborted' })
+  if (!got.bound && !got.ok) { const pieces = await fillInPieces(); if (pieces) { if (signal?.aborted || pieces.reason === 'aborted') return done('fallback-chat', { reason: 'aborted', detail: 'aborted' }); stats.pieceRound = true; if (pieces.ok) got = pieces } } // a failed round keeps the whole fill's reason as the detail (the pieces' own are in stats.pieces)
   if (got.bound || !got.ok) return done('fallback-chat', { reason: got.bound ? 'fill-bound' : 'fill-invalid', detail: got.reason })
   title = got.title; Object.assign(filled, got.items)
   let issues = got.issues, pending = new Set(items.map(i => i.id))
@@ -1066,6 +1096,7 @@ export async function runSkeletonFlow({ request = '', answer = '', materials = [
     if (!again.size) break
     layout = layoutSkeleton(items, scene, viewport); guide = buildGuide(items, scene, retire())
     const rewritten = await fillOnce(again, words, [], longs)
+    if (signal?.aborted || rewritten.reason === 'aborted') return done('fallback-chat', { reason: 'aborted', detail: 'aborted', rejections })
     if (rewritten.bound || !rewritten.ok) return done('fallback-chat', { reason: rewritten.bound ? 'fill-bound' : 'fill-invalid', detail: rewritten.reason, rejections })
     Object.assign(filled, rewritten.items); issues = rewritten.issues
   }
@@ -1091,6 +1122,7 @@ export async function runSkeletonFlow({ request = '', answer = '', materials = [
     coverage.redesign = { parts: [], from: 'rewrite', because: 'fact-missing', items: targets.map(i => i.id), cover }
     const ids = new Set(targets.map(i => i.id)), before = Object.fromEntries(targets.map(i => [i.id, filled[i.id]]))
     const one = await fillOnce(ids, [], cover)
+    if (signal?.aborted || one.reason === 'aborted') return done('fallback-chat', { reason: 'aborted', detail: 'aborted', coverage })
     if (one.bound || !one.ok || one.issues.length) return done('fallback-chat', { reason: one.bound ? 'fill-bound' : 'not-covered', coverage })
     Object.assign(filled, one.items)
     for (const item of targets) { const cap = layout.capacity.get(item.id), md = markdownOf(item); if (md !== null && cap && textLines(md, cap.widthPx) > cap.lines) { Object.assign(filled, before); return done('fallback-chat', { reason: 'not-covered', coverage }) } }
@@ -1112,6 +1144,7 @@ export async function runSkeletonFlow({ request = '', answer = '', materials = [
     coverage.redesign = { parts: added.map(a => ({ part: a.part.alias, trait: a.part.trait, component: a.option.value })), from: 'undecided-part', because }
     items = [...items, ...added.map(a => a.item)]; layout = layoutSkeleton(items, scene, viewport); guide = buildGuide(items, scene, retire())
     const one = await fillOnce(new Set(added.map(a => a.item.id)))
+    if (signal?.aborted || one.reason === 'aborted') return done('fallback-chat', { reason: 'aborted', detail: 'aborted', coverage })
     if (one.bound || !one.ok || one.issues.length) return done('fallback-chat', { reason: one.bound ? 'fill-bound' : 'not-covered', coverage })
     Object.assign(filled, one.items)
     const checked = added.map(a => fillChecks(a.item, filled[a.item.id], scene, catalog, { mode: checkMode }))

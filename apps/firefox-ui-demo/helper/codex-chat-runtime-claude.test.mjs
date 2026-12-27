@@ -14,6 +14,7 @@ import { ImmutableContextStore } from './egdesk-context-store.mjs'
 import { createContextHttpHandler } from './egdesk-context-http.mjs'
 import { createPlanToolProvider } from './egdesk-plan-tool-provider.mjs'
 import { ClaudeReaderClient } from './egdesk-claude-reader.mjs'
+import { claudeToolResultBound } from './egdesk-claude-limits.mjs'
 import { openChatStore } from './egdesk-chat-store.mjs'
 import { createPrivateQaTempDirectory } from '../scripts/egdesk-qa-platform.mjs'
 
@@ -314,7 +315,7 @@ test('B3 real HTTP/store/runtime/Claude adapter/Reader retain every large-file r
   assert.deepEqual([...h.codexCalls, ...h.readerCalls, ...restarted.codexCalls, ...restarted.readerCalls], [])
 })
 
-test('B3 server readiness rejects unknown/stale model-profile-epoch-build evidence, ignores caller capacity, preserves B2 small reads', async t => {
+test('B3 server readiness rejects unknown/stale model-profile-epoch-build evidence, ignores caller capacity, and the model reads the source itself in parts', async t => {
   for (const mode of ['unknown', 'model', 'profile', 'epoch', 'build', 'documented']) await t.test(mode, async t => {
     const h = scopedContextHarness(t, { readerFactory: claudeReaderFixture }), api = http(h)
     h.readerService.state.mode = mode
@@ -324,15 +325,17 @@ test('B3 server readiness rejects unknown/stale model-profile-epoch-build eviden
     assert.equal(capabilities.body.reader.code, 'ENGINE_CAPACITY_UNKNOWN')
     const intent = await contextIntent(api)
     const captured = await api.post('/context/captures', { ...intent, attachments: [browserCapture('long source '.repeat(8000))] })
-    const refused = await api.post('/chat/send', { ...intent, requestId: `capacity-${mode}`, message: 'Read', contextSnapshotIds: [captured.body.captures[0].sourceId],
-      contextCapabilities: { read: true, reader: false }, capacity: { usableContextWindow: 1e9 }, contextUsage: { modelContextWindow: 1e9, usedTokens: 0 } })
-    assert.equal(refused.body.accepted, false)
-    assert.equal(refused.body.code, 'ENGINE_CAPACITY_UNKNOWN')
-    assert.equal(h.readerService.state.transports.length, 0)
     const small = await api.post('/context/captures', { ...intent, attachments: [browserCapture()] })
-    const sent = await api.post('/chat/send', { ...intent, requestId: `small-${mode}`, message: 'Read short source', contextSnapshotIds: [small.body.captures[0].sourceId] })
+    const sent = await api.post('/chat/send', { ...intent, requestId: `capacity-${mode}`, message: 'Read', contextSnapshotIds: [captured.body.captures[0].sourceId, small.body.captures[0].sourceId],
+      contextCapabilities: { read: true, reader: false }, capacity: { usableContextWindow: 1e9 }, contextUsage: { modelContextWindow: 1e9, usedTokens: 0 } })
     assert.equal(sent.body.accepted, true, JSON.stringify(sent.body))
-    const read = await readCaptured(h, sent.body, small.body.captures[0].sourceId)
+    const part = await readCaptured(h, sent.body, captured.body.captures[0].sourceId)
+    assert.ok(claudeToolResultBound(part) <= 10000, 'the capacity a caller claims makes no part larger')
+    const first = JSON.parse(part.content[0].text)
+    assert.deepEqual([first.mode, first.coverage.complete, first.content.text], ['direct', false, 'long source '.repeat(8000).slice(0, first.content.text.length)])
+    assert.equal(first.coverage.continuation.readerSessionId, `at-${first.content.text.length}`)
+    assert.equal(h.readerService.state.transports.length, 0)
+    const read = await readCaptured(h, sent.body, small.body.captures[0].sourceId, { requestId: 'small-read' })
     assert.equal(JSON.parse(read.content[0].text).content.text, 'SITE_CAPTURE_MARKER\n')
   })
 })
@@ -488,7 +491,7 @@ test('B2 resume refuses missing original source, blob, binding or Context manife
   })
 })
 
-test('B2 incomplete and over-budget captures refuse the whole selected set before dispatch, with no NativeReader fallback', async t => {
+test('B2 an incomplete capture refuses the whole selected set before dispatch; a large set is sent and read in parts, with no NativeReader fallback', async t => {
   for (const mode of ['truncated', 'too-large', 'aggregate']) await t.test(mode, async t => {
     const h = scopedContextHarness(t), api = http(h), intent = await contextIntent(api)
     const attachments = mode === 'aggregate' ? Array.from({ length: 12 }, (_, i) => browserCapture(`${i}\n${'complete selected text '.repeat(40)}`))
@@ -499,10 +502,28 @@ test('B2 incomplete and over-budget captures refuse the whole selected set befor
     else assert.equal(captured.status, 201, JSON.stringify(captured.body))
     const selection = { ...intent, message: 'Read all selected materials', requestId: 'unavailable',
       ...(mode === 'truncated' ? { attachments } : { contextSnapshotIds: captured.body.captures.map(capture => capture.sourceId) }) }
-    await assert.rejects(h.contexts.prepare(selection, h.chat.contextAuthority(contextRoute)), { code: mode === 'truncated' ? 'CONTEXT_CAPTURE_INCOMPLETE' : 'CLAUDE_CONTEXT_READER_UNSUPPORTED' })
+    if (mode !== 'truncated') {
+      const sent = await api.post('/chat/send', selection)
+      assert.equal(sent.body.accepted, true, JSON.stringify(sent.body))
+      for (const [index, capture] of captured.body.captures.entries()) {
+        let text = '', readerSessionId
+        do {
+          const read = await readCaptured(h, sent.body, capture.sourceId, { requestId: `read-${index}-${text.length}`, ...(readerSessionId ? { readerSessionId } : {}) })
+          assert.notEqual(read.isError, true, JSON.stringify(read))
+          assert.ok(claudeToolResultBound(read) <= 10000)
+          const packet = JSON.parse(read.content[0].text)
+          text += packet.content.text
+          readerSessionId = packet.coverage.continuation?.readerSessionId
+        } while (readerSessionId)
+        assert.equal(text, attachments[index].content.text)
+      }
+      assert.deepEqual([...h.codexCalls, ...h.readerCalls], [])
+      return
+    }
+    await assert.rejects(h.contexts.prepare(selection, h.chat.contextAuthority(contextRoute)), { code: 'CONTEXT_CAPTURE_INCOMPLETE' })
     const sent = await api.post('/chat/send', selection)
     assert.equal(sent.body.accepted, false)
-    assert.equal(sent.body.code, mode === 'truncated' ? 'CONTEXT_CAPTURE_INCOMPLETE' : 'CLAUDE_CONTEXT_READER_UNSUPPORTED')
+    assert.equal(sent.body.code, 'CONTEXT_CAPTURE_INCOMPLETE')
     assert.equal(h.transports.length, 0)
     assert.deepEqual([...h.codexCalls, ...h.readerCalls], [])
     const owner = h.contexts.owner(h.chat.contextAuthority(contextRoute))
@@ -513,7 +534,7 @@ test('B2 incomplete and over-budget captures refuse the whole selected set befor
 
 test('B2 definitive prestart refusals survive reopening both real stores and replay without any native start', async t => {
   for (const [mode, code, status] of [
-    ['too-large', 'CLAUDE_CONTEXT_READER_UNSUPPORTED', 409],
+    ['reader-asked', 'CLAUDE_CONTEXT_READER_UNSUPPORTED', 409],
     ['binary', 'UNSUPPORTED_SOURCE_FORMAT', 422],
     ['truncated', 'CONTEXT_CAPTURE_INCOMPLETE', 409],
     ['stale-scope', 'CONTEXT_SCOPE_CHANGED', 409],
@@ -522,7 +543,7 @@ test('B2 definitive prestart refusals survive reopening both real stores and rep
     const durable = reopenableStore(t)
     const h = scopedContextHarness(t, { store: durable.store }), api = http(h), intent = await contextIntent(api)
     const starts = trackClaudeStarts(h)
-    let attachments = [browserCapture(mode === 'too-large' ? 'selected text '.repeat(5000) : 'Complete selected bytes')]
+    let attachments = [browserCapture('Complete selected bytes')]
     if (mode === 'binary') {
       const file = path.join(h.contextDir, 'selected.bin')
       await writeFile(file, Buffer.from([0, 255, 0, 1]))
@@ -542,6 +563,7 @@ test('B2 definitive prestart refusals survive reopening both real stores and rep
       }
       selection = { contextSnapshotIds: captured.body.captures.map(capture => capture.sourceId) }
     }
+    if (mode === 'reader-asked') selection.contextCapabilities = { read: true, reader: true }
     if (mode === 'stale-scope') h.chat.reset('claude')
     const body = { ...intent, ...selection, message: 'Keep this draft if the complete selection cannot be sent', requestId: `rejected-${mode}` }
     const refused = await api.post('/chat/send', body)
@@ -926,6 +948,56 @@ test('Claude approvals route to their real broker with Codex offline and session
   assert.equal(file.kind, 'fileChange')
   await h.chat.replyApproval({ ...run, approvalId: file.approvalId, decision: 'decline' })
   assert.equal(transport.replies.at(-1).write.response.response.behavior, 'deny')
+})
+
+test('a Claude command that asks to leave its sandbox says so before it is allowed', async t => {
+  const h = harness(t), run = await h.send()
+  const ask = async (id, input) => { h.transports[0].control(id, permission('Bash', input)); await h.drain(); return h.runOf(run).pendingApprovals.at(-1) }
+  assert.deepEqual((await ask('out', { command: 'make', dangerouslyDisableSandbox: true })).extraFacts, ['이 명령에 더 허용하는 것 · 파일과 네트워크 제한(샌드박스) 밖에서 실행'])
+  const inside = await ask('in', { command: 'make', dangerouslyDisableSandbox: false })
+  assert.equal(inside.extraFacts, undefined)
+  // Its shell may stand in another folder by then, and only a command runs in one.
+  assert.ok(inside.cwd); assert.equal(inside.cwdMoves, true)
+  h.transports[0].control('write', permission('Edit', { file_path: '/work/a.txt', old_string: 'a', new_string: 'b' })); await h.drain()
+  assert.equal(h.runOf(run).pendingApprovals.at(-1).cwdMoves, undefined)
+  assert.equal(h.runOf(run).pendingApprovals.at(-1).extraFacts, undefined)
+  // Write replaces a file whole, or makes it: more than an edit.
+  h.transports[0].control('whole', permission('Write', { file_path: '/work/a.txt', content: 'b' })); await h.drain()
+  const written = h.runOf(run).pendingApprovals.at(-1)
+  assert.deepEqual([written.extraFacts, written.scope], [['파일 전체를 새로 씁니다 (없으면 새로 만들고, 있으면 지금 내용이 모두 바뀝니다)'], 'request'])
+})
+
+test('the session choice is offered only with what it would allow in words, told to the screen that asks and kept out of events, snapshots and saved history', async t => {
+  const h = harness(t, { store: withStore(t) })
+  const run = await h.send()
+  const ask = async (id, tool, input, rules) => {
+    h.transports[0].control(id, permission(tool, input, { permission_suggestions: [{ type: 'addRules', behavior: 'allow', rules: rules.map(ruleContent => ({ toolName: tool, ...(ruleContent === null ? {} : { ruleContent }) })) }] }))
+    await h.drain()
+    return h.runOf(run).pendingApprovals.at(-1)
+  }
+  const lines = card => h.chat.sessionAllows({ ...run, approvalId: card.approvalId }).lines
+  assert.deepEqual(lines(await ask('p1', 'Bash', { command: 'npm run zeta' }, ['npm run zeta:*', 'git * zeta', 'npm test'])),
+    ['이렇게 시작하는 모든 명령: npm run zeta', '이 모양에 맞는 모든 명령 (* 자리에는 무엇이든 들어갑니다): git * zeta', '이 명령: npm test'])
+  assert.deepEqual(lines(await ask('p2', 'Bash', { command: 'ls' }, [null])), ['모든 명령'])
+  assert.deepEqual(lines(await ask('p3', 'Edit', { file_path: '/work/a.txt', old_string: 'a', new_string: 'b' }, [null])), ['모든 파일을 새로 만들거나 고치기'])
+  const place = '이 파일(폴더이면 그 안의 모든 파일)을 새로 만들거나 고치기: ', shape = '이 모양에 맞는 파일을 모두 새로 만들거나 고치기 (* 자리에는 무엇이든 들어갑니다): '
+  assert.deepEqual(lines(await ask('p3b', 'Edit', { file_path: '/work/a.txt', old_string: 'a', new_string: 'b' }, ['//work/a.txt', '/.claude/skills/**', './b.txt', 'c.txt', '~/d/**'])),
+    [`${place}/work/a.txt`, `${shape}프로젝트 폴더 안의 .claude/skills/**`, `${place}프로젝트 폴더 안의 b.txt`, `${place}프로젝트 폴더 안의 c.txt`, `${shape}~/d/**`], 'a place is said from where the rule counts it')
+  const secret = lines(await ask('p4', 'Bash', { command: 'ls' }, ['curl -H "Authorization: Bearer abcdefgh12345678" https://example.test\nrm -rf zeta']))
+  assert.match(secret[0], /^이 명령: curl -H "Authorization: Bearer abcdefgh12345678"/, 'the person asked sees the rule as it would hold')
+  assert.doesNotMatch(secret[0], /\n/)
+  assert.match(secret[0], /\\u000arm -rf zeta/, 'a second line is not hidden and cannot pass for another rule')
+  const long = await ask('p5', 'Bash', { command: 'ls' }, ['ls', `echo ${'a'.repeat(3000)}`])
+  assert.deepEqual(long.choices, ['accept', 'decline', 'cancel'], 'a rule that cannot be said whole is not offered')
+  assert.throws(() => lines(long), { code: 'STALE_APPROVAL' })
+  const first = h.runOf(run).pendingApprovals[0]
+  await h.chat.replyApproval({ ...run, approvalId: first.approvalId, decision: 'decline' })
+  assert.throws(() => lines(first), { code: 'STALE_APPROVAL' })
+  assert.throws(() => h.chat.sessionAllows({ ...run, approvalId: 'other' }), { code: 'STALE_APPROVAL' })
+  for (const seen of [h.events, h.chat.snapshot(), h.chat.getLocalHistory({ clientThreadId: run.clientThreadId, limit: 500 })]) {
+    const text = JSON.stringify(seen)
+    assert.doesNotMatch(text, /abcdefgh12345678|git \* zeta|이렇게 시작하는 모든 명령|모든 파일을 새로|sessionAllows|sessionRules/)
+  }
 })
 
 test('session grants cannot bypass run ownership, bounded policy, ceiling or missing command details', async t => {

@@ -226,7 +226,8 @@ test('surface JS wires Option A unified canvas wheel, Focus exemption, actor reg
   assert.match(SURFACE_JS, /isCardInFocusOrSideDock/);
   // Chat card routeWheelToCanvas must ALSO obey deskCanvasWheelUnifiedOn() (no forgotten allowCardScroll bypass!)
   const chatCanvasIdx = SURFACE_JS.indexOf("mode: 'canvas',\n        onMoveToHud: () => dockCodexChatToHud()");
-  const chatWheelBlock = SURFACE_JS.slice(chatCanvasIdx, chatCanvasIdx + 900);
+  const chatWheelIdx = SURFACE_JS.indexOf('const routeWheelToCanvas = (ev) => {', chatCanvasIdx);
+  const chatWheelBlock = SURFACE_JS.slice(chatWheelIdx, chatWheelIdx + 900);
   assert.match(chatWheelBlock, /if \(allowCardScroll && \(typeof deskCanvasWheelUnifiedOn !== 'function' \|\| !deskCanvasWheelUnifiedOn\(\) \|\| isCardInFocusOrSideDock\(card\)\)\) return;/);
   // Universal Desk-Mode scrollbar suppression covers ALL card descendants while restoring in Focus / Side-Dock
   assert.match(SURFACE_CSS, /:root\.egd-design-virtual:not\(\.egd-card-fullscreen-active\) #egd-canvas-layer > \.egd-canvas-card:not\(\.egd-card-fullscreen, \.egd-side-dock-card\) \*\s*\{\s*scrollbar-width:\s*none !important;/);

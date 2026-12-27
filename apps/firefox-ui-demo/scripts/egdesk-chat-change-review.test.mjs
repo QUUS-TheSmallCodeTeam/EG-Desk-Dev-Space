@@ -376,7 +376,9 @@ test('an applied change offers the stage-2 review only to the host, with the ori
   const button = node.querySelector('.egdesk-chat-change-review-open')
   assert.ok(button, 'an applied activity offers the review')
   assert.equal(node.querySelectorAll('.egdesk-diff-open').length, 0, 'no synchronous verified origin, so no file-opening buttons')
-  assert.match(node.textContent, /덩어리별로 되돌릴 수 있습니다/)
+  assert.equal(button.textContent, '적용된 변경 검토')
+  // The File window never changes the person's file (a18513978), so nothing here may offer to take a change back there.
+  assert.match(node.textContent, /여기서는 파일을 바꾸지 않으니, 되돌리려면 대화에서 되돌려 달라고 말해 주세요/)
   await button.click()
   assert.equal(requests.length, 1)
   const request = requests[0]
@@ -387,12 +389,45 @@ test('an applied change offers the stage-2 review only to the host, with the ori
     ['/original/project/app.txt', 'update', patch('applied change')], ['/original/project/gone.txt', 'delete', 'old\n']], 'omitted rows are not reviewable')
   assert.equal(request.isCurrent(target), true)
   assert.equal(request.isCurrent({ ...target, itemId: 'other' }), false)
-  assert.match(node.textContent, /덩어리별 되돌리기를 열었습니다/)
+  assert.match(node.textContent, /지금 파일을 다시 읽어 변경 검토를 열었습니다/)
   assert.doesNotMatch(node.textContent, /file-card-1/)
   active = false
   assert.equal(request.isCurrent(target), false)
   await button.click()
   assert.equal(requests.length, 1, 'a stale card dispatches nothing')
+})
+
+test('files left out of the view and of the applied review are counted before the review button is pressed', async () => {
+  const text = (row, index) => ({ path: `/w/${index}.txt`, kind: 'update', movePath: null, diff: patch(`c${index}`), omitted: null })
+  const show = async (files, extra = {}) => {
+    const requests = [], document = documentFixture()
+    const review = createChatChangeReview({ document, isCurrent: () => true, readOrigin: async () => ({}), fetchRunChanges: async () => packet([{ ...item(target.itemId, '', files), status: 'completed', ...extra }]),
+      onReviewApplied: async request => { requests.push(request); return { status: 'opened' } } })
+    const node = review.renderActivity(target)
+    document.body.append(node)
+    await node.querySelector('details').toggle(true)
+    return { node, requests, missing: () => node.querySelector('.egdesk-chat-change-review-missing')?.textContent ?? null, notes: node.querySelectorAll('.egdesk-chat-change-note').map(note => note.textContent) }
+  }
+  const many = await show(Array.from({ length: 64 }, text), { truncated: true, fileCount: 120 })
+  assert.ok(many.notes.includes('일부 변경 내용은 보존되지 않았거나 표시 범위를 넘었습니다. 파일 120개 가운데 56개는 여기에 없습니다.'))
+  const line = '파일 120개 가운데 70개는 File 창의 변경 검토에 나오지 않습니다. 그 파일들은 거기서 검토할 수 없습니다.'
+  assert.equal(many.missing(), line)
+  await many.node.querySelector('.egdesk-chat-change-review-open').click()
+  assert.equal(many.requests[0].fileCount, 120)
+  assert.equal(many.requests[0].changes.length, 64)
+  assert.equal(many.missing(), line, 'the line stays after the review opened')
+  // Between the two caps the view shows every file and only the review leaves some out.
+  const between = await show(Array.from({ length: 60 }, text), { fileCount: 60 })
+  assert.equal(between.node.getAttribute('data-state'), 'ready')
+  assert.match(between.missing(), /^파일 60개 가운데 10개는/)
+  // A file whose text was not kept is shown as such here, and cannot be reviewed there.
+  const textless = await show([text(null, 0), { path: '/w/big.txt', kind: 'update', movePath: null, diff: null, omitted: 'fileLimit' }], { fileCount: 2 })
+  assert.match(textless.missing(), /^파일 2개 가운데 1개는/)
+  // An older packet that only says "truncated" gets no invented number.
+  const unknown = await show([text(null, 0)], { truncated: true })
+  assert.match(unknown.missing(), /^일부 파일은 File 창의/)
+  assert.ok(unknown.notes.includes('일부 변경 내용은 보존되지 않았거나 표시 범위를 넘었습니다.'))
+  assert.equal((await show([text(null, 0)], { fileCount: 1 })).missing(), null)
 })
 
 test('the stage-2 review is never offered without both hooks, for approvals, or for a change that was not applied', async () => {

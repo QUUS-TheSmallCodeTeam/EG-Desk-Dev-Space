@@ -153,13 +153,13 @@ test('runtime: offered as a dynamic tool only when on; item/tool/call reaches th
     if (mode === 'off') continue
     const callTool = async (run, id, command) => {
       await chat.handleServerRequest({ id, method: 'item/tool/call', params: { threadId: run.conversationId, turnId: run.runId, callId: id, tool: COMMAND_TOOL_NAME, arguments: { command } } })
-      for (let i = 0; i < 50 && !replies.some(r => r[0] === id); i++) await new Promise(resolve => setImmediate(resolve))
+      for (const until = Date.now() + 5000; Date.now() < until && !replies.some(r => r[0] === id);) await new Promise(resolve => setTimeout(resolve, 2))
       return JSON.parse(replies.find(r => r[0] === id)[1].contentItems[0].text)
     }
     assert.equal((await callTool(run1, 'call-1', 'git push --force origin main')).status, 'needs_person')
     assert.equal((await callTool(run1, 'call-2', 'npm test')).status, 'ran')
-    await chat.handleNotification({ method: 'turn/completed', params: { threadId: run1.conversationId, turn: { id: run1.runId, status: 'completed', items: [] } } }); await chat.queue
-    const run2 = await chat.send({ message: 'yes, force push it', conversationId: run1.conversationId, requestId: 'r2' })
+    await chat.handleNotification({ method: 'turn/completed', params: { threadId: run1.conversationId, turn: { id: run1.runId, status: 'completed', items: [{ type: 'agentMessage', id: `asks-${run1.runId}`, text: '이 명령을 실행해도 될까요?', phase: 'final_answer' }] } } }); await chat.queue
+    const run2 = await chat.send({ message: 'yes, force push it', conversationId: run1.conversationId, requestId: 'r2', heldAsksShown: [ledger.heldAsk(run1.conversationId).id] })
     const pushed = await callTool(run2, 'call-3', 'git push --force origin main')
     assert.deepEqual([pushed.status, pushed.approvedOnce], ['ran', true])
     assert.deepEqual(ran, [['npm test', ROOT], ['git push --force origin main', ROOT]], 'in EG-Desk\'s folder, not the thread cwd the engine reported')

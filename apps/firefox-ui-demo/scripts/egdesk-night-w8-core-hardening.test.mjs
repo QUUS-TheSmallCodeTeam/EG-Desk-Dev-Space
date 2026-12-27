@@ -912,6 +912,11 @@ test('P2 #3 & P2 #4: Entity Frame Drag-to-Chat supports Alt/Escape cancel + .egd
     'open file inside workspace formats as [파일: <file> (<workspace>)]',
   );
 
+  // 1b. A picture (or any file that is not text) has no working copy to go along: the words say only its name went in.
+  const pictureCard = makeFileCard({ rootTitle: '그림 모음', openFile: '무늬.png' });
+  pictureCard._fileView = { snapshot: () => ({ fileId: 'f1', draftId: null }) };
+  assert.equal(state.cardDragToChat.buildCardPrompt(pictureCard), '[파일: 무늬.png (그림 모음)] - 파일 이름만 넣었습니다. 내용은 함께 가지 않습니다.');
+
   // 2. Open file with no distinct folder title -> [파일: release-plan.md]
   const standaloneFileCard = makeFileCard({ rootTitle: '파일', detailTitle: 'release-plan.md' });
   assert.equal(

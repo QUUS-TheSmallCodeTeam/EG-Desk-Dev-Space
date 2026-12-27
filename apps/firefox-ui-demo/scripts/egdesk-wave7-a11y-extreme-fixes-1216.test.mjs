@@ -380,9 +380,7 @@ test('W7-07: VISQAFIX gives .egd-settings-switch-thumb a visible forced-colors b
   const wave7 = extractWave7Css(extractVisqafixCss(cssText));
   assert.match(wave7, /\.egd-settings-switch \.egd-settings-switch-thumb\s*\{[^}]*border:\s*2px solid/,
     'switch thumb has crisp 2px solid border under forced-colors / prefers-contrast: more');
-  assert.match(wave7, /\.egd-codex-notices\s*\{[^}]*max-height:\s*44%;/,
-    '.egd-codex-notices expands max-height so 새 방 button is never bottom-clipped');
-  assert.match(wave7, /\.egd-codex-notices > \.egd-codex-error\[data-testid="chat-binding-held"\]\s*\{[^}]*flex-wrap:\s*wrap;/,
+  assert.match(cssText, /\.egd-codex-messages > \.egd-codex-error\[data-testid="chat-binding-held"\]\s*\{[^}]*flex-wrap:\s*wrap;/,
     'binding-held notice wraps cleanly with 새 방 button visible');
   assert.match(wave7, /\.egd-chat-card:not\(:hover, :focus-within\) \.egd-codex-conversation-hud-head\[data-kind="dm"\] \.egd-codex-conversation-hud-badges > :is\(span\.egd-codex-thread-kind-dm[^)]*\)[^{]*\{[^}]*display:\s*none;/,
     'resting ordinary DM badges collapse cleanly so narrow 346px header never collides');

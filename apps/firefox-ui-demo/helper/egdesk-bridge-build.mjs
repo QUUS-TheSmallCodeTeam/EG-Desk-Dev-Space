@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { closeSync, constants, fstatSync, openSync, readFileSync, realpathSync } from 'node:fs'
+import { closeSync, constants, fstatSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { open as openAsync, readFile as readFileAsync, realpath as realpathAsync } from 'node:fs/promises' // EGDESK_PERF_FAST_BRIDGE_BOOT (default off)
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -239,8 +239,34 @@ export function bridgeBuildState(build, expected = null) {
   }
 }
 
+// Which folder a bridge runs from, without telling the path.
+export function bridgeFolderId(root = path.dirname(path.dirname(BRIDGE_ENTRY))) {
+  return createHash('sha256').update('egdesk-bridge-folder-v1\0').update(realpathSync(root)).digest('hex')
+}
+
+// What an EG-Desk window opened without the launcher (its icon) needs to start this same bridge. Secrets are never written: a
+// variable that carries one is left out, a path to one is kept. The window reads by the same two rules (EGDeskBridgePort.sys.mjs).
+export const BRIDGE_START_RECORD = 'egdesk-bridge-start.json'
+const START_ENV = /^(?:PATH|LANG|LC_[A-Z]+|CODEX_HOME|CLAUDE_CONFIG_DIR|EGDESK_[A-Z0-9_]+)$/
+const START_ENV_NOT = /^EGDESK_(?:FIREFOX|QA)_|^EGDESK_ALLOW_FIREFOX_AUTO_UPDATE$|(?:KEY|TOKEN|SECRET|PASSWORD|NONCE|SESSION|CREDENTIALS?)$/
+export function bridgeStartRecord({ profile, port, node, env = process.env, root = path.dirname(path.dirname(BRIDGE_ENTRY)), buildHash = computeBridgeBuildHash() }) {
+  return { version: 1, profile, root, node, port, buildHash,
+    env: Object.fromEntries(Object.entries(env).filter(([name, value]) => START_ENV.test(name) && !START_ENV_NOT.test(name) && typeof value === 'string' && !value.includes('\0')).sort(([a], [b]) => (a < b ? -1 : 1))) }
+}
+export function writeBridgeStartRecord(profile, options = {}) {
+  const file = path.join(profile, 'chrome', 'resources', BRIDGE_START_RECORD), temp = `${file}.${process.pid}`
+  try {
+    writeFileSync(temp, JSON.stringify(bridgeStartRecord({ profile, ...options })) + '\n', { mode: 0o600, flag: 'wx' })
+    renameSync(temp, file)
+  } catch (error) { rmSync(temp, { force: true }); rmSync(file, { force: true }); throw error }
+}
+
 // `node helper/egdesk-bridge-build.mjs` prints the hash of this checkout's
 // helper source, the value an installed overlay sends as its expected build.
+// `--start-record <profile>` writes the record above into that profile.
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  process.stdout.write(computeBridgeBuildHash() + '\n')
+  if (process.argv[2] === '--start-record') {
+    const [{ pinnedNodeExecutable }, { configuredBridgePort }] = await Promise.all([import('./egdesk-node-runtime.mjs'), import('./egdesk-bridge-ports.mjs')])
+    writeBridgeStartRecord(process.argv[3], { node: pinnedNodeExecutable(), port: configuredBridgePort() })
+  } else process.stdout.write(computeBridgeBuildHash() + '\n')
 }

@@ -1,4 +1,4 @@
-import { COMMON_STATUS_COPY } from './EGDeskChatState.sys.mjs';
+import { codexDownView, COMMON_STATUS_COPY } from './EGDeskChatState.sys.mjs';
 import { PROGRESSIVE_DISCLOSURE_COPY } from './EGDeskProgressiveDisclosure.sys.mjs';
 import {
   CALM_EMPTY_PLACES,
@@ -133,7 +133,7 @@ export function codexConnectionState(codex) {
   }
   const auth = safeProp(codex, 'authStatus') || {};
   const access = safeProp(safeProp(auth, 'access'), 'state');
-  if (access === 'authFailed') return 'check';
+  if (access === 'authFailed' || codexDownView(engines, auth)) return 'check';
   if (safeProp(auth, 'isLoggedIn')) return 'connected';
   if (safeProp(codex, 'isStartingLogin') || safeProp(auth, 'loginInProgress') || access === 'loginInProgress') return 'connecting';
   return 'needed';
@@ -388,7 +388,7 @@ export const FIRST_RUN_BROWSER_FOCUS_COPY = Object.freeze({
   focusTitle: '브라우저 집중 보기',
   exitDeskLabel: '책상',
   exitDeskTitle: '책상 시작 · 열어 둔 웹페이지는 그대로 남습니다',
-  starterSideDockTitle: '사이드 고정 패널',
+  starterSideDockTitle: '사이드 패널',
   starterSideDockHint: '대화, 메모, 브리프를 오른쪽 사이드 공간에 세로로 쌓아 두고 캔버스와 함께 쓰세요.',
 });
 
@@ -426,6 +426,11 @@ export function isDeskSessionEmpty(deskSession = null, legacyStore = null, liveC
   if (cards.length > 0) return false;
   const strokes = Array.isArray(deskSession.strokes) ? deskSession.strokes.filter(Boolean) : [];
   if (strokes.length > 0) return false;
+  const shapes = Array.isArray(deskSession.shapes) ? deskSession.shapes.filter(Boolean) : [];
+  if (shapes.length > 0) return false;
+  const bp = safeProp(deskSession, 'boardProjections');
+  const bpMap = safeProp(bp, 'projections');
+  if (bpMap && typeof bpMap === 'object' && Object.keys(bpMap).length > 0) return false;
   if (hasPopulatedDeskBoards(deskSession.boards)) return false;
   return true;
 }
@@ -435,14 +440,19 @@ export function isUntouchedStartBrowserOnly(deskSession = null, startUri = BROWS
   if (safeProp(safeProp(deskSession, 'surface'), 'hasEnteredDesk') === true) return false;
   const rawStrokes = safeProp(deskSession, 'strokes');
   const strokes = Array.isArray(rawStrokes) ? rawStrokes.filter(Boolean) : [];
-  if (strokes.length > 0 || hasPopulatedDeskBoards(safeProp(deskSession, 'boards'))) return false;
+  const rawShapes = safeProp(deskSession, 'shapes');
+  const shapes = Array.isArray(rawShapes) ? rawShapes.filter(Boolean) : [];
+  const bp = safeProp(deskSession, 'boardProjections');
+  const bpMap = safeProp(bp, 'projections');
+  if (strokes.length > 0 || shapes.length > 0 || (bpMap && typeof bpMap === 'object' && Object.keys(bpMap).length > 0) || hasPopulatedDeskBoards(safeProp(deskSession, 'boards'))) return false;
   const rawCards = safeProp(deskSession, 'cards');
   const cards = Array.isArray(rawCards) ? rawCards.filter(Boolean) : [];
   if (cards.length !== 1) return false;
   const only = cards[0];
   const kind = safeStr(safeProp(only, 'type') || safeProp(only, 'kind')).toLowerCase();
   if (kind !== 'browser') return false;
-  const url = safeStr(safeProp(only, 'url') || safeProp(safeProp(only, 'runtimeState'), 'url')).trim();
+  const runtimeState = safeProp(only, 'runtimeState');
+  const url = safeStr(safeProp(only, 'url') || safeProp(runtimeState, 'url') || safeProp(runtimeState, 'uri')).trim();
   return !url || url === startUri || url === 'about:blank';
 }
 

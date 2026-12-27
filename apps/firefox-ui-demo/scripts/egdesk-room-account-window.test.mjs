@@ -70,7 +70,7 @@ test('(3) a default-account change keeps the task list with the pref on; off, it
     const state = { codex: { threads: [], engines: engines(), authStatus: auth, codexAccountKey: ChatState.codexAccountKey(auth), connected: true, ...structuredClone(codex) }, contextSuggest: { byThread: {} } }
     const protocol = ChatState.createChatProtocolState(); state.codex.chatProtocol = protocol
     const definitions = between('    const resetThreadConversations = () => {', '    const fetchJson = async') + '\n' + between('    const update = (patch) => {', '    const findThreadIndexById')
-    const sandbox = { ChatState, state, protocol, userInputDrafts: new Map(), document: { getElementById: () => null }, console, epochScope: ChatState.createChatEpochScope(),
+    const sandbox = { ChatState, state, protocol, userInputDrafts: new Map(), userInputSaid: new Map(), document: { getElementById: () => null }, console, epochScope: ChatState.createChatEpochScope(),
       clearBrowserToolTransport() {}, resumedNativeBindings: new Set(), refreshing: new Map(), chatBindingNonce: () => 'n', normalizeThreads() {}, emit() {},
       scheduleReconnect() {}, forgetContextSuggestions() {}, closeAnswerBriefing() {}, forkingThreads: new Set(), ...(pref === undefined ? {} : { readSurfacePref: key => (key === 'egdesk.roomAccount' ? pref : null) }) }
     const api = vm.runInNewContext(`(() => { let streamReady = true, source = null, activityPanelComposing = false, activityPanelDeferred = false;

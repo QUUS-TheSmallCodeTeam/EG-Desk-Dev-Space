@@ -2,6 +2,8 @@
 
 기준: 베이스 23538942의 overlay/CSS/eg-desk-surface.uc.css. 단위는 ":has(" 가 들어 있는 줄 수이다. 한 줄에 선택자가 둘 이상이면 줄 하나로 센다.
 
+이 문서는 커밋 `23538942` 기준선 감사 스냅샷이며, 현행 CSS 동결 범위(`L1..L17856`, `EGD-DESIGN-VIRTUAL-BEGIN`은 `L17857`)와 nameless `:has()` 상한(14)은 `scripts/egdesk-round-m-off-path.test.mjs`와 `scripts/egdesk-r1223-has-cost.test.mjs`가 강제한다.
+
 ## 개수
 
 - 전체 줄: 97

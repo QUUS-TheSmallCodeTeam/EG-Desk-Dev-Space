@@ -516,8 +516,8 @@ test('P1-4: File Card removes nested vertical scrollbars, adds ZERO @container a
   assert.equal(hunkDecl['overflow-x'], 'auto', 'diff hunk preserves horizontal scroll for wide lines');
 
   // 2) CodeMirror yields inner vertical scrollbar when review/check panel is open inside the same scrolling workspace
-  const cmEditorRule = ctRules.find((r) => r.selectors.some((s) => s.includes('.egdesk-file-workspace:has(> :is(.egdesk-file-review, .egdesk-file-check-result):not([hidden]))') && s.endsWith('.cm-editor')));
-  const cmScrollerRule = ctRules.find((r) => r.selectors.some((s) => s.includes('.egdesk-file-workspace:has(> :is(.egdesk-file-review, .egdesk-file-check-result):not([hidden]))') && s.endsWith('.cm-scroller')));
+  const cmEditorRule = ctRules.find((r) => r.selectors.some((s) => s.includes('.egdesk-file-workspace:has(> .egdesk-file-review:not([hidden]), > .egdesk-file-check-result:not([hidden]))') && s.endsWith('.cm-editor')));
+  const cmScrollerRule = ctRules.find((r) => r.selectors.some((s) => s.includes('.egdesk-file-workspace:has(> .egdesk-file-review:not([hidden]), > .egdesk-file-check-result:not([hidden]))') && s.endsWith('.cm-scroller')));
   assert.ok(cmEditorRule && cmScrollerRule, 'workspace-with-review CodeMirror single-scroll rules exist');
   assert.equal(Object.fromEntries(cmEditorRule.declarations).height, 'auto');
   assert.equal(Object.fromEntries(cmScrollerRule.declarations)['overflow-y'], 'visible');

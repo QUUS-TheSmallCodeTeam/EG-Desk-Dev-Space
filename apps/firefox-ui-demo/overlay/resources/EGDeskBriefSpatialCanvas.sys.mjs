@@ -19,6 +19,7 @@ import {
 import {
   resolveBriefTargetCard,
 } from './EGDeskBriefRenderer.sys.mjs';
+import { setInlineMarkdown } from './EGDeskMarkdown.sys.mjs';
 import {
   redactSensitiveText,
 } from './EGDeskTextSanitizer.sys.mjs';
@@ -70,7 +71,7 @@ export const FLOW_NODE_KIND_LABELS = Object.freeze({
   decision: '분기',
   store: '저장',
   agent: '에이전트',
-  end: '완료',
+  end: '', // the last box of a drawing, not something that is done
 });
 
 const OPEN_CARD_KIND_LABELS = Object.freeze({
@@ -618,9 +619,15 @@ export function computeSpatialEdgePath(fromRect, toRect, kind = 'narrative', opt
       ? a.y - (b.y + b.height)
       : -Math.min(a.y + a.height, b.y + b.height) + Math.max(a.y, b.y);
 
+  // Only computeEdgePathAround asks for these: 'between' two rows, or 'under' the one both blocks are in.
+  const way = options?.way || null;
+  const bend = way ? finiteNum(options.bend, 1) : 1;
+
   let axis;
   if (forcedFromSide) {
     axis = 'horizontal';
+  } else if (way) {
+    axis = 'vertical';
   } else if (gapH > 0 && gapV <= 0) {
     axis = 'horizontal';
   } else if (gapV > 0 && gapH <= 0) {
@@ -669,6 +676,16 @@ export function computeSpatialEdgePath(fromRect, toRect, kind = 'narrative', opt
     c1y = y1;
     c2x = x2 - dir * ctrl;
     c2y = y2;
+  } else if (way === 'under') {
+    fromSide = 'bottom';
+    toSide = 'bottom';
+    x1 = aCx;
+    y1 = a.y + a.height;
+    x2 = bCx;
+    y2 = b.y + b.height;
+    c1x = x1;
+    c2x = x2;
+    c1y = c2y = Math.max(y1, y2) + 36 * bend;
   } else {
     const ttb = dy >= 0;
     const dir = ttb ? 1 : -1;
@@ -679,9 +696,9 @@ export function computeSpatialEdgePath(fromRect, toRect, kind = 'narrative', opt
     x2 = bCx;
     y2 = ttb ? b.y : b.y + b.height;
     const span = Math.abs(y2 - y1);
-    const ctrl = gapV > 0
+    const ctrl = bend * (gapV > 0
       ? Math.max(16, Math.min(180, span * 0.5))
-      : Math.max(44, Math.min(160, Math.max(span, 60) * 0.45));
+      : Math.max(44, Math.min(160, Math.max(span, 60) * 0.45)));
     c1x = x1;
     c1y = y1 + dir * ctrl;
     c2x = x2;
@@ -707,6 +724,45 @@ export function computeSpatialEdgePath(fromRect, toRect, kind = 'narrative', opt
     orientation,
     kind: kind || 'narrative',
   };
+}
+
+// Whether the line comes behind one of these blocks, or closer to it than this.
+function edgePathMeets(d, blocks, near = 8) {
+  const [x1, y1, c1x, c1y, c2x, c2y, x2, y2] = d.match(/-?\d+(?:\.\d+)?/g).map(Number);
+  for (let i = 1; i < 32; i++) {
+    const t = i / 32;
+    const u = 1 - t;
+    const x = u * u * u * x1 + 3 * u * u * t * c1x + 3 * u * t * t * c2x + t * t * t * x2;
+    const y = u * u * u * y1 + 3 * u * u * t * c1y + 3 * u * t * t * c2y + t * t * t * y2;
+    if (blocks.some(b => x > b.x - near && x < b.x + b.width + near && y > b.y - near && y < b.y + b.height + near)) return true;
+  }
+  return false;
+}
+
+/**
+ * As computeSpatialEdgePath, for two blocks among the others of the brief. A line that would run behind a block it has
+ * nothing to do with takes the gap between the rows, or goes under the row. With no such way it stays as it was.
+ * `held` is the route it has while a block is dragged: it is kept until it is in the way itself, and given up for the
+ * plain line only once that is well clear.
+ */
+export function computeEdgePathAround(from, to, kind, blocks, held = null) {
+  const plain = computeSpatialEdgePath(from, to, kind);
+  plain.route = 'plain';
+  const others = blocks.filter(block => block !== from && block !== to);
+  const way = to.y >= from.y + from.height || from.y >= to.y + to.height ? 'between' : 'under';
+  const around = bend => Object.assign(computeSpatialEdgePath(from, to, kind, { way, bend }), { route: `${way} ${bend}` });
+  const bends = [1, 1.8, 2.6];
+  const heldBend = bends.find(bend => held === `${way} ${bend}`);
+  if (!edgePathMeets(plain.d, others, heldBend ? 32 : 8)) return plain;
+  const kept = heldBend ? around(heldBend) : plain;
+  if (heldBend && !edgePathMeets(kept.d, others)) return kept;
+  if (heldBend && !edgePathMeets(plain.d, others)) return plain;
+  for (const bend of bends) {
+    if (bend === heldBend) continue;
+    const path = around(bend);
+    if (!edgePathMeets(path.d, others)) return path;
+  }
+  return kept;
 }
 
 function assignFlowRanks(flowNodes, flowEdges) {
@@ -875,7 +931,8 @@ export function projectBriefToSpatialPlan(rawBrief, options = {}) {
         ? userNotes.find(n => !n.nodeId && n.blockId && n.blockId === blockId)
         : null;
       if (byBlockId) return byBlockId;
-      const byIndex = userNotes.find(n => !n.nodeId && Number.isInteger(n.blockIndex) && n.blockIndex === blockIndex);
+      const byIndex = userNotes.find(n => !n.nodeId && Number.isInteger(n.blockIndex) && n.blockIndex === blockIndex
+        && (!n.blockId || !blockId || n.blockId === blockId));
       if (byIndex) return byIndex;
     }
     return null;
@@ -1142,7 +1199,7 @@ export function projectBriefToSpatialPlan(rawBrief, options = {}) {
     if (seenNodeEdgePairs.has(pairKey)) return;
     seenNodeEdgePairs.add(pairKey);
     edgeSeq++;
-    const path = computeSpatialEdgePath(fromNode, toNode, kind);
+    const path = computeEdgePathAround(fromNode, toNode, kind, nodes);
     edges.push({
       edgeId: `sb-edge-${briefId}-${edgeSeq}`,
       briefId,
@@ -1215,7 +1272,9 @@ export function projectBriefToSpatialPlan(rawBrief, options = {}) {
         ? node.cardRefs
         : (node.cardRef ? [node.cardRef] : []);
       for (const ref of refs) {
-        const matched = resolveBriefTargetCard(ref, openCanvasCards);
+        const matched = typeof ref?.cardId === 'string' && ref.cardId
+          ? openCanvasCards.find(c => c?.id === ref.cardId) || null
+          : resolveBriefTargetCard(ref, openCanvasCards);
         if (!matched || !matched.geometry) continue;
         const pairKey = `${node.nodeId}=>${matched.id}`;
         if (seenCardPairs.has(pairKey)) continue;
@@ -1661,11 +1720,12 @@ function renderDefaultSpatialNodeBody(doc, node, { onChecklistToggle, onApproval
       wrap.appendChild(createHtmlEl(doc, 'p', { className: 'egd-brief-spatial-node-summary', text: node.summary }));
     }
     const flowKindKey = typeof node.flowNodeKind === 'string' ? node.flowNodeKind.trim().toLowerCase() : '';
-    const kindBadge = flowKindKey
+    const kindLabel = formatFlowNodeKindLabel(node.flowNodeKind);
+    const kindBadge = kindLabel
       ? createHtmlEl(doc, 'span', {
           className: 'egd-brief-spatial-pill',
           data: { flowKind: flowKindKey },
-          text: formatFlowNodeKindLabel(node.flowNodeKind),
+          text: kindLabel,
         })
       : null;
     if (kindBadge) wrap.appendChild(kindBadge);
@@ -1678,7 +1738,7 @@ function renderDefaultSpatialNodeBody(doc, node, { onChecklistToggle, onApproval
         wrap.appendChild(createHtmlEl(doc, 'span', { className: 'egd-brief-spatial-eyebrow', text: block.eyebrow }));
       }
       if (block.lead) {
-        wrap.appendChild(createHtmlEl(doc, 'p', { className: 'egd-brief-spatial-node-summary', text: block.lead }));
+        wrap.appendChild(setInlineMarkdown(createHtmlEl(doc, 'p', { className: 'egd-brief-spatial-node-summary' }), block.lead));
       }
       if (Array.isArray(block.badges) && block.badges.length) {
         const row = createHtmlEl(doc, 'div', { className: 'egd-brief-spatial-pills' });
@@ -1864,7 +1924,10 @@ function renderDefaultSpatialNodeBody(doc, node, { onChecklistToggle, onApproval
         ? block.body
         : node.summary;
       if (calloutText) {
-        wrap.appendChild(createHtmlEl(doc, 'p', { className: 'egd-brief-spatial-node-summary', text: calloutText }));
+        const textEl = createHtmlEl(doc, 'p', { className: 'egd-brief-spatial-node-summary' });
+        if (isUserNoteBlockId(block.id)) textEl.textContent = calloutText;
+        else setInlineMarkdown(textEl, calloutText);
+        wrap.appendChild(textEl);
       }
       break;
     }
@@ -1904,7 +1967,7 @@ function renderDefaultSpatialNodeBody(doc, node, { onChecklistToggle, onApproval
       };
       const consequenceTextFor = (s) => (
         s === 'approved'
-          ? '승인되었습니다. 요청한 작업 실행을 시작했습니다.'
+          ? '승인되었습니다.'
           : s === 'cancelled'
             ? cancelledCopyForAction(block.actionType)
             : (block.consequence || '')
@@ -1920,7 +1983,7 @@ function renderDefaultSpatialNodeBody(doc, node, { onChecklistToggle, onApproval
         className: 'egd-vbrief-approval-btn egd-vbrief-approval-btn-approve',
         attrs: { type: 'button', ...(currentStatus !== 'pending' ? { disabled: 'true' } : {}) },
         data: { testid: 'brief-approval-approve', requestId: block.requestId || '' },
-        text: block.approveLabel || '승인하고 실행',
+        text: block.approveLabel || '승인',
       });
       const cancelBtn = createHtmlEl(doc, 'button', {
         className: 'egd-vbrief-approval-btn egd-vbrief-approval-btn-cancel',
@@ -2138,19 +2201,43 @@ export function createSpatialBriefController({
     }
   }
 
-  function updateEdgeGeometryInDom(entry, edge) {
-    const srcNode = entry.plan.nodeById.get(edge.fromNodeId);
-    if (!srcNode) return;
-    const dstRect = edge.kind === 'card-ref'
-      ? edge.targetCardRect
-      : entry.plan.nodeById.get(edge.toNodeId);
-    if (!dstRect) return;
+  function edgeGeometryNow(plan, edge, held = null) {
+    const srcNode = plan.nodeById.get(edge.fromNodeId);
+    if (!srcNode) return null;
+    if (edge.kind === 'card-ref') return edge.targetCardRect ? computeSpatialEdgePath(srcNode, edge.targetCardRect, edge.kind) : null;
+    const dstNode = plan.nodeById.get(edge.toNodeId);
+    return dstNode ? computeEdgePathAround(srcNode, dstNode, edge.kind, plan.nodes, held) : null;
+  }
 
-    const geom = computeSpatialEdgePath(srcNode, dstRect, edge.kind);
+  // As the lines of the desk do: a line that takes another way is seen going there.
+  function swingEdge(domRef, d, midpoint, nextMidpoint) {
+    const win = doc.defaultView;
+    try {
+      if (doc.documentElement?.getAttribute?.('data-egd-motion') === 'reduce' || win?.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches) return;
+      let from = { x: midpoint.x, y: midpoint.y };
+      if (domRef.swings?.some(motion => motion?.playState === 'running')) {
+        d = /^path\("(.+)"\)$/.exec(win.getComputedStyle(domRef.pathEl).d)?.[1] || d;
+        const shift = domRef.labelGroup && /^matrix\((.+)\)$/.exec(win.getComputedStyle(domRef.labelGroup).transform)?.[1].split(',').map(Number);
+        if (shift) from = { x: from.x + shift[4], y: from.y + shift[5] };
+      }
+      for (const motion of domRef.swings || []) motion?.cancel?.();
+      const timing = { duration: 190, easing: 'cubic-bezier(.2, .8, .2, 1)' };
+      domRef.swings = [
+        domRef.pathEl.animate?.([{ d: `path("${d}")`, offset: 0 }], timing),
+        domRef.labelGroup?.animate?.([{ transform: `translate(${from.x - nextMidpoint.x}px, ${from.y - nextMidpoint.y}px)`, offset: 0 }], timing),
+      ];
+    } catch { /* the line is already where it goes */ }
+  }
+
+  function updateEdgeGeometryInDom(entry, edge, geom = edgeGeometryNow(entry.plan, edge)) {
+    if (!geom) return;
+    const was = { d: edge.d, midpoint: edge.midpoint, sides: `${edge.from?.side} ${edge.to?.side}` };
     applyEdgeGeometry(edge, geom);
 
     const domRef = entry.edgeEls.get(edge.edgeId);
     if (!domRef) return;
+    const heldRoute = entry.heldRoutes?.get(edge.edgeId);
+    if (heldRoute && (heldRoute !== geom.route || was.sides !== `${geom.from.side} ${geom.to.side}`)) swingEdge(domRef, was.d, was.midpoint, geom.midpoint);
     domRef.pathEl.setAttribute('d', geom.d);
     domRef.g.setAttribute('data-angle-deg', String(geom.angleDeg));
     const edgeTitleText = cleanText(edge.label || edge.targetCardTitle || '', 64);
@@ -2271,7 +2358,7 @@ export function createSpatialBriefController({
     }
   }
 
-  function refreshFrameAndEdges(entry, movedNodeId = null) {
+  function refreshFrameAndEdges(entry, movedNodeId = null, { settle = false } = {}) {
     const f = computeFrameFromNodes(entry.plan.brief, entry.plan.nodes, {
       originX: finiteNum(entry.options?.originX, entry.plan.frame.x),
       originY: finiteNum(entry.options?.originY, entry.plan.frame.y),
@@ -2283,10 +2370,13 @@ export function createSpatialBriefController({
     applyBoxGeometry(entry.frameEl, f);
 
     for (const edge of entry.plan.edges) {
-      if (movedNodeId && edge.fromNodeId !== movedNodeId && edge.toNodeId !== movedNodeId) {
-        continue;
-      }
-      updateEdgeGeometryInDom(entry, edge);
+      // A block moved onto the line between two others, or off it, changes that line as well.
+      const own = !movedNodeId || edge.fromNodeId === movedNodeId || edge.toNodeId === movedNodeId;
+      if (!own && edge.kind === 'card-ref') continue;
+      const geom = edgeGeometryNow(entry.plan, edge, settle ? null : entry.heldRoutes?.get(edge.edgeId));
+      if (!own && geom?.d === edge.d) continue;
+      updateEdgeGeometryInDom(entry, edge, geom);
+      if (geom?.route) entry.heldRoutes?.set(edge.edgeId, geom.route);
     }
     syncEdgeLabelPills(entry);
     syncCameraPlanRects(entry);
@@ -2973,25 +3063,32 @@ export function createSpatialBriefController({
       onMove(moveEv, { startX, startY, scale });
     };
 
+    const matchesPointer = pointerEv => (
+      capturedPointerId === null || typeof pointerEv?.pointerId !== 'number' || pointerEv.pointerId === capturedPointerId
+    );
     const onPointerMove = moveEv => {
+      if (!matchesPointer(moveEv)) return;
       sawPointerMove = true;
       applyMove(moveEv);
     };
     const onMouseMove = moveEv => {
-      if (sawPointerMove) return;
+      if (capturedPointerId !== null || sawPointerMove) return;
       applyMove(moveEv);
     };
     const onPointerUp = upEv => {
+      if (!matchesPointer(upEv)) return;
       if (upEv && upEv === lastEvt) return;
       lastEvt = upEv || null;
       finish({ cancelled: false });
     };
     const onMouseUp = upEv => {
+      if (capturedPointerId !== null) return;
       if (upEv && upEv === lastEvt) return;
       lastEvt = upEv || null;
       finish({ cancelled: false });
     };
     const onPointerCancel = upEv => {
+      if (!matchesPointer(upEv)) return;
       if (upEv && upEv === lastEvt) return;
       lastEvt = upEv || null;
       finish({ cancelled: true });
@@ -3022,9 +3119,9 @@ export function createSpatialBriefController({
   }
 
   function buildFrameEl(entry) {
-    const { frame, brief, nodes } = entry.plan;
+    const { frame, brief } = entry.plan;
     const stepCount = Array.isArray(brief.steps) ? brief.steps.length : 0;
-    const countText = stepCount > 0 ? `${stepCount}단계 · ${nodes.length}개 카드` : `${nodes.length}개 카드`;
+    const countText = stepCount > 0 ? `${stepCount}단계` : '';
 
     const tourBtn = createHtmlEl(doc, 'button', {
       className: 'egd-brief-spatial-tour-btn egd-brief-spatial-icon-btn',
@@ -3171,11 +3268,11 @@ export function createSpatialBriefController({
 
     const headerRight = createHtmlEl(doc, 'div', { className: 'egd-brief-spatial-frame-actions' }, [
       approvalPill,
-      createHtmlEl(doc, 'span', {
+      countText ? createHtmlEl(doc, 'span', {
         className: 'egd-brief-spatial-frame-pill',
         data: { testid: 'spatial-brief-step-pill' },
         text: countText,
-      }),
+      }) : null,
       tourBtn,
       addNoteBtn,
       resetBtn,
@@ -3291,10 +3388,6 @@ export function createSpatialBriefController({
 
   function buildNodeEl(entry, node) {
     const isActive = entry.activeNodeIds.has(node.nodeId);
-    const typeLabel = (node.blockType === 'checklist' && node.block?.variant === 'matrix')
-      ? '비교표'
-      : (ownLabelLookup(BLOCK_TYPE_LABELS, node.blockType, '') || node.blockType);
-
     const refBtn = createNodeRefButton(node);
 
     const isUserNoteCard = !node.isFlowSubNode && isUserNoteBlockId(node.blockId);
@@ -3332,7 +3425,6 @@ export function createSpatialBriefController({
     }
 
     const head = createHtmlEl(doc, 'div', { className: 'egd-brief-spatial-node-header' }, [
-      createHtmlEl(doc, 'span', { className: 'egd-brief-spatial-node-badge', text: typeLabel }),
       createHtmlEl(doc, 'h3', {
         className: 'egd-brief-spatial-node-title',
         data: { testid: 'spatial-node-title' },
@@ -3348,6 +3440,7 @@ export function createSpatialBriefController({
         bodyNode = renderBlockNode(node, {
           doc,
           brief: entry.plan.brief,
+          drawText: isUserNoteBlockId(node.block?.id) ? null : setInlineMarkdown,
           onSpotlightLiveCard,
           onChecklistToggle,
           onApprovalDecision,
@@ -3416,7 +3509,11 @@ export function createSpatialBriefController({
       const targetBrief = entry.plan.brief;
       if (!targetBrief) return;
       const list = Array.isArray(targetBrief.userNotes) ? targetBrief.userNotes.map(n => ({ ...n })) : [];
-      const idx = list.findIndex(n => n.nodeId === node.nodeId || (!n.nodeId && n.blockIndex === node.blockIndex));
+      let idx = list.findIndex(n => n.nodeId === node.nodeId);
+      if (idx < 0) {
+        idx = list.findIndex(n => !n.nodeId && n.blockIndex === node.blockIndex
+          && (!n.blockId || !node.blockId || n.blockId === node.blockId));
+      }
       if (!cleanText) {
         if (idx >= 0) list.splice(idx, 1);
       } else {
@@ -3866,6 +3963,7 @@ export function createSpatialBriefController({
           if (!elevatedThisDrag) {
             elevatedThisDrag = true;
             elevateSpatialNode(entry, node.nodeId, nodeEl);
+            entry.heldRoutes = new Map(entry.plan.edges.map(edge => [edge.edgeId, edgeGeometryNow(entry.plan, edge)?.route]));
           }
           moved = true;
           setDataAttr(nodeEl, 'dragging', 'data-dragging', 'true');
@@ -3902,10 +4000,15 @@ export function createSpatialBriefController({
               entry.nodeZIndices?.delete?.(node.nodeId);
               if (nodeEl?.style) nodeEl.style.zIndex = '';
             }
-            refreshFrameAndEdges(entry, node.nodeId);
+            refreshFrameAndEdges(entry, node.nodeId, { settle: true });
             syncResetButtonVisibility(entry);
+            entry.heldRoutes = null;
             continueInChat(entry.plan.briefId);
+          } else if (moved && entries.get(entry.plan.briefId) === entry) {
+            // Let go: each line takes the way it would have on a brief opened like this.
+            refreshFrameAndEdges(entry, node.nodeId, { settle: true });
           }
+          entry.heldRoutes = null;
         },
       });
     };
@@ -4067,8 +4170,9 @@ export function createSpatialBriefController({
       const liveCards = options.openCanvasCards.map(normalizeOpenCanvasCard).filter(Boolean);
       const liveById = new Map(liveCards.map(c => [c.id, c]));
       for (const rec of preservedAttached.values()) {
+        const explicitCardId = Boolean(rec.cardRef?.cardId && rec.targetCardId && rec.cardRef.cardId === rec.targetCardId);
         const liveCard = liveById.get(rec.targetCardId)
-          || (rec.cardRef ? resolveBriefTargetCard(rec.cardRef, liveCards) : null);
+          || (!explicitCardId && rec.cardRef ? resolveBriefTargetCard(rec.cardRef, liveCards) : null);
         if (liveCard?.geometry) {
           rec.targetCardRect = { ...liveCard.geometry };
         }
@@ -4095,15 +4199,7 @@ export function createSpatialBriefController({
           padX: plan.frame.padX ?? SPATIAL_BRIEF_DEFAULTS.padX,
           padBottom: plan.frame.padBottom ?? SPATIAL_BRIEF_DEFAULTS.padBottom,
         });
-        for (const edge of plan.edges) {
-          const srcNode = plan.nodeById.get(edge.fromNodeId);
-          const dstRect = edge.kind === 'card-ref'
-            ? edge.targetCardRect
-            : plan.nodeById.get(edge.toNodeId);
-          if (srcNode && dstRect) {
-            applyEdgeGeometry(edge, computeSpatialEdgePath(srcNode, dstRect, edge.kind));
-          }
-        }
+        for (const edge of plan.edges) applyEdgeGeometry(edge, edgeGeometryNow(plan, edge));
       }
     }
 
@@ -5015,7 +5111,9 @@ export function createSpatialBriefController({
     let targetGeometry = normalized.geometry;
     if (!targetGeometry && Array.isArray(entry.options?.openCanvasCards)) {
       const openCards = entry.options.openCanvasCards.map(normalizeOpenCanvasCard).filter(Boolean);
-      const matched = resolveBriefTargetCard(cardRef, openCards);
+      const matched = typeof cardRef?.cardId === 'string' && cardRef.cardId
+        ? openCards.find(c => c?.id === cardRef.cardId) || null
+        : resolveBriefTargetCard(cardRef, openCards);
       if (matched?.geometry) targetGeometry = { ...matched.geometry };
     }
     if (!targetGeometry) {
@@ -5201,8 +5299,9 @@ export function createSpatialBriefController({
       let entryChanged = false;
       for (const edge of entry.plan.edges) {
         if (edge.kind !== 'card-ref') continue;
+        const explicitCardId = Boolean(edge.cardRef?.cardId && edge.targetCardId && edge.cardRef.cardId === edge.targetCardId);
         const liveCard = cardById.get(edge.targetCardId)
-          || (edge.cardRef ? resolveBriefTargetCard(edge.cardRef, normalizedCards) : null);
+          || (!explicitCardId && edge.cardRef ? resolveBriefTargetCard(edge.cardRef, normalizedCards) : null);
         if (!liveCard?.geometry) continue;
         if (liveCard.id && liveCard.id !== edge.targetCardId) {
           const prevKey = `${edge.fromNodeId}=>${edge.targetCardId}`;
@@ -5256,8 +5355,9 @@ export function createSpatialBriefController({
       entry.options.openCanvasCards = rawList;
       if (entry.attachedCardRefs && entry.attachedCardRefs.size > 0) {
         for (const rec of entry.attachedCardRefs.values()) {
+          const explicitCardId = Boolean(rec.cardRef?.cardId && rec.targetCardId && rec.cardRef.cardId === rec.targetCardId);
           const liveCard = cardById.get(rec.targetCardId)
-            || (rec.cardRef ? resolveBriefTargetCard(rec.cardRef, normalizedCards) : null);
+            || (!explicitCardId && rec.cardRef ? resolveBriefTargetCard(rec.cardRef, normalizedCards) : null);
           if (liveCard?.geometry) {
             rec.targetCardRect = { ...liveCard.geometry };
           }

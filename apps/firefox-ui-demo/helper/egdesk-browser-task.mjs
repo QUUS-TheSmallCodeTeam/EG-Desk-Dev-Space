@@ -1,3 +1,4 @@
+import { publicText } from './codex-chat-values.mjs'
 import { conversationAuthority } from './egdesk-browser-authority.mjs'
 import { controlLines, localDay, pageTextOn } from './egdesk-browser-reflex.mjs'
 import { randomBytes } from 'node:crypto'
@@ -326,8 +327,17 @@ export function createBrowserTaskStore({ now = Date.now, ttlMs = BROWSER_TASK_TT
   const live = task => task && (task.status === 'running' || task.status === 'paused') && safeNow() - task.updatedAt <= safeTtlMs
   return {
     create({ conversationKey, cardId, goal, authority = null }) {
-      for (const task of tasks.values()) if (task.conversationKey === conversationKey && live(task)) { task.status = 'cancelled'; try { task.abort?.abort() } catch {} }
-      while (tasks.size >= safeMaxTasks) tasks.delete(tasks.keys().next().value)
+      const cancelActive = task => {
+        if (task && (task.status === 'running' || task.status === 'paused')) { task.status = 'cancelled'; try { task.abort?.abort() } catch {} }
+      }
+      for (const task of tasks.values()) if (task.conversationKey === conversationKey) cancelActive(task)
+      for (const [id, existing] of tasks) { if (tasks.size < safeMaxTasks) break; if (!live(existing)) { cancelActive(existing); tasks.delete(id) } }
+      while (tasks.size >= safeMaxTasks) {
+        const oldestId = tasks.keys().next().value
+        const oldest = tasks.get(oldestId)
+        cancelActive(oldest)
+        tasks.delete(oldestId)
+      }
       const ts = safeNow()
       const task = { taskId: `bt_${randomBytes(6).toString('hex')}`, conversationKey, cardId, authority, goal: compactText(goal, MAX_MESSAGE), status: 'running',
         pause: null, userContext: [], state: null, prior: null, memoryPacket: null, memoryPages: [], memory: null, pendingWrite: null, trail: [], resolved: [], pendingAsk: null, confirm: null, host: '', steps: 0, actions: { fill: 0, navigate: 0, scroll: 0 }, segments: 0, liveStep: 0, lastActionAt: null, asked: false, question: null, entryAsks: 0, createdAt: ts, updatedAt: ts }
@@ -352,7 +362,7 @@ export function createBrowserTaskStore({ now = Date.now, ttlMs = BROWSER_TASK_TT
       pick.changes = [...(pick.changes ?? []), compactText(message, MAX_CHANGE_CHARS)].slice(-MAX_GOAL_CHANGES)
       pick.goalChanges = (pick.goalChanges ?? 0) + 1
       pick.goal = compactText(`${compactText(pick.goalBase, MAX_GOAL_BASE_CHARS)}${pick.changes.map(text => ` / Update from the person while the task ran: ${text}`).join('')}`, MAX_MESSAGE)
-      pick.pendingAsk = null; pick.confirm = null // an answer to a question of the old goal is not an answer of the new one
+      pick.pendingAsk = null; pick.confirm = null; pick.askedCandidates = []; pick.askedField = null; pick.asked = false; pick.question = null; pick.fieldTried = [] // an answer to a question of the old goal is not an answer of the new one
       if (pick.status === 'running') { pick.replan = true; try { pick.abort?.abort() } catch { /* the segment may be over */ } }
       pick.updatedAt = safeNow()
       return pick
@@ -367,17 +377,17 @@ export function createBrowserTaskStore({ now = Date.now, ttlMs = BROWSER_TASK_TT
     // c37: "try again": the task goes on from the page as it is now, with its goal and what the person said, but its step memory and step budget start over.
     // Settled choices (resolved) stay: they are still the person's choices. Only a paused task with a card can retry.
     retry(task) {
-      if (!task || task.status !== 'paused' || !task.cardId) return false
+      if (!task || tasks.get(task.taskId) !== task || !live(task) || task.status !== 'paused' || !task.cardId) return false
       task.state = null; task.steps = 0; task.actions = { fill: 0, navigate: 0, scroll: 0 }; task.liveStep = 0; task.trail = []
-      task.pendingAsk = null; task.confirm = null; task.asked = false; task.question = null; task.pause = null; task.status = 'running'; task.updatedAt = safeNow()
+      task.pendingAsk = null; task.confirm = null; task.askedCandidates = []; task.askedField = null; task.fieldTried = []; task.asked = false; task.question = null; task.pause = null; task.status = 'running'; task.updatedAt = safeNow()
       return true
     },
     // The conversation was deleted (chat forgetConversation): its tasks go, running or paused. -> how many.
     forget(conversationKey) { let n = 0; for (const [id, task] of [...tasks]) if (task.conversationKey === conversationKey) { task.status = 'cancelled'; try { task.abort?.abort() } catch {}; tasks.delete(id); n++ } return n },
     // The host tells the task when its question (or its "cannot proceed") has reached the person as a posted message.
-    markAsked(task, asked = true) { if (task) { task.asked = asked === true; task.updatedAt = safeNow() } },
+    markAsked(task, asked = true) { if (task && tasks.get(task.taskId) === task && live(task)) { task.asked = asked === true; task.updatedAt = safeNow() } },
     // The host records the message in which the person was asked (bounded); the resume judgment reads it.
-    noteQuestion(task, text) { if (task && task.status === 'paused' && typeof text === 'string' && text.trim()) { task.question = compactText(text, MAX_RESUME_QUESTION); task.updatedAt = safeNow() } },
+    noteQuestion(task, text) { if (task && tasks.get(task.taskId) === task && live(task) && task.status === 'paused' && typeof text === 'string' && text.trim()) { task.question = compactText(text, MAX_RESUME_QUESTION); task.updatedAt = safeNow() } },
     // c18: what the task is doing, for the heartbeat's note judgment and its check (R1): the goal as the person wrote it (bounded), the host
     // of the card it works on, the steps done and the last closed outcome. Read-only. The heartbeat's caller sends each part only where
     // the run's egress gate allows its kind (the goal as browser_task_record, the host as page_text); no label, path, URL or page text.
@@ -420,6 +430,7 @@ export function createBrowserTaskStore({ now = Date.now, ttlMs = BROWSER_TASK_TT
     },
     // The loop's own observer hook (see runBrowserReflex onStep): never read by the loop.
     progress(task, { step, action } = {}) {
+      if (!task || tasks.get(task.taskId) !== task || !live(task) || task.status !== 'running') return
       if (Number.isSafeInteger(step)) task.liveStep = step
       if (typeof action === 'string' && action !== 'egdesk_browser_observe' && action !== 'egdesk_browser_wait') { task.lastActionAt = safeNow(); task.lastKind = LAST_KIND_OF_TOOL[action] ?? 'acted' }
       task.updatedAt = safeNow()
@@ -435,12 +446,14 @@ export function createBrowserTaskStore({ now = Date.now, ttlMs = BROWSER_TASK_TT
 // status: only on the task tool's last event of a call (op 'end'). A wait is part of the step before it: no event of its own.
 export const STEP_EVENT_OPS = Object.freeze(['open', 'submit', 'press', 'fill', 'select', 'scroll', 'end'])
 const EVENT_CODE = /^[A-Za-z][A-Za-z0-9_]{2,63}$/
+const PROCEDURE_ID = /^proc-[0-9a-f]{12,32}$/
 export function taskStepEvent(task, info, { seq, cardId = null, by = 'decision', status = null } = {}) {
   if (!task || !info || typeof info !== 'object') return null
   const end = info.op === 'end'
   if (!end && typeof info.action !== 'string' && typeof info.failed !== 'string') return null
   if (!STEP_EVENT_OPS.includes(info.op)) return null
   const ms = Number.isFinite(info.stepMs) ? info.stepMs : Number.isFinite(info.ms) ? info.ms : null
+  const procedureName = typeof info.procedureName === 'string' ? compactText(publicText(info.procedureName, Infinity), 80) : '' // looked at whole, then cut
   return Object.freeze({ taskId: task.taskId, cardId: cardId ?? task.cardId ?? null, seq: Number.isSafeInteger(seq) ? seq : 0, op: info.op,
     target: typeof info.target === 'string' && info.target ? compactText(info.target, 40) : null,
     valueName: typeof info.valueName === 'string' && info.valueName ? compactText(info.valueName.replace(/^\[[A-Z]\d+\]\s*/, ''), 60) || null : null, // a field's own option value as the name ('[F1] 검색') reads as its label
@@ -448,7 +461,9 @@ export function taskStepEvent(task, info, { seq, cardId = null, by = 'decision',
     ...(['fill', 'select'].includes(info.op) && typeof info.evidenceValue === 'string' ? { evidenceValue: info.ok === true ? info.evidenceValue : '●●●' } : {}), // L57: the answer's evidence only (never the screen, never entry.actions)
     ok: info.ok === true, ms: ms === null ? null : Math.max(0, Math.round(ms)), by: by === 'model' ? 'model' : 'decision',
     ...(typeof info.code === 'string' && EVENT_CODE.test(info.code) ? { code: info.code } : {}),
-    ...(typeof status === 'string' && EVENT_CODE.test(status) ? { status } : {}) })
+    ...(typeof status === 'string' && EVENT_CODE.test(status) ? { status } : {}),
+    // a step of a saved procedure the task started on its own (flag EGDESK_BROWSER_PROCEDURE_AUTO); on every other step these keys do not exist
+    ...(info.via === 'procedure' && PROCEDURE_ID.test(info.procedureId ?? '') ? { via: 'procedure', procedureId: info.procedureId, ...(procedureName ? { procedureName } : {}) } : {}) })
 }
 
 // Only an original, synchronous notification can identify a live segment. Neither
@@ -756,32 +771,49 @@ export function createDirectBrowserEntry({ provider, store, openItems = () => fa
       const controller = new AbortController()
       task.abort = controller
       const extra = fieldTextOn() ? { ...(values ? { values } : {}), valuesFirst: true, textComboboxes: true,
-        firstFieldText: async field => (await chosenText(run, task, { field }))?.[field] ?? null } : {}
+        firstFieldText: async field => {
+          if (task.status !== 'running' || task.abort !== controller || task.replan) return null
+          const picked = await chosenText(run, task, { field })
+          if (task.status !== 'running' || task.abort !== controller || task.replan) return null
+          return picked?.[field] ?? null
+        } } : {}
       values = null
-      const result = await provider.runDirectTask(run, { cardId: task.cardId, goal: task.goal, authority: task.authority, namedButtonRequest: task.changes?.at(-1) ?? task.goal, userContext: task.userContext, resumeState: task.state, priorRun: task.prior, memoryPacket: task.memoryPacket,
-        maxSteps: Math.min(SEGMENT_STEPS, remaining), callId: `${task.taskId}.s${++task.segments}`, onStep: info => { store.progress?.(task, info); stepEvent(run, task, info) }, today: localDay(now()), signal: controller.signal, ...extra })
+      let result
+      try {
+        result = await provider.runDirectTask(run, { cardId: task.cardId, goal: task.goal, authority: task.authority, namedButtonRequest: task.changes?.at(-1) ?? task.goal, userContext: task.userContext, resumeState: task.state, priorRun: task.prior, memoryPacket: task.memoryPacket,
+          maxSteps: Math.min(SEGMENT_STEPS, remaining), callId: `${task.taskId}.s${++task.segments}`, onStep: info => { if (task.status !== 'running' || task.abort !== controller) return; store.progress?.(task, info); stepEvent(run, task, info) }, today: localDay(now()), signal: controller.signal, ...extra })
+        if (!record(result)) throw new TypeError('runDirectTask returned non-object result')
+      } catch (error) {
+        if (task.abort === controller) task.abort = null
+        task.liveStep = 0
+        if (task.status === 'running') { task.status = 'cancelled'; store.touch(task) }
+        throw error
+      }
       if (task.abort === controller) task.abort = null
       task.liveStep = 0
       const stepsBefore = task.steps
       recordSteps(result)
+      if (task.status === 'cancelled') return { handled: false, reason: 'task_cancelled' }
       tally(task, result)
       const added = task.steps - stepsBefore
       task.state = record(result.state) ? result.state : task.state
       store.touch(task)
-      if (task.status === 'cancelled') return { handled: false, reason: 'task_cancelled' }
       if (result.staleBy === 'user-hold') return fromResult(task, result) // even a changed goal cannot resume a revoked Card
       // c23: whatever this segment ended with (even a pause or done) was about the OLD goal: the person changed it meanwhile, so plan again
       if (task.replan && result.outcome !== 'fallback' && task.status === 'running') continue
       if (result.outcome === 'max_steps' && result.reason !== 'step_rejected' && added > 0) continue
-      if (fieldTextOn() && task.status === 'running') {
+      if (fieldTextOn() && task.status === 'running' && result.outcome !== 'fallback') {
         // the step needs text for a field (or was undecided with a text field among its top two choices, nothing left to type): the span choice, then the loop goes on
         const pendingText = Array.isArray(task.state?.pending) && task.state.pending.length > 0
         const rankedField = result.outcome === 'escalated' && result.reason === 'uncertain' && !pendingText ? undecidedField(result) : null
-        const chosen = result.outcome === 'needs_free_text' ? await chosenText(run, task, result) : rankedField ? await chosenText(run, task, { field: rankedField }) : null
-        if (task.status === 'cancelled') return { handled: false, reason: 'task_cancelled' }
-        if (chosen) { values = chosen; continue }
-        // A confirmed person-only step never reaches this branch.
-        if (rankedField && task.steps === 1 && canContinue(task.cardId)) return fromResult(task, { outcome: 'needs_free_text', field: rankedField, fieldTarget: result.fieldTarget })
+        if (result.outcome === 'needs_free_text' || rankedField) {
+          const chosen = result.outcome === 'needs_free_text' ? await chosenText(run, task, result) : await chosenText(run, task, { field: rankedField })
+          if (task.status === 'cancelled') return { handled: false, reason: 'task_cancelled' }
+          if (task.replan) continue
+          if (chosen) { values = chosen; continue }
+          // A confirmed person-only step never reaches this branch.
+          if (rankedField && task.steps === 1 && canContinue(task.cardId)) return fromResult(task, { outcome: 'needs_free_text', field: rankedField, fieldTarget: result.fieldTarget })
+        }
       }
       return fromResult(task, result)
     }
@@ -798,7 +830,8 @@ export function createDirectBrowserEntry({ provider, store, openItems = () => fa
     } catch { /* memory never changes the task */ }
   }
   const finalize = async (out, task) => {
-    if (task?.pendingWrite) { out.memoryWrite = await task.pendingWrite; task.pendingWrite = null }
+    const pending = task?.pendingWrite
+    if (pending) { task.pendingWrite = null; out.memoryWrite = await pending }
     return out
   }
 
@@ -876,31 +909,51 @@ export function createDirectBrowserEntry({ provider, store, openItems = () => fa
       note: subjectiveNote(task, { status: 'need_context', code: 'card_choice_needed', candidates: entryOptions(cards).map(option => option.value) }) }
   }
 
+  // 임시 이름: guard paused tasks against concurrent resume and stale mutation across awaits
+  const resumingTasks = new WeakSet()
+  const isTaskLive = (task, conversationKey, { pausedOnly = false } = {}) => {
+    if (!task) return false
+    const statusOk = pausedOnly ? task.status === 'paused' : (task.status === 'running' || task.status === 'paused')
+    if (!statusOk) return false
+    if (typeof store.active === 'function') return store.active(conversationKey) === task
+    if (typeof store.get === 'function') return store.get(task.taskId) === task
+    return true
+  }
+
   // The shared continuation of a paused task (the answer, a retry, a changed request): the card is settled first when the person was asked which, then the loop goes on.
   async function continueOn(paused, { run, conversationKey, message, cards, hosts, gateScope, how }) {
+      if (!isTaskLive(paused, conversationKey, { pausedOnly: true }) || resumingTasks.has(paused)) return { handled: false, reason: 'not_paused' }
+      resumingTasks.add(paused)
+      try {
+      if (how === 'change' && (typeof message !== 'string' || !message.trim())) return { handled: false, reason: 'not_paused' }
       if (!paused.cardId) { // the person was asked which card: the entry is decided again with their answer, then the task starts there
         const picked = await decideBrowserEntry({ message: paused.goal, replyTo: message, cards: await withShownLines(run, paused.goal, cards, message), client: gateScope.client, thresholds, timeoutMs, authorizeDispatch: gateScope.authorizeDispatch })
         if (!gateScope.isDecisionCurrent()) return { handled: false, reason: 'evidence_unavailable' }
+        if (!isTaskLive(paused, conversationKey, { pausedOnly: true })) return { handled: false, reason: 'not_paused' }
         if (picked.kind !== 'browser') {
           if (picked.kind === 'ask_user' && cards.length > 1 && paused.entryAsks < MAX_ENTRY_ASKS) return askWhichCard(paused, cards, { resumed: true })
-          paused.status = 'cancelled'
+          paused.status = 'cancelled'; store.touch(paused)
           return { handled: false, reason: picked.kind }
         }
         startOnCard(paused, picked.cardId, cards)
       }
       // c17: a bare "응" says nothing without what was asked; code names what the person confirmed (R1)
       const confirm = paused.confirm
-      if (how === 'retry') store.retry(paused) /* c37: try again from this page */
-      else if (how === 'change') store.changeGoal(conversationKey, message, conversationAuthority(run, message)) /* c23: the message replaces the request: it is the goal now, not an answer */
+      if (how === 'retry') { if (!store.retry(paused)) return { handled: false, reason: 'cannot_retry' } } /* c37: try again from this page */
+      else if (how === 'change') { if (!store.changeGoal(conversationKey, message, conversationAuthority(run, message))) return { handled: false, reason: 'not_paused' } } /* c23: the message replaces the request: it is the goal now, not an answer */
       else if (confirm) paused.userContext.push(`Asked to confirm "${confirm.candidate}"${confirm.recorded ? ` as the earlier choice "${confirm.recorded}"` : ''}, the user answered: ${compactText(message, MAX_MESSAGE)}`)
       else {
         const hadCandidates = Array.isArray(paused.askedCandidates) && paused.askedCandidates.length >= 2
         const line = await resolveChoiceContextLine({ message: compactText(message, MAX_MESSAGE), candidates: paused.askedCandidates, client: gateScope.client, thresholds, timeoutMs, authorizeDispatch: gateScope.authorizeDispatch, maxChars: MAX_MESSAGE })
         if (hadCandidates && !gateScope.isDecisionCurrent()) return { handled: false, reason: 'evidence_unavailable' }
+        if (!isTaskLive(paused, conversationKey, { pausedOnly: true })) return { handled: false, reason: 'not_paused' }
         paused.userContext.push(line)
       }
       paused.askedCandidates = []
-      paused.confirm = null; paused.status = 'running'; paused.pause = null; paused.asked = false
+      paused.confirm = null; paused.status = 'running'; paused.pause = null; paused.asked = false; store.touch(paused)
+      } finally {
+        resumingTasks.delete(paused)
+      }
       const out = await finalize(await loop(run, paused, hosts), paused)
       return { ...out, resumed: true }
   }
@@ -918,12 +971,15 @@ export function createDirectBrowserEntry({ provider, store, openItems = () => fa
   }
   async function settleWith(task, optionId, ctx) {
     if (optionId === 'abandon') {
+      if (!isTaskLive(task, ctx.conversationKey)) return { handled: false, reason: task?.status === 'cancelled' ? 'task_cancelled' : 'no_task' }
       task.status = 'cancelled'; try { task.abort?.abort() } catch { /* the segment may be over */ }
       store.touch(task)
       return { handled: true, status: 'cancelled', taskId: task.taskId, settled: optionId, note: settledNote(task, optionId) }
     }
     if (optionId === 'ask_page') {
+      if (!isTaskLive(task, ctx.conversationKey)) return { handled: false, reason: task?.status === 'cancelled' ? 'task_cancelled' : 'no_task' }
       const lines = await observeTaskLines(ctx.run, task)
+      if (!isTaskLive(task, ctx.conversationKey)) return { handled: false, reason: task?.status === 'cancelled' ? 'task_cancelled' : 'no_task' }
       return { handled: true, status: task.status === 'paused' ? 'paused' : 'running', taskId: task.taskId, settled: optionId, note: settledNote(task, optionId, { lines }) }
     }
     if (task.status !== 'paused') return { handled: false, reason: 'not_paused' }
@@ -964,6 +1020,7 @@ export function createDirectBrowserEntry({ provider, store, openItems = () => fa
           const read = openItemRead && typeof openItemRead.kind === 'string' ? openItemRead
             : await decideOpenItem({ message, task: paused, change, client: gateScope.client, thresholds, timeoutMs, authorizeDispatch: gateScope.authorizeDispatch })
           if (!gateScope.isDecisionCurrent()) return { handled: false, reason: 'evidence_unavailable' }
+          if (!isTaskLive(paused, conversationKey, { pausedOnly: true })) return { handled: false, reason: 'not_paused' }
           const bar = decisionThresholds(thresholds).done
           note(null, { feature: 'browser_open_item', mode: 'on', candidates: Object.keys(read.p || {}).length, judgments: Object.entries(read.p || {}).map(([id, p]) => ({ q: `open_browser_${id}`, would: !Number.isFinite(p) ? 'unknown' : p >= bar ? 'act' : p <= 1 - bar ? 'none' : 'hold', p: Number.isFinite(p) ? p : null, threshold: bar })) })
           if (read.kind !== 'settled') return { handled: false, reason: read.kind === 'none' ? 'unrelated' : 'uncertain' }
@@ -972,7 +1029,8 @@ export function createDirectBrowserEntry({ provider, store, openItems = () => fa
         if (paused) {
           const resume = await decideResume({ message, pause: paused.pause, question: paused.question, detectChange: inRunChange() === true, client: gateScope.client, thresholds, timeoutMs, authorizeDispatch: gateScope.authorizeDispatch })
           if (!gateScope.isDecisionCurrent()) return { handled: false, reason: 'evidence_unavailable' }
-          if (resume.kind === 'cancel_task') { paused.status = 'cancelled'; return { handled: false, reason: 'task_cancelled' } }
+          if (!isTaskLive(paused, conversationKey, { pausedOnly: true })) return { handled: false, reason: 'not_paused' }
+          if (resume.kind === 'cancel_task') { paused.status = 'cancelled'; store.touch(paused); return { handled: false, reason: 'task_cancelled' } }
           if (resume.kind !== 'resume_task') return { handled: false, reason: resume.kind === 'unrelated' ? 'unrelated' : 'uncertain' }
           return await continueOn(paused, { run, conversationKey, message, cards, hosts, gateScope, how: resume.change === true ? 'change' : 'answer' })
         }

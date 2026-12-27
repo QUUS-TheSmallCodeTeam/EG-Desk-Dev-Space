@@ -11,7 +11,7 @@ function harness({mode = 'on', transport, mutate, render, readDecision, verifyDe
   let scene = { ready:true, revision:'profile/board/layout', viewport:box(22,40,900,490), camera:{x:40,y:36,zoom:1,minZoom:.01,maxZoom:4},
     cards:[card('private-A',10,10),card('private-B',490,10),card('extra',700,386,{rect:box(700,386,100,80)}),
       card('hidden',12,14,{visible:false}),card('forbidden',12,14,{canRead:false})], obstacles:[],
-    decision:{available:true,mode,revision:'decision-v1'} };
+    decision:{available:true,mode,revision:'decision-v1',provider:'openai',model:'gpt-6-luna'} };
   mutate?.(scene);
   let time = 0;
   const commits = [], calls = [], dismissals = [];
@@ -90,10 +90,11 @@ test('overview and designated focus compute ghost camera frame and do not commit
 
 const EMPTY_DESK_NOTICE = '정리 조건을 충족하는 공유 보드 자료나 이 컴퓨터에 저장된 개인 메모가 없습니다. 브라우저·대화·터미널 카드는 자동 정리 대상이 아닙니다.';
 const DESK_HELP = '공유 보드에서 열람 권한이 있어 화면에 표시된 자료와 이 컴퓨터에 저장된 개인 메모 중 정리 조건을 충족하는 항목만 대상입니다. 브라우저·대화·터미널 카드는 자동으로 정리하지 않습니다. 점선은 미리보기이며, 적용은 내 화면 위치와 배치에만 반영됩니다. 외부 사진 추천은 선택 사항입니다. 사진을 확인하고 별도로 전송을 승인해야 외부로 보냅니다.';
+const DESK_HELP_WITHOUT_EXTERNAL = DESK_HELP.slice(0, DESK_HELP.indexOf(' 외부 사진 추천은'));
 const BOARD_HELP = '캔버스의 점선은 미리보기입니다. 적용해도 다른 사람의 화면은 바뀌지 않습니다.';
 
 // Synthetic element tree and status stub only: no layout engine, photo capture or HTTP.
-async function deskCopyHost({mixed = false} = {}) {
+async function deskCopyHost({mixed = false, mode = 'on', model = 'gpt-6-luna', others = null} = {}) {
   const {createWorkbenchArrange} = await import('../overlay/resources/EGDeskWorkbenchArrange.sys.mjs');
   const notices = [], requests = [];
   let doc;
@@ -118,9 +119,9 @@ async function deskCopyHost({mixed = false} = {}) {
   const workbench = createWorkbenchArrange({document:doc,window:{innerWidth:1000,innerHeight:700,addEventListener(){},removeEventListener(){},
     setInterval:()=>1,clearInterval(){},getComputedStyle:()=>({visibility:'visible'})}, canvas:()=>canvas, moving:()=>false, context:()=>null,
     safe:()=>({left:0,top:0,right:1000,bottom:700,width:1000,height:700}),camera:()=>({x:0,y:0,zoom:1,minZoom:.1,maxZoom:4}),
-    projections:()=>mixed?[p]:[], meta:()=>({board:{epoch:'epoch',cards:[{id:'item',access:'lease',version:1,own:true,title:'합성 보드 자료'}]}}),
+    projections:()=>mixed?[p]:[], meta:()=>({board:{epoch:'epoch',cards:[{id:'item',access:'lease',version:1,own:!others,...(others||{}),title:'합성 보드 자료'}]}}),
     geometry:n=>({...n.rect,zIndex:1}),notice:text=>notices.push(text),
-    http:async (method,path)=>{requests.push([method,path]);return {status:200,body:{configured:true,model:'gpt-6-luna',mode:'on',boardRevision:'a'.repeat(64)}};}});
+    http:async (method,path)=>{requests.push([method,path]);return {status:200,body:{configured:true,model,mode,boardRevision:'a'.repeat(64)}};}});
   const texts = n => n.kids.filter(child=>child.isConnected).flatMap(child=>[child.textContent,...texts(child)]).filter(Boolean);
   return {workbench,notices,requests,root,canvas,texts:()=>texts(root)};
 }
@@ -143,12 +144,39 @@ test('L-01 mixed Desk lists eligible synthetic material and memo, with Desk-only
   assert.ok(texts().includes('1 · 합성 보드 자료'));
   assert.ok(texts().includes('2 · 개인 메모 1'));
   assert.ok(texts().includes(DESK_HELP));
+  assert.ok(texts().includes('외부 제안 (선택 사항)'), 'the two sentences on sending stand with the section they describe');
   assert.ok(!texts().includes('외부 전송 내용 확인'));
   assert.deepEqual(requests,[['GET','/decision/status']]);
   await workbench.open('p');
   assert.ok(texts().includes(BOARD_HELP));
   assert.ok(!texts().includes(DESK_HELP));
   assert.deepEqual(requests,[['GET','/decision/status'],['GET','/decision/status']]);
+});
+
+test('L-01 Desk help says nothing about sending while there is no way to send', async t => {
+  const {workbench,texts} = await deskCopyHost({mixed:true, mode:'off'});
+  t.after(()=>workbench.close());
+  await workbench.open('@desk');
+  assert.ok(texts().includes(DESK_HELP_WITHOUT_EXTERNAL));
+  assert.match(DESK_HELP_WITHOUT_EXTERNAL, /배치에만 반영됩니다\.$/);
+  assert.deepEqual(texts().filter(text=>/외부|사진/.test(text)),[]);
+});
+
+test('another person\'s card joins the recommendation only when its owner allowed the company that is asked now', async t => {
+  const REFUSED = '현재 선택은 외부 제안에 사용할 수 없습니다. 위에서 수동으로 구성하세요.', ASK = '배치 사진으로 추천받기…';
+  const offered = async (model, layoutPhotoGrants) => {
+    const {workbench,texts} = await deskCopyHost({mixed:true, model, others:{layoutPhotoGrants, ...(layoutPhotoGrants.openai ? {layoutPhotoGrant:layoutPhotoGrants.openai} : {})}});
+    t.after(()=>workbench.close());
+    await workbench.open('@desk');
+    const seen = texts();
+    assert.notEqual(seen.includes(ASK), seen.includes(REFUSED), 'exactly one of the two is on screen');
+    return seen.includes(ASK);
+  };
+  assert.equal(await offered('gpt-6-luna', {openai:'stamp'}), true);
+  assert.equal(await offered('gemini-decision-2', {openai:'stamp'}), false, 'the earlier permission was for OpenAI');
+  assert.equal(await offered('gemini-decision-2', {gemini:'stamp'}), true);
+  assert.equal(await offered('gpt-6-luna', {gemini:'stamp'}), false);
+  assert.equal(await offered('gpt-6-luna', {}), false);
 });
 
 test('off and unknown authority are manual; lack of descriptor grant does not silently submit subset', async () => {
@@ -399,7 +427,7 @@ test('Board HTTP → Desk: live grants only, no resurrection of approved or retu
         assert.ok(api.open('board')); api.choose('pair');
         assert.equal(await api.apply(),true); assert.equal(commits.length,1);
         await http('POST','/decision/mode',{mode:'on'});
-        scene.decision={available:true,mode:'on',revision:(await http('GET','/decision/status')).body.boardRevision ?? 'baseline'};
+        scene.decision={available:true,mode:'on',revision:(await http('GET','/decision/status')).body.boardRevision ?? 'baseline',provider:'openai',model:DECISION_MODEL};
         assert.ok(api.open('board')); assert.equal(api.undo(),true);
         assert.deepEqual(scene.cards.map(c=>c.rect),original);
         assert.equal(commits.length,2); assert.deepEqual(inputs,[]); assert.deepEqual(provider,[]);

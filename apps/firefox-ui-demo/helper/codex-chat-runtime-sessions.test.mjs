@@ -77,11 +77,19 @@ test('a one-time conversation starts its native thread ephemeral and says so on 
     assert.equal(chat.listLocalThreads({ limit: 10 }).threads.find(thread => thread.clientThreadId === 'ui-once').stateless, true)
     // Only an explicit one-time request changes the request identity.
     assert.notEqual(store.getRequest({ clientThreadId: 'ui-once', requestId: 'req-1' }).fingerprint, sha256(JSON.stringify({ message: 'Just once', clientThreadId: 'ui-once', profileEnabled: false })))
-    // A follow-up continues the same one-time thread, which a restarted bridge still recognizes.
-    const restarted = runtime(store, { calls })
-    const next = await restarted.chat.send({ message: 'And this', clientThreadId: 'ui-once', requestId: 'req-2', conversationId: accepted.conversationId })
+    // A follow-up continues the same one-time thread without unloading it.
+    const next = await chat.send({ message: 'And this', clientThreadId: 'ui-once', requestId: 'req-2', conversationId: accepted.conversationId })
     assert.equal(next.stateless, true)
-    assert.equal(restarted.chat.snapshot(accepted.conversationId).runs.find(run => run.runId === next.runId).stateless, true)
+    assert.equal(chat.snapshot(accepted.conversationId).runs.find(run => run.runId === next.runId).stateless, true)
+    assert.deepEqual(calls.filter(call => ['thread/resume', 'thread/unsubscribe'].includes(call.method)), [])
+    // A restarted bridge still knows it was one-time, and Codex has nothing to load it from: no turn is sent and no new thread is started for it.
+    const restarted = runtime(store, { calls, answer: (method, params) => {
+      if (method === 'thread/resume') throw Object.assign(new Error(`no rollout found for thread id ${params.threadId}`), { code: -32600 })
+    } })
+    const before = calls.length
+    await assert.rejects(restarted.chat.send({ message: 'Too late', clientThreadId: 'ui-once', requestId: 'req-3', conversationId: accepted.conversationId }), /no rollout found for thread id/)
+    assert.equal(calls.slice(before).some(call => ['thread/start', 'turn/start'].includes(call.method)), false)
+    assert.equal(restarted.chat.getLocalHistory({ clientThreadId: 'ui-once' }).thread.stateless, true)
   })
 })
 

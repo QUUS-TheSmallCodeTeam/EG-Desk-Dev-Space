@@ -1,5 +1,6 @@
 import { choiceQuestion, compactText, decisionThresholds, readChoice, tableOptions } from './egdesk-decision-questions.mjs'
 import { isProhibitedRecord } from './egdesk-ontology-agent-scope.mjs'
+import { isPutAwayNode } from './egdesk-memory-expiry.mjs'
 
 // MemBrain's value conflict (round o, lane ONTOCONFLICT; flag EGDESK_MEMBRAIN_CONFLICT, default off; only with EGDESK_MEMBRAIN_AUTO).
 // A newer observation wins, but the old value stays with its date and source ("was X until <date>"); when it cannot be decided, both stay and the conflict is
@@ -125,7 +126,7 @@ export function priorFacts(graph, aboutId, scope = null, options = {}) {
     if (!node || typeof node !== 'object' || node.type !== 'fact' || typeof node.id !== 'string' || !node.id.trim() || node.id === aboutId || seenIds.has(node.id)) continue
     const superseded = typeof node.supersededBy === 'string' && Boolean(node.supersededBy.trim()) && node.supersededBy !== node.id
     const status = typeof node.status === 'string' ? node.status.trim().toLowerCase() : ''
-    if (node.about !== aboutId || superseded || status === 'retracted' || status === 'superseded' || isProhibitedRecord(node) || blockedIds.has(node.id) || blockedIds.has(node.about) || typeof node.value !== 'string' || !node.value.trim() || !sameScope(node)) continue
+    if (node.about !== aboutId || superseded || status === 'retracted' || status === 'superseded' || isPutAwayNode(node) || isProhibitedRecord(node) || blockedIds.has(node.id) || blockedIds.has(node.about) || typeof node.value !== 'string' || !node.value.trim() || !sameScope(node)) continue
     seenIds.add(node.id)
     const row = rowByNodeId.get(node.id)
     const auto = !isPersonProtected(node) && row?.provenance?.auto === true && row.provenance.confirmedByPerson !== true

@@ -663,7 +663,7 @@ test('Lane P2 CSS block sits inside EGD-DESIGN-VIRTUAL right before VIRTUAL-END,
   assert.ok(lookBeginIdx > 0 && beginIdx > lookBeginIdx && endIdx > beginIdx && endIdx < lookEndIdx,
     'EGD-DESIGN-V9-CAMFOCUS block sits inside EGD-DESIGN-VIRTUAL before VIRTUAL-END');
   // Round 20261215 (Main): several lanes add V9 blocks before the look end, so CAMFOCUS is followed only by other V9 marked blocks.
-  assert.equal(surfaceCss.slice(endIdx + endMarker.length, lookEndIdx).replace(/\/\* EGD-DESIGN-V9-([A-Z0-9]+)-BEGIN \*\/[\s\S]*?\/\* EGD-DESIGN-V9-\1-END \*\//g, '').trim(), '',
+  assert.equal(surfaceCss.slice(endIdx + endMarker.length, lookEndIdx).replace(/\/\* EGD-DESIGN-V9-([A-Z0-9-]+)-BEGIN \*\/[\s\S]*?\/\* EGD-DESIGN-V9-\1-END \*\//g, '').trim(), '',
     'only V9 marked blocks sit between EGD-DESIGN-V9-CAMFOCUS and EGD-DESIGN-VIRTUAL-END');
   assert.equal(surfaceCss.slice(lookEndIdx + lookEndMarker.length).trim(), '',
     'nothing follows EGD-DESIGN-VIRTUAL-END');
@@ -2091,6 +2091,8 @@ test('PILLSAFE 2. runtime: focusStageSyncFrame reads #egd-focus-capsule rect for
     ratio: 0.5,
     activePane: 'primary',
   };
+  const splitAttrs = new Map();
+  splitH.rootEl.setAttribute = (name, value) => splitAttrs.set(name, String(value));
   splitH.api.syncCardFullscreenLayout({ reframe: true });
   const expectedSplitH = 720 - barH - ((720 - pillRect.top) + gap); // 630px
   assert.equal(expectedSplitH, 630);
@@ -2099,6 +2101,7 @@ test('PILLSAFE 2. runtime: focusStageSyncFrame reads #egd-focus-capsule rect for
   const splitPrimaryBottom = Number.parseFloat(splitH.chatCard.style.top) + splitH.state.pan.y + expectedSplitH;
   assert.equal(splitPrimaryBottom, pillRect.top - gap, 'split primary bottom sits strictly above capsule');
   assert.equal(splitH.state.cardFullscreen.split._lastDividerRect.height, expectedSplitH, 'split divider matches cleared pane height');
+  assert.equal(splitAttrs.get('data-egd-focus-pill-cleared'), '1', 'a shortened pane tells the sheet its body needs no second 58px');
   splitH.api.exitFocusSplit({ reframe: true, restoreRect: true });
   assert.equal(splitH.chatCard.style.height, origChat.height);
   assert.equal(splitH.fileCard.style.height, origFile.height);
@@ -2131,6 +2134,13 @@ test('PILLSAFE 2. runtime: focusStageSyncFrame reads #egd-focus-capsule rect for
   assert.equal(flagOffWithPill.crispFocusCalls, 1);
   assert.equal(flagOffWithPill.chatCard.style.height, '720px', 'flag-off 1x Focus keeps full 720px height unchanged');
   assert.equal(flagOffWithPill.state.zoom, 1);
+
+  const offAttrs = new Map();
+  flagOffWithPill.rootEl.setAttribute = (name, value) => offAttrs.set(name, String(value));
+  flagOffWithPill.state.cardFullscreen.split = { cardId: flagOffWithPill.fileCard.id, rect: { ...origFile }, _savedMaxWidth: '', _savedMaxHeight: '', ratio: 0.5, activePane: 'primary' };
+  flagOffWithPill.api.syncCardFullscreenLayout({ reframe: true });
+  assert.equal(offAttrs.get('data-egd-focus-pill-cleared'), '0', 'a full height 1x pane keeps the 58px inside the card body');
+  assert.match(readApp('overlay/CSS/eg-desk-surface.uc.css'), /:where\(:not\(\.egd-card-focus-split\[data-egd-focus-pill-cleared="1"\]\)\) \.egd-canvas-card:not\(\.egd-browser-card\):is\([^)]*\) > :is\([^)]*\) \{\s*padding-bottom: 58px;/);
 
   // 5. Fallback element: #egd-focus-view-exit alone (without #egd-focus-capsule) still clears the exit button
   const exitOnly = createCameraFocusRuntimeHarness({

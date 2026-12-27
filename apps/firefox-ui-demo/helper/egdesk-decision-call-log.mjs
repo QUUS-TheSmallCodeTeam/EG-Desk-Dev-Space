@@ -21,7 +21,7 @@ const CACHE_KEYS = new Map([['decision-first-commands', 'pick'], ['draft-check',
 // question-name prefixes (names only: the table never reads a question's text); the first match wins, so a prefix that two features share (same_) stays with the narrower feature
 const NAME_KINDS = Object.freeze([
   [/^df_pick$/, 'pick'], [/^reply_(runs|declines)_command$/, 'approval_reply'], [/^oi_ref_/, 'open_items'], [/^nk_/, 'nunchi'],
-  [/^(answer_type|time_intent|rel_|branch_base$|plan$|transition_kind$|keep_branch$|fact_)/, 'context'],
+  [/^(answer_type|time_intent|rel2?_|branch_base$|plan$|transition_kind$|keep_branch$|fact_)/, 'context'],
   [/^(sup_|tense_|claim_|present_)/, 'check'], [/^risk_/, 'command_gate'], [/^output_reports_/, 'run_conditions'], [/^(terminal_state$|log_)/, 'terminal_state'],
   [/^(tn_|tw_)/, 'memory'], [/^(wm_|role_|topic_need_)/, 'working_memory'], [/^(rc_|cf_|ct_)/, 'record'],
   [/^(owner_action$|same_matter_)/, 'placement'], [/^(assistant_request$|web_search$|goes_to_)/, 'hud_routing'],

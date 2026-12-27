@@ -1,0 +1,348 @@
+{
+ "$schema": "http://json-schema.org/draft-07/schema#",
+ "properties": {
+  "allowProviderModelFallback": {
+   "type": "boolean"
+  },
+  "approvalPolicy": {
+   "anyOf": [
+    {
+     "$ref": "#/definitions/AskForApproval"
+    },
+    {
+     "type": "null"
+    }
+   ]
+  },
+  "approvalsReviewer": {
+   "anyOf": [
+    {
+     "$ref": "#/definitions/ApprovalsReviewer"
+    },
+    {
+     "type": "null"
+    }
+   ]
+  },
+  "baseInstructions": {
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "config": {
+   "additionalProperties": true,
+   "type": [
+    "object",
+    "null"
+   ]
+  },
+  "cwd": {
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "daybreakEnabled": {
+   "type": [
+    "boolean",
+    "null"
+   ]
+  },
+  "daybreakProgramPropagationEnrolled": {
+   "type": [
+    "boolean",
+    "null"
+   ]
+  },
+  "developerInstructions": {
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "dynamicTools": {
+   "default": null,
+   "items": {
+    "$ref": "#/definitions/DynamicToolSpec"
+   },
+   "type": [
+    "array",
+    "null"
+   ]
+  },
+  "environments": {
+   "items": {
+    "$ref": "#/definitions/TurnEnvironmentParams"
+   },
+   "type": [
+    "array",
+    "null"
+   ]
+  },
+  "ephemeral": {
+   "type": [
+    "boolean",
+    "null"
+   ]
+  },
+  "experimentalRawEvents": {
+   "type": "boolean"
+  },
+  "historyMode": {
+   "anyOf": [
+    {
+     "$ref": "#/definitions/ThreadHistoryMode"
+    },
+    {
+     "type": "null"
+    }
+   ]
+  },
+  "isolatedDynamicTools": {
+   "type": "boolean"
+  },
+  "mockExperimentalField": {
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "model": {
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "modelProvider": {
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "multiAgentMode": {
+   "anyOf": [
+    {
+     "$ref": "#/definitions/MultiAgentMode"
+    },
+    {
+     "type": "null"
+    }
+   ]
+  },
+  "permissions": {
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "personality": {
+   "anyOf": [
+    {
+     "$ref": "#/definitions/Personality"
+    },
+    {
+     "type": "null"
+    }
+   ]
+  },
+  "projectId": {
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "runtimeWorkspaceRoots": {
+   "items": {
+    "$ref": "#/definitions/AbsolutePathBuf"
+   },
+   "type": [
+    "array",
+    "null"
+   ]
+  },
+  "sandbox": {
+   "anyOf": [
+    {
+     "$ref": "#/definitions/SandboxMode"
+    },
+    {
+     "type": "null"
+    }
+   ]
+  },
+  "selectedCapabilityRoots": {
+   "items": {
+    "$ref": "#/definitions/SelectedCapabilityRoot"
+   },
+   "type": [
+    "array",
+    "null"
+   ]
+  },
+  "serviceName": {
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "serviceTier": {
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "sessionStartSource": {
+   "anyOf": [
+    {
+     "$ref": "#/definitions/ThreadStartSource"
+    },
+    {
+     "type": "null"
+    }
+   ]
+  },
+  "threadSource": {
+   "anyOf": [
+    {
+     "$ref": "#/definitions/ThreadSource"
+    },
+    {
+     "type": "null"
+    }
+   ]
+  },
+  "useSearchMcp": {
+   "type": [
+    "boolean",
+    "null"
+   ]
+  }
+ },
+ "title": "ThreadStartParams",
+ "type": "object",
+ "definitions": {
+  "DynamicToolSpec": {
+   "oneOf": [
+    {
+     "properties": {
+      "deferLoading": {
+       "type": "boolean"
+      },
+      "description": {
+       "type": "string"
+      },
+      "inputSchema": true,
+      "name": {
+       "type": "string"
+      },
+      "outputSchema": {},
+      "type": {
+       "enum": [
+        "function"
+       ],
+       "title": "FunctionDynamicToolSpecType",
+       "type": "string"
+      }
+     },
+     "required": [
+      "description",
+      "inputSchema",
+      "name",
+      "type"
+     ],
+     "title": "FunctionDynamicToolSpec",
+     "type": "object"
+    },
+    {
+     "properties": {
+      "description": {
+       "type": "string"
+      },
+      "name": {
+       "type": "string"
+      },
+      "tools": {
+       "items": {
+        "$ref": "#/definitions/DynamicToolNamespaceTool"
+       },
+       "type": "array"
+      },
+      "type": {
+       "enum": [
+        "namespace"
+       ],
+       "title": "NamespaceDynamicToolSpecType",
+       "type": "string"
+      }
+     },
+     "required": [
+      "description",
+      "name",
+      "tools",
+      "type"
+     ],
+     "title": "NamespaceDynamicToolSpec",
+     "type": "object"
+    }
+   ]
+  },
+  "SandboxMode": {
+   "enum": [
+    "read-only",
+    "workspace-write",
+    "danger-full-access"
+   ],
+   "type": "string"
+  },
+  "AskForApproval": {
+   "oneOf": [
+    {
+     "enum": [
+      "untrusted",
+      "on-request",
+      "never"
+     ],
+     "type": "string"
+    },
+    {
+     "additionalProperties": false,
+     "properties": {
+      "granular": {
+       "properties": {
+        "mcp_elicitations": {
+         "type": "boolean"
+        },
+        "request_permissions": {
+         "default": false,
+         "type": "boolean"
+        },
+        "rules": {
+         "type": "boolean"
+        },
+        "sandbox_approval": {
+         "type": "boolean"
+        },
+        "skill_approval": {
+         "default": false,
+         "type": "boolean"
+        }
+       },
+       "required": [
+        "mcp_elicitations",
+        "rules",
+        "sandbox_approval"
+       ],
+       "type": "object"
+      }
+     },
+     "required": [
+      "granular"
+     ],
+     "title": "GranularAskForApproval",
+     "type": "object"
+    }
+   ]
+  }
+ }
+}

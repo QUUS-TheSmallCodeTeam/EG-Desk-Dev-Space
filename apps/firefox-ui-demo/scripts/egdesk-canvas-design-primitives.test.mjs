@@ -365,10 +365,10 @@ test('EGDeskVisualWidgets: validates 4 elite widgets, enforces Anti-Text-Dump, a
   cancelBtn.dispatch('click');
   assert.equal(decisions.length, 1);
   assert.equal(decisions[0].status, 'cancelled');
-  assert.equal(approval.element.querySelector('[data-testid="wgt-approval-status"]').textContent, '실행 취소됨');
+  assert.equal(approval.element.querySelector('[data-testid="wgt-approval-status"]').textContent, '취소됨');
   assert.equal(cancelBtn.getAttribute('data-chosen'), 'true');
   assert.equal(cancelBtn.disabled, true);
-  assert.equal(approval.element.querySelector('.egd-widget-approval-actions').hidden, false);
+  assert.equal(approval.element.querySelector('.egd-widget-approval-actions').hidden, true);
   assert.match(approval.element.querySelector('[data-testid="wgt-approval-consequence"]').textContent, /메일은 전송되지 않았습니다/);
   // Idempotent: second click after settle does nothing
   approval.element.querySelector('[data-testid="wgt-approval-approve"]').dispatch('click');

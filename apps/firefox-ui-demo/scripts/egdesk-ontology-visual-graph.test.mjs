@@ -782,7 +782,7 @@ test('Visual Graph retains the paid credit reference date without an expiry coun
     assert.equal(Date.parse(item.resetsAt), resetsAt);
     assert.equal(item.remainingPct, 68);
     assert.equal(item.countdownText, '');
-    assert.equal(item.liveBadge, '비소멸 보호');
+    assert.equal(item.liveBadge, '만료 없음');
     assert.doesNotMatch([item.subLabel, item.liveStatus, item.liveDetail].join(' '), /초기화/);
   }
 
@@ -811,7 +811,7 @@ test('Visual Graph retains the paid credit reference date without an expiry coun
   await settled(10);
   clickEl(cardBody.querySelectorAll('[data-testid="ontology-graph-node"]').find(n => n.dataset.nodeKind === 'resource-quota'));
   const card = cardBody.querySelector('[data-testid="ontology-graph-node-card"]').textContent;
-  assert.match(card, /비소멸 보호/);
+  assert.match(card, /만료 없음/);
   assert.match(card, /남은 사용량 68%/);
   assert.doesNotMatch(card, /초기화/);
 });
@@ -824,13 +824,13 @@ test('Visual Graph keeps the current quota classification when a persisted quota
       resetsAtMs: nowMs + 75 * 60000, isPaidCredit, perishable: !isPaidCredit }] }).nodes);
   for (const paid of [true, false]) {
     const prior = project(!paid).nodes.find(n => n.id === 'resource:quota:shared');
-    const note = '주기 초기화 대상 여부 확인 · 비소멸 유료 크레딧 보호됨 여부 확인 · 남은 사용량 확인';
+    const note = '주기 초기화 대상 여부 확인 · 만료 없음 여부 확인 · 남은 사용량 확인';
     const saved = { ...prior, ephemeralResourceProjection: false, summary: prior.summary + ' · ' + note };
     const resourceGraph = project(paid, { ...base, nodes: [...base.nodes, saved] });
     const original = structuredClone(resourceGraph);
     const item = MapV2.buildOntologyVisualGraphModel(base, { resourceGraph, nowMs }).nodes.find(n => n.id === saved.id);
     assert.equal(item.label, saved.label);
-    assert.equal(item.liveBadge, paid ? '비소멸 보호' : '초기화 예정');
+    assert.equal(item.liveBadge, paid ? '만료 없음' : '초기화 예정');
     assert.equal(item.countdownText, paid ? '' : '1시간 15분 후 초기화');
     assert.equal(item.perishable, !paid);
     assert.equal(item.liveDetail, note);
@@ -951,8 +951,8 @@ test('Live physical & expiring-quota nodes render inside Visual Graph via GET /o
   assert.equal(quotaNodes[0].label, 'Claude 주간 한도', 'soonest-expiring quota is ordered first');
   assert.match(machineNode.liveStatus, /CPU 27% · RAM 64% · 디스크 여유 188GB/);
   assert.match(quotaNodes[0].liveStatus, /후 초기화/);
-  assert.ok(modelGvm.edges.some((e) => e.kind === 'resource-machine' && e.dashed === true));
-  assert.ok(modelGvm.edges.some((e) => e.kind === 'resource-quota' && e.dashed === true));
+  assert.equal(modelGvm.edges.some((e) => e.kind === 'resource-machine'), false, 'no line to a topic nothing ties to this computer');
+  assert.equal(modelGvm.edges.some((e) => e.kind === 'resource-quota'), false, 'a limit belongs to an account, not to this computer');
   assert.equal(JSON.stringify(modelGvm).includes('SENSITIVE-GRAPH-SECRET-999'), false);
 
   // 2. Full DOM + HTTP E2E check: graph mode auto-fetches ?includeResources=1, renders nodes, and wires [현황 브리프]
@@ -1042,11 +1042,13 @@ test('Live physical & expiring-quota nodes render inside Visual Graph via GET /o
   assert.ok(svgQuota, 'amber expiring quota node renders inside SVG graph');
   assert.equal(svgMachine.dataset.liveResource, 'true');
   assert.equal(svgQuota.dataset.liveResource, 'true');
+  const ground = cardBody.querySelector('.egd-ontology-graph-bg');
+  assert.equal(ground.getAttribute('fill'), 'transparent', 'the ground takes the press without a grid that stays put while the map moves');
 
   const dashedResEdges = cardBody.querySelectorAll('[data-testid="ontology-graph-edge"]').filter(
     (e) => (e.dataset.kind === 'resource-machine' || e.dataset.kind === 'resource-quota') && e.dataset.dashed === 'true',
   );
-  assert.ok(dashedResEdges.length >= 2, 'live resource nodes connect via dashed edges');
+  assert.equal(dashedResEdges.length, 0, 'no line is drawn to a live resource node');
 
   // Click expiring quota node -> floating card displays live status + [현황 브리프] action
   clickEl(svgQuota);
@@ -1055,11 +1057,16 @@ test('Live physical & expiring-quota nodes render inside Visual Graph via GET /o
   assert.equal(floatCard.dataset.liveResource, 'true');
   assert.match(floatCard.textContent, /Claude 주간 한도/);
   assert.match(floatCard.textContent, /후 초기화/);
+  assert.doesNotMatch(floatCard.textContent, /초기화 예정|연결 \d/, 'the card does not name the countdown under it, nor count links nothing records');
   const briefBtn = cardBody.querySelector('[data-testid="ontology-graph-resource-brief"]');
   assert.ok(briefBtn, 'floating card exposes [현황 브리프] action on live resource nodes');
   assert.equal(briefBtn.textContent, '현황 브리프');
   clickEl(briefBtn);
   assert.equal(briefPayloads.length, 1);
+  clickEl(cardBody.querySelectorAll('[data-testid="ontology-graph-node"]').find((n) => n.dataset.nodeKind === 'resource-machine'));
+  const machineCard = cardBody.querySelector('[data-testid="ontology-graph-node-card"]').textContent;
+  assert.match(machineCard, /실시간 기기 · 물리/, 'the kind already says 실시간');
+  assert.doesNotMatch(machineCard, /연결 \d/);
   const check = BriefSchema.validateVisualBrief(briefPayloads[0].payload);
   assert.equal(check.ok, true, `brief valid: ${JSON.stringify(check.errors)}`);
   assert.deepEqual(check.warnings, []);

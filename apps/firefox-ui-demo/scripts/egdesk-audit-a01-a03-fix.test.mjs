@@ -285,7 +285,7 @@ test('A-02 (EGDESK_MEMBRAIN_FACT_SPLIT): tracks 0ms setTimeout ID, cancels on un
 test('A-03 (EGDESK_PERF_DRAWER_REUSE): cancels pending rAF & 240ms timer on deactivation, unload, and re-fit', () => {
   const fitSource = SURFACE_JS.slice(
     SURFACE_JS.indexOf('  let drawerReuseEnabled ='),
-    SURFACE_JS.indexOf('  function trimLinkMatch'),
+    SURFACE_JS.indexOf('  function openUrlInBrowserCard'),
   );
 
   function createHarness() {

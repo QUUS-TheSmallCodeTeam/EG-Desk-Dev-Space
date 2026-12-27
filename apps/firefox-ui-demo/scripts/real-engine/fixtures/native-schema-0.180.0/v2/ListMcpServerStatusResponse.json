@@ -1,0 +1,112 @@
+{
+ "$schema": "http://json-schema.org/draft-07/schema#",
+ "properties": {
+  "data": {
+   "items": {
+    "$ref": "#/definitions/McpServerStatus"
+   },
+   "type": "array"
+  },
+  "nextCursor": {
+   "type": [
+    "string",
+    "null"
+   ]
+  }
+ },
+ "required": [
+  "data"
+ ],
+ "title": "ListMcpServerStatusResponse",
+ "type": "object",
+ "definitions": {
+  "McpServerStatus": {
+   "properties": {
+    "authStatus": {
+     "$ref": "#/definitions/McpAuthStatus"
+    },
+    "environmentId": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "httpOrigin": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "httpUrl": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "name": {
+     "type": "string"
+    },
+    "pluginId": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "resourceTemplates": {
+     "items": {
+      "$ref": "#/definitions/ResourceTemplate"
+     },
+     "type": "array"
+    },
+    "resources": {
+     "items": {
+      "$ref": "#/definitions/Resource"
+     },
+     "type": "array"
+    },
+    "runtimeStatus": {
+     "anyOf": [
+      {
+       "$ref": "#/definitions/McpServerConnectionStatus"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "serverCapabilities": {},
+    "serverInfo": {
+     "anyOf": [
+      {
+       "$ref": "#/definitions/McpServerInfo"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "toolListMeta": {},
+    "tools": {
+     "additionalProperties": {
+      "$ref": "#/definitions/Tool"
+     },
+     "type": "object"
+    },
+    "toolsError": {
+     "type": [
+      "string",
+      "null"
+     ]
+    }
+   },
+   "required": [
+    "authStatus",
+    "name",
+    "resourceTemplates",
+    "resources",
+    "tools"
+   ],
+   "type": "object"
+  }
+ }
+}

@@ -1,3 +1,4 @@
+import { decisionProviderOf } from './EGDeskAccountSettingsView.sys.mjs';
 import { COMMON_STATUS_COPY, canResumeNativeThread, chatSessionKind, clientThreadBinding, nativeBindingHeld } from './EGDeskChatState.sys.mjs';
 
 const FORBIDDEN_ROUTE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
@@ -245,6 +246,9 @@ export function mountEvidencePanel({ el, host, request, current, close, agentNam
     const allowed = state.topicAllowed, revoke = allowed !== false, supported = state.topicSupported;
     const modeOn = state.decisionMode === 'on', count = state.topicStored;
     const full = Number.isSafeInteger(count) && count === 96;
+    // The company the older messages would go to; not known: no company is named.
+    const company = decisionProviderOf({ model: state.decisionModel });
+    const keyOf = company ? company.name : '결정 모델의', project = !company ? '결정 모델의 API' : company.provider === 'openai' ? 'OpenAI Decisions/API' : `${company.name} API`;
     const action = revoke ? 'topic-disable' : 'topic-enable';
     const title = el('h3', { tabindex: '-1' }, '이 DM의 주제 기억');
     const toggle = button(action, revoke ? '주제 기억 철회 및 삭제' : '다음 대화부터 주제 기억 허용', async ev => {
@@ -260,7 +264,7 @@ export function mountEvidencePanel({ el, host, request, current, close, agentNam
     let guidance;
     if (allowed !== true && allowed !== false) guidance = '허용 상태를 확인할 수 없습니다. 기존 허용과 기억을 삭제하려면 철회 및 삭제를 선택해 주세요.';
     else if (allowed && state.topicCurrent === false) guidance = '이전 허용이 현재 전송 대상 또는 대화와 일치하지 않습니다. 계속하려면 철회 및 삭제한 뒤 다시 허용하세요.';
-    else if (!supported) guidance = '확인된 Codex DM에서 OpenAI API 키가 설정되어야 사용할 수 있습니다. Claude에서는 지원하지 않습니다.';
+    else if (!supported) guidance = `확인된 Codex DM에서 ${keyOf} API 키가 설정되어야 사용할 수 있습니다. Claude에서는 지원하지 않습니다.`;
     else if (!modeOn) guidance = '문맥 설정을 켜짐(on)으로 바꿔야 주제 기억을 사용할 수 있습니다.';
     else if (allowed && full) guidance = '96쌍을 모두 저장해 이 구간의 주제 선별을 멈췄습니다. 새 대화부터 다시 시작하려면 철회 및 삭제한 뒤 다시 허용하세요.';
     else if (allowed && state.topicPaused === true) guidance = '중간 대화의 연결을 확인할 수 없어 이전 주제 기억 사용을 멈췄습니다. 필요한 내용을 직접 적거나 철회 및 삭제한 뒤 다시 허용하세요.';
@@ -268,7 +272,7 @@ export function mountEvidencePanel({ el, host, request, current, close, agentNam
     else guidance = '이 DM에서 주제 기억을 허용하지 않았습니다.';
     topic.replaceChildren(title,
       el('p', {}, '최근 발언 재사용이나 파일 근거 허용과는 별도입니다. 이 DM에서 다음 대화부터 사용자 메시지와 Agent의 최종 답변을 한 쌍으로 묶어 이 컴퓨터에 최대 96쌍의 원문 위치와 주제 연결을 저장합니다. 기존 허용으로는 켜지지 않으며, 이전 대화는 소급해서 저장하지 않습니다.'),
-      el('p', {}, '새 주제와 필요한 근거를 고르기 위해 현재 메시지뿐 아니라 이전 사용자 메시지와 최종 답변의 원문도 설정된 OpenAI Decisions/API 프로젝트로 보낼 수 있습니다. 이때 허용 이후 저장한 대화쌍 전체가 대상입니다. 발언에 직접 인용한 내용도 포함됩니다. API 사용량이 발생합니다.'),
+      el('p', {}, `새 주제와 필요한 근거를 고르기 위해 현재 메시지뿐 아니라 이전 사용자 메시지와 최종 답변의 원문도 설정된 ${project} 프로젝트로 보낼 수 있습니다. 이때 허용 이후 저장한 대화쌍 전체가 대상입니다. 발언에 직접 인용한 내용도 포함됩니다. API 사용량이 발생합니다.`),
       el('p', {}, '철회하면 이 DM의 주제 기억을 삭제합니다. 이미 API나 대화 엔진에 전달한 내용은 회수할 수 없습니다.'),
       el('p', {}, guidance),
       ...(revoke && Number.isSafeInteger(count) && count >= 0 && count <= 96 ? [el('p', {}, `저장한 대화: ${count}/96쌍`)] : []), toggle);

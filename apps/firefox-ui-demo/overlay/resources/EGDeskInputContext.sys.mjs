@@ -92,10 +92,33 @@ const clipSurrogateSafe = (value, maxChars) => {
   return value.slice(0, cut);
 };
 
+// A document read in a File card (EGDESK_MULTIMODAL_DOCS, default off) has no working copy: it is known by the bytes that were read
+// and, when only part of it goes, by its pages or sheets.
+const isDocumentSource = source => safeProp(source, 'kind') === 'file' && safeProp(safeProp(source, 'sourceRef'), 'documentMode') === true;
+// The part as one word, '' for the whole document, null for what is not a part.
+const documentPart = range => {
+  if (range == null) return '';
+  if (typeof range !== 'object' || Array.isArray(range)) return null;
+  const [unit, ...more] = Object.keys(range), numbers = range[unit];
+  if (more.length || !['pages', 'sheets'].includes(unit) || !Array.isArray(numbers) || !numbers.length || numbers.length > 100) return null;
+  // One by one: every() steps over a hole in the list.
+  for (let at = 0; at < numbers.length; at++) if (!Object.hasOwn(numbers, at) || !Number.isSafeInteger(numbers[at]) || numbers[at] <= 0) return null;
+  return `${unit}:${numbers.join(',')}`;
+};
+const isDocumentCapture = (ref, captured) => typeof captured === 'object' && !Array.isArray(captured) && captured.mode === 'document'
+  && [ref.viewId, ref.fileId, captured.fileId, captured.sha256].every(word => typeof word === 'string' && word) && !ref.draftId && !ref.path && !ref.uri && !ref.url
+  && captured.fileId === ref.fileId && /^[0-9a-f]{64}$/.test(captured.sha256) && captured.sha256 === ref.sha256
+  && typeof captured.diskRevision === 'string' && Boolean(captured.diskRevision) && captured.diskRevision === ref.diskRevision
+  && captured.range !== null && documentPart(captured.range) !== null && documentPart(captured.range) === documentPart(ref.range)
+  && Object.keys(captured).every(key => ['fileId', 'mode', 'sha256', 'diskRevision', 'range'].includes(key));
+
 export function inputSourceKey(source) {
   const ref = safeProp(source, 'sourceRef') || {};
+  // A picture is what is in it: put on again from another place it is the same one.
+  if (safeProp(source, 'kind') === 'picture') return JSON.stringify(['picture', safeProp(ref, 'fileId') || null]);
   return JSON.stringify([safeProp(source, 'kind'), safeProp(ref, 'viewId') || null, safeProp(ref, 'path') || null, safeProp(ref, 'uri') || null,
-    safeProp(ref, 'boardId') || null, safeProp(ref, 'fileId') || null, safeProp(ref, 'draftId') || null]);
+    safeProp(ref, 'boardId') || null, safeProp(ref, 'fileId') || null, safeProp(ref, 'draftId') || null,
+    ...(isDocumentSource(source) ? [documentPart(safeProp(ref, 'range'))] : [])]);
 }
 
 export function addInputSources(current = [], sources = []) {
@@ -106,9 +129,14 @@ export function addInputSources(current = [], sources = []) {
     const id = safeProp(source, 'id');
     const kind = safeProp(source, 'kind');
     const sourceRef = safeProp(source, 'sourceRef');
-    if (!id || !['browser', 'file', 'board-element'].includes(kind) || !sourceRef || typeof sourceRef !== 'object') continue;
+    if (!id || !['browser', 'file', 'board-element', 'picture'].includes(kind) || !sourceRef || typeof sourceRef !== 'object') continue;
     const key = inputSourceKey(source);
     if (!keys.has(key)) { next.push(clone(source)); keys.add(key); }
+    else if (isDocumentSource(source)) {
+      // The document was read again since: a chip of the old bytes could never be sent, so the new one stands in its place.
+      const at = next.findIndex(item => inputSourceKey(item) === key);
+      if (['sha256', 'diskRevision'].some(name => safeProp(next[at].sourceRef, name) !== safeProp(sourceRef, name))) next[at] = clone(source);
+    }
   }
   return next;
 }
@@ -126,7 +154,10 @@ export function captureAttachment(source, snapshot = null, capturedAt = Date.now
   if (kind === 'file' && ref.draftId && !managedFileView) {
     throw new Error('작업사본의 현재 내용을 확인한 뒤 첨부해 주세요.');
   }
-  if (managedFileView && (kind !== 'file' || !ref.viewId || ref.path || ref.uri || ref.url
+  const isDocument = isDocumentSource(source);
+  if (isDocument && !managedFileView) throw new Error('문서의 현재 내용을 확인한 뒤 첨부해 주세요.');
+  if (isDocument && !isDocumentCapture(ref, managedFileView)) throw new Error('첨부한 문서가 바뀌었거나 확인되지 않습니다. 첨부를 빼고 다시 첨부해 주세요.');
+  if (!isDocument && managedFileView && (kind !== 'file' || !ref.viewId || ref.path || ref.uri || ref.url
       || managedFileView.fileId !== ref.fileId || managedFileView.draftId !== ref.draftId
       || typeof managedFileView.head !== 'string' || !managedFileView.head
       || !Number.isSafeInteger(managedFileView.revision) || managedFileView.revision < 0
@@ -337,7 +368,9 @@ export async function captureInputSources(sources, adapters, options = {}) {
 
 export function inputSourceLocation(source) {
   if (source?.kind === 'file' && source?.sourceRef?.draftId) return '파일 카드 · 현재 작업사본';
-  return source?.sourceRef?.path || source?.sourceRef?.uri || source?.sourceRef?.url || source?.sourceRef?.viewId || '';
+  if (isDocumentSource(source)) return '파일 카드 · 읽기 전용 문서';
+  // A Canvas element has no address of its own, and the desk's number for it says nothing to a person.
+  return source?.sourceRef?.path || source?.sourceRef?.uri || source?.sourceRef?.url || '';
 }
 
 export const INPUT_CONTEXT_COPY = Object.freeze({
@@ -530,7 +563,7 @@ export function inputSnapshotView(doc, snapshot, opts = {}) {
     ? new Date(snapshot.capturedAt).toLocaleString()
     : '';
   metadata.appendChild(make('p', capturedDate));
-  metadata.appendChild(make('p', sanitizeMetaText(inputSourceLocation(snapshot)), { class: 'egd-input-source-location' }));
+  if (inputSourceLocation(snapshot)) metadata.appendChild(make('p', sanitizeMetaText(inputSourceLocation(snapshot)), { class: 'egd-input-source-location' }));
   metadata.appendChild(make('p', sanitizeMetaText(snapshot?.content?.boundary)));
   if (snapshot?.hash) metadata.appendChild(make('p', INPUT_CONTEXT_COPY.captureChecksum(sanitizeMetaText(snapshot.hash))));
   if (snapshot?.rangeHash) metadata.appendChild(make('p', INPUT_CONTEXT_COPY.rangeChecksum(sanitizeMetaText(snapshot.rangeHash))));
@@ -561,8 +594,6 @@ export const SEND_SCOPE_TEXT = Object.freeze({
   boundary: '고른 자료만 보냅니다. 보이는 화면이나 책상 전체는 보내지 않습니다.',
   changedNote: '바뀌었다는 사실만 알립니다(내용 없음). 다시 붙이면 지금 내용을 보냅니다.',
   attachedChanged: '이전에 보낸 뒤 바뀜 · 이번에 지금 내용을 다시 캡처해 보냅니다',
-  remove: '빼기',
-  add: '다시 붙이기',
 });
 
 export function sourceChangeIndex(response, conversationId) {

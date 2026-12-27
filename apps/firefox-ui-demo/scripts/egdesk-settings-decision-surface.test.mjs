@@ -304,6 +304,7 @@ async function mount({ mode = 'on', configured = true, savedKey = true, provider
         if (sc === 'invalid_key') return reply(422, { code: 'DECISION_KEY_REJECTED', verification: 'invalid_key', error: 'x' });
         if (sc === 'unreachable') return reply(422, { code: 'DECISION_KEY_REJECTED', verification: 'unreachable', error: 'x' });
         if (sc === 'not_replaced') return reply(422, { code: 'DECISION_KEY_NOT_REPLACED', verification: 'no_credit', error: 'x' });
+        if (sc === 'is_openai' || sc === 'is_gemini') return reply(400, { code: `DECISION_KEY_${sc.toUpperCase()}`, error: 'x' });
         if (sc === 'bridge_down') throw Error('down');
       }
       throw Error(`unexpected ${init.method} ${path}`);
@@ -413,6 +414,21 @@ test('provider line: 꺼짐 / 준비됨 / 지금 대체 중, one line, no key va
     assert.ok(!text(card).includes('설정 파일'), 'no hint about changing the main provider')
   }
 })
+test('a Gemini model without the provider block: the settings screen speaks of Gemini, before the status is read of no company', async () => {
+  const m = await mount({ mode: 'on', configured: false, savedKey: false, model: 'gemini-decision-2' })
+  m.openSettings('key')
+  const section = () => q(settingsCard(m), '[data-testid="settings-decision"]')
+  assert.equal(text(q(section(), '.egd-settings-section-title')), '결정 모델'); assert.ok(!/OpenAI|Gemini/.test(text(section())), text(section()))
+  assert.equal(q(section(), '[data-testid="settings-decision-key"]').getAttribute('aria-label'), 'API 키')
+  await drain()
+  assert.equal(text(q(section(), '.egd-settings-section-title')), '결정 모델 · Gemini'); assert.ok(!/OpenAI/.test(text(section())), text(section()))
+  const field = q(section(), '[data-testid="settings-decision-key"]')
+  assert.equal(field.getAttribute('aria-label'), 'Gemini API 키'); assert.equal(field.getAttribute('placeholder'), 'AIza… 또는 AQ.…')
+  m.server.scenario = 'unreachable'; field.value = 'egd-synthetic-new-key-0003-BBBB'
+  q(section(), '[data-testid="settings-decision-save"]').click(); await drain()
+  assert.equal(m.server.posts.at(-1), 'save:egd-synthetic-new-key-0003-BBBB', 'the request is as before')
+  assert.equal(text(q(section(), '[data-testid="settings-decision-result"]')), 'Gemini에 연결하지 못했습니다 · 키를 저장하지 않았습니다.')
+})
 test('Gemini key saved from the screen names its provider; deleting names it in the path; the field is emptied', async () => {
   const m = await mount({ mode: 'on', configured: false, savedKey: false, providers: providerBlock({ state: 'off' }, { gemini: { saved: false, source: null }, openai: { saved: true, source: 'saved' } }) })
   m.openSettings('key'); await drain(); const card = settingsCard(m); m.server.scenario = 'verified'
@@ -455,6 +471,8 @@ test('Z-GEMINI-DUAL-KEY: surface renders dual paid/free slots and tier toggle on
 
   // Save paid key
   const paidInput = q(card, '[data-testid="settings-decision-gemini-key"][data-provider="gemini_paid"]')
+  assert.equal(paidInput.getAttribute('placeholder'), 'AIza… 또는 AQ.…')
+  assert.equal(q(card, '[data-testid="settings-decision-gemini-key"][data-provider="gemini_free"]').getAttribute('placeholder'), 'AIza… 또는 AQ.…')
   paidInput.focus(); paidInput.value = PAID_KEY
   q(card, '[data-testid="settings-decision-gemini-save"][data-provider="gemini_paid"]').click(); await drain()
   assert.equal(m.server.posts.at(-1), `save:${PAID_KEY}:gemini_paid`)
@@ -557,6 +575,23 @@ test('Z-GEMINI-DUAL-KEY-UX-polish: with both geminiTier and providers active, hi
   assert.ok(text(q(card, '[data-testid="settings-decision-gemini-slot"][data-provider="gemini_free"]')).includes('저장됨 (…FREE)'))
 })
 
+test('a key put in the other company\'s field: the answer stands at that field and names the field that takes it', async () => {
+  const m = await mount({
+    mode: 'on', configured: false, savedKey: false, model: 'gemini-decision-2',
+    providers: providerBlock({ state: 'off', reason: null, until: null }, { gemini: { saved: false, source: null }, openai: { saved: false, source: null } }),
+    geminiTier: { tier: 'paid', saved: false, persisted: true, tiers: ['paid', 'free'], keys: { paid: { saved: false, hint: null, source: null }, free: { saved: false, hint: null, source: null } } },
+  })
+  m.openSettings('key'); await drain()
+  const card = settingsCard(m), slot = provider => q(card, `[data-testid="settings-decision-gemini-key"][data-provider="${provider}"]`)
+  m.server.scenario = 'is_openai'; slot('gemini_free').value = 'egd-synthetic-key-0010-SLOT'
+  q(card, '[data-testid="settings-decision-gemini-save"][data-provider="gemini_free"]').click(); await drain()
+  const inline = q(card, '[data-testid="settings-decision-gemini-outcome"][data-provider="gemini_free"]')
+  assert.equal(text(inline), 'OpenAI 키로 보입니다. Gemini에 보내지 않았습니다. 아래 OpenAI 키 칸에 넣어 주세요.'); assert.equal(inline.getAttribute('role'), 'alert')
+  assert.equal(slot('gemini_free').value ?? '', '', 'the key is not left in the field')
+  m.server.scenario = 'is_gemini'; q(card, '[data-testid="settings-decision-key"]').value = 'egd-synthetic-key-0011-LOWR'
+  q(card, '[data-testid="settings-decision-save"]').click(); await drain()
+  assert.equal(text(q(card, '[data-testid="settings-decision-result"]')), 'Gemini 키로 보입니다. OpenAI에 보내지 않았습니다. 위의 Gemini 유료 키나 무료 키 칸에 넣어 주세요.')
+})
 test('Z-GEMINI-KEY-FEEDBACK-UX: inline slot outcome directly below input with no bottom duplicate, active badge, button transition, and inline error', async () => {
   const PAID_KEY = 'egd-synthetic-gemini-paid-key-0008-PAID'
   const FREE_KEY = 'egd-synthetic-gemini-free-key-0008-FREE'
@@ -653,4 +688,66 @@ test('Z-GEMINI-KEY-FEEDBACK-UX: inline slot outcome directly below input with no
   q(card, '[data-testid="settings-decision-save"]').click(); await drain()
   assert.equal(card.querySelectorAll('[data-testid="settings-decision-gemini-outcome"]').length, 0)
   assert.equal(text(q(card, '[data-testid="settings-decision-result"]')), '확인됨')
+})
+
+test('chat choice [계정 설정 열기] focuses the active provider key field (Gemini slot or OpenAI input)', async () => {
+  const emptyTier = tier => ({
+    tier, saved: false, persisted: true, tiers: ['paid', 'free'],
+    keys: { paid: { saved: false, hint: null, source: null }, free: { saved: false, hint: null, source: null } },
+  })
+  const emptyProviders = main => ({
+    main: { provider: main, model: main === 'gemini' ? 'gemini-decision-2' : 'gpt-6-luna' },
+    models: { gemini: 'gemini-decision-2', openai: 'gpt-6-luna' },
+    fallback: { state: 'off', reason: null, until: null },
+    keys: { gemini: { saved: false, source: null }, openai: { saved: false, source: null } },
+  })
+  const openViaChoice = async m => {
+    m.choice.trigger.click()
+    m.choice.panel.querySelectorAll('[data-testid="chat-choice-option"]').forEach((n, i) => { n.value = m.options[i]; n.fire('input') })
+    q(m.choice.panel, '[data-testid="chat-choice-review"]').click(); await drain()
+    q(m.choice.panel, '[data-testid="chat-choice-settings"]').click(); await drain()
+  }
+
+  // 1) Gemini main + dual-slot Gemini tier (paid / free) + providers: focuses active Gemini slot, not lower OpenAI field
+  for (const tier of ['paid', 'free']) {
+    const m = await mount({ mode: 'on', configured: false, savedKey: false, model: 'gemini-decision-2', providers: emptyProviders('gemini'), geminiTier: emptyTier(tier) })
+    await openViaChoice(m)
+    const card = settingsCard(m)
+    const want = q(card, `[data-testid="settings-decision-gemini-key"][data-provider="gemini_${tier}"]`)
+    assert.equal(m.document.activeElement, want, `fresh open focuses gemini_${tier}`)
+    assert.deepEqual(m.notices, [])
+    // When Settings is already open and user focuses elsewhere inside it, opening again moves focus right to gemini_<tier>
+    q(card, '[data-testid="settings-decision-key"]').focus()
+    await openViaChoice(m)
+    assert.equal(m.document.activeElement, q(card, `[data-testid="settings-decision-gemini-key"][data-provider="gemini_${tier}"]`), `already-open focuses gemini_${tier}`)
+  }
+
+  // 2) Gemini main + dual-slot Gemini tier WITHOUT providers (hideLegacySingleKey): focuses active Gemini slot with no error notice
+  {
+    const m = await mount({ mode: 'on', configured: false, savedKey: false, model: 'gemini-decision-2', geminiTier: emptyTier('paid') })
+    await openViaChoice(m)
+    const card = settingsCard(m)
+    assert.equal(m.document.activeElement, q(card, '[data-testid="settings-decision-gemini-key"][data-provider="gemini_paid"]'))
+    assert.deepEqual(m.notices, [])
+  }
+
+  // 3) OpenAI main + dual-slot Gemini tier + providers: focuses lower OpenAI key field, not Gemini
+  {
+    const m = await mount({ mode: 'on', configured: false, savedKey: false, model: 'gpt-6-luna', providers: emptyProviders('openai'), geminiTier: emptyTier('paid') })
+    await openViaChoice(m)
+    const card = settingsCard(m)
+    assert.equal(m.document.activeElement, q(card, '[data-testid="settings-decision-key"]'))
+    assert.deepEqual(m.notices, [])
+  }
+
+  // 4) providers ON without geminiTier (single input + provider radio): switches target to active company and focuses it
+  {
+    const m = await mount({ mode: 'on', configured: false, savedKey: false, model: 'gemini-decision-2', providers: emptyProviders('gemini') })
+    m.openSettings('key', 'openai'); await drain()
+    const card = settingsCard(m)
+    assert.equal(q(card, '[data-testid="settings-decision-key"]').getAttribute('aria-label'), 'OpenAI API 키')
+    await openViaChoice(m)
+    assert.equal(q(card, '[data-testid="settings-decision-key"]').getAttribute('aria-label'), 'Gemini API 키')
+    assert.equal(m.document.activeElement, q(card, '[data-testid="settings-decision-key"]'))
+  }
 })

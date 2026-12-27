@@ -725,7 +725,7 @@ test('popup routes only a live verified opener and preserves identity; unknown o
   f.browser.browsingContext.originAttributes.userContextId = 7;
   const notices = [], calls = [];
   const openWindowInfo = { parent: { top: f.browser.browsingContext }, originAttributes: { userContextId: 7, privateBrowsingId: 0 } };
-  const context = { document: { querySelectorAll: () => [f.card] }, browserIdentityModule: () => Identity,
+  const context = { state: {}, document: { querySelectorAll: () => [f.card] }, browserIdentityModule: () => Identity,
     browserIdentityUsable: f.api.browserIdentityUsable, boardNotice: message => notices.push(message),
     spawnBrowserCard: (url, options) => { calls.push({ url, options }); return { _xulBrowser: {} }; } };
   const api = runInNewContext(`${section('  function browserPopupSource(', '\n  function installPopupCapture()')}\n({ browserPopupSource, spawnBrowserPopup })`, context);
@@ -751,7 +751,7 @@ test('create-only popup calls never load src and openURI uses the verified opene
   f.browser.browsingContext.originAttributes.userContextId = 7;
   const calls = [], info = { parent: { top: f.browser.browsingContext }, originAttributes: { userContextId: 7, privateBrowsingId: 0 } };
   const window = {}, createdContext = { id: 'new-context' };
-  const context = { window, document: { querySelectorAll: () => [f.card] }, console: { warn() {}, error() {} }, TAG: 'test',
+  const context = { state: {}, window, document: { querySelectorAll: () => [f.card] }, console: { warn() {}, error() {} }, TAG: 'test',
     ChromeUtils: { generateQI: () => () => {} }, browserIdentityModule: () => Identity, browserIdentityUsable: f.api.browserIdentityUsable,
     boardNotice() {}, spawnBrowserCard(url, options) { calls.push({ url, options }); return { _xulBrowser: { browsingContext: createdContext } }; } };
   const code = section('  function browserPopupSource(', '\n  // ============ Firefox chrome 정리');
@@ -775,7 +775,7 @@ test('only an explicit external default-context HTTP request may open without an
   const attrs = { userContextId: 0, privateBrowsingId: 0 };
   const principal = { isSystemPrincipal: true, originAttributes: attrs };
   const constants = { OPEN_DEFAULTWINDOW: 0, OPEN_EXTERNAL: 1, OPEN_NO_OPENER: 4, OPEN_NO_REFERRER: 8 };
-  const context = { document: { querySelectorAll: () => [] }, window: {}, Ci: { nsIBrowserDOMWindow: constants }, URL,
+  const context = { state: {}, document: { querySelectorAll: () => [] }, window: {}, Ci: { nsIBrowserDOMWindow: constants }, URL,
     ChromeUtils: { importESModule: () => ({ PrivateBrowsingUtils: { isWindowPrivate: () => isPrivate } }) },
     boardNotice: message => notices.push(message), spawnBrowserCard: (url, options) => { calls.push({ url, options }); return {}; } };
   const api = runInNewContext(`${section('  function browserPopupSource(', '\n  function installPopupCapture()')}\n({ spawnBrowserPopup })`, context);

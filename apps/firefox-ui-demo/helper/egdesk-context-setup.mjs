@@ -3,7 +3,10 @@ import { DecisionError } from './egdesk-decision-client.mjs'
 import { previousReplyInput } from './egdesk-previous-reply.mjs'
 import { choiceQuestion, cleanRecent, compactText, decisionInput, decisionThresholds, predicateQuestion, readChoice, readPredicate, RECENT_ONLY_THIS, sha256Hex, tableOptions, uniqueOptions } from './egdesk-decision-questions.mjs'
 import { graphForAgent } from './egdesk-ontology-agent-scope.mjs'
-import { conflictReadView } from './egdesk-membrain-conflict-read.mjs'
+import { conflictReadView, isReplacedByUpkeep, toldGraph } from './egdesk-membrain-conflict-read.mjs'
+import { correctionRuleOf, correctionsFirst } from './egdesk-membrain-correction-first.mjs'
+import { topicShift } from './egdesk-context-topic-shift.mjs'
+import { ontologyWhenToRead, whenFieldsOf, whenLines } from './egdesk-context-when-to-read.mjs'
 import { createFindRecallCandidatesForQuery, stripSafeKoreanParticle } from './ontology-recall-query.mjs' // conflict-safe recall
 export { stripSafeKoreanParticle }; export const findRecallCandidatesForQuery = createFindRecallCandidatesForQuery(conflictReadView)
 import { AMBIGUITY_HINT_RULE, formatAmbiguityHint, isAmbiguityEntry, ontologyAmbiguityView } from './egdesk-ontology-ambiguity.mjs'
@@ -101,6 +104,8 @@ export function quotedEventTimeMs(quotedEventTime) {
   if (typeof quotedEventTime === 'string' && /^\d{4}-\d{2}-\d{2}(?:T[\d:.]+(?:Z|[+-]\d{2}:\d{2}))?$/.test(quotedEventTime.trim()) && !Number.isNaN(Date.parse(quotedEventTime.trim()))) return Date.parse(quotedEventTime.trim())
   return null // quotedEventTime invalid
 }
+// The first time field that holds a usable time; an empty or malformed one does not hide the next.
+export const quotedEventRecordMs = quotedEventRec => quotedEventTimeMs(quotedEventRec.startedAt) ?? quotedEventTimeMs(quotedEventRec.at) ?? quotedEventTimeMs(quotedEventRec.recordedAt)
 function sanitizeQuotedEvents(quotedEvents) {
   const quotedEventDmId = record(quotedEvents) && quotedEventIdOk(quotedEvents.dmId) ? quotedEvents.dmId.trim() : null
   const quotedEventAllowed = () => { try { return Boolean(quotedEventDmId) && (typeof quotedEvents.allowed === 'function' ? quotedEvents.allowed() === true : quotedEvents.allowed === true) } catch { return false } }
@@ -130,13 +135,13 @@ function sanitizeQuotedEvents(quotedEvents) {
         if (quotedEventRecKind !== quotedEventKind) continue
         if (quotedEventKind === 'execution') {
           if (rawQuotedEventRec.isCurrentState === true || (rawQuotedEventRec.timeSlice === 'present' && rawQuotedEventRec.historicalInterval !== true)) continue
-          const quotedEventRecMs = quotedEventTimeMs(rawQuotedEventRec.startedAt ?? rawQuotedEventRec.at ?? rawQuotedEventRec.recordedAt)
+          const quotedEventRecMs = quotedEventRecordMs(rawQuotedEventRec)
           if (quotedEventBoundaryMs !== null && quotedEventRecMs !== null && quotedEventRecMs > quotedEventBoundaryMs) continue
         }
         const quotedEventRecId = rawQuotedEventRec.id.trim()
         if (quotedEventRecSeen.has(quotedEventRecId) || quotedEventBuckets[quotedEventKind].length >= QUOTED_EVENT_MAX_RECORDS_PER_KIND) continue
         quotedEventRecSeen.add(quotedEventRecId)
-        const quotedEventRecAtMs = quotedEventTimeMs(rawQuotedEventRec.startedAt ?? rawQuotedEventRec.at ?? rawQuotedEventRec.recordedAt)
+        const quotedEventRecAtMs = quotedEventRecordMs(rawQuotedEventRec)
         quotedEventBuckets[quotedEventKind].push({
           id: quotedEventRecId, dmId: quotedEventDmId, eventId: quotedEventId, recordKind: quotedEventKind,
           title: compactText(rawQuotedEventRec.title || quotedEventRecId, 160), summary: compactText(rawQuotedEventRec.summary, 300),
@@ -292,7 +297,9 @@ function normalizeCandidate(raw) {
     loadText: typeof raw.loadText === 'function' ? raw.loadText : null,
     mayRead: typeof raw.mayRead === 'function' ? raw.mayRead : null,
     noteSent: typeof raw.noteSent === 'function' ? raw.noteSent : null,
+    ...(Number.isFinite(raw.changedAt) && raw.changedAt > 0 && raw.changedAt <= 8640000000000000 ? { changedAt: raw.changedAt } : {}), // when the file was last changed; read only beside a correction (correctionRuleOf)
     ...(isAmbiguityEntry(raw.ambiguity) ? { ambiguity: raw.ambiguity } : {}),
+    ...whenFieldsOf(raw), // shown in the list only with topicTwoPass
   }
 }
 
@@ -309,9 +316,10 @@ function normalizeAll(list) {
 // An item the message names exactly is attached whatever its score.
 // ASCII-only terms need 3 characters so 'UI' or 'QA' do not match everything.
 export function mentionedIn(message, candidate) {
-  const haystack = String(message || '').toLowerCase()
+  // Names on disk may hold decomposed Hangul (NFD); typed text is composed. They are the same name.
+  const haystack = String(message || '').normalize('NFC').toLowerCase()
   return [candidate.title, ...candidate.aliases].some(term => {
-    const needle = String(term || '').trim().toLowerCase()
+    const needle = String(term || '').normalize('NFC').trim().toLowerCase()
     const minimum = /^[\x00-\x7f]+$/.test(needle) ? 3 : 2
     return needle.length >= minimum && haystack.includes(needle)
   })
@@ -322,8 +330,8 @@ function forcedReason(message, candidate) {
   return mentionedIn(message, candidate) ? 'mentioned' : null
 }
 
-function catalogLine(candidate, index, prefix = '#') {
-  return `${prefix}${index} | ${candidate.kind} | time=${candidate.timeSlice}${candidate.status ? `/${candidate.status}` : ''} | ${candidate.title}${candidate.summary ? ` | ${candidate.summary}` : ''}`
+function catalogLine(candidate, index, prefix = '#', when = '') {
+  return `${prefix}${index} | ${candidate.kind} | time=${candidate.timeSlice}${candidate.status ? `/${candidate.status}` : ''} | ${candidate.title}${when}${candidate.summary ? ` | ${candidate.summary}` : ''}`
 }
 
 function itemHeader(candidate) {
@@ -339,6 +347,12 @@ const PACKET_HEAD = [
 
 function mayRead(candidate) {
   try { return !candidate.mayRead || candidate.mayRead() === true } catch { return false }
+}
+
+// The first max UTF-16 units, one fewer when the cut would split a surrogate pair.
+function cutText(text, max) {
+  const cut = text.slice(0, max)
+  return cut.length < text.length && /[\ud800-\udbff]$/.test(cut) && /^[\udc00-\udfff]/.test(text.slice(cut.length, cut.length + 1)) ? cut.slice(0, -1) : cut
 }
 
 async function itemText(candidate, itemChars) {
@@ -359,8 +373,9 @@ async function itemText(candidate, itemChars) {
       if (typeof loaded === 'string' && loaded.trim()) { text = loaded; source = 'full' }
     } catch { source = 'summary-after-error' }
   }
-  text = String(text || '').trim()
-  if (text.length > itemChars) { text = `${text.slice(0, itemChars).trimEnd()}\n[…truncated]`; source = `${source}-truncated` }
+  // With no text of its own the title is all the item says; without it the engine would get a bare id.
+  text = String(text || '').trim() || candidate.title
+  if (text.length > itemChars) { text = `${cutText(text, itemChars).trimEnd()}\n[…truncated]`; source = `${source}-truncated` }
   return { text, source }
 }
 
@@ -380,12 +395,17 @@ async function assemble(rows, { maxChars, itemChars }) {
   for (const row of rows) {
     const loaded = await itemText(row.candidate, itemChars)
     if (!loaded) continue
-    const { text, source } = loaded
+    let { text, source } = loaded
     let block = `${itemHeader(row.candidate)}\n${text}`
     if (used + block.length > maxChars) {
       if (row.candidate.mayRead) continue
       if (items.length) break
-      block = block.slice(0, maxChars)
+      // Only the text is cut, and the row says so. With no room for any text nothing was attached.
+      const room = maxChars - (block.length - text.length)
+      text = room > 0 ? cutText(text, room) : ''
+      if (!text) break
+      if (!source.endsWith('-truncated')) source = `${source}-truncated`
+      block = `${itemHeader(row.candidate)}\n${text}`
     }
     used += block.length
     items.push({ ...row, block, blockText: text, textSource: source })
@@ -404,9 +424,10 @@ function selectedSummary(items) {
 // summary of such a file is only "N bytes, date" and a correct summary of its content could never be supported by that. Other items stay catalog text. The class 'files' of the egress gate decides whether the check may read it.
 const draftEvidenceOf = (items, { fileText = false } = {}) => items.map(item => {
   const catalog = [item.candidate.title, item.candidate.summary].filter(Boolean).join(' — ')
+  const correction = item.reason === 'corrected' && typeof item.blockText === 'string' // the person's own words of this conversation: a right answer is not unsupported because an older item says otherwise
   const file = fileText === true && typeof item.candidate.id === 'string' && item.candidate.id.startsWith('workspace:') && /^full/.test(item.textSource ?? '') && typeof item.blockText === 'string' && item.blockText.trim()
   return { id: item.candidate.id, kind: file ? 'file' : item.candidate.kind, time: item.candidate.timeSlice, status: item.candidate.status,
-    source: item.candidate.sourceRef, text: file ? `${catalog}\n${item.blockText}` : catalog, guarded: Boolean(item.candidate.mayRead) }
+    source: item.candidate.sourceRef, text: file || correction ? `${catalog}\n${item.blockText}` : catalog, guarded: Boolean(item.candidate.mayRead) }
 })
 
 const reasonRank = reason => (reason === 'mandatory' ? 0 : reason === 'mentioned' ? 1 : 2)
@@ -438,9 +459,11 @@ function cacheKey(scope, hash) {
  * One decision request: answer_type, time_intent and one relevance predicate
  * per candidate. The catalog is the cached prefix (explicit breakpoint), the
  * message comes after it.
+ * topicTwoPass (switch EGDESK_CONTEXT_TOPIC_TWO_PASS, default off: absent): { heldFor?({ transition, topic }) → Map(item id → delivery key) | null }.
+ * With it the result also has a non-enumerable firstPass, for refineTurnContext (egdesk-context-two-pass.mjs).
  */
 export async function prepareTurnContext({ message, candidates = [], client, thresholds: overrides, maxItems = 8, maxChars = 24000,
-  itemChars = 6000, draftFileText = false, timeoutMs, signal, cacheScope = 'ctx', askedAt = null, speech = null, topic = null, ruleSet = 'default', previousReply = null, ambiguityHint = false, dmQuotedEvent = false, quotedEvents = null } = {}) {
+  itemChars = 6000, draftFileText = false, timeoutMs, signal, cacheScope = 'ctx', askedAt = null, speech = null, topic = null, ruleSet = 'default', previousReply = null, ambiguityHint = false, dmQuotedEvent = false, quotedEvents = null, corrections = null, topicTwoPass = null } = {}) {
   const thresholds = decisionThresholds(overrides)
   if (!client) return skipped('not_configured')
   if (typeof message !== 'string' || !message.trim()) return skipped('no_message')
@@ -467,7 +490,8 @@ export async function prepareTurnContext({ message, candidates = [], client, thr
   const forced = normalized.filter(candidate => forcedReason(message, candidate))
   const rest = normalized.filter(candidate => !forcedReason(message, candidate))
   const list = [...forced, ...rest].slice(0, MAX_CONTEXT_CANDIDATES - extraQuestions.length - topicQuestions.length - quotedEventQuestions.length)
-  const catalog = list.map((candidate, index) => catalogLine(candidate, index)).join('\n')
+  const whens = topicTwoPass ? whenLines(list) : null
+  const catalog = list.map((candidate, index) => catalogLine(candidate, index, '#', whens?.get(candidate))).join('\n')
   const catalogHash = sha256Hex(catalog)
   const questions = [
     choiceQuestion('answer_type', 'What does the person need from this message?', tableOptions(ANSWER_TYPES)),
@@ -543,8 +567,11 @@ export async function prepareTurnContext({ message, candidates = [], client, thr
   if (modeStopped()) return skipped('mode_changed')
   // Other answers in the batch can also reflect its history. Discard all derived
   // scores if the grant/recipient or verified occurrences changed in flight.
-  const topicRoute = cold || (!discardJudgments && topicQuestions.length && privateBatchCurrent() ? liveTopic.plan.resolve(result.answers) : null)
-  if (topicQuestions.length && !topicRoute) { result = emptyJudgments; discardJudgments = true }
+  const batchCurrent = !discardJudgments && topicQuestions.length > 0 && privateBatchCurrent()
+  const topicRoute = cold || (batchCurrent ? liveTopic.plan.resolve(result.answers) : null)
+  // topicTwoPass: a batch that is still authorized but names no topic is not a withdrawn one, so only the topic is left out. The result keeps the guards of a private batch.
+  const topicUnresolved = Boolean(topicTwoPass && batchCurrent && !topicRoute)
+  if (topicQuestions.length && !topicRoute && !topicUnresolved) { result = emptyJudgments; discardJudgments = true }
   const independentFile = row => row.reason === 'mandatory' && row.candidate.mayRead &&
     (row.candidate.id === 'memory-lookup:0' || /^memory-selection:[0-9]+$/.test(row.candidate.id))
   const answerType = readChoice(result.answers, 'answer_type', { minConfidence: thresholds.choice })
@@ -565,16 +592,21 @@ export async function prepareTurnContext({ message, candidates = [], client, thr
   const quotedEventResolved = quotedEventPlan && !discardJudgments ? resolveQuotedEventPlan(quotedEventPlan, result.answers, thresholds, quotedEventPlan.allowed(), quotedEventRevokedBeforeSend) : null
   // A name the person typed or an item the app pinned is a local fact, not a judgment of a private batch.
   // Without a guard of its own it survives a discarded topic batch; a guarded row keeps only its own authority.
-  const locallyForced = row => (row.reason === 'mandatory' || row.reason === 'mentioned') && !row.candidate.mayRead
+  const locallyForced = row => (row.reason === 'mandatory' || row.reason === 'mentioned' || row.reason === 'corrected') && !row.candidate.mayRead
   const quotedEventPresentDropped = quotedEventResolved?.excludePresent ? scored.filter(row => row.reason && row.candidate.timeSlice === 'present').map(row => ({ id: row.candidate.id, reason: 'present_excluded_for_quoted_event' })) : []
-  const eligible = [...(quotedEventResolved?.active ? quotedEventResolved.selectedRows : []), ...scored.filter(row => row.reason && (!quotedEventResolved?.excludePresent || row.candidate.timeSlice !== 'present') && (!discardJudgments || independentFile(row) || locallyForced(row)))]
-    .sort((a, b) => (a.quotedEventRecord ? 0 : 1) - (b.quotedEventRecord ? 0 : 1) || reasonRank(a.reason) - reasonRank(b.reason) || (b.probability ?? 0) - (a.probability ?? 0))
-  const chosen = eligible.slice(0, Math.max(1, maxItems))
+  const correctionEligible = [...(quotedEventResolved?.active ? quotedEventResolved.selectedRows : []), ...scored.filter(row => row.reason && (!quotedEventResolved?.excludePresent || row.candidate.timeSlice !== 'present') && (!discardJudgments || independentFile(row) || locallyForced(row)))]
+    .sort((a, b) => (a.quotedEventRecord ? 0 : 1) - (b.quotedEventRecord ? 0 : 1) || reasonRank(a.reason) - reasonRank(b.reason) || (topicTwoPass ? Number(b.candidate.guidance === true) - Number(a.candidate.guidance === true) : 0) || (b.probability ?? 0) - (a.probability ?? 0))
+  // Flag EGDESK_MEMBRAIN_CORRECTION_FIRST (the host passes corrections only while it is on): what the person corrected in this conversation goes before every other row.
+  const { rows: eligible, correction } = correctionsFirst(corrections, correctionEligible, normalized, normalizeCandidate)
+  if (correction) receipt.corrected = correction
+  const { rule: topicRule, held, rows: wanted } = topicTwoPass && !discardJudgments
+    ? await topicShift(topicTwoPass, { route: topicRoute, rows: eligible, keyOf: item => contextDeliveryKey(item, { itemChars }) }) : { rule: '', held: 0, rows: eligible }
+  const chosen = wanted.slice(0, Math.max(1, maxItems))
   const items = await assemble(chosen, { maxChars, itemChars })
   const quotedEventResolution = quotedEventResolved ? finalizeQuotedEventResolution(quotedEventResolved, items) : null
   // Selected-but-not-attached rows are reported by id and fixed reason only, never by text.
   const kept = new Set(items.map(item => item.candidate.id))
-  const dropped = [...quotedEventPresentDropped, ...eligible.slice(chosen.length).map(row => ({ id: row.candidate.id, reason: 'over_item_limit' })),
+  const dropped = [...quotedEventPresentDropped, ...wanted.slice(chosen.length).map(row => ({ id: row.candidate.id, reason: 'over_item_limit' })),
     ...chosen.filter(row => !kept.has(row.candidate.id)).map(row => ({ id: row.candidate.id, reason: 'unreadable_or_over_budget' }))]
   const guarded = items.filter(item => item.candidate.mayRead)
   const anchor = Number.isSafeInteger(askedAt) && askedAt >= 0 && askedAt <= 8640000000000000 ? new Date(askedAt) : null
@@ -587,12 +619,14 @@ export async function prepareTurnContext({ message, candidates = [], client, thr
   const ambiguityRuleOf = list => { const block = ambiguityHint === true ? formatAmbiguityHint(list.map(item => item.candidate.ambiguity).filter(Boolean)) : ''; return block ? `\n\n${block}` : '' }
   // These exact mandatory file rows were identified by local authority alone. They
   // remain useful if a topic grant changes after scoring or during native resume.
-  const fileItems = items.filter(item => independentFile(item) || locallyForced(item))
+  const localRow = row => independentFile(row) || locallyForced(row)
+  // An item left out because the engine holds it goes back in here: this packet carries no word about the topic, so the engine may have been told to set that copy aside.
+  const fileItems = held ? await assemble(eligible.filter(localRow).slice(0, Math.max(1, maxItems)), { maxChars, itemChars }) : items.filter(localRow)
   const withoutTopic = () => {
     const safe = fileItems.filter(item => mayRead(item.candidate))
     if (!safe.length) return skipped('evidence_unavailable')
     return { status: 'ready', selected: selectedSummary(safe), receipt: null, privateTopicBatch: true,
-      extraContext: { [DECISION_CONTEXT_KEY]: [PACKET_HEAD + evidenceRule + ambiguityRuleOf(safe), ...safe.map(item => item.block)].join('\n\n') },
+      extraContext: { [DECISION_CONTEXT_KEY]: [PACKET_HEAD + evidenceRule + ambiguityRuleOf(safe) + correctionRuleOf(safe), ...safe.map(item => item.block)].join('\n\n') },
       mayDispatch: () => safe.every(item => mayRead(item.candidate)),
       noteSent: () => { for (const item of safe) { try { item.candidate.noteSent?.() } catch {} } } }
   }
@@ -603,7 +637,7 @@ export async function prepareTurnContext({ message, candidates = [], client, thr
     if (!safe.length) return skipped('evidence_unavailable')
     const guardedSafe = safe.filter(item => item.candidate.mayRead)
     return { status: 'ready', selected: selectedSummary(safe), receipt: null, draftEvidence: draftEvidenceOf(safe, { fileText: draftFileText }),
-      extraContext: { [DECISION_CONTEXT_KEY]: [PACKET_HEAD + evidenceRule + ambiguityRuleOf(safe), ...safe.map(item => item.block)].join('\n\n') },
+      extraContext: { [DECISION_CONTEXT_KEY]: [PACKET_HEAD + evidenceRule + ambiguityRuleOf(safe) + correctionRuleOf(safe), ...safe.map(item => item.block)].join('\n\n') },
       ...(guardedSafe.length ? { mayDispatch: () => guardedSafe.every(item => mayRead(item.candidate)),
         noteSent: () => { for (const item of guardedSafe) { try { item.candidate.noteSent?.() } catch {} } } } : {}) }
   }
@@ -625,7 +659,7 @@ export async function prepareTurnContext({ message, candidates = [], client, thr
     interpretations, segments: labelsOnTurn ? speech.segments : [], design: withSpeech ? speechDesignFamily(speech.design) : 'axes', topicRoute, topicQuestions: topicQuestions.length, candidates: list.length, discarded: discardJudgments })
   const ambiguityRule = ambiguityRuleOf(items)
   const quotedEventRule = quotedEventResolution ? formatQuotedEventRule(quotedEventResolution) : ''
-  const parts = items.length || withSpeech || quotedEventRule ? [PACKET_HEAD + evidenceRule + speechRule + ambiguityRule + quotedEventRule, ...items.map(item => item.block)] : []
+  const parts = items.length || withSpeech || quotedEventRule || topicRule ? [PACKET_HEAD + evidenceRule + speechRule + ambiguityRule + quotedEventRule + correctionRuleOf(items) + topicRule, ...items.map(item => item.block)] : []
   if (topicRoute?.packet) parts.push(topicRoute.packet)
   const packet = parts.join('\n\n') || null
   const status = packet ? 'ready' : 'empty'
@@ -654,12 +688,16 @@ export async function prepareTurnContext({ message, candidates = [], client, thr
       selected: items.map(item => ({ id: item.candidate.id, timeSlice: item.candidate.timeSlice, probability: item.probability,
         reason: item.reason, textSource: item.textSource })),
       unknown: scored.filter(row => row.unknown).map(row => row.candidate.id),
+      ...(topicUnresolved ? { topicUnresolved: true } : {}), ...(held ? { pruned: { held } } : {}), // a count only, never ids
       ...(dropped.length ? { dropped } : {}), ...(speechTrace ? { speech: speechTrace } : {}), ...(quotedEventResolution ? { quotedEvent: { status: quotedEventResolution.status, reason: quotedEventResolution.reason, eventId: quotedEventResolution.eventId, basis: quotedEventResolution.basis, counts: { plan: quotedEventResolution.evidence.plan.length, report: quotedEventResolution.evidence.report.length, execution: quotedEventResolution.evidence.execution.length }, substitutedCurrentState: quotedEventResolution.substitutedCurrentState } } : {}) },
   }
   // What each unguarded attached item was sent as (contextDeliveryKey of the same item): the host's receipt of what the model now holds.
   // Non-enumerable and process-local: never copied into a receipt, a trace or history.
   Object.defineProperty(ready, 'deliveredKeys', { value: new Map(items.filter(item => !item.candidate.mayRead && item.block === `${itemHeader(item.candidate)}\n${item.blockText}`)
     .map(item => [item.candidate.id, sha256Hex(item.block)])), enumerable: false })
+  // What a second choice starts from (egdesk-context-two-pass.mjs); process-local like the map above, and absent without the switch.
+  if (topicTwoPass) Object.defineProperty(ready, 'firstPass', { value: { rows: scored.slice(0, list.length), result, questions: questions.map(question => question.name).join(), rules: rulesFor(ruleSet),
+    previousReply: previousReplyInput(previousReply), authorizeDispatch: topicQuestions.length ? recipient => privateBatchCurrent() && liveTopic.authorizeDispatch(recipient) : null } })
   return ready
 }
 
@@ -801,7 +839,7 @@ export async function judgeBranchSave({ message, answerText, client, thresholds:
   if (!client) return { status: 'skipped', offer: false, probability: null }
   try {
     const result = await client.decide({
-      input: `Message:\n${String(message || '').slice(0, 4000)}\n\nAnswer:\n${String(answerText || '').slice(0, 12000)}`,
+      input: `Message:\n${cutText(String(message || ''), 4000)}\n\nAnswer:\n${cutText(String(answerText || ''), 12000)}`,
       questions: [predicateQuestion('keep_branch', 'Does the answer lay out a distinct what-if branch the person may want to keep and revisit later?')],
       timeoutMs, signal,
     })
@@ -969,12 +1007,15 @@ export function snapshotPartsSummary(graph, snapshotId) {
   return labels.length ? oneLine(`Snapshot holds: ${labels.join(', ')}`, SNAPSHOT_PARTS_SUMMARY_MAX) : ''
 }
 const SNAPSHOT_DOC_TYPES = ['snapshot', 'composite_snapshot']
-export function candidatesFromOntologyGraph(rawGraph, { selfSkip = false, agentScope = null, snapshotParts = false, conflictRead = false, ambiguityHint = false } = {}) {
+export function candidatesFromOntologyGraph(rawGraph, { selfSkip = false, agentScope = null, snapshotParts = false, conflictRead = false, ambiguityHint = false, whenToRead = false } = {}) {
   const graph = graphForAgent(rawGraph, typeof agentScope?.agentProfileId === 'string' ? agentScope.agentProfileId : null)
-  // Round o (lane CONFLICTREAD, flag EGDESK_MEMBRAIN_CONFLICT): superseded facts are left out, contradicting facts carry a disagreement note (CONFLICT_READ_JS below the function); flag off: untouched.
+  // Memories the upkeep put away, and with excludeExpired (flag EGDESK_MEMORY_UPKEEP) those whose date has passed, are left out. arguments[1] hands on every option as given, also one that is only added to the list above later: candidatesFromOntologyGraph(graph, {...}).
+  const told = toldGraph(rawGraph, arguments[1]); if (told !== rawGraph) return candidatesFromOntologyGraph(told, { ...arguments[1] })
+  // Round o (lane CONFLICTREAD, flag EGDESK_MEMBRAIN_CONFLICT): superseded facts are left out (with EGDESK_MEMBRAIN_CORRECTED_VALUES they are told as what the current value was before), contradicting facts carry a disagreement note (CONFLICT_READ_JS below the function); flag off: untouched.
   const conflictView = conflictRead === true ? conflictReadView(graph) : null
   // Flag EGDESK_AMBIGUITY_HINT (default off): attach structural multi-candidate ontology info to candidates; flag off: untouched.
   const ambiguityView = ambiguityHint === true ? ontologyAmbiguityView(graph) : null
+  const whenOf = whenToRead === true ? ontologyWhenToRead(graph) : () => ({}) // switch EGDESK_CONTEXT_TOPIC_TWO_PASS (default off)
   const out = []
   // Edges are kept as typed links (they used to be dropped). They only point between candidates that exist.
   const linksOf = new Map()
@@ -992,12 +1033,12 @@ export function candidatesFromOntologyGraph(rawGraph, { selfSkip = false, agentS
       timeSlice: ONTOLOGY_SLICES[snapshot.timeSlice] || 'unknown', status: typeof snapshot.status === 'string' ? snapshot.status : null,
       branchId: snapshot.snapshotId, sourceRef: typeof snapshot.sourcePath === 'string' ? snapshot.sourcePath : null,
       ...(ambiguityView?.byCandidateId.has(`ontology-snapshot:${snapshot.snapshotId}`) ? { ambiguity: ambiguityView.byCandidateId.get(`ontology-snapshot:${snapshot.snapshotId}`) } : {}),
-      ...(partsText ? { loadText: () => partsText } : {}) })
+      ...(partsText ? { loadText: () => partsText } : {}), ...whenOf(snapshot) })
   }
   for (const node of Array.isArray(graph?.nodes) ? graph.nodes : []) {
     if (!record(node) || typeof node.id !== 'string') continue
     if (selfSkip && isOntologySelfDescription(node)) continue
-    if (conflictView?.hidden.has(node.id)) continue
+    if (conflictView ? conflictView.hidden.has(node.id) : isReplacedByUpkeep(node)) continue
     if (typeof node.snapshotId === 'string') addLink(`ontology:${node.id}`, 'same_task', `ontology-snapshot:${node.snapshotId}`)
     let body = typeof node.body === 'string' && node.body.trim() ? node.body : null
     let summary = typeof node.summary === 'string' ? node.summary : ''
@@ -1009,6 +1050,8 @@ export function candidatesFromOntologyGraph(rawGraph, { selfSkip = false, agentS
         summary = [summary, partsSummary].filter(Boolean).join(' | ')
       }
     }
+    const beforeConflict = conflictView?.former.get(node.id) // the value it replaced is told here as what it was before, never as an item of its own
+    if (beforeConflict) { body = `${body ?? summary}\n\n${beforeConflict.text}`; summary = [summary, beforeConflict.summary].filter(Boolean).join(' | ') }
     const disagreement = conflictView?.notes.get(node.id)
     if (disagreement) { body = `${body ?? ''}${body ? '\n\n' : ''}${disagreement}`; summary = [summary, 'Disagreement: contradicting recorded facts, see text'].filter(Boolean).join(' | ') }
     out.push({ id: `ontology:${node.id}`, kind: node.timeSlice ? 'timeline' : 'document', title: node.label || node.id,
@@ -1022,7 +1065,7 @@ export function candidatesFromOntologyGraph(rawGraph, { selfSkip = false, agentS
       aliases: conflictReadView.dedupeAliases(node),
       sourceRef: typeof node.path === 'string' ? node.path : null,
       ...(ambiguityView?.byCandidateId.has(`ontology:${node.id}`) ? { ambiguity: ambiguityView.byCandidateId.get(`ontology:${node.id}`) } : {}),
-      ...(body ? { loadText: () => body } : {}) })
+      ...(body ? { loadText: () => body } : {}), ...whenOf(node) })
   }
   const known = new Set(out.map(c => c.id))
   for (const c of out) {

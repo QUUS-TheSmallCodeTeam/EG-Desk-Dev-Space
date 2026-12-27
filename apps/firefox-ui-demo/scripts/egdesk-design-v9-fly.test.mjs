@@ -23,7 +23,7 @@ const BEGIN = '/* EGD-DESIGN-V9-FLY-BEGIN */', END = '/* EGD-DESIGN-V9-FLY-END *
 const JS_BEGIN = '  // EGD-DESIGN-V9-FLY-JS-BEGIN', JS_END = '  // EGD-DESIGN-V9-FLY-JS-END\n';
 const HOOK_JOIN = "    if (typeof flyFxBoard === 'function') flyFxBoard(view, target, 'join'); // V9-FLY: a token flies from the head to the Board's rail entry (look on only)\n";
 const HOOK_LEAVE = "    if (typeof flyFxBoard === 'function') flyFxBoard(view, owner, 'leave'); // V9-FLY: a token flies from the Board's rail entry back to the head (look on only)\n";
-const HOOK_RECEIPT = "            if (receiptBlock && typeof flyFxReceipt === 'function') flyFxReceipt(receiptBlock, message.conversationId, message.answerId); // V9-FLY: a new automatic record sends a dot to where the memory is read (look on only)\n";
+const HOOK_RECEIPT = "              if (receiptBlock && typeof flyFxReceipt === 'function') flyFxReceipt(receiptBlock, message.conversationId, message.answerId); // V9-FLY: a new automatic record sends a dot to where the memory is read (look on only)\n";
 const begin = css.indexOf(BEGIN), end = css.indexOf(END);
 const block = css.slice(begin, end + END.length);
 const bare = block.replace(/\/\*[\s\S]*?\*\//g, '');
@@ -251,11 +251,14 @@ test('off identity (static): outside the marked ranges and hook lines the lane e
   assert.equal(undoneAddRemove, range(baseJs, A, B));
   // the lines around the receipt hook
   // W7 can supply the receipt block that FLY animates, so it must run immediately before FLY.
-  const worldReceipt = "            if (typeof drawOntologyWorldLoopReceipt === 'function' && ontologyWorldLoopOn()) receiptBlock = drawOntologyWorldLoopReceipt({ activeThread, message, messageStack, receiptBlock, after: answerFold?.parentNode === messageStack ? answerFold : messageLine, run: (messageRunKey && lastAnswerOfRun.get(messageRunKey) === message.id ? runsByKey.get(messageRunKey) : null) || codexRuns(activeThread).find(item => item.answerId === message.answerId && item.runId === message.runId && item.conversationId === message.conversationId) || null }); // EGDESK_ONTOLOGY_WORLD_LOOP (default off)\n";
+  const worldReceipt = "              if (typeof drawOntologyWorldLoopReceipt === 'function' && ontologyWorldLoopOn()) receiptBlock = drawOntologyWorldLoopReceipt({ activeThread: thread, message, messageStack, receiptBlock, after: answerFold?.parentNode === messageStack ? answerFold : messageLine, run: (messageRunKey && lastAnswerOfRun.get(messageRunKey) === message.id ? runsByKey.get(messageRunKey) : null) || roomRuns.find(item => item.answerId === message.answerId && item.runId === message.runId && item.conversationId === message.conversationId) || null }); // EGDESK_ONTOLOGY_WORLD_LOOP (default off)\n";
   assert.ok(js.includes(worldReceipt + HOOK_RECEIPT));
-  const lane = js.replace(worldReceipt, '');
+  // What went with a message is named under it (buildSentInputs), where one button opened its record.
+  const sentInputs = "              if (whatWentWith(message).length) messageStack.insertBefore(buildSentInputs(thread, message), messageLine?.parentNode === messageStack ? messageLine.nextSibling : null);\n";
+  assert.ok(js.includes(sentInputs));
+  const lane = js.replace(worldReceipt, '').replace(sentInputs, "              if (message.inputReferences?.length) messageStack.appendChild(el('button', {\n");
   const at = lane.indexOf(HOOK_RECEIPT), prev = lane.lastIndexOf('\n', at - 2) + 1, next = lane.indexOf('\n', at + HOOK_RECEIPT.length) + 1;
-  assert.ok(baseJs.includes(lane.slice(prev, at) + lane.slice(at + HOOK_RECEIPT.length, next)), 'the two lines around the hook are neighbours in the base');
+  assert.ok(baseJs.includes((lane.slice(prev, at) + lane.slice(at + HOOK_RECEIPT.length, next)).replace(/^  /gm, '')), 'the two lines around the hook are neighbours in the base');
   // the JS section: the lines right before and right after it are neighbours in the base
   const sAt = js.indexOf(JS_BEGIN), sEnd = js.indexOf(JS_END) + JS_END.length;
   const before = js.slice(js.lastIndexOf('\n', sAt - 2) + 1, sAt), after = js.slice(sEnd, js.indexOf('\n', sEnd) + 1);
@@ -264,13 +267,13 @@ test('off identity (static): outside the marked ranges and hook lines the lane e
   const cut = css.slice(0, begin) + css.slice(end + END.length).replace(/^\n\n/, '');
   const tail = src => src.slice(src.indexOf(REVEAL), src.indexOf(LOOK_END) + LOOK_END.length);
   assert.ok(cut.includes(REVEAL));
-  assert.match(css.slice(end + END.length, css.indexOf(REVEAL)), /^\n\n(?:\/\* EGD-DESIGN-V9-([A-Z0-9]+)-BEGIN \*\/[\s\S]*?\/\* EGD-DESIGN-V9-\1-END \*\/\n\n)*$/, 'between the block and REVEAL stand only whole marked blocks of later lanes');
+  assert.match(css.slice(end + END.length, css.indexOf(REVEAL)), /^\n\n(?:\/\* EGD-DESIGN-V9-([A-Z0-9-]+)-BEGIN \*\/[\s\S]*?\/\* EGD-DESIGN-V9-\1-END \*\/\n\n)*$/, 'between the block and REVEAL stand only whole marked blocks of later lanes');
   // Whole marked V9 blocks of later lanes may stand between the end of REVEAL and the end of the look: in round 20261215 7eee4b06 wrapped the desk
   // tail (ef61f2f7, 165ce191) as DESKTAIL and moved the recording camera block in as RECCAM, and the CSS position rule puts each new lane block right
   // before the end of the look. They are taken out by name before the comparison, as the boardrow test does for its range: a name the base look range
   // already has stays in, so every other byte from REVEAL to the end of the look must still be the base text.
-  const baseNames = new Set([...tail(baseCss).matchAll(/\/\* EGD-DESIGN-V9-([A-Z0-9]+)-BEGIN \*\//g)].map(m => m[1]));
-  const dropLater = text => text.replace(/\/\* EGD-DESIGN-V9-([A-Z0-9]+)-BEGIN \*\/[\s\S]*?\/\* EGD-DESIGN-V9-\1-END \*\/\n\n/g, (all, name) => baseNames.has(name) ? all : '');
+  const baseNames = new Set([...tail(baseCss).matchAll(/\/\* EGD-DESIGN-V9-([A-Z0-9-]+)-BEGIN \*\//g)].map(m => m[1]));
+  const dropLater = text => text.replace(/\/\* EGD-DESIGN-V9-([A-Z0-9-]+)-BEGIN \*\/[\s\S]*?\/\* EGD-DESIGN-V9-\1-END \*\/\n\n/g, (all, name) => baseNames.has(name) ? all : '');
   assert.equal(dropLater(tail(cut)), tail(baseCss), 'REVEAL to the end of the look is the base text');
 });
 

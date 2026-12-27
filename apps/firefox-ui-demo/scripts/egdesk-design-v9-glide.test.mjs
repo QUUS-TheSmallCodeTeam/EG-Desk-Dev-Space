@@ -208,7 +208,7 @@ test('only the explicit arranging actions call it, each right before it writes t
     assert.match(rest, /^\s+for \(const item of (items|result\.placements|result\.rects)\) \{\n\s+const node = document\.getElementById\(item\.id\);\n[^\n]*\n\s+applyPersistentEntityGeometry\(node, /, `${name}: the write follows the call`);
   }
   // '겹침 없이 정리' in the placement menu is that action; '그룹으로 묶기' and '그룹 해제' change no coordinate, so nothing moves and nothing is marked.
-  assert.match(js, /'placement-arrange', arrangeSelection, count < 1\),/);
+  assert.match(js, /'placement-arrange', arrangeSelection\) : null,/);
   const groups = cutOf(js, '    const saveGroupEdit = (before, result, label) => {', '    const openGroupEditor = ');
   assert.doesNotMatch(groups, /applyPersistentEntityGeometry|glide/);
   // The size dialog changes width/height: only the move mode glides.
@@ -249,7 +249,10 @@ test('off-identity: without the section and the three call lines the touched fun
     return body.replace(physics, '');
   };
   for (const [name, [start, endMark]] of Object.entries(SITES)) {
-    const body = cutOf(js, start, endMark).replace(HOOKS[name], '');
+    // bc1148374: a notice that only says nothing had to move leaves by itself. That one call is put back to the base call (asserted present).
+    const DONE = "boardDoneNotice('선택한 창은 이미 겹침 없이 놓여 있습니다.');", raw = cutOf(js, start, endMark).replace(HOOKS[name], '');
+    assert.equal(raw.includes(DONE), name === 'arrange', name);
+    const body = raw.replace(DONE, DONE.replace('boardDoneNotice', 'boardNotice'));
     const normalized = name === 'move'
       ? body.replace(
         "move ? '캔버스 px. 입력한 값 그대로 놓고, 그룹이면 함께 움직입니다.' : '캔버스 px. 카드의 최소 크기보다 작게는 줄지 않습니다.');",
@@ -315,10 +318,107 @@ test('off-identity: without the section and the three call lines the touched fun
     assert.ok(body.split(KBRESIZE_KEY_HOOK).length === 2, 'the KBRESIZE lane edit of the key guard is there, once');
     return body.replace(KBRESIZE_KEY_HOOK, '');
   };
+  // applyGestureSnap's range also carries round 20261220 lane/bar edits (5395c78b8, 3706401b3): Option 1 visible title handoff,
+  // press-only z-index snap guard (hasMoved), pointercancel cancel path, and dragSnap willInterceptDrop pre-commit cancel.
+  // Each exact string is asserted present once (and replaced base text absent where swapped); the rest stays byte-identical.
+  const BAR_HAS_MOVED_GUARD = "      // 임시 이름: 누르기 직후 포커스 z-index 변경만으로 스냅·Undo 가 발생하지 않게 실제 좌표/크기 변화를 먼저 확인한다.\n"
+    + "      if (g.mode === 'move' && !g.hasMoved) {\n"
+    + "        const moved = Math.abs(raw.x - g.start.x) > 0.01\n"
+    + "          || Math.abs(raw.y - g.start.y) > 0.01\n"
+    + "          || Math.abs(raw.width - g.start.width) > 0.01\n"
+    + "          || Math.abs(raw.height - g.start.height) > 0.01;\n"
+    + "        if (!moved) {\n"
+    + "          gestureObserver.takeRecords();\n"
+    + "          return;\n"
+    + "        }\n"
+    + "        g.hasMoved = true;\n"
+    + "      }\n";
+  const BAR_HAS_MOVED_FIELD = "        card, mode, edges, free, start, members, applying: false, hasMoved: false, minSize: minCardSize(card),\n";
+  const BAR_HAS_MOVED_FIELD_BASE = "        card, mode, edges, free, start, members, applying: false, minSize: minCardSize(card),\n";
+  const BAR_END_CANCEL_INTERCEPT = "      const cancelled = ev?.type === 'pointercancel';\n"
+    + "      if (cancelled || (g.mode === 'move' && ev && ev.type !== 'blur' && state.dragSnap?.willInterceptDrop?.(ev))) {\n"
+    + "        gestureObserver.takeRecords?.();\n"
+    + "        gesture = null;\n"
+    + "        gestureObserver.disconnect();\n"
+    + "        if (cancelled) {\n"
+    + "          try { g.card?._egdCancelDrag?.(); } catch {}\n"
+    + "        }\n"
+    + "        for (const { node, start } of [{ node: g.card, start: g.start }, ...g.members, ...(g.shapeRide?.shapes || [])]) {\n"
+    + "          if (!node?.isConnected || !start) continue;\n"
+    + "          const { x, y, width, height } = start;\n"
+    + "          applyPersistentEntityGeometry(node, g.mode === 'resize' ? { x, y, width, height } : { x, y });\n"
+    + "        }\n"
+    + "        g.step.cancel();\n"
+    + "        fadeGuides();\n"
+    + "        scheduleGroupFrames();\n"
+    + "        return;\n"
+    + "      }\n";
+  const BAR_OPT1_HEADER = "        const chromeOn = typeof cardChromeLayerOn === 'function' && cardChromeLayerOn();\n"
+    + "        const opt1Title = chromeOn && Boolean((typeof cardChromeLayerModule !== 'undefined' ? cardChromeLayerModule : null)?.isOption1VisibleTitleTarget?.(ev.target, document));\n"
+    + "        if (chromeOn && !opt1Title) return; // Lane P1 (임시 이름): move starts only on Layer 2 chrome handle (or Option 1 visible title)\n";
+  const BAR_ALT_GUARD = "      if (gesture.mode === 'move' && !gesture.hasMoved) return;\n";
+  const BAR_POINTERCANCEL_REG = "    const onPointerCancelGesture = ev => endGesture(ev);\n"
+    + "    for (const type of ['pointerup', 'mouseup']) window.addEventListener(type, endGesture, true);\n"
+    + "    window.addEventListener('pointercancel', onPointerCancelGesture, true);\n";
+  const BAR_POINTERCANCEL_REG_BASE = "    for (const type of ['pointerup', 'pointercancel', 'mouseup']) window.addEventListener(type, endGesture, true);\n";
+  const withBaseBar = body => {
+    // Removing a permitted block must not mask moving it across a state transition.
+    assert.ok(body.includes("      const raw = rectOf(g.card);\n      if (!raw) return;\n" + BAR_HAS_MOVED_GUARD));
+    assert.ok(body.includes("      gesture = {\n" + BAR_HAS_MOVED_FIELD));
+    assert.ok(body.includes("    const endGesture = ev => {\n      const g = gesture;\n      if (!g) return;\n" + BAR_END_CANCEL_INTERCEPT));
+    assert.ok(body.includes("      if (header && card.contains(header)) {\n" + BAR_OPT1_HEADER));
+    assert.ok(body.includes("      gesture.free = ev.type === 'keydown';\n" + BAR_ALT_GUARD));
+    assert.ok(body.includes("    window.addEventListener('keyup', onAltKey, true);\n" + BAR_POINTERCANCEL_REG));
+    assert.ok(body.split(BAR_HAS_MOVED_GUARD).length === 2, 'the bar hasMoved snap guard is there, once (3706401b3)');
+    assert.ok(body.split(BAR_HAS_MOVED_FIELD).length === 2 && !body.includes(BAR_HAS_MOVED_FIELD_BASE), 'the bar hasMoved field is there, once (3706401b3)');
+    assert.ok(body.split(BAR_END_CANCEL_INTERCEPT).length === 2, 'the bar pointercancel/willInterceptDrop guard is there, once (3706401b3)');
+    assert.ok(body.split(BAR_OPT1_HEADER).length === 2 && !body.includes(CHROME_HEADER), 'the bar Option 1 visible title guard is there, once (5395c78b8)');
+    assert.ok(body.split(BAR_ALT_GUARD).length === 2, 'the bar Alt hasMoved guard is there, once (3706401b3)');
+    assert.ok(body.split(BAR_POINTERCANCEL_REG).length === 2 && !body.includes(BAR_POINTERCANCEL_REG_BASE), 'the bar pointercancel listener split is there, once (3706401b3)');
+    return body
+      .replace(BAR_HAS_MOVED_GUARD, '')
+      .replace(BAR_HAS_MOVED_FIELD, BAR_HAS_MOVED_FIELD_BASE)
+      .replace(BAR_END_CANCEL_INTERCEPT, '')
+      .replace(BAR_OPT1_HEADER, CHROME_HEADER)
+      .replace(BAR_ALT_GUARD, '')
+      .replace(BAR_POINTERCANCEL_REG, BAR_POINTERCANCEL_REG_BASE);
+  };
+  // applyGestureSnap's range also carries round 20261223 (ba9eaf2b6): a card moved with the mouse takes the focus without the ring of the keys.
+  // Put back to the base text by its exact text (asserted present, once); the rest stays the base's, byte for byte.
+  const MOUSE_FOCUS = "      if (recorded && ev && ev.type !== 'blur') focusViewBar(g.card, { focusVisible: false });\n";
+  const MOUSE_FOCUS_BASE = "      if (recorded && ev && ev.type !== 'blur') focusViewBar(g.card);\n";
+  const withBaseMouseFocus = body => {
+    assert.ok(body.split(MOUSE_FOCUS).length === 2 && !body.includes(MOUSE_FOCUS_BASE), 'the focus without a ring after a mouse move is there, once (ba9eaf2b6)');
+    return body.replace(MOUSE_FOCUS, MOUSE_FOCUS_BASE);
+  };
+  // applyGestureSnap's range also carries round 20261224 (f77638ede): Shift+F10 or the menu key opens the menu of the chosen card's bar, the
+  // keyboard way to '대화에 첨부'. Taken out by its exact text at its exact place (asserted present, once); the rest stays the base's, byte for byte.
+  const MENU_KEY = "      // The menu of a card's bar from the keyboard, as a right click opens it: for the bar in focus, or for the chosen card while nothing else is.\n"
+    + "      if (!ev.defaultPrevented && (ev.key === 'ContextMenu' || (ev.key === 'F10' && ev.shiftKey && !ev.metaKey && !ev.ctrlKey && !ev.altKey))) {\n"
+    + "        const chosen = header?.matches?.(MOVE_KEY_TARGET_SELECTOR) ? cardOf(header)\n"
+    + "          : header === document.documentElement || header === document.body ? document.getElementById(state.activeEntityId || '') : null;\n"
+    + "        if (chosen?.classList.contains('egd-canvas-card') && chosen.parentNode === layer && !isCardFullscreen(chosen)) {\n"
+    + "          ev.preventDefault(); ev.stopPropagation();\n"
+    + "          const box = chosen.getBoundingClientRect();\n"
+    + "          openPlacementMenu(box.left + 24, box.top + 32, chosen);\n"
+    + "          return;\n"
+    + "        }\n"
+    + "      }\n";
+  const withBaseMenuKey = body => {
+    assert.ok(body.split(MENU_KEY).length === 2 && body.includes('      const header = ev.target;\n' + MENU_KEY + A11Y_KEY_TARGET), 'the menu key of a card bar is there, once (f77638ede)');
+    return body.replace(MENU_KEY, '');
+  };
+  // applyGestureSnap's range also carries round 20261224 (93a9c1b7e): cards picked with Shift+Space are told to the ⌫ key as picked.
+  // Taken out by its exact text at its exact place (asserted present, once); the rest stays the base's, byte for byte.
+  const PICKED_BY_KEY = "        pickedByKey([...document.querySelectorAll('.egd-entity-selected')]);\n";
+  const withBasePickedByKey = body => {
+    assert.ok(body.split(PICKED_BY_KEY).length === 2 && body.includes("document.getElementById(next.activeId));\n" + PICKED_BY_KEY + "        const picked = "), 'the picked cards are told to the delete key, once (93a9c1b7e)');
+    return body.replace(PICKED_BY_KEY, '');
+  };
   for (const [start, endMark] of [['  function applyPersistentEntityGeometry(entity, geometry = {}) {', '\n  function '], ['  function prefersReducedMotion() {', '\n  function '],
     ['    const applyGestureSnap = () => {', '    // --- undo / redo']]) {
     const body = cutOf(js, start, endMark);
-    const normalized = start.includes('applyGestureSnap') ? withBaseKbResize(withBaseA11y(withBaseChrome(withP1ChromeHit(withBaseGesture(withoutPhysics(body)))))) : start.includes('applyPersistentEntityGeometry') ? withBaseZIndex(body) : body;
+    const normalized = start.includes('applyGestureSnap') ? withBaseKbResize(withBaseA11y(withBaseChrome(withP1ChromeHit(withBaseGesture(withoutPhysics(withBaseBar(withBaseMouseFocus(withBaseMenuKey(withBasePickedByKey(body)))))))))) : start.includes('applyPersistentEntityGeometry') ? withBaseZIndex(body) : body;
     assert.equal(normalized, cutOf(baseJs, start, endMark), start);
   }
   // The section stands alone on its own lines: taking it out leaves the lines around it as they were.

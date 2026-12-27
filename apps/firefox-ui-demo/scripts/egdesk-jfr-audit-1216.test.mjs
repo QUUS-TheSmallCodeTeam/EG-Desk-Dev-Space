@@ -397,7 +397,7 @@ test('JFR-07: EGDeskJointPresentation guards non-finite topZ, null/duplicate off
       { id: 'c2', visible: true, canRead: true, revision: 'r2', rect: { x: 400, y: 20, width: 300, height: 200 }, z: 6, movable: true, pinned: false, maySendDescriptor: true, kind: '메모' },
     ],
     folds: [{ id: 'f1', collapsed: false }],
-    decision: { available: true, mode: 'on', revision: 'd1' },
+    decision: { available: true, mode: 'on', revision: 'd1', provider: 'openai', model: 'gpt-6-luna' },
   };
   const ctrl = createPresentationController({
     now: () => time,

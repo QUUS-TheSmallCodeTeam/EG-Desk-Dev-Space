@@ -912,10 +912,13 @@ test('High #6 (W3 x W5): ambientChromeEnsureCardClearance blocks auto-pan during
   assert.equal(api.ambientChromeEnsureCardClearance(card), false);
   assert.equal(panCalls.length, 1);
 
-  // Flush drag-end timer -> normal body click or focusin resumes clearance
+  // Flush drag-end timer -> normal body click resumes clearance, once the button is let go
   for (const [id, fn] of [...timers.entries()]) { timers.delete(id); fn(); }
   fire(winHandlers, 'pointerdown', { button: 0, target: bodyEl });
-  assert.equal(api.ambientChromeEnsureCardClearance(card), true);
+  assert.equal(api.ambientChromeEnsureCardClearance(card), false);
+  assert.equal(panCalls.length, 1);
+  fire(winHandlers, 'pointerup', {});
+  for (const [id, fn] of [...timers.entries()]) { timers.delete(id); fn(); }
   assert.equal(panCalls.length, 2);
 
   // 4. Explicit skipClearance option skips pan

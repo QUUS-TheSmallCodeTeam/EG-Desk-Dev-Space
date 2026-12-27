@@ -101,7 +101,7 @@ export function planDeskRetention(rows, { rule = DESK_RETENTION, now, utcOffsetM
  * head: { generation, reason, createdAt, windowStart } (null for an empty journal).
  * The window is anchored at its first save (windowStart, else createdAt). It
  * never merges into an explicit save, a restore or an import, into a head
- * another writer collided with (contested), or across a clock that went back.
+ * another writer collided with or loaded (contested), or across a clock that went back.
  */
 export function autosaveWindowMerges({ head, ts, mergeMs = DESK_AUTOSAVE_MERGE_MS, contested = new Set() } = {}) {
   if (!(Number.isSafeInteger(mergeMs) && mergeMs > 0) || !head || typeof head !== 'object' || head.reason !== 'autosave' || !safeCount(ts)) return false

@@ -62,10 +62,21 @@ export function publicModelRow(row) {
   }
 }
 
+// Models whose model/list row names its inputs and leaves pictures out. Codex drops a
+// picture for them and only tells the model, so EG-Desk asks here before sending one.
+// The public row keeps its shape; a model never listed is not guessed about.
+const textOnlyModels = new Set()
+export const modelTakesPictures = id => !textOnlyModels.has(modelId(id))
+
 /** One model/list Model → a public row, or null when hidden or unusable. */
 export function publicCodexModel(model) {
   if (!model || typeof model !== 'object' || Array.isArray(model) || model.hidden === true) return null
   const slug = modelId(model.model)
+  const listedId = slug || modelId(model.id)
+  if (listedId) {
+    if (Array.isArray(model.inputModalities) && !model.inputModalities.includes('image')) textOnlyModels.add(listedId)
+    else textOnlyModels.delete(listedId)
+  }
   return publicModelRow({
     id: slug || modelId(model.id),
     displayName: model.displayName,

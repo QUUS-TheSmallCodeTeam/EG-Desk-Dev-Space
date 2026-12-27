@@ -1,5 +1,5 @@
-// c22: a FAKE Codex app-server that speaks the 0.171 stdio protocol (newline-delimited JSON-RPC), for testing the real-engine check without
-// any Codex binary. Every message it sends, and every request it receives, is checked against scripts/real-engine/protocol-0171.json (the
+// c22: a FAKE Codex app-server that speaks the 0.180 stdio protocol (newline-delimited JSON-RPC), for testing the real-engine check without
+// any Codex binary. Every message it sends, and every request it receives, is checked against scripts/real-engine/protocol-0180.json (the
 // subset of the schema Main generated from the official binary); a message off the schema ends the process with exit code 3 and a line on
 // stderr, so a test cannot pass on a made-up shape.
 // It models the person's own Codex setup (script.person: MCP servers, hooks, features, instruction files) and honours the thread/start
@@ -34,7 +34,7 @@ import readline from 'node:readline'
 import { fileURLToPath } from 'node:url'
 import { validateMessage } from '../../helper/egdesk-app-server-protocol.mjs'
 
-export const FAKE_VERSION = '0.171.0-alpha.13'
+export const FAKE_VERSION = '0.180.0'
 const MESSAGE_PHASES = { commentary: 'commentary', final: 'final_answer' }
 
 // exit(code): what ends the fake. The process entry below passes process.exit; a test that runs the fake in-process passes its own.
@@ -52,8 +52,8 @@ export function runFakeAppServer({ script, input = process.stdin, output = proce
   const finishExit = code => { if (exited) return; exited = true; exit(code) }
   const send = message => { if (closed) return; output.write(`${JSON.stringify(message)}\n`); logLine({ dir: 'out', ...message }) }
   let exitCode = 0
-  const fail = (what, errors) => { stderr.write(`fake app-server: ${what} is off the 0.171 schema: ${errors.slice(0, 3).join('; ')}\n`); logLine({ dir: 'schema_error', what, errors }); exitCode = 3; setImmediate(() => finishExit(3)) }
-  // c34: account/rateLimits/updated is a real notification (the engine sends it with every model call; its wire shape is read by helper/codex-account-usage.mjs) that protocol-0171.json does not carry yet: the fake sends it unvalidated
+  const fail = (what, errors) => { stderr.write(`fake app-server: ${what} is off the 0.180 schema: ${errors.slice(0, 3).join('; ')}\n`); logLine({ dir: 'schema_error', what, errors }); exitCode = 3; setImmediate(() => finishExit(3)) }
+  // c34: account/rateLimits/updated is a real notification (the engine sends it with every model call; its wire shape is read by helper/codex-account-usage.mjs) that protocol-0180.json does not carry yet: the fake sends it unvalidated
   // until the next schema extraction adds it to WANTED (extract-protocol-subset.mjs)
   const UNEXTRACTED = new Set(['account/rateLimits/updated'])
   const notify = (method, params) => { const errors = UNEXTRACTED.has(method) ? [] : validateMessage('notification', method, params); if (errors.length) return fail(`notification ${method}`, errors); send({ method, params }) }

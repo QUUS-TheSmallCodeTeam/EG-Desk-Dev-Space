@@ -706,11 +706,56 @@ test('V9 hook scope: no hook sits before a pinned first line (every function B h
                 ? '    // Claim before awaiting: another save (including one without a draw prior) can start meanwhile.'
                 : name === 'reopenKey'
                   ? first.replace("'.egd-card-dot-close'", 'REOPEN_CLOSE_SELECTOR')
-                  : first;
+                  : name === 'browserSecurityKind' // fb052d8da: a page that did not open shows no lock, so the opened document is read too
+                    ? first.replace('browserSecurityKind(url);', 'browserSecurityKind(url, documentUrl);')
+                    : name === 'browserSecurityGlyph' // fb052d8da: the caller hands over the kind it already read
+                      ? first.replace('browserSecurityKind(url)', 'kind')
+                      : name === 'browserVisibleAddress' // 8436e5bbd: the address is shown in its own letters, so the answer is no longer one line
+                        ? "    const address = String(url || '');"
+                        : name === 'drawMembrainUnsure' // d482946d3: a memory the Agent is unsure of is said under its answer in the quiet look too, so the early return is gone
+                          ? "    if (typeof drawMembrainFailLine === 'function') block = drawMembrainFailLine(Receipts, block, stack, controller, key, message, after);"
+                          : name === 'codexActivityButtonLabel' // 4020a9601: a request that has already ended is kept with its reason and is not counted as waiting
+                            ? first.replace('pendingApprovals?.length', 'pendingApprovals?.filter(item => !item.stale).length')
+                            : name === 'mountComposerMention' // 591c20c4c: the list names only whom the AI that takes the message can call; the call goes on to the next line
+                              ? first.replace(".includes('claude-board') });", ".includes('claude-board'),")
+                              : name === 'browserToolGrantFor' // 787bbec58: whether a grant holds is asked in one place, which also looks at the missing ids; 1e36554ff: the menu only looks, so asking there does not end the grant
+                                ? '    return browserToolGrantHolds(clientThreadId, cardId, look);'
+                                : first;
+    if (name === 'openAttentionNotice') continue; // ef1e718d1: its whole body is read below
     assert.equal(cand.get(name), expected, `${name} keeps its first body line`);
   }
   assert.ok(compared > 500, `functions compared: ${compared}`);
   assert.match(CAND_JS, /const onCodexChange = \(\) => \{\n\s*refreshDecisionOnTurnEnd\(\);/);
+});
+
+// ef1e718d1: with EGDESK_AGENT_CHAT_LIST on, 보기 on the notice opens the waiting Agent's room at its question. The switch is asked first, only a room that waits leaves early,
+// and with the switch off what runs is what B runs, to the letter.
+const noticeBody = src => /^  function openAttentionNotice\(\) \{\n([^]*?)\n  \}\n/m.exec(src)[1].split('\n').filter(line => line.trim() && !/^\s*\/\//.test(line));
+function noticeProblems(src, base) {
+  const lines = noticeBody(src), off = noticeBody(base), problems = [];
+  if (lines[0] !== "    const next = typeof agentListOn === 'function' && agentListOn() ? SurfaceAttention.nextAttention(attentionModel) : null;") problems.push(`the switch is not asked first: ${lines[0]}`);
+  const end = lines.length - off.length;
+  if (lines.slice(end).join('\n') !== off.join('\n')) problems.push('with the switch off it does not end as B does');
+  if (!/^    if \(next && .*\) \{$/.test(lines[1] || '') || lines.findIndex(line => line === '    }') !== end - 1 || lines[end - 2] !== '      return;') problems.push('something stands between the switch, its one branch and what B runs');
+  return problems;
+}
+
+test('the notice: with the list of Agents off 보기 does what it did in B, and a slip in any of its lines is seen here', needsGit, () => {
+  assert.deepEqual(noticeProblems(CAND_JS, BASE_JS), []);
+  const comment = CAND_JS.match(/^  function openAttentionNotice\(\) \{\n(    \/\/ .*\n)/m)[1], asks = "typeof agentListOn === 'function' && agentListOn() ? SurfaceAttention.nextAttention(attentionModel) : null;";
+  const end = '      return;\n    }\n    dismissAttentionNotice();\n    if (!state.peekChatForAttention';
+  const slips = {
+    'it returns before anything': [comment, `${comment}    return;\n`],
+    'it closes the panel first': [comment, `${comment}    toggleHUD(null);\n`],
+    'off, the notice is not put away': [end, end.replace('    dismissAttentionNotice();\n', '')],
+    'the switch is not asked': [asks, 'SurfaceAttention.nextAttention(attentionModel);'],
+    'off, it stops after the branch': [end, end.replace('    }\n', '    }\n    return;\n')],
+    'off, the Chat is not opened as it was left': [", { preserveConversation: true });\n  }\n  // The run's room: its Board Thread member names", ");\n  }\n  // The run's room: its Board Thread member names"],
+  };
+  for (const [slip, [from, to]] of Object.entries(slips)) {
+    assert.equal(CAND_JS.split(from).length, 2, `${slip}: one place`);
+    assert.notDeepEqual(noticeProblems(CAND_JS.replace(from, () => to), BASE_JS), [], slip);
+  }
 });
 
 test('flag registration: BRIDGE_COMPOSITION lists EGDESK_BOARD_SWITCHER_CALM; the bridge capability uses isDefaultOnFlag with explicit opt-out; W8 and W15 flags stay registered', () => {

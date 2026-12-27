@@ -361,7 +361,7 @@ test('W14-05 [P1]: syncDesignBarClearance treats #egd-board-notice as HUD obstac
   };
   const rightCard = { isConnected: true, hidden: false, getBoundingClientRect: () => ({ left: 935, top: 150, width: 490, height: 540, right: 1425, bottom: 690 }) };
   const noticeEl = { isConnected: true, hidden: false, getBoundingClientRect: () => ({ left: 1137, top: 64, width: 287, height: 52, right: 1424, bottom: 116 }) };
-  const dockEl = { isConnected: true, hidden: false, getBoundingClientRect: () => ({ left: 540, top: 842, width: 360, height: 46, right: 900, bottom: 888 }) };
+  const dockEl = { isConnected: true, hidden: false, getBoundingClientRect: () => ({ left: 340, top: 842, width: 760, height: 46, right: 1100, bottom: 888 }) };
 
   const bar = makeBar();
   const runSync = new Function('bar', 'window', 'document', 'getComputedStyle', `${syncSrc}\nreturn syncDesignBarClearance;`)(
@@ -400,7 +400,7 @@ test('W14-05 [P1]: syncDesignBarClearance treats #egd-board-notice as HUD obstac
 // 6. W14-06 [P2]: focusViewBar focuses visible Layer-2 .egd-card-chrome-grip when inner header is display:none
 // ---------------------------------------------------------------------------
 test('W14-06 [P2]: focusViewBar focuses visible Layer-2 chrome grip under Layer-2 chrome instead of dropping focus to body', () => {
-  const focusViewSrc = sliceBetween(surfaceJs, '    const focusViewBar = card => {', '    // --- guide lines');
+  const focusViewSrc = sliceBetween(surfaceJs, '    const focusViewBar = (card, how = {}) => {', '    // --- guide lines');
   let focusedNode = null;
   const hiddenHeader = {
     isConnected: true, hidden: false, disabled: false,

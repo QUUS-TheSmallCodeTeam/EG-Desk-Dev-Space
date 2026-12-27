@@ -223,8 +223,10 @@ export function lexShell(input) {
         const ch = text[i]
         if (innerQuote) {
           if (ch === '\\' && innerQuote === '"' && i + 1 < text.length) {
-            if (text[i + 1] === '\n') { i += 2; continue }
-            word.v += text[i + 1]; i += 2; continue
+            const next = text[i + 1]
+            if (next === '\n') { i += 2; continue }
+            if (next === '$' || next === '`' || next === '"' || next === '\\') { word.v += next; i += 2; continue }
+            word.v += '\\' + next; i += 2; continue
           }
           if (ch === '$' && text[i + 1] === '(' && innerQuote === '"') { const r = readBalanced(text, i + 2); substitute(r.inner, '$(…)'); i = r.end; continue }
           if (ch === '`' && innerQuote === '"') { const r = readBacktick(text, i + 1, true); substitute(r.inner, '`…`'); i = r.end; continue }
@@ -233,8 +235,10 @@ export function lexShell(input) {
         }
         if (braceDepth === 0 && ch === '"') break
         if (ch === '\\' && i + 1 < text.length) {
-          if (text[i + 1] === '\n') { i += 2; continue }
-          word.v += text[i + 1]; i += 2; continue
+          const next = text[i + 1]
+          if (next === '\n') { i += 2; continue }
+          if (next === '$' || next === '`' || next === '"' || next === '\\') { word.v += next; i += 2; continue }
+          word.v += '\\' + next; i += 2; continue
         }
         if (ch === '$' && text[i + 1] === '(') { const r = readBalanced(text, i + 2); substitute(r.inner, '$(…)'); i = r.end; continue }
         if (ch === '`') { const r = readBacktick(text, i + 1, true); substitute(r.inner, '`…`'); i = r.end; continue }

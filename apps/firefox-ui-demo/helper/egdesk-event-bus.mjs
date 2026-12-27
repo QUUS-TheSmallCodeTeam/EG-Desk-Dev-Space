@@ -155,11 +155,25 @@ const deepFreeze = value => {
  * publish({ topic, owner, payload }) -> frozen event { seq, id, at, topic, source, summary, payload } or null when rate-limited.
  * subscribe({ owner, topics? }, listener) -> unsubscribe. Listeners run after a
  * microtask, one event at a time; a returned promise is awaited before the next.
- * flush() resolves once every subscriber has handled what was queued.
+ * With batch: N the listener gets an array of up to N events instead, after other
+ * work had its turn, so that events arriving together are handed over together. It
+ * may answer false when it cannot take them now: they stay queued, are not reported
+ * as handled, and are handed over again a moment later.
+ * flush() resolves once every subscriber has handled what was queued;
+ * flush({ postponed: false }) does not wait for one that answered false.
  * close() discards immediately. close({ drain: true }) fences new work synchronously
- * and gives existing listeners up to 250 ms to settle before releasing their queues.
+ * and hands over what is queued before releasing the queues. It gives up on listeners
+ * that stay on one event for 250 ms, and after 5 s in any case, and resolves with the
+ * number of events that were left.
  */
-export function createWorkflowEventBus({ maxRecent = 256, maxQueue = 256, maxPerTopicPerSecond = 100, now = Date.now } = {}) {
+// The Agent Wiki writes each event to disk, 5-20 ms each and more on a busy machine, and a queue holds up to 256: 250 ms lost
+// some of 20. The rest of the bridge's stop takes well under a second when nothing is recording, the supervisor waits without a
+// limit and the start script waits 45 s.
+const DRAIN_STALL_MS = 250
+const DRAIN_LIMIT_MS = 5000
+const AGAIN_MS = 250
+const nextTurn = () => new Promise(resolve => setImmediate(resolve))
+export function createWorkflowEventBus({ maxRecent = 256, maxQueue = 256, maxPerTopicPerSecond = 100, now = Date.now, log = message => console.error(message) } = {}) {
   for (const [name, value] of Object.entries({ maxRecent, maxQueue, maxPerTopicPerSecond })) {
     if (!Number.isSafeInteger(value) || value < 1 || value > 100_000) throw new TypeError(`${name} must be a positive bounded integer`)
   }
@@ -172,6 +186,7 @@ export function createWorkflowEventBus({ maxRecent = 256, maxQueue = 256, maxPer
   let closed = false
   let closing
   let drainUntil = 0
+  let handled = 0
 
   const ownerOf = owner => {
     if (typeof owner !== 'string' || !owner || owner.length > 128 || CONTROL.test(owner)) throw new TypeError('An owner scope is required')
@@ -179,18 +194,52 @@ export function createWorkflowEventBus({ maxRecent = 256, maxQueue = 256, maxPer
   }
 
   function kick(subscriber) {
-    if (subscriber.running || !subscriber.queue.length) return
+    if (subscriber.running || subscriber.later || !subscriber.queue.length) return
     subscriber.running = (async () => {
+      let notNow = false
       await null
       try {
-        while (subscriber.queue.length && !subscriber.closed) {
-          // A chain of synchronous listeners can starve the timeout's event-loop turn.
-          if (closed && performance.now() >= drainUntil) break
-          const entry = subscriber.queue.shift()
-          try { await subscriber.listener(entry) } catch { /* a listener never alters the stream */ }
+        while (subscriber.queue.length && !subscriber.closed && !notNow) {
+          // While closing, other work (the task store, open requests, the timer) gets its turn between two events.
+          if (closed || subscriber.batch) {
+            await nextTurn()
+            if (subscriber.closed || (closed && performance.now() >= drainUntil)) break
+          }
+          const entry = subscriber.batch ? subscriber.queue.splice(0, subscriber.batch) : subscriber.queue.shift()
+          subscriber.handling = true
+          try { notNow = await subscriber.listener(entry) === false && subscriber.batch > 0 } catch { /* a listener never alters the stream */ }
+          subscriber.handling = false
+          if (notNow) keep(subscriber, entry)
+          else handled += 1
         }
-      } finally { subscriber.running = null }
+      } finally {
+        subscriber.running = null
+        if (notNow && !subscriber.closed) handOverLater(subscriber)
+      }
     })()
+  }
+
+  // Said once, at the first loss: a listener that fell behind can lose many. stats() has the count.
+  function lose(subscriber, count) {
+    if (!count) return
+    if (!dropped) { try { log(`[egdesk-codex-bridge] workflow events are being lost: a listener already has ${maxQueue} waiting`) } catch {} }
+    subscriber.dropped += count
+    dropped += count
+  }
+
+  function keep(subscriber, entry) {
+    if (subscriber.closed) return
+    subscriber.queue.unshift(...entry)
+    const over = Math.max(0, subscriber.queue.length - maxQueue)
+    subscriber.queue.splice(0, over)
+    lose(subscriber, over)
+  }
+
+  function handOverLater(subscriber) {
+    let done
+    const later = { again: new Promise(resolve => { done = resolve }), end: () => { clearTimeout(timer); subscriber.later = null; done() } }
+    const timer = setTimeout(() => { subscriber.later = null; kick(subscriber); done() }, AGAIN_MS)
+    subscriber.later = later
   }
 
   function publish({ topic, owner, payload } = {}) {
@@ -213,20 +262,21 @@ export function createWorkflowEventBus({ maxRecent = 256, maxQueue = 256, maxPer
     if (recentEvents.length > maxRecent) recentEvents.shift()
     for (const subscriber of subscribers) {
       if (subscriber.owner !== scope || !subscriber.topics.has(topic)) continue
-      if (subscriber.queue.length >= maxQueue) { subscriber.queue.shift(); subscriber.dropped += 1; dropped += 1 }
+      if (subscriber.queue.length >= maxQueue) { subscriber.queue.shift(); lose(subscriber, 1) }
       subscriber.queue.push(event)
       kick(subscriber)
     }
     return event
   }
 
-  function subscribe({ owner, topics = WORKFLOW_TOPICS } = {}, listener) {
+  function subscribe({ owner, topics = WORKFLOW_TOPICS, batch = 0 } = {}, listener) {
     if (typeof listener !== 'function') throw new TypeError('listener must be a function')
+    if (!Number.isSafeInteger(batch) || batch < 0 || batch > maxQueue) throw new TypeError('batch must be a bounded integer')
     if (!Array.isArray(topics) || !topics.length || topics.some(topic => !SOURCES.has(topic))) throw new TypeError('topics must be known workflow topics')
-    const subscriber = { owner: ownerOf(owner), topics: new Set(topics), listener, queue: [], running: null, dropped: 0, closed: false }
+    const subscriber = { owner: ownerOf(owner), topics: new Set(topics), batch, listener, queue: [], running: null, later: null, handling: false, dropped: 0, closed: false }
     if (closed) return () => {}
     subscribers.add(subscriber)
-    return () => { subscriber.closed = true; subscriber.queue = []; subscribers.delete(subscriber) }
+    return () => { subscriber.closed = true; subscriber.queue = []; subscriber.later?.end(); subscribers.delete(subscriber) }
   }
 
   function recent({ owner, since = 0, limit = maxRecent } = {}) {
@@ -237,11 +287,13 @@ export function createWorkflowEventBus({ maxRecent = 256, maxQueue = 256, maxPer
     return { seq, oldestSeq: recentEvents[0]?.event.seq ?? null, events }
   }
 
-  async function flush() {
-    for (let round = 0; round < 64; round += 1) {
+  async function flush({ postponed = true } = {}) {
+    for (let round = 0; round < 64;) {
+      const later = postponed ? [...subscribers].filter(subscriber => subscriber.later).map(subscriber => subscriber.later.again) : []
       const pending = [...subscribers].map(subscriber => subscriber.running).filter(Boolean)
-      if (!pending.length) return
-      await Promise.all(pending)
+      if (!pending.length && !later.length) return
+      await Promise.all([...pending, ...later])
+      if (!later.length) round += 1
     }
   }
 
@@ -250,19 +302,33 @@ export function createWorkflowEventBus({ maxRecent = 256, maxQueue = 256, maxPer
     closed = true
     recentEvents.length = 0
     const release = () => {
+      const left = new Set()
       for (const subscriber of subscribers) {
         subscriber.closed = true
+        for (const event of subscriber.queue) left.add(event.seq)
         dropped += subscriber.queue.length
         subscriber.queue.length = 0
+        subscriber.later?.end()
       }
       subscribers.clear()
+      return left.size
     }
-    if (!drain) return release()
-    const budgetMs = 250
-    drainUntil = performance.now() + budgetMs
+    if (!drain) { release(); return undefined }
+    drainUntil = performance.now() + DRAIN_LIMIT_MS
     let timer
-    const timeout = new Promise(resolve => { timer = setTimeout(resolve, budgetMs) })
-    closing = Promise.race([flush(), timeout]).finally(() => { clearTimeout(timer); release() })
+    const givenUp = new Promise(resolve => {
+      const look = before => {
+        timer = setTimeout(() => {
+          const busy = [...subscribers].filter(subscriber => subscriber.running)
+          // Stuck: no event was finished meanwhile, and nobody is merely waiting for a turn or for another try.
+          const again = [...subscribers].some(subscriber => subscriber.later)
+          if (performance.now() >= drainUntil || (handled === before && !again && busy.every(subscriber => subscriber.handling))) resolve()
+          else look(handled)
+        }, DRAIN_STALL_MS)
+      }
+      look(handled)
+    })
+    closing = Promise.race([flush(), givenUp]).then(() => { clearTimeout(timer); return release() })
     return closing
   }
 

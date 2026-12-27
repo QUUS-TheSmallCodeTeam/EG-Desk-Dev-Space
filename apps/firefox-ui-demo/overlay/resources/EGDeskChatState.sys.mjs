@@ -1,7 +1,9 @@
 // u4 (U19): the send plan for Browser Cards on a Claude conversation lives in its own lane module; re-exported here because the surface reaches the chat modules through ChatState
-export { ANTIGRAVITY_LIVE_OWNER_KEY, antigravityLiveBrowserCapable, antigravityLiveRoomAccountKey, claudeBrowserCapable, claudeBrowserMixedCapable, claudeBrowserSendPlan, claudeKeptInputs, isKnownAntigravityLiveAccountKey } from './EGDeskClaudeBrowserSend.sys.mjs'
+export { ANTIGRAVITY_LIVE_OWNER_KEY, antigravityLiveBrowserCapable, antigravityLiveRoomAccountKey, browserOperateBlockText, browserOperateEndedText, browserOperateNoPageText, claudeBrowserCapable, claudeBrowserMixedCapable, claudeBrowserSendPlan, claudeKeptInputs, isKnownAntigravityLiveAccountKey, liveCardsForSend, liveCardsLeftText } from './EGDeskClaudeBrowserSend.sys.mjs'
+import { claudeBrowserCapable } from './EGDeskClaudeBrowserSend.sys.mjs'
 // a1 (L1): a run keeps the steps of its Browser tasks (who did what); the surface draws them (EGDeskBrowserStepsView.sys.mjs)
 import { addBrowserStep, BROWSER_STEP_CHAT_EVENT } from './EGDeskBrowserStepsView.sys.mjs'
+import { inputSourceKey } from './EGDeskInputContext.sys.mjs'
 // Pure reducer for the additive Codex chat protocol v2.
 export const COMMON_STATUS_COPY = Object.freeze({
   unknown: '확인 안 됨',
@@ -21,11 +23,7 @@ export const CHAT_REPLY_DELIVERY_COPY = Object.freeze({
 });
 export const CONTEXT_SUGGEST_UI_COPY = Object.freeze({
   reattachUnavailable: '이 자료는 지금 다시 붙일 수 없습니다. 카드가 열려 있는지 확인해 주세요.',
-  neverSuggestTitle: '다음부터 추천하지 않기 · 설정 > 화면·입력에서 되돌릴 수 있습니다',
-  hint: '고른 자료만 붙습니다',
-  bulkTitle: '로그인된 페이지·브라우저는 빼고 붙입니다',
   failed: '자료 추천을 지금 불러오지 못했습니다. 필요한 자료는 ＋ 첨부로 붙여 주세요.',
-  missing: (missing) => `고른 자료 중 ${missing}개는 지금 붙일 수 없어 빼고 붙였습니다.`,
 });
 const copy = value => value == null ? value : JSON.parse(JSON.stringify(value));
 // Provider commentary is a public work note, not a statement to the people in a chat.
@@ -45,7 +43,7 @@ export function chatWorkNoteActivity(message) {
 export function separateChatWork(run) {
   const messages = chatSpeechOnly(run?.messages);
   if (!run || messages === run.messages) return run;
-  const activities = [...(run.activities || [])];
+  const activities = Array.isArray(run.activities) ? run.activities.filter(row => row && typeof row === 'object') : [];
   for (const note of run.messages.filter(isChatWorkNote)) {
     const a = chatWorkNoteActivity(note);
     if (a && !activities.some(row => row.id === a.id && row.kind === a.kind)) activities.push(a);
@@ -74,7 +72,9 @@ const ownSet = (map, key, value) => {
 };
 const CHAT_FORBIDDEN_DRAFT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const CHAT_UNSAFE_CTRL_RE = /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g;
+const CHAT_UNSAFE_CTRL_TEST_RE = /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/;
 const CHAT_LONE_SURROGATE_RE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
+const CHAT_LONE_SURROGATE_TEST_RE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
 const CHAT_SECRET_QUICK_RE = /(?:PRIVATE KEY|Bearer|Basic|eyJ|sk-|sk_|pk_|rk_|gh[pousr]_|github_pat_|xox[abprs]-|AKIA|ASIA|AIza|ya29\.|1\/\/0|:\/\/[^\s@]*:[^\s@]*@|(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|secret[_-]?key|client[_-]?secret|password|passwd|pwd)\s*[:=]|비밀번호|패스워드|암호|시크릿|토큰|키|[\u1100-\u11ff])/i;
 const CHAT_SECRET_PEM_RE = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----|$)/g;
 const CHAT_SECRET_URL_CREDS_RE = /\b([a-z][a-z0-9+.-]{1,20}:\/\/)[^\s/"'<>?#]+:[^\s/"'<>?#]*@/gi;
@@ -150,7 +150,12 @@ export function canAdmitChatEvent(state, threads, event) {
 }
 export const clientThreadBinding = thread => thread?.clientBindingId || thread?.id || null;
 export const freshClientThreadBinding = (thread, nonce) => `${thread.id}-binding-${nonce}`;
-export const requestBelongsToThread = (request, thread) => !!thread && (request.localThreadId === thread.id || request.clientThreadId === clientThreadBinding(thread));
+export const requestBelongsToThread = (request, thread) => {
+  if (!request || !thread || typeof thread !== 'object') return false;
+  const threadId = typeof thread.id === 'string' && thread.id ? thread.id : null;
+  const binding = clientThreadBinding(thread);
+  return !!((threadId && request.localThreadId === threadId) || (binding && request.clientThreadId === binding));
+};
 
 // The conversation that is open on the screen, as the bridge names it (clientThreadId), for the live-session close signal
 // (POST /chat/session/close). Chat shown with a conversation: that room. Chat shown with the room list: none. Chat not shown
@@ -168,6 +173,33 @@ export function openConversationChange(previous, { chatOpen = false, hudView = '
 // The durable local key is the UI room ID. Native client bindings may rotate on
 // restore or account change, and must never become the history lookup key.
 export const localClientThreadId = thread => typeof thread?.id === 'string' && thread.id.trim() ? thread.id : null;
+
+// A room continued on one account after another leaves messages under each binding it used. The latest pair is kept back in
+// retainedNativeBinding; the ones before it stay here, so their messages are still read into this room and deleted with it.
+// Only this room's own bindings with a known conversation, and never as something to send or resume with.
+const earlierBindingsOf = thread => (Array.isArray(thread?.earlierNativeBindings) ? thread.earlierNativeBindings : [])
+  .filter(pair => typeof pair?.clientThreadId === 'string' && pair.clientThreadId.startsWith(`${thread.id}-binding-`)
+    && typeof pair.conversationId === 'string' && pair.conversationId.trim());
+function keepEarlierBindings(thread, keyInUse) {
+  const pairs = new Map(earlierBindingsOf({ id: thread?.id, earlierNativeBindings: [...earlierBindingsOf(thread), thread?.retainedNativeBinding] })
+    .filter(pair => pair.clientThreadId !== keyInUse)
+    .map(({ clientThreadId, conversationId }) => [clientThreadId, { clientThreadId, conversationId }]));
+  return pairs.size || thread?.earlierNativeBindings ? { earlierNativeBindings: [...pairs.values()] } : {};
+}
+
+// The keys, besides the binding in use, that the store holds this room's messages under: the pairs kept back when its account
+// changed, and the room's own ID once its history was read from there. Deleting the room must delete those too, or the next
+// start lists them as another room. A key that is not this room's, or that another listed room shows, is left alone.
+export function roomEarlierKeys(thread, threads = []) {
+  if (!thread?.id) return [];
+  const kept = thread.retainedNativeBinding, key = kept?.clientThreadId, keys = [];
+  if (typeof key === 'string' && typeof kept.conversationId === 'string' && kept.conversationId.trim()
+      && (key === thread.id || key.startsWith(`${thread.id}-binding-`))) keys.push(key);
+  if (thread.localConversationId) keys.push(thread.id);
+  keys.push(...earlierBindingsOf(thread).map(pair => pair.clientThreadId));
+  return [...new Set(keys)].filter(own => own !== clientThreadBinding(thread) && !threads.some(other => other && other.id !== thread.id
+    && [other.id, other.clientBindingId, other.retainedNativeBinding?.clientThreadId, ...earlierBindingsOf(other).map(pair => pair.clientThreadId)].includes(own)));
+}
 
 // Extract the old Desk-pref shape without deleting it or inferring any native
 // ownership from the account currently signed in. The HTTP adapter can map
@@ -243,6 +275,8 @@ export function legacyPublicChatSnapshot(record) {
       continue;
     }
     if (message.inputReferences?.length) item.inputReferences = copy(message.inputReferences);
+    // An empty list says there was nothing to attach; kept only when this copy leaves nothing else of the request out.
+    else if (message.role === 'user' && resendCarried(message).wordsOnly) item.inputReferences = [];
     if (message.readBy?.length) item.readBy = copy(message.readBy);
     if (message.briefing) item.briefing = copy(message.briefing);
     if (message.outputs?.length) item.outputs = publishedOutputs(message.outputs);
@@ -284,6 +318,8 @@ export function legacyPublicChatSnapshot(record) {
 // The room ID alone is not proof: require the original pref snapshot plus
 // the store's immutable import receipt and every exact imported checkpoint.
 // Missing/paged-out proof leaves the normal identity guard in force.
+// Imports made before the empty attachment list was kept lack it; that alone is no difference.
+const importedText = value => JSON.stringify(value, (key, item) => key === 'inputReferences' && Array.isArray(item) && !item.length ? undefined : item);
 export function reconcileImportedLocalHistoryThread(current, page, record) {
   const clientThreadId = localClientThreadId(current);
   const localConversationId = page?.thread?.localConversationId;
@@ -295,8 +331,8 @@ export function reconcileImportedLocalHistoryThread(current, page, record) {
       || current.localRuns != null && (!Array.isArray(current.localRuns) || current.localRuns.length)) return current;
   const expected = legacyPublicChatSnapshot(record);
   if (!expected || page.thread.conversationId !== expected.conversationId
-      || JSON.stringify(legacyPublicChatSnapshot({ ...record, threadSnapshot: current })) !== JSON.stringify(expected)) return current;
-  const events = Array.isArray(page.events) ? page.events : [];
+      || importedText(legacyPublicChatSnapshot({ ...record, threadSnapshot: current })) !== importedText(expected)) return current;
+  const events = Array.isArray(page.events) ? page.events.filter(event => event && typeof event === 'object') : [];
   const receipts = events.filter(event => event.event === 'history.imported');
   const receipt = receipts[0];
   if (receipts.length !== 1 || receipt.seq !== 1 || receipt.details?.importId !== record.importId
@@ -306,7 +342,7 @@ export function reconcileImportedLocalHistoryThread(current, page, record) {
   if (imported.length !== expected.runs.length || imported.some((event, index) =>
     !Number.isSafeInteger(event.seq) || event.seq <= (index ? imported[index - 1].seq : receipt.seq)
     || event.localRunId !== expected.runs[index].localRunId || event.runId !== expected.runs[index].runId
-    || JSON.stringify(event.details?.run) !== JSON.stringify(expected.runs[index]))) return current;
+    || importedText(event.details?.run) !== importedText(expected.runs[index]))) return current;
   const importedMessages = new Map(expected.runs.flatMap(run => run.messages).map(message => [message.localMessageId, message]));
   return {
     ...current, localConversationId,
@@ -332,13 +368,69 @@ function sameLocalMessage(a, b, sameStore = false) {
     // Within a store these are different items, even if a provider reused its ID.
     // A screen row can carry a synthesized legacy ID AND localHistory after a
     // merge, so that flag alone does not prove that its ID is from this store.
-    if (sameStore || (a.localRunId && b.localRunId && a.localRunId !== b.localRunId)) return false;
+    if (sameStore) return false;
   }
+  if (a.localRunId && b.localRunId && a.localRunId !== b.localRunId) return false;
   if (a.id && b.id && a.id === b.id) return true;
   const nativeA = a.providerItemId || a.messageId;
   const nativeB = b.providerItemId || b.messageId;
   if (nativeA && nativeB && nativeA === nativeB) return true;
   return a.role === 'user' && !!a.requestId && a.requestId === b.requestId;
+}
+
+const NOT_THROUGH = new Set(['submitting', 'unconfirmed', 'failed']);
+// Where a store put a message: its sequence and the key that counted it (null: the room's own ID). Sequences of two keys never compare.
+const storePlace = message => Number.isSafeInteger(message.localSeq) ? { key: null, seq: message.localSeq }
+  : Number.isSafeInteger(message.boundSeq?.seq) ? message.boundSeq : null;
+function storeSeqDifference(a, b) {
+  const placeA = storePlace(a), placeB = storePlace(b);
+  return placeA && placeB && placeA.key === placeB.key ? placeA.seq - placeB.seq : 0;
+}
+
+// Messages one key counted stay in its order; between keys time decides. A key's times are read as never going back, and a message
+// without one takes the time of the message before it (the first ones: the next known). Messages no store counted come after all
+// the room's own ID counted, by time; but one a group room's member conversation stored, and one that never got through (no store
+// will ever count it), has its known place, so its time decides. One being sent that no
+// store has shown yet is the last thing said, whatever the clocks say.
+function orderLocalMessages(messages) {
+  const groups = new Map(), rows = messages.map((message, index) => {
+    const place = storePlace(message), row = { message, index, seq: place?.seq, rank: !place ? 1 : place.key === null ? 0 : 2,
+      time: [message.createdAt, message.boundSeq?.at].find(Number.isFinite) };
+    const key = place ? place.key : undefined;
+    if (groups.has(key)) groups.get(key).push(row); else groups.set(key, [row]);
+    return row;
+  });
+  const uncounted = (groups.get(undefined) || []).sort((a, b) => (a.time ?? Infinity) < (b.time ?? Infinity) ? -1
+    : (a.time ?? Infinity) > (b.time ?? Infinity) ? 1 : a.index - b.index);
+  groups.delete(undefined);
+  let rank = 2;
+  for (const [key, group] of groups) {
+    group.sort((a, b) => a.seq - b.seq || a.index - b.index);
+    let time = group.find(row => row.time !== undefined)?.time ?? (key === null ? -Infinity : Infinity);
+    group.forEach((row, index) => { time = Math.max(time, row.time ?? time); Object.assign(row, { time, index, rank: key === null ? 0 : rank }); });
+    if (key !== null) rank++;
+  }
+  const last = groups.get(null)?.at(-1).time ?? -Infinity;
+  const byTime = message => !!message.boardMemberProfileId || message.boardMembersOnly === true || message.role === 'user' && NOT_THROUGH.has(message.status);
+  uncounted.forEach((row, index) => Object.assign(row, { time: Math.max(row.time ?? Infinity, byTime(row.message) ? -Infinity : last), index }));
+  const sending = ({ message }) => message.role === 'user' && message.status === 'submitting' && !storePlace(message)
+    && !(message.localMessageId && !message.localMessageId.startsWith('legacy-'));
+  return rows.sort((a, b) => sending(a) - sending(b) || (a.time < b.time ? -1 : a.time > b.time ? 1 : a.rank - b.rank || a.index - b.index)).map(row => row.message);
+}
+
+function mergeOrderedLocalMessage(previous, incoming) {
+  const prevHasSeq = !!storePlace(previous);
+  const incHasSeq = !!storePlace(incoming);
+  const difference = storeSeqDifference(previous, incoming);
+  const prevDone = ['complete', 'completed'].includes(previous.status);
+  const incDone = ['complete', 'completed'].includes(incoming.status);
+  const previousNewer = difference ? difference > 0
+    : (prevDone && !incDone) || (prevHasSeq && !incHasSeq && incDone === prevDone);
+  const prev = copy(previous);
+  const inc = copy(incoming);
+  const merged = previousNewer ? { ...inc, ...prev } : { ...prev, ...inc };
+  if (isChatWorkNote(previous) || isChatWorkNote(incoming)) merged.phase = 'commentary';
+  return merged;
 }
 
 // DB pages may arrive after a newer live event or optimistic send. Prefer the
@@ -349,7 +441,7 @@ export function mergeLocalChatMessages(current = [], persisted = [], { liveFence
     if (!stored || typeof stored !== 'object') continue;
     const index = messages.findIndex(message => sameLocalMessage(message, stored, true));
     if (index < 0) messages.push(copy(stored));
-    else messages[index] = { ...messages[index], ...copy(stored) };
+    else messages[index] = mergeOrderedLocalMessage(messages[index], stored);
   }
   for (const live of Array.isArray(current) ? current : []) {
     if (!live || typeof live !== 'object') continue;
@@ -358,11 +450,10 @@ export function mergeLocalChatMessages(current = [], persisted = [], { liveFence
     else {
       const stored = messages[index];
       const liveChangedDuringRead = Number.isSafeInteger(live.liveRevision) && live.liveRevision > liveFenceRevision;
-      const ordered = Number.isSafeInteger(stored.localSeq) && Number.isSafeInteger(live.localSeq)
-        && stored.localSeq !== live.localSeq;
-      const storedNewer = ordered ? stored.localSeq > live.localSeq
+      const difference = storeSeqDifference(stored, live);
+      const storedNewer = difference ? difference > 0
         : ['complete', 'completed'].includes(stored.status) && !['complete', 'completed'].includes(live.status);
-      const liveNewer = ordered ? live.localSeq > stored.localSeq
+      const liveNewer = difference ? difference < 0
         : ['complete', 'completed'].includes(live.status) && !['complete', 'completed'].includes(stored.status);
       const preferLive = liveChangedDuringRead || liveNewer || !storedNewer;
       const merged = preferLive ? { ...stored, ...copy(live) } : { ...copy(live), ...stored };
@@ -372,13 +463,7 @@ export function mergeLocalChatMessages(current = [], persisted = [], { liveFence
       messages[index] = merged;
     }
   }
-  return chatSpeechOnly(messages).map((message, index) => ({ message, index })).sort((a, b) => {
-    const seqA = a.message.localSeq, seqB = b.message.localSeq;
-    if (Number.isSafeInteger(seqA) && Number.isSafeInteger(seqB) && seqA !== seqB) return seqA - seqB;
-    const timeA = a.message.createdAt, timeB = b.message.createdAt;
-    if (typeof timeA === 'number' && typeof timeB === 'number' && timeA !== timeB) return timeA - timeB;
-    return a.index - b.index;
-  }).map(({ message }) => message);
+  return orderLocalMessages(chatSpeechOnly(messages));
 }
 
 // CHAT-01: the Agent the chat store recorded for a room (thread.agent from
@@ -414,6 +499,62 @@ export function restoredRoomAgentFields(current, saved) {
 // { clientThreadId, localConversationId, threadSnapshot?, messages? }.
 // The caller supplies a detached/restored current room; a read never promotes
 // a persisted native conversation or replaces a live composer/attachment set.
+// The store writes a question down before the engine takes it; a refusal follows as that request's outcome, maybe on a later page.
+// Without it a question that never went reads as sent. `refused` stays on the message because later pages say 'accepted' again.
+export const questionOutcomes = events => new Map((Array.isArray(events) ? events : []).filter(event => event?.event === 'request.outcome' && event.requestId)
+  .map(({ requestId, details }) => [requestId, details?.accepted === true ? 'taken' : details?.accepted === false && details.dispatchStatus === 'rejected' ? 'refused' : 'unsure']));
+// A question still marked as on its way (the reply was lost, or the Desk closed first) that the store saw taken did get through.
+export const onItsWay = message => message?.role === 'user' && ['submitting', 'unconfirmed'].includes(message.status);
+// Restored rows this window is not sending (`requests`): the Desk closed before the reply, so nobody is sending them any more.
+export const settleLeftSends = (messages, requests) => {
+  const left = message => message?.role === 'user' && message.status === 'submitting' && !(message.requestId && Object.hasOwn(requests || {}, message.requestId));
+  return Array.isArray(messages) && messages.some(left) ? messages.map(message => left(message) ? { ...message, status: 'unconfirmed' } : message) : messages;
+};
+export function settleRefusedQuestions(messages, events) {
+  const outcomes = questionOutcomes(events);
+  return messages.map(message => {
+    if (message?.role !== 'user') return message;
+    const known = outcomes.get(message.requestId);
+    if (known ? known === 'refused' : message.refused) return { ...message, refused: true, status: 'failed' };
+    if (!known || !message.refused && !(known === 'taken' && onItsWay(message))) return message;
+    const { refused: _refused, ...sent } = message;
+    return { ...sent, status: 'accepted' };
+  });
+}
+
+// The store keeps which run gave an answer, not the name the room showed. The run's own start says who it was: the Agent called in a
+// Board room, the room's Agent profile, or the engine itself. History comes in pages, so the start is kept on the run for the page
+// with its answer. Without a start the answer stays unnamed rather than guessed.
+function runsWithStart(runs, events) {
+  const starts = new Map((Array.isArray(events) ? events : []).filter(event => event?.event === 'run.started' && event.localRunId)
+    .map(({ localRunId, details }) => [localRunId, { profileId: details?.board?.profileId || details?.profileBinding?.profileId || null, ...(details?.board ? { board: true, label: details.board.label || null } : {}) }]));
+  return starts.size ? runs.map(run => (starts.has(run.localRunId) ? { ...run, startedBy: starts.get(run.localRunId) } : run)) : runs;
+}
+function nameStoredAnswers(messages, runs, profiles) {
+  const engines = { codex: 'Codex', claude: 'Claude', antigravity: ANTIGRAVITY_UI_TEXT.label };
+  return messages.map(message => {
+    if (message.role !== 'assistant' || message.authorName || !message.localRunId) return message;
+    const run = runs.find(entry => entry.localRunId === message.localRunId && entry.startedBy), by = run?.startedBy;
+    if (!by) return message;
+    const profile = by.profileId ? profiles.find(row => row?.id === by.profileId) : null;
+    const authorName = by.profileId ? by.label || profile?.name : Object.hasOwn(engines, run.engine?.id) ? engines[run.engine.id] : null;
+    if (!authorName) return message;
+    const authorAvatar = displayProfileAvatar(profile?.avatar);
+    return { ...message, authorName, ...(authorAvatar ? { authorAvatar } : {}), ...(by.board && by.profileId ? { boardMemberProfileId: by.profileId } : {}) };
+  });
+}
+
+// Who answered has read what was written before (live: markUserMessagesReadBy). The store does not keep readers, so they come from the answers.
+export function readByAnswerers(messages, selfName = '나') {
+  const readers = new Set();
+  return [...messages].reverse().map(message => {
+    if (message?.role === 'assistant' && message.authorName) readers.add(message.authorName);
+    if (message?.role !== 'user' || !readers.size) return message;
+    const readBy = Array.isArray(message.readBy) ? message.readBy : [selfName], more = [...readers].filter(name => !readBy.includes(name));
+    return more.length ? { ...message, readBy: [...readBy, ...more] } : message;
+  }).reverse();
+}
+
 export function hydrateLocalChatThread(current, history, options = {}) {
   const clientThreadId = localClientThreadId(current);
   if (!clientThreadId || history?.clientThreadId !== clientThreadId) return current;
@@ -427,7 +568,8 @@ export function hydrateLocalChatThread(current, history, options = {}) {
       message.localMessageId || message.localHistory === true || Number.isSafeInteger(message.liveRevision)
         ? message : { ...message, localMessageId: legacyLocalId('message', clientThreadId,
           typeof message.id === 'string' && message.id ? message.id : `ordinal-${index}`) });
-  const localRuns = mergeLocalChatRuns(current.localRuns, history.runs);
+  const localRuns = runsWithStart(mergeLocalChatRuns(current.localRuns, history.runs), history.events);
+  const messages = nameStoredAnswers(projectLocalRunRelations(settleRefusedQuestions(mergeLocalChatMessages(currentMessages, persistedMessages, options), history.events), localRuns), localRuns, options.profiles || []);
   return {
     ...copy(saved), ...current,
     ...restoredRoomAgentFields(current, saved),
@@ -438,10 +580,37 @@ export function hydrateLocalChatThread(current, history, options = {}) {
     bindingAccountKey: current.bindingAccountKey || null,
     bindingState: current.bindingState || 'fresh',
     retainedNativeBinding: current.retainedNativeBinding || null,
-    messages: projectLocalRunRelations(mergeLocalChatMessages(currentMessages, persistedMessages, options), localRuns),
+    messages: options.profiles ? readByAnswerers(messages) : messages,
     localRuns,
     localHistoryCoverage: history.coverage || current.localHistoryCoverage || null,
   };
+}
+
+// A stored conversation keyed by a direct room's own isolation binding is that room's conversation.
+const heldByOwnBinding = (room, key, cid) => typeof key === 'string' && !!cid && !!room?.id && room.type !== 'group'
+  && key.startsWith(`${room.id}-binding-`) && ([room.clientBindingId, room.retainedNativeBinding?.clientThreadId].includes(key)
+    && (room.conversationId || room.retainedNativeBinding?.conversationId) === cid
+    || [room.retainedNativeBinding, ...earlierBindingsOf(room)].some(pair => pair?.clientThreadId === key && pair.conversationId === cid));
+/** The store list already names this room's conversation, so importing the Desk copy would store it a second time. */
+export const roomStoredByItsBinding = (thread, summaries) => (Array.isArray(summaries) ? summaries : [])
+  .some(summary => heldByOwnBinding(thread, summary?.clientThreadId, summary?.conversationId));
+// Its messages and runs are read into the room instead of a second room. The room keeps whatever store identity it had: none
+// (the Desk record goes on keeping its messages) or its own ID's, whose messages came first. Each store key counts its own
+// sequence, so these messages carry theirs apart (boundSeq). Null when the pair differs or that key already has a room of its own.
+export function hydrateRoomFromItsBinding(threads, history, options = {}) {
+  const saved = history?.threadSnapshot, key = history?.clientThreadId, rows = Array.isArray(threads) ? threads : [];
+  const room = rows.some(thread => thread?.id === key) ? null : rows.find(thread => heldByOwnBinding(thread, key, saved?.conversationId));
+  if (!room) return null;
+  const at = new Map();
+  for (const event of history.events || []) {
+    const id = event.details?.message?.localMessageId || event.localMessageId;
+    if (id && Number.isFinite(event.ts) && !at.has(id)) at.set(id, event.ts);
+  }
+  return hydrateLocalChatThread(room, { ...history, clientThreadId: room.id, localConversationId: null,
+    threadSnapshot: { ...saved, id: room.id, localConversationId: null },
+    messages: (history.messages || []).map(({ localSeq, ...message }) => Number.isSafeInteger(localSeq)
+      ? { ...message, boundSeq: { key, seq: localSeq, at: at.get(message.localMessageId) } } : message),
+    runs: (history.runs || []).map(run => ({ ...run, localThreadId: room.id })) }, options);
 }
 
 // Historical run projections can carry a published Briefing (and CHAT-08
@@ -452,8 +621,9 @@ export function projectLocalRunRelations(messages, runs) {
   const projected = (Array.isArray(messages) ? messages : []).filter(m => m && typeof m === 'object').map(copy);
   for (const run of Array.isArray(runs) ? runs : []) {
     if (!run || typeof run !== 'object') continue;
-    const briefing = run.briefing || run.context?.briefings?.at(-1);
-    const outputs = publishedOutputs(run.outputs?.length ? run.outputs : run.context?.outputs);
+    const briefing = run.briefing || (Array.isArray(run.context?.briefings) ? run.context.briefings.at(-1) : undefined);
+    const runOutputs = publishedOutputs(run.outputs);
+    const outputs = runOutputs.length ? runOutputs : publishedOutputs(run.context?.outputs);
     if (!briefing && !outputs.length) continue;
     const anchor = briefing || outputs[0];
     const identity = {
@@ -492,20 +662,31 @@ function sameLocalRun(a, b) {
   if (['localConversationId', 'clientThreadId', 'conversationId', 'runId'].some(key => a[key] && b[key] && a[key] !== b[key])) return false;
   return !!(a.localRunId && a.localRunId === b.localRunId || a.conversationId && a.runId && a.conversationId === b.conversationId && a.runId === b.runId);
 }
+const LOCAL_RUN_TERMINAL_STATUSES = ['completed', 'failed', 'interrupted', 'cancelled', 'unavailable'];
+function mergeRunPair(previous, incoming) {
+  const prevHasSeq = Number.isSafeInteger(previous.localSeq);
+  const incHasSeq = Number.isSafeInteger(incoming.localSeq);
+  const ordered = prevHasSeq && incHasSeq && previous.localSeq !== incoming.localSeq;
+  const prevDone = LOCAL_RUN_TERMINAL_STATUSES.includes(previous.status);
+  const incDone = LOCAL_RUN_TERMINAL_STATUSES.includes(incoming.status);
+  const previousNewer = ordered ? previous.localSeq > incoming.localSeq
+    : (prevDone && !incDone) || (prevHasSeq && !incHasSeq && incDone === prevDone);
+  return previousNewer ? { ...copy(incoming), ...copy(previous) } : { ...copy(previous), ...copy(incoming) };
+}
 export function mergeLocalChatRuns(current = [], persisted = []) {
-  const runs = (Array.isArray(current) ? current : []).filter(r => r && typeof r === 'object').map(copy);
+  const runs = [];
+  for (const existing of Array.isArray(current) ? current : []) {
+    if (!existing || typeof existing !== 'object') continue;
+    const index = runs.findIndex(run => sameLocalRun(run, existing));
+    if (index < 0) runs.push(copy(existing));
+    else runs[index] = mergeRunPair(runs[index], existing);
+  }
   for (const incoming of Array.isArray(persisted) ? persisted : []) {
-    if (!incoming?.localRunId && !(incoming?.conversationId && incoming?.runId)) continue;
+    if (!incoming || typeof incoming !== 'object') continue;
+    if (!incoming.localRunId && !(incoming.conversationId && incoming.runId)) continue;
     const index = runs.findIndex(run => sameLocalRun(run, incoming));
     if (index < 0) runs.push(copy(incoming));
-    else {
-      const previous = runs[index];
-      const ordered = Number.isSafeInteger(previous.localSeq) && Number.isSafeInteger(incoming.localSeq);
-      const previousNewer = ordered ? previous.localSeq > incoming.localSeq
-        : ['completed', 'failed', 'interrupted', 'cancelled'].includes(previous.status)
-          && !['completed', 'failed', 'interrupted', 'cancelled'].includes(incoming.status);
-      runs[index] = previousNewer ? { ...copy(incoming), ...previous } : { ...previous, ...copy(incoming) };
-    }
+    else runs[index] = mergeRunPair(runs[index], incoming);
   }
   return runs.map(separateChatWork);
 }
@@ -599,7 +780,7 @@ export function normalizeLocalHistoryPage(page, clientThreadId) {
       const item = asMessage(event.details.message, event);
       const index = eventMessages.findIndex(previous => sameLocalMessage(previous, item, true));
       if (index < 0) eventMessages.push(item);
-      else eventMessages[index] = { ...eventMessages[index], ...item };
+      else eventMessages[index] = mergeOrderedLocalMessage(eventMessages[index], item);
     }
     if (storedRun) eventRuns.push(asRun(storedRun, event));
   }
@@ -612,6 +793,7 @@ export function normalizeLocalHistoryPage(page, clientThreadId) {
     clientThreadId, localConversationId, threadSnapshot: { ...copy(page.thread), id: clientThreadId },
     messages, runs, events,
     coverage, nextCursor: page.nextCursor ?? null,
+    ...(page.liftedLimit !== undefined && { liftedLimit: typeof page.liftedLimit === 'string' && page.liftedLimit || null }),
     hasMore: page.hasMore === true, projectionTruncated: page.projectionTruncated === true,
     knownGap: missingCheckpoint || page.projectionTruncated === true && events.length === 0,
   };
@@ -629,7 +811,7 @@ export function createChatEpochScope({ makeController = () => new AbortControlle
         profileGeneration: generation(profileKey(scope, profile)), controller, signal: controller.signal };
       active.add(token); return token; },
     valid: token => typeof token === 'number' ? token === epoch
-      : token.epoch === epoch && token.generation === generation(token.scope)
+      : !!token && typeof token === 'object' && token.epoch === epoch && token.generation === generation(token.scope)
         && token.profileGeneration === generation(profileKey(token.scope, token.profile)),
     finish: token => active.delete(token),
     reset: (scope, profile = null) => {
@@ -755,7 +937,7 @@ export function continueRoomOnAccount(thread, engineProfileId) {
   if (!thread || typeof engineProfileId !== 'string' || !engineProfileId) return thread;
   invalidatePersistentPick(thread);
   const next = { ...thread, engineProfileId, conversationId: null, bindingAccountKey: null, bindingState: 'fresh', retainedNativeBinding: null,
-    resuming: false, sendError: null, clientBindingId: clientThreadBinding(thread) };
+    resuming: false, sendError: null, clientBindingId: clientThreadBinding(thread), ...keepEarlierBindings(thread, clientThreadBinding(thread)) };
   if (thread.type === 'dm' && thread.profileEnabled !== true && codexSlotId(engineProfileId)) {
     switchedRooms.set(next, { slot: engineProfileId, room: next.id, client: next.clientBindingId,
       previous: thread.conversationId || thread.retainedNativeBinding?.conversationId });
@@ -821,6 +1003,13 @@ export function knownCodexAccountKey(key) {
   const [, mode, ...identity] = key.split(':');
   return !isProviderIdentity(identity.join(':'), mode);
 }
+// A Board room where only Agents were called by name (or where nothing went through) has no engine conversation of its own to protect:
+// each called Agent's conversation is its own record, and the helper checks that record's account on every call. The room itself
+// is let go only for the account that was signed in when it was left.
+const saysOnlyToMembers = thread => (thread?.messages || []).every(message => message?.role === 'user'
+  ? message.boardMembersOnly === true || message.status === 'failed' : message?.role !== 'assistant' || !!message.boardMemberProfileId);
+// The Desk record leaves out messages the store holds, so a reopened room can come back empty: the account noted at the send tells it was used.
+const neverOpenedItsOwn = thread => saysOnlyToMembers(thread) && (!!thread?.messages?.length || knownCodexAccountKey(thread?.bindingAccountKey));
 export function detachNativeThread(thread, savedAccountKey, nonce) {
   // Non-Codex engines' durable bindings are checked by /chat/resume, not a Codex
   // account key from Desk preferences. Keep the original local/native routing pair.
@@ -833,25 +1022,41 @@ export function detachNativeThread(thread, savedAccountKey, nonce) {
   const prior = thread.retainedNativeBinding;
   const activeId = thread.conversationId;
   const conversationId = activeId || prior?.conversationId || null;
+  const membersOnly = !conversationId && (prior ? prior.boardMembersOnly === true : neverOpenedItsOwn(thread));
   const accountKey = activeId || !prior
-    ? (Object.hasOwn(thread, 'bindingAccountKey') ? thread.bindingAccountKey : savedAccountKey)
+    ? (Object.hasOwn(thread, 'bindingAccountKey') && (thread.bindingAccountKey || !membersOnly) ? thread.bindingAccountKey : savedAccountKey)
     : prior?.accountKey ?? null;
   // An old reducer could restore the CID while leaving the isolation nonce
   // active. Do not overwrite its intact original pair on another detach.
   const sameRetainedPair = prior?.conversationId === conversationId && prior?.accountKey === accountKey
     && typeof prior?.clientThreadId === 'string' && !!prior.clientThreadId.trim();
-  const retained = conversationId || prior || thread.messages?.length ? {
+  const retained = conversationId || prior || thread.messages?.length || membersOnly ? {
     conversationId,
     clientThreadId: sameRetainedPair ? prior.clientThreadId : activeId || !prior ? clientThreadBinding(thread) : prior.clientThreadId,
     accountKey: accountKey || null,
     reason: conversationId && knownCodexAccountKey(accountKey) ? 'awaiting-identity' : 'ownership-unverified',
+    ...(membersOnly && { boardMembersOnly: true, ...(prior?.usedInStore && { usedInStore: true }) }),
   } : null;
   return {
-    ...thread, conversationId: null, clientBindingId: freshClientThreadBinding(thread, nonce),
-    bindingAccountKey: null, retainedNativeBinding: retained,
+    // Nothing was sent from an unused room, so there is nothing to isolate. Its first send must be stored under the room ID,
+    // or the next restart imports the room a second time against its own conversation.
+    ...thread, conversationId: null, clientBindingId: retained ? freshClientThreadBinding(thread, nonce) : null,
+    bindingAccountKey: null, retainedNativeBinding: retained, ...keepEarlierBindings(thread, retained?.clientThreadId),
     bindingState: retained ? retained.reason === 'awaiting-identity' ? 'awaiting-identity' : 'quarantined' : 'fresh',
     resuming: false, preparingInput: false, sendError: null,
   };
+}
+// The Desk closed after the bridge accepted a first send but before the Desk record learned of it: the room looks unused,
+// yet the store ties its ID to a native conversation. Without the owner's proof that conversation is not resumed here,
+// so the room gets the isolation binding any used room gets. `busy`: a send from this room is still being answered.
+// A room still held for its sign-in only notes it: its ID is chosen when it is let go.
+export function isolateRoomUsedInStore(thread, history, nonce, { busy = false } = {}) {
+  const held = thread?.retainedNativeBinding;
+  if (!busy && held?.boardMembersOnly === true && !held.usedInStore && !thread.conversationId && history?.threadSnapshot?.conversationId
+      && history.clientThreadId === held.clientThreadId) return { ...thread, retainedNativeBinding: { ...held, usedInStore: true } };
+  if (busy || !thread || thread.conversationId || thread.clientBindingId || thread.retainedNativeBinding || thread.messages?.length && !neverOpenedItsOwn(thread)
+      || !history?.threadSnapshot?.conversationId || history.clientThreadId !== thread.id) return thread;
+  return { ...thread, clientBindingId: freshClientThreadBinding(thread, nonce) };
 }
 export function reconcileNativeThread(thread, authStatus, context = {}) {
   const switched = switchedRooms.get(thread);
@@ -876,6 +1081,13 @@ export function reconcileNativeThread(thread, authStatus, context = {}) {
     if (thread.type === 'dm') rememberContinuation(context, retained.conversationId, retained.clientThreadId, thread.engineProfileId);
     return { ...thread, conversationId: retained.conversationId, clientBindingId: retained.clientThreadId,
       bindingAccountKey: retained.accountKey, bindingState: 'verified' };
+  }
+  if (retained.boardMembersOnly === true && !retained.conversationId && typeof retained.clientThreadId === 'string' && retained.clientThreadId.trim()
+      && knownCodexAccountKey(retained.accountKey) && retained.accountKey === key && saysOnlyToMembers(thread)) {
+    // Nothing to resume: the room goes on under its own ID, which also names the called Agents' conversations. When the store ties
+    // that ID to a conversation this room does not know, it keeps the unused binding it was held under instead.
+    return { ...thread, clientBindingId: retained.usedInStore ? clientThreadBinding(thread) : retained.clientThreadId === thread.id ? null : retained.clientThreadId,
+      bindingAccountKey: retained.accountKey, bindingState: 'fresh', retainedNativeBinding: null };
   }
   return { ...thread, bindingState: 'quarantined', retainedNativeBinding: { ...retained,
     reason: knownCodexAccountKey(retained.accountKey) && retained.accountKey !== key ? 'identity-mismatch' : 'ownership-unverified' } };
@@ -988,10 +1200,10 @@ export function submissionFailureStatus(error) {
   return 'unconfirmed';
 }
 export function settleReconciledRequests(state, clientThreadId, snapshot) {
-  if (snapshot?.historyComplete !== true || snapshot.truncated === true) return 0;
+  if (!state?.requests || typeof state.requests !== 'object' || typeof clientThreadId !== 'string' || !clientThreadId || snapshot?.historyComplete !== true || snapshot.truncated === true) return 0;
   let count = 0;
   for (const request of Object.values(state.requests)) {
-    if ((request.localThreadId === clientThreadId || request.clientThreadId === clientThreadId) && request.status === 'unconfirmed') {
+    if (request && typeof request === 'object' && (request.localThreadId === clientThreadId || request.clientThreadId === clientThreadId) && request.status === 'unconfirmed') {
       request.status = 'reconciled';
       count++;
     }
@@ -1076,11 +1288,54 @@ export function snapshotChatDraft(thread, text, revision = 0) {
   return { text, revision, inputSources: copy(thread?.inputSources || []), briefingInputs: copy(thread?.briefingInputs || []),
     requestProjectTarget: snapshotRequestProjectTarget(thread?.requestProjectTarget) };
 }
-export function chatDraftMatches(thread, text, revision, submitted) {
-  return text === submitted.text && revision === submitted.revision
-    && JSON.stringify(thread?.inputSources || []) === JSON.stringify(submitted.inputSources)
-    && JSON.stringify(thread?.briefingInputs || []) === JSON.stringify(submitted.briefingInputs)
+/** Drafts as the Desk record keeps them: words typed while a send is still being prepared follow the draft it carries, as when that send is refused. */
+export function draftsForRecord(codex) {
+  const drafts = { ...codex?.threadDrafts };
+  for (const [threadId, { typed }] of Object.entries(codex?.sendingDrafts || {})) if (typed) drafts[threadId] = drafts[threadId] ? `${drafts[threadId]}\n${typed}` : typed;
+  return drafts;
+}
+/** Rooms whose draft is still the very one a send in flight carried, with that send's id: words or attachments touched since are the person's own. */
+export function draftsInFlight(codex) {
+  return Object.fromEntries(Object.entries(codex?.draftsBeingSent || {}).filter(([threadId, { requestId, draft }]) => {
+    const status = codex.chatProtocol?.requests?.[requestId]?.status, thread = codex.threads.find(row => row.id === threadId);
+    return status && !['unconfirmed', 'failed'].includes(status) && thread
+      && (codex.sendingDrafts?.[threadId] ? codex.threadDrafts?.[threadId] === draft.text
+        : chatDraftMatches(thread, codex.threadDrafts?.[threadId] || '', codex.threadDraftRevisions?.[threadId] || 0, draft));
+  }).map(([threadId, { requestId }]) => [threadId, requestId]));
+}
+/**
+ * apart: the words are already drawn as sent. What is attached since is the next message's; what they carry has to be there as it was.
+ */
+export function chatDraftMatches(thread, text, revision, submitted, apart = false) {
+  const inputs = thread?.inputSources || [], briefings = thread?.briefingInputs || [];
+  const stands = apart ? submitted.inputSources.every(sent => inputs.some(now => JSON.stringify(now) === JSON.stringify(sent)))
+    && submitted.briefingInputs.every(sent => briefings.some(now => JSON.stringify(now) === JSON.stringify(sent)))
+    : JSON.stringify(inputs) === JSON.stringify(submitted.inputSources) && JSON.stringify(briefings) === JSON.stringify(submitted.briefingInputs);
+  return text === submitted.text && revision === submitted.revision && stands
     && requestProjectTargetsMatch(thread?.requestProjectTarget, submitted.requestProjectTarget);
+}
+/**
+ * The same file attached once more while a send that carries it waits for its answer: one chip stands for both, and the send notes the second one (its own ID, its own pick).
+ * Once the send took its own, that one is left for the next message. A page is not noted: attaching it again already replaces its chip.
+ */
+export function attachedAgain(submitted, sources) {
+  const carried = new Set(submitted.inputSources.map(inputSourceKey));
+  const again = new Map((submitted.again || []).map(source => [inputSourceKey(source), source]));
+  for (const source of sources) if (source?.id && source.kind !== 'browser' && carried.has(inputSourceKey(source))) again.set(inputSourceKey(source), copy(source));
+  submitted.again = [...again.values()];
+}
+/** Its chip was taken out again: the next message does not carry it either. */
+export function takenOutAgain(submitted, source) {
+  submitted.again = (submitted.again || []).filter(item => inputSourceKey(item) !== inputSourceKey(source));
+}
+/** The room once its draft went: without what that send carried, except what kept(inputs) keeps. What was attached or chosen since stays. */
+export function withoutSentInputs(thread, submitted, kept) {
+  const inputs = new Set(submitted.inputSources.map(input => input.id)), briefings = new Set(submitted.briefingInputs.map(input => input.snapshotId));
+  const left = (thread.inputSources || []).filter(input => !inputs.has(input.id) || kept([input]).length > 0), here = new Set(left.map(inputSourceKey));
+  const next = { ...thread, inputSources: [...left, ...(submitted.again || []).filter(source => !here.has(inputSourceKey(source)))],
+    briefingInputs: (thread.briefingInputs || []).filter(input => !briefings.has(input.snapshotId)) };
+  if (requestProjectTargetsMatch(thread.requestProjectTarget, submitted.requestProjectTarget)) delete next.requestProjectTarget;
+  return next;
 }
 /** Round i (L67): the Board a chat card sits on, or null. Only a chat on the Desk (canvas dock) counts; the right panel and a card on no Board send none. */
 export function placeBoardIdForChat({ on = false, dockMode = null, view = null, projections = null } = {}) {
@@ -1149,7 +1404,8 @@ function nativeContextToolsAvailable(codex) {
     : Array.isArray(codex.capabilities?.context) ? codex.capabilities.context : null;
   if (contextCaps && !contextCaps.includes('native-dynamic-tools')) return false;
   const codexEngine = Array.isArray(codex.engines) ? codex.engines.find(row => row?.id === DEFAULT_CHAT_ENGINE_ID) : null;
-  if (codexEngine?.versionSupported === false) return false;
+  // null: this Codex is not known now (its version could not be read), whatever was known of the one before.
+  if (codexEngine?.versionSupported === false || codexEngine?.versionSupported === null) return false;
   return true;
 }
 export function contextCapabilitiesForRequest(thread, auth, sourceIds = [], codex = null) {
@@ -1165,6 +1421,30 @@ export function contextCapabilitiesForRequest(thread, auth, sourceIds = [], code
     ? { read: true, reader: true, publishBriefing: true } : null;
 }
 
+// Known only once an answer of its own is whole (the mark of a healthy conversation comes a moment after its number), and said only where a new one would ask for the tools.
+const beganWithoutCardTools = (thread, codex) => !!thread.conversationId && thread.contextToolsAvailable !== true && !thread.forkedFrom &&
+  (thread.messages || []).some(message => message?.role === 'assistant' && message.status === 'complete' && message.runId && !message.boardMemberProfileId) &&
+  !!contextCapabilitiesForRequest({ ...thread, conversationId: null }, codex.authStatus, [], codex);
+const claudeReady = codex => engineRows(codex?.engines).some(row => row.id === 'claude' && row.status === 'ready');
+/**
+ * A Codex build EG-Desk does not know gets none of its tools, and its conversations go on without them: one line says what cannot be done and what
+ * works instead, or null. Only the bridge's own answer about the installed build counts (an unread version says nothing). A room on an added account
+ * runs that account's own Codex, of which only the version is known: the answer counts there only while that is the very same version.
+ * A check that did not finish, also when asked again (`versionCheck`), is not the fault of the installed build and is not said as one.
+ * Codex takes its tools only when a conversation starts: one that began while they were closed goes on without them after they open, and says so.
+ */
+export function codexCardToolsNotice(thread, codex) {
+  if (!thread || codex?.connected !== true || chatThreadEngineId(thread, codex) !== DEFAULT_CHAT_ENGINE_ID) return null;
+  const row = engineRows(codex.engines).find(item => item.id === DEFAULT_CHAT_ENGINE_ID);
+  const unfinished = row?.versionCheck === 'unfinished' && row.status === 'ready' && !codexSlotId(thread.engineProfileId);
+  if (unfinished) return 'Codex를 확인하지 못해 지금은 카드를 읽거나 만들 수 없습니다. 계속 그러면 EG-Desk를 껐다 켜 주세요.';
+  if (typeof row?.versionSupported !== 'boolean') return null;
+  if (codexSlotId(thread.engineProfileId) ? !row.version || codexSlotProfile(thread.engineProfileId, codex)?.version !== row.version : row.status !== 'ready') return null;
+  if (row.versionSupported) return beganWithoutCardTools(thread, codex) ? '이 대화는 카드를 읽거나 만드는 도구 없이 시작되었습니다. 카드로 할 일은 새 대화에서 보내 주세요.' : null;
+  return ['지금 설치된 Codex로는 카드를 읽거나 만들 수 없습니다.', claudeReady(codex) ? '카드로 할 일은 새 대화에서 Claude로 보내 주세요.'
+    : row.versionStatus === 'unsupported' ? 'Codex를 업데이트한 뒤 다시 확인해 주세요.' : null].filter(Boolean).join(' ');
+}
+
 // CTX-03 '이것도 붙일까요?': the helper only suggests (policy suggest-only).
 // Relevance (reasons, score) and permission (requiresConsent, excludedBy) stay
 // separate; card names come from the screen's own cards, never from the helper.
@@ -1172,16 +1452,7 @@ export const CONTEXT_REASON_TEXT = Object.freeze({
   explicit: '직접 고른 자료', focused: '지금 보고 있는 카드', activeBoardMember: '지금 보드에 있는 카드',
   sameCluster: '보고 있는 카드 옆에 모여 있음', visibleLarge: '화면에 크게 보이는 카드', recentlyUsed: '최근 30분 안에 쓴 자료',
 });
-export const CONTEXT_CONSENT_TEXT = '로그인된 페이지·브라우저 내용입니다. 직접 확인한 뒤 붙여 주세요.';
-export const CONTEXT_EXCLUSION_TEXT = Object.freeze({
-  otherAccount: '다른 계정의 자료라 붙일 수 없습니다',
-  noPermission: '읽을 권한이 없는 자료입니다',
-  default: '지금은 붙일 수 없는 자료입니다',
-});
 export const CONTEXT_BOARD_MATCH_TEXT = Object.freeze({ active: '지금 보드', focused: '보고 있는 카드의 보드', visibleArea: '화면에 가장 많이 보이는 보드' });
-export const CONTEXT_SUGGEST_TITLE = '이것도 붙일까요?';
-// Lane n-v9-composer (canonical look on only): the head of the suggestion area says one short fact instead of a question plus a count. Nothing is attached by it (CTX-03 unchanged).
-export const contextSuggestRestTitle = count => `자료 ${Math.max(0, Math.trunc(Number(count)) || 0)}개 추천`;
 export const CONTEXT_RESOLVER_RECORD_TITLE = '이번에 Agent가 볼 자료 · 고른 이유';
 // The helper keeps a resolution for 15 minutes; an unchosen one is sent only while clearly fresh.
 export const CONTEXT_RESOLUTION_FRESH_MS = 14 * 60 * 1000;
@@ -1219,37 +1490,6 @@ export function contextBoardText(board, boardTitleFor = () => null) {
   return title ? `${match} · ${title}` : match;
 }
 
-const contextExclusionText = code => ownGet(CONTEXT_EXCLUSION_TEXT, code) || CONTEXT_EXCLUSION_TEXT.default;
-
-// Rows for the suggestion area. Already attached cards and cards no longer on
-// the screen are left out. 'pick' rows can be added together; 'consent' rows
-// only one at a time by their own checkbox; 'excluded' rows only show why.
-export function contextSuggestionRows(resolution, { attachedRefs = [], picked = [], labelFor = () => null, boardTitleFor = () => null } = {}) {
-  const attached = new Set(attachedRefs);
-  const pickedSet = new Set(picked);
-  const rows = [];
-  for (const candidate of resolution?.candidates || []) {
-    if (attached.has(candidate.ref)) continue;
-    const label = labelFor(candidate.ref, candidate.kind);
-    if (!label) continue;
-    const mode = candidate.excludedBy ? 'excluded' : candidate.requiresConsent ? 'consent' : 'pick';
-    rows.push({ ref: candidate.ref, kind: candidate.kind, label, mode, score: candidate.score,
-      reasonText: contextReasonText(candidate.reasons),
-      note: mode === 'excluded' ? contextExclusionText(candidate.excludedBy) : mode === 'consent' ? CONTEXT_CONSENT_TEXT : null,
-      picked: mode !== 'excluded' && pickedSet.has(candidate.ref) });
-  }
-  return { rows, bulkRefs: rows.filter(row => row.mode === 'pick').map(row => row.ref),
-    pickedRefs: rows.filter(row => row.picked).map(row => row.ref), boardText: contextBoardText(resolution?.board, boardTitleFor) };
-}
-
-// Whether '이것도 붙일까요?' has anything to draw for one room: a list, or an
-// error line. Loading, idle and a closed area draw nothing, so an answer that
-// keeps it that way needs no redraw of the Chat.
-export function contextSuggestionShown(entry) {
-  if (!entry || typeof entry !== 'object' || entry.dismissed === true) return false;
-  return !!entry.resolution || (entry.status === 'error' && typeof entry.error === 'string' && entry.error.length > 0);
-}
-
 // The refs a person attached from the suggestion area (marked resolverRef on
 // the attached source) and still sends now. Nothing chosen sends chosen: [].
 export function contextResolutionForSend(entry, sources = [], { now = Date.now(), accountKey = null } = {}) {
@@ -1269,7 +1509,7 @@ export function contextResolutionForSend(entry, sources = [], { now = Date.now()
 }
 
 export const CONTEXT_RESOLVER_ERROR_COPY = Object.freeze({
-  RESOLUTION_EXPIRED: '자료 추천이 오래되어 새로 불러왔습니다. 추천을 확인한 뒤 다시 보내 주세요.',
+  RESOLUTION_EXPIRED: '화면에 보이는 자료를 다시 살폈습니다. 다시 보내 주세요.',
   RESOLVER_CHOICE_FORBIDDEN: '고른 자료 중 다른 계정의 자료나 읽을 권한이 없는 자료가 있어 보내지 않았습니다. 그 자료를 빼고 다시 보내 주세요.',
   RESOLVER_CHOICE_UNKNOWN: '고른 자료가 추천 목록에 없어 보내지 않았습니다. 추천을 다시 확인해 주세요.',
   RESOLVER_CHOICE_UNCAPTURED: '고른 자료를 첨부하지 못해 보내지 않았습니다. 자료를 다시 붙여 주세요.',
@@ -1277,6 +1517,58 @@ export const CONTEXT_RESOLVER_ERROR_COPY = Object.freeze({
   INVALID_RESOLVER_SIGNAL: '화면 정보를 읽지 못해 자료 추천을 보여 드리지 못했습니다. 필요한 자료는 ＋ 첨부로 붙여 주세요.',
   CONTEXT_LOOPBACK_REQUIRED: '이 컴퓨터의 EG-Desk 화면에서만 자료 추천을 받을 수 있습니다.',
 });
+
+// A resend carries words alone. Name what else the request had, so it is never dropped unsaid; a stored row that does not say is not words only.
+export function resendCarried(message) {
+  const captured = Array.isArray(message?.inputReferences) ? message.inputReferences : null;
+  const inputIds = [...(captured || []).map(reference => reference?.id), ...(Array.isArray(message?.inputSourceIds) ? message.inputSourceIds : [])];
+  const projectTarget = message?.requestProjectTarget ?? null;
+  return { inputIds, projectTarget, wordsOnly: !!captured && !inputIds.length && !projectTarget };
+}
+
+// ---- pictures on a message (EGDeskChatPicture.sys.mjs) ----
+// They stand in the composer beside the other attachments, but go with the message itself: nothing is captured or read for them.
+const isPicture = input => input?.kind === 'picture' && typeof input.picture?.pictureId === 'string';
+export const withoutPictures = inputs => (Array.isArray(inputs) ? inputs : []).filter(input => input?.kind !== 'picture');
+export const picturesOf = inputs => (Array.isArray(inputs) ? inputs : []).filter(isPicture).map(input => copy(input.picture));
+export const pictureInput = (picture, { id = `input-${picture.pictureId}`, viewId = null, note = '' } = {}) => ({ id, kind: 'picture', label: picture.name,
+  sourceRef: { ...(viewId ? { viewId } : {}), fileId: picture.pictureId }, picture: copy(picture), ...(note ? { note } : {}) });
+const pictureIds = pictures => (Array.isArray(pictures) ? pictures : []).map(picture => picture?.pictureId).sort().join(' ');
+/** Whether the composer holds nothing but the pictures this message had (or nothing at all, when it had none). */
+export const composerHoldsPicturesOf = (message, thread) => !withoutPictures(thread?.inputSources).length && !thread?.briefingInputs?.length
+  && (!thread?.inputSources?.length || pictureIds(picturesOf(thread.inputSources)) === pictureIds(message?.pictures));
+// EGDESK_MULTIMODAL_DOCS (default off): the bridge then says so here, and Antigravity takes pictures too.
+export const multimodalDocsOn = capabilities => Array.isArray(capabilities) && capabilities.includes('multimodal-docs');
+const PICTURE_ENGINES_MULTIMODAL_TEXT = '이 대화의 AI 엔진에는 그림을 보낼 수 없습니다. 그림은 Codex, Claude, Antigravity 대화에서 보낼 수 있습니다.';
+const ANTIGRAVITY_WITHOUT_PICTURES_TEXT = '지금 연결된 Antigravity는 그림을 받지 못해 보내지 않았습니다. Antigravity를 업데이트하거나 그림을 빼고 다시 보내 주세요.';
+/** Why this conversation cannot take a picture, or null. Before the first connection it is not known yet: starting EG-Desk again would not help, waiting does. */
+export function pictureSendBlock(engineId, capabilities, connected = true) {
+  const multimodal = multimodalDocsOn(capabilities);
+  if (!['codex', 'claude', ...(multimodal ? ['antigravity'] : [])].includes(engineId)) return multimodal ? PICTURE_ENGINES_MULTIMODAL_TEXT : '이 대화의 AI 엔진에는 그림을 보낼 수 없습니다. 그림은 Codex나 Claude 대화에서 보낼 수 있습니다.';
+  if (!connected && !Array.isArray(capabilities)) return '아직 연결되지 않았습니다. 잠시 뒤 다시 붙여 주세요.';
+  return Array.isArray(capabilities) && capabilities.includes('pictures') ? null : '지금은 그림을 보낼 수 없습니다. EG-Desk를 다시 켠 뒤 보내 주세요.';
+}
+
+// A thing attached again gets a new id, so it is also known by what it is and where it lives.
+function inputNames(input) {
+  const source = input?.localSource || input, ref = source?.sourceRef;
+  return [input?.id, ref && ['viewId', 'path', 'uri', 'fileId', 'draftId'].some(key => ref[key]) ? inputSourceKey(source) : null].filter(Boolean);
+}
+
+const composerInputs = thread => [...(thread?.inputSources || []), ...(thread?.briefingInputs || [])];
+
+// Whether the request had something the composer does not hold.
+export function resendLacksInput(message, thread) {
+  const held = new Set(composerInputs(thread).flatMap(inputNames));
+  const had = [...(Array.isArray(message?.inputReferences) ? message.inputReferences : []), ...(Array.isArray(message?.inputSourceIds) ? message.inputSourceIds : []).map(id => ({ id }))];
+  return had.some(input => !inputNames(input).some(name => held.has(name)));
+}
+
+// Whether the composer holds exactly what this request had, no more and no less. A row that does not say what it had never does.
+export function composerHoldsRequest(message, thread) {
+  return Array.isArray(message?.inputReferences) && withoutPictures(composerInputs(thread)).length === resendCarried(message).inputIds.length
+    && pictureIds(picturesOf(thread?.inputSources)) === pictureIds(message.pictures) && !resendLacksInput(message, thread) && requestProjectTargetsMatch(message.requestProjectTarget ?? null, thread?.requestProjectTarget ?? null);
+}
 
 export function contextResolverErrorText(code) {
   return ownGet(CONTEXT_RESOLVER_ERROR_COPY, code) || null;
@@ -1289,7 +1581,7 @@ export const CLAUDE_CONTEXT_SEND_ERROR_COPY = Object.freeze({
   CONTEXT_CAPTURE_INCOMPLETE: '선택한 자료가 일부만 캡처되어 보내지 않았습니다. 초안과 선택 자료는 유지됩니다.',
   UNSUPPORTED_SOURCE_FORMAT: '현재 연결에서 읽을 수 없는 자료 형식이라 보내지 않았습니다. 초안과 선택 자료는 유지됩니다.',
   CONTEXT_THREAD_MISMATCH: '선택한 고정 캡처가 이 대화에 속하지 않아 보내지 않았습니다. 원래 대화에서 확인해 주세요. 초안과 선택 자료는 유지됩니다.',
-  CONTEXT_TOOLS_UNAVAILABLE: '기존 대화의 자료 읽기 도구를 확인할 수 없어 보내지 않았습니다. 새 대화로 바꾸지 않았으며 초안과 선택 자료는 유지됩니다.',
+  CONTEXT_TOOLS_UNAVAILABLE: '이 대화에서는 지금의 자료 읽기 도구를 쓸 수 없어 보내지 않았습니다. 새 대화에서 자료를 붙여 보내 주세요. 초안과 선택 자료는 유지됩니다.',
 });
 
 export function claudeContextSendErrorText(code, engineId = 'claude') {
@@ -1526,12 +1818,13 @@ export function reduceChatEvent(state, event, engineIds = [DEFAULT_CHAT_ENGINE_I
   if (event.event === 'run.rateLimit' && (!rateLimit || engineId !== 'claude'
     || previous?.streamId === event.streamId && previous.seq >= event.seq)) return null;
   if (event.event === 'run.engineWait' && previous?.streamId === event.streamId && previous.seq >= event.seq) return null;
-  const stream = ensureStream(state, event.streamId);
-  if (event.seq <= (ownGet(stream.checkpoints, event.conversationId) ?? -1) || ownGet(stream.seen, event.seq)) return null;
-  ownSet(stream.seen, event.seq, true);
-  stream.seq = Math.max(stream.seq, event.seq);
+  const existingStream = ownGet(state.streams, event.streamId);
+  if (event.seq <= (ownGet(existingStream?.checkpoints, event.conversationId) ?? -1) || ownGet(existingStream?.seen, event.seq)) return null;
   const run = ensureRun(state, { ...event, engineId });
   if (!run) return null;
+  const stream = existingStream ?? ensureStream(state, event.streamId);
+  ownSet(stream.seen, event.seq, true);
+  stream.seq = Math.max(stream.seq, event.seq);
   if (run.streamId && ownGet(state.streams, run.streamId)?.generation > stream.generation) return null;
   run.seq = run.streamId === event.streamId ? Math.max(run.seq ?? -1, event.seq) : event.seq;
   run.streamId = event.streamId;
@@ -1554,7 +1847,7 @@ export function reduceChatEvent(state, event, engineIds = [DEFAULT_CHAT_ENGINE_I
     if (details.phase === 'commentary' || knownNote) {
       if (message) run.messages = run.messages.filter(row => row !== message);
       const note = chatWorkNoteActivity({ id, text: details.text, status: event.event === 'message.completed' ? 'complete' : 'streaming' });
-      if (!knownNote || event.event === 'message.completed') upsert(run.activities, note);
+      if (note && (!knownNote || event.event === 'message.completed')) upsert(run.activities, note);
       return run;
     }
     // The person's reply to an early question arrives as a completed user message of the same run; everything else is the Agent's.
@@ -1644,6 +1937,8 @@ export function reduceChatEvent(state, event, engineIds = [DEFAULT_CHAT_ENGINE_I
     else if (row && rows.length < MAX_SUB_AGENTS) rows.push(row);
   } else if (event.event === 'computer.used') {
     run.computerUse = computerUseWithEvent(run.computerUse, details);
+  } else if (event.event === 'heldAsk.changed') {
+    run.heldAsk = copy(details.heldAsk) || null;
   } else if (event.event === 'run.rateLimit') {
     run.rateLimit = rateLimit;
     const error = quotaErrorForRateLimit(rateLimit, details.error);
@@ -1681,8 +1976,9 @@ export function reduceChatEvent(state, event, engineIds = [DEFAULT_CHAT_ENGINE_I
 }
 
 function mergeItems(existing, incoming, preferExisting) {
-  const result = copy(existing || []);
-  for (const item of incoming || []) {
+  const result = copy((Array.isArray(existing) ? existing : []).filter(item => item && typeof item === 'object'));
+  for (const item of Array.isArray(incoming) ? incoming : []) {
+    if (!item || typeof item !== 'object') continue;
     const id = item.id || item.messageId;
     if (!id) continue;
     const previous = result.find(value => value.id === id);
@@ -1694,8 +1990,9 @@ export function mergeChatSnapshot(state, snapshot, clientThreadId, options = nul
   if (!snapshot?.conversationId) return [];
   if (snapshot.streamId && !Number.isSafeInteger(snapshot.seq)) return [];
   // A refused envelope must not advance the checkpoint and swallow valid SSE.
+  const incomingRuns = (Array.isArray(snapshot.runs) ? snapshot.runs : []).filter(row => row && typeof row === 'object');
   let firstTurns;
-  for (const incoming of snapshot.runs || []) {
+  for (const incoming of incomingRuns) {
     // A first snapshot must identify exactly one native turn per direct
     // request. Validate the complete batch before ensureRun writes any IDs.
     const request = ownGet(state.requests, incoming.requestId);
@@ -1724,7 +2021,7 @@ export function mergeChatSnapshot(state, snapshot, clientThreadId, options = nul
     truncated: snapshot.truncated === true, historyComplete: snapshot.historyComplete === true,
   });
   const changed = [];
-  for (const incoming of snapshot.runs || []) {
+  for (const incoming of incomingRuns) {
     const previous = ownGet(state.runs, runKey(snapshot.conversationId, incoming.runId));
     const rateLimit = publicRunRateLimit(incoming.rateLimit, incoming, snapshot, previous);
     const run = ensureRun(state, { ...incoming, ...(snapshot.engineId !== undefined ? { engineId: snapshot.engineId } : {}),
@@ -1733,8 +2030,8 @@ export function mergeChatSnapshot(state, snapshot, clientThreadId, options = nul
     const preserve = (stale && run.streamId === snapshot.streamId && run.seq > snapshot.seq)
       || (stream && run.streamId && ownGet(state.streams, run.streamId)?.generation > stream.generation);
     for (const key of ['messages', 'activities', 'artifacts']) {
-      const values = key === 'artifacts' ? (incoming[key] || []).filter(usableArtifact)
-        : key === 'messages' ? (incoming[key] || []).map(message => ({
+      const values = key === 'artifacts' ? (Array.isArray(incoming[key]) ? incoming[key] : []).filter(usableArtifact)
+        : key === 'messages' ? (Array.isArray(incoming[key]) ? incoming[key] : []).filter(message => message && typeof message === 'object').map(message => ({
           ...message, content: message.text ?? message.content ?? '',
           completionConfirmed: message.completionConfirmed === true || run.messages.some(previous => previous.id === (message.id || message.messageId) && previous.completionConfirmed === true),
         })) : incoming[key];
@@ -1754,10 +2051,12 @@ export function mergeChatSnapshot(state, snapshot, clientThreadId, options = nul
       const localInputs = run.pendingUserInputs || [];
       for (const key of ['status', 'stopRequested', 'error', 'summary', 'plan', 'pendingApprovals', 'pendingUserInputs', 'subAgents', 'truncated', 'historyComplete', 'contextCaptures', 'contextEvents', 'briefing', 'replyOpen']) if (key in incoming) run[key] = copy(incoming[key]);
       if (incoming.engineWait) run.engineWait = copy(incoming.engineWait); else delete run.engineWait;
+      // A bridge that does not know the question any more does not wait for its answer.
+      if (incoming.heldAsk) run.heldAsk = copy(incoming.heldAsk); else if (run.heldAsk?.state === 'waiting') run.heldAsk = { ...run.heldAsk, state: 'closed' };
       if ('rateLimit' in incoming && (stream || !run.streamId)) run.rateLimit = rateLimit;
       const quotaError = quotaErrorForRateLimit(publicRunRateLimit(run.rateLimit, run), run.error);
       if (quotaError) run.error = quotaError;
-      run.pendingApprovals = (run.pendingApprovals || []).map(approval => ({ ...approval, id: approval.id || approval.approvalId }));
+      run.pendingApprovals = (Array.isArray(run.pendingApprovals) ? run.pendingApprovals : []).filter(approval => approval && typeof approval === 'object').map(approval => ({ ...approval, id: approval.id || approval.approvalId }));
       // A snapshot never rewinds a local in-flight/sent/stale reply on the same question.
       run.pendingUserInputs = (Array.isArray(run.pendingUserInputs) ? run.pendingUserInputs : []).map(publicUserInput).filter(Boolean).map(input => {
         const local = localInputs.find(item => item.userInputId === input.userInputId);
@@ -1771,12 +2070,16 @@ export function mergeChatSnapshot(state, snapshot, clientThreadId, options = nul
       if ('computerUse' in incoming) run.computerUse = publicComputerUse(incoming.computerUse);
       if (Array.isArray(incoming.outputs)) run.outputs = publishedOutputs(incoming.outputs);
       if (incoming.context) {
-        run.contextCaptures = copy(incoming.context.captures || []);
-        run.contextPackets = copy(incoming.context.packets || []);
+        run.contextCaptures = Array.isArray(incoming.context.captures) ? copy(incoming.context.captures) : [];
+        run.contextPackets = Array.isArray(incoming.context.packets) ? copy(incoming.context.packets) : [];
         if (incoming.context.resolver) run.contextResolver = copy(incoming.context.resolver);
-        if (incoming.context.briefings?.length) run.briefing = copy(incoming.context.briefings.at(-1));
+        if (Array.isArray(incoming.context.briefings) && incoming.context.briefings.length) {
+          const lastBriefing = incoming.context.briefings.filter(item => item && typeof item === 'object').at(-1);
+          if (lastBriefing) run.briefing = copy(lastBriefing);
+        }
         // CHAT-08: the bridge lists every stored version; the screen keeps one entry per outputKey.
-        if (incoming.context.outputs?.length) run.outputs = publishedOutputs(incoming.context.outputs);
+        const contextOutputs = publishedOutputs(incoming.context.outputs);
+        if (contextOutputs.length) run.outputs = contextOutputs;
       }
       if (liveCaptures.length) {
         run.contextCaptures = Array.isArray(run.contextCaptures) ? run.contextCaptures : [];
@@ -1799,10 +2102,33 @@ export function mergeChatSnapshot(state, snapshot, clientThreadId, options = nul
 }
 
 export function runsForThread(state, thread) {
-  if (!thread) return [];
-  const live = Object.values(state.runs).filter(run => run.localThreadId === thread.id || run.clientThreadId === clientThreadBinding(thread) || (thread.conversationId && run.conversationId === thread.conversationId));
-  const stored = (thread.localRuns || []).filter(run => !live.some(current => sameLocalRun(current, run)));
+  if (!thread || typeof thread !== 'object') return [];
+  const threadId = typeof thread.id === 'string' && thread.id ? thread.id : null;
+  const binding = clientThreadBinding(thread);
+  const runs = state?.runs && typeof state.runs === 'object' ? Object.values(state.runs) : [];
+  const live = runs.filter(run => run && typeof run === 'object' && (
+    (threadId && run.localThreadId === threadId)
+    || (binding && run.clientThreadId === binding)
+    || (thread.conversationId && run.conversationId === thread.conversationId)
+  ));
+  const stored = (Array.isArray(thread.localRuns) ? thread.localRuns : [])
+    .filter(run => run && typeof run === 'object' && !live.some(current => sameLocalRun(current, run)));
   return [...stored, ...live];
+}
+
+// A bridge that starts marks the runs it finds unfinished in the store (RUNTIME_RESTARTED): the process that ran them is gone and
+// no event about them will ever come. For each one still shown as working here: the event a living bridge would have sent.
+export function eventsForRunsLostWithBridge(state, storedRuns) {
+  const events = [];
+  for (const stored of Array.isArray(storedRuns) ? storedRuns : []) {
+    if (stored?.status !== 'unknown' || stored.error?.code !== 'RUNTIME_RESTARTED') continue;
+    const run = ownGet(state?.runs, runKey(stored.conversationId, stored.runId));
+    const stream = run?.streamId ? ownGet(state.streams, run.streamId) : null;
+    if (!stream || !isRunBusy(run) || !sameLocalRun(run, stored)) continue;
+    events.push({ type: 'chat.event', v: 2, event: 'run.unavailable', engineId: run.engineId || DEFAULT_CHAT_ENGINE_ID, streamId: run.streamId, seq: stream.seq + 1 + events.length,
+      requestId: run.requestId, clientThreadId: run.clientThreadId, conversationId: run.conversationId, runId: run.runId, ts: Date.now(), details: {} });
+  }
+  return events;
 }
 
 // D1: the one busy state a message can still be sent into. This DM's only working run asked an early question and nothing
@@ -1827,6 +2153,52 @@ export function inRunMessageRunForThread(state, thread, capabilities) {
   return run && run.status !== 'stopping' && !run.stopRequested && !run.stopPending && !runReplyOpen(run) ? run : null;
 }
 
+// A command, a whole-file change or a press on a page that EG-Desk's own tools stopped (helper contract: run.heldAsk, egdesk-held-ask.mjs). The Agent asks about
+// it in its own words; this is what a yes lets through. It waits only while the bridge that told of it is the one connected now: what is read back from
+// storage, or was told by a bridge that has restarted since, waits for nothing.
+export function heldAskView(state, run) {
+  const held = run?.heldAsk;
+  if (!held || typeof held.askId !== 'string' || typeof held.text !== 'string') return null;
+  const live = run.localHistory !== true && !!run.streamId && ownGet(state?.streams, run.streamId)?.generation === state.streamGeneration;
+  const waiting = held.state === 'waiting' && live;
+  return { askId: held.askId, kind: ['command', 'delete', 'overwrite', 'press'].includes(held.kind) ? held.kind : 'command', text: held.text, detail: typeof held.detail === 'string' ? held.detail : '',
+    place: typeof held.place === 'string' ? held.place : '', cwd: typeof held.cwd === 'string' ? held.cwd : '', whole: held.whole === true, masked: held.masked === true, waiting, ...(waiting && held.byButton === true ? { byButton: true } : {}),
+    outcome: waiting ? 'waiting' : held.state === 'approved' && !live ? 'unknown' : ['approved', 'declined', 'done', 'stopped', 'unused', 'unknown'].includes(held.state) ? held.state : 'closed' };
+}
+// Words that say only yes or no. Anything more is a message of its own.
+const YES_OR_NO = new Set(('네 네네 넵 넹 예 응 어 그래 그래요 ㅇㅇ ㅇㅋ 좋아 좋아요 좋습니다 오케이 ok okay yes y go 고고 ㄱㄱ 이번만 허용 허용해 허용해줘 허용해주세요 허용합니다 허용할게요 승인 승인해 승인합니다 '
+  + '실행 실행해 실행해줘 실행해주세요 실행하세요 진행 진행해 진행해줘 진행해주세요 진행하세요 계속해 계속해줘 계속해주세요 해 해줘 해주세요 하세요 줘 주세요 지워 지워줘 지워주세요 지우세요 바꿔 바꿔줘 바꿔주세요 바꾸세요 '
+  + '그렇게 그대로 맞아 맞아요 맞습니다 부탁해 부탁해요 부탁합니다 부탁드려요 부탁드립니다 '
+  + '거절 거절해 거절합니다 거절할게요 아니 아니요 아니오 아뇨 ㄴㄴ no n 안 안돼 안돼요 돼 돼요 하지 하지마 하지마세요 마 마세요 취소 취소해 취소해줘 그만').split(' '));
+/** The run whose allowed command EG-Desk is running itself now, before the Agent's turn begins: no run is at work, yet there is something to stop. */
+export function heldCommandRun(state, thread) {
+  return runsForThread(state, thread).findLast(run => run.heldAsk?.running === true && heldAskView(state, run)?.outcome === 'approved') || null;
+}
+/** Whether these words are a bare yes or no while a command or a file (not a press on a web page) waits for one. views(): heldAskView of the room's runs. */
+export function writtenToHeldCommand(text, views) {
+  const words = typeof text === 'string' ? text.normalize('NFC').toLowerCase().replace(/\[[^\]]*\]\(agent:\/\/[^)]*\)|@\S+/g, ' ').split(/[\s,.!~]+/).filter(Boolean) : [];
+  if (!words.length || !words.every(word => YES_OR_NO.has(word))) return false;
+  const kinds = views().filter(view => view?.waiting).map(view => view.kind);
+  return kinds.length > 0 && !kinds.includes('press');
+}
+export const HELD_ASK_COPY = Object.freeze({
+  waiting: Object.freeze({ command: '실행해도 되는지 묻고 있습니다', delete: '이 파일을 지워도 되는지 묻고 있습니다', overwrite: '이 파일을 통째로 바꿔도 되는지 묻고 있습니다', press: '웹 페이지에서 이것을 눌러도 되는지 묻고 있습니다' }),
+  past: Object.freeze({ command: '실행하려던 명령', delete: '지우려던 파일', overwrite: '통째로 바꾸려던 파일', press: '웹 페이지에서 누르려던 것' }),
+  outcome: Object.freeze({ approved: '이번만 허용함', declined: '거절함', closed: '더는 기다리지 않음' }),
+  // What came of a thing that was allowed stands after '이번만 허용함': a yes the person gave is never taken off the screen.
+  came: Object.freeze({
+    done: Object.freeze({ command: '실행됨', delete: '지워짐', overwrite: '바뀜', press: '눌림' }),
+    stopped: Object.freeze({ command: '실행하다 멈춤', delete: '지우다 멈춤', overwrite: '바꾸다 멈춤', press: '누르다 멈춤' }),
+    unused: Object.freeze({ command: '실행되지 않음', delete: '지워지지 않음', overwrite: '바뀌지 않음', press: '눌리지 않음' }),
+    unknown: Object.freeze({ command: '실행됐는지 알 수 없음', delete: '지워졌는지 알 수 없음', overwrite: '바뀌었는지 알 수 없음', press: '눌렸는지 알 수 없음' }),
+  }),
+  byButton: "답하시려면 '이번만 허용'이나 '거절'을 눌러 주세요.", // the words written were not plainly a yes or a no (egdesk-held-answer-words.mjs)
+  notWhole: '너무 길어 끝까지 보여 드릴 수 없어서 여기서는 허용할 수 없습니다.',
+  divide: Object.freeze({ command: '거절하고 나누어 실행해 달라고 해 주세요.', overwrite: '거절하고 나누어 바꿔 달라고 해 주세요.' }),
+  reading: '[REDACTED]로 가려진 원래 글을 불러오고 있습니다. 다 보인 뒤에 허용할 수 있습니다.',
+  unread: '[REDACTED]로 가려진 원래 글을 불러오지 못해 허용할 수 없습니다.',
+});
+
 export function approvalRequestFor(run, approvalId, decision) {
   if (run?.localHistory === true || !['accept', 'acceptForSession', 'decline', 'cancel'].includes(decision)) return null;
   const approval = run?.pendingApprovals?.find(item => (item.approvalId || item.id) === approvalId);
@@ -1834,6 +2206,18 @@ export function approvalRequestFor(run, approvalId, decision) {
     || !Array.isArray(approval.choices) || !approval.choices.includes(decision)) return null;
   if (['accept', 'acceptForSession'].includes(decision) && !approvalScopeKnown(approval)) return null;
   return { approvalId, conversationId: run.conversationId, runId: run.runId, decision };
+}
+
+// The original words of a request that was partly masked, or of a question under the Agent's words (heldAskView's own parts), as the bridge hands them
+// out (GET /chat/approval-text): only the parts that masking changed.
+// false when the answer is about another request or cannot be read.
+export function approvalTextParts(packet, approvalId) {
+  if (packet?.approvalId !== approvalId) return false;
+  const text = value => typeof value === 'string' && !!value, parts = {}, { changes } = packet;
+  for (const key of ['command', 'cwd', 'text', 'detail', 'place']) if (packet[key] !== undefined) { if (!text(packet[key])) return false; parts[key] = packet[key]; }
+  if (packet.extraFacts !== undefined) { if (!Array.isArray(packet.extraFacts) || !packet.extraFacts.every(text)) return false; parts.extraFacts = packet.extraFacts; }
+  if (changes !== undefined) { if (!Array.isArray(changes) || !changes.every(change => text(change?.path) && (change.movePath === undefined || text(change.movePath)))) return false; parts.changes = changes; }
+  return Object.keys(parts).length ? parts : false;
 }
 
 // A computer permission card ('computerElicitation': Codex Computer Use's question, or EG-Desk's own first look at an app) is a one-off
@@ -1851,6 +2235,22 @@ function computerCardScopeKnown(approval) {
   });
 }
 
+// What a yes on such a card would answer: this screen sends no answers of its own, so the ones chosen beforehand go as they are.
+export function computerCardAnswers(approval) {
+  if (approval?.kind !== 'computerElicitation' || !Array.isArray(approval.fields)) return [];
+  return approval.fields.filter(field => field && typeof field === 'object').map((field, index) => {
+    const asked = [field.title, field.description].filter(text => typeof text === 'string' && text.trim()).join(' · ') || `물음 ${index + 1}`;
+    const answer = field.type === 'boolean' ? (field.value === true ? '예' : field.value === false ? '아니요' : null) : field.options?.[field.choice]?.label;
+    return `${asked}: ${answer || '고르지 않음'}`;
+  });
+}
+
+/** Why the Agent asks. The bridge ends it with the words that say why it cannot be allowed; those are said once, where they are drawn. */
+export function approvalReasonText(approval) {
+  const reason = typeof approval?.reason === 'string' ? approval.reason : '', held = approval?.acceptDisabledReason;
+  return typeof held === 'string' && held && !approvalScopeKnown(approval) && reason.endsWith(held) ? reason.slice(0, -held.length).trimEnd() : reason;
+}
+
 export function approvalScopeKnown(approval) {
   if (approval?.kind === 'computerElicitation') return computerCardScopeKnown(approval);
   if (!['commandExecution', 'fileChange'].includes(approval?.kind)) return false;
@@ -1861,6 +2261,47 @@ export function approvalScopeKnown(approval) {
       && typeof context.protocol === 'string' && !!context.protocol.trim();
   }
   return true;
+}
+
+// What happens to each file of a request to change files, in the words the change itself is shown with (EGDeskDiffView). A move names both places.
+const APPROVAL_FILE_WORDS = { add: '새 파일', update: '수정', delete: '삭제', move: '이름 바꿈' };
+export function approvalFileLines(approval) {
+  if (!Array.isArray(approval?.changes)) return (Array.isArray(approval?.paths) ? approval.paths : []).map(path => String(path));
+  return approval.changes.map(change => change.movePath ? `이름 바꿈 · ${change.path} → ${change.movePath}` : `${APPROVAL_FILE_WORDS[change.kind] || '수정'} · ${change.path}`);
+}
+
+// The same files as a person would tell them in the talk: the folder they share once, whole, then each file from there. A path keeps its full length when
+// the short one could mislead: no folder in common (or only the home folder), a path with '.', '..' or an empty part, a move that leaves the folder.
+const plainPath = path => typeof path === 'string' && path.startsWith('/') && path.slice(1).split('/').every(part => part && part !== '.' && part !== '..');
+export function approvalFilesInTalk(approval, home = null) {
+  const lines = approvalFileLines(approval), kinds = Array.isArray(approval?.changes);
+  if (lines.length < 2) return { head: '', lines };
+  const rows = kinds ? approval.changes : lines.map(path => ({ path })), whole = { head: `파일 ${rows.length}개`, lines };
+  if (!rows.every(row => plainPath(row.path))) return whole;
+  const parts = rows.map(row => row.path.split('/').slice(1, -1)).reduce((shared, next) => shared.slice(0, shared.findIndex((part, at) => part !== next[at]) >>> 0));
+  const folder = `/${parts.join('/')}`;
+  if (!parts.length || /^\/(?:(?:Users|home)(?:\/[^/]+)?|root|(?:private\/)?var\/root)$/.test(folder) || home && `${home}/`.startsWith(`${folder}/`)) return whole;
+  const inside = path => plainPath(path) && path.startsWith(`${folder}/`), name = path => path.slice(folder.length + 1);
+  const told = rows.map(row => !row.movePath ? { ...row, path: name(row.path) } : inside(row.movePath) ? { ...row, path: name(row.path), movePath: name(row.movePath) } : row);
+  return { head: `${folder} 안의 파일 ${rows.length}개`, lines: approvalFileLines(kinds ? { changes: told } : { paths: told.map(row => row.path) }) };
+}
+
+// The facts of a request in the words of the talk; the record keeps them under their names. once: the yes beside them already says it is for this time.
+// A request that cannot be allowed runs nowhere: its place keeps the name the refusal calls it by.
+const MORE_ALLOWED = '이 명령에 더 허용하는 것', ENVIRONMENT = '실행할 환경: ';
+export function approvalFactsInTalk(approval, once = false) {
+  const runs = approval.kind === 'commandExecution' && !approval.acceptDisabledReason, network = approval.networkApprovalContext, lines = [];
+  if (approval.cwd) lines.push(`${runs ? `${approval.cwd} 폴더에서 실행합니다` : `작업 위치: ${approval.cwd}`}${approval.cwdMoves ? ' (앞에서 다른 폴더로 옮겼다면 그 폴더)' : ''}`);
+  const facts = (approval.extraFacts || []).map(String), more = facts.filter(fact => fact.startsWith(`${MORE_ALLOWED} · `));
+  for (const fact of facts) {
+    if (more.length > 1 && more.includes(fact)) {
+      if (!lines.includes(MORE_ALLOWED)) lines.push(MORE_ALLOWED);
+      lines.push(fact.slice(MORE_ALLOWED.length + 1));
+    } else lines.push(runs && fact.startsWith(ENVIRONMENT) ? `${fact.slice(ENVIRONMENT.length)} 환경에서 실행합니다` : fact);
+  }
+  if (network != null) lines.push(once && runs && approvalScopeKnown(approval) ? `${network.host}에 연결합니다 (${network.protocol})`
+    : `네트워크 대상: ${network.protocol || '프로토콜 미확인'} · ${network.host || '호스트 미확인'} · 이번 요청`);
+  return lines;
 }
 
 export function acknowledgeApprovalReply(run, reply) {
@@ -1946,6 +2387,18 @@ export function userInputRequestFor(run, userInputId, draft, action = 'submit') 
   return { ...identity, answers };
 }
 
+/** The person's own words for the answers just sent, by question. A secret answer is never among them. */
+export function userInputSaid(input, answers) {
+  const said = {};
+  for (const answer of Array.isArray(answers) ? answers : []) {
+    const question = (input?.questions || []).find(item => item.questionId === answer?.questionId);
+    if (!question || question.isSecret) continue;
+    const chosen = Array.isArray(answer.optionIndices) ? answer.optionIndices : Number.isSafeInteger(answer.optionIndex) ? [answer.optionIndex] : null;
+    said[question.questionId] = chosen ? chosen.map(index => question.options?.[index]?.label).filter(Boolean).join(', ') : answer.text || '';
+  }
+  return said;
+}
+
 export function acknowledgeUserInputReply(run, reply) {
   if (reply?.accepted !== true || reply.status !== 'replySent' || typeof reply.userInputId !== 'string'
     || reply.conversationId !== run?.conversationId || reply.runId !== run?.runId) return false;
@@ -2005,6 +2458,7 @@ export function projectRunMessages(existing, run, now = Date.now()) {
     : { ...message });
   const ordinal = { user: 0, assistant: 0 };
   for (const incoming of chatSpeechOnly(run.messages) || []) {
+    if (!incoming || typeof incoming !== 'object') continue;
     const role = incoming.role || 'assistant';
     if (role === 'assistant' && notes.has('work-note:' + (incoming.providerItemId || incoming.messageId || incoming.id))) continue;
     const order = ordinal[role] || 0;
@@ -2144,7 +2598,7 @@ export function profileStatusView(profile) {
   const lifecycle = profile?.lifecycle;
   const label = lookup(PROFILE_LIFECYCLE_LABELS, lifecycle) || '상태 확인 필요';
   const detail = lifecycle === 'active'
-    ? `버전 ${profile.activeRevision} 사용 중${profile.hasDraft ? ' · 아직 쓰지 않은 초안 있음' : ''}`
+    ? (profile.hasDraft ? `버전 ${profile.activeRevision} · 아직 쓰지 않은 초안 있음` : '') // the number only says something once a newer draft differs from it
     : lifecycle === 'draft' ? '초안 저장됨 · 아직 사용할 수 없음'
       : lifecycle === 'disabled' ? '새 대화에서 고를 수 없음'
         : lifecycle === 'archived' ? '보관함에 있음' : lifecycle === 'deleted' ? '삭제됨' : '';
@@ -2173,7 +2627,7 @@ export const PROFILE_TOOL_CEILING_AXES = Object.freeze([
 export const PROFILE_TOOL_CEILING_PRESETS = Object.freeze([
   Object.freeze({ id: 'research', label: '리서치 Agent', ceiling: Object.freeze({ browser: 'observe', files: 'read', terminal: 'none', network: 'on', mcp: 'inherited' }) }),
 ]);
-export const TOOL_CEILING_OFF_TEXT = '제한 없음 · 지금처럼';
+export const TOOL_CEILING_OFF_TEXT = '제한 없음';
 export const TOOL_CEILING_EXTERNAL_BROWSER_NOTE = '직접 연결한 브라우저 도구(예: firefox-devtools)는 계속 쓸 수 있습니다';
 const ceilingAxis = axis => PROFILE_TOOL_CEILING_AXES.find(item => item.axis === axis) || null;
 const ceilingOption = (axis, value) => ceilingAxis(axis)?.options.find(option => option.value === value) || null;
@@ -2450,21 +2904,30 @@ export function validateProfileForm(form = {}) {
 export const PROFILE_ENGINE_OPTIONS = Object.freeze([
   { value: 'none', label: '정하지 않음' }, { value: 'codex', label: 'Codex' }, { value: 'claude', label: 'Claude' },
 ]);
-export function profileFormEngine(form) {
-  const engine = form?.model?.engine;
-  return engine === 'codex' || engine === 'claude' ? engine : 'none';
+// EGDESK_BOARD_MULTI_COLLAB (default off): an Agent may also answer with Antigravity, always with its one shared login (no account to pick) and without an effort.
+// The helpers below know it only when their caller passes boardMultiCollab: true.
+const PROFILE_ENGINE_OPTIONS_COLLAB = Object.freeze([...PROFILE_ENGINE_OPTIONS, Object.freeze({ value: 'antigravity', label: ANTIGRAVITY_UI_TEXT.label })]);
+export function profileEngineOptions({ boardMultiCollab = false, antigravityAvailable = false } = {}) {
+  return boardMultiCollab === true && antigravityAvailable === true ? PROFILE_ENGINE_OPTIONS_COLLAB : PROFILE_ENGINE_OPTIONS;
 }
-export function applyProfileFormEngine(form, engine) {
-  if (engine !== 'codex' && engine !== 'claude') return { ...form, model: null };
-  if (profileFormEngine(form) === engine) return { ...form, model: copy(form.model) };
+const PROFILE_ENGINE_LABELS = [['codex', 'Codex'], ['claude', 'Claude'], ['antigravity', ANTIGRAVITY_UI_TEXT.label]];
+const profileEngineKnown = (engine, boardMultiCollab) => engine === 'codex' || engine === 'claude' || (boardMultiCollab === true && engine === 'antigravity');
+export function profileFormEngine(form, { boardMultiCollab = false } = {}) {
+  const engine = form?.model?.engine;
+  return profileEngineKnown(engine, boardMultiCollab) ? engine : 'none';
+}
+export function applyProfileFormEngine(form, engine, { boardMultiCollab = false } = {}) {
+  if (!profileEngineKnown(engine, boardMultiCollab)) return { ...form, model: null };
+  if (profileFormEngine(form, { boardMultiCollab }) === engine) return { ...form, model: copy(form.model) };
   return { ...form, model: { engine, modelId: null, effort: null } };
 }
 /** Agent editor projection only. Catalog refreshes never write a draft. */
-export function profileModelFormView(form, { engines = null, connected = false } = {}) {
-  const engine = profileFormEngine(form);
+export function profileModelFormView(form, { engines = null, connected = false, boardMultiCollab = false } = {}) {
+  const engine = profileFormEngine(form, { boardMultiCollab });
   if (engine === 'none') return null;
   const model = form.model;
-  const profileId = model.engineProfileId || null;
+  const accountFixed = engine === 'antigravity';
+  const profileId = accountFixed ? null : model.engineProfileId || null;
   const row = connected ? engineRows(engines).find(entry => entry.id === engine) : null;
   const seen = new Set();
   const profiles = (Array.isArray(row?.profiles) ? row.profiles : []).filter(profile =>
@@ -2491,15 +2954,16 @@ export function profileModelFormView(form, { engines = null, connected = false }
     accountListReady: profiles.length > 0,
     modelId, models: (models || []).map(item => ({ value: item.id, label: item.displayName })),
     modelState: !modelId ? 'default' : chosenModel ? 'selected' : Array.isArray(catalog) ? 'unavailable' : 'unknown',
-    effort: model.effort || null,
-    efforts: efforts.map(value => ({ value, label: chatEffortLabel(value, efforts) })),
+    effort: accountFixed ? null : model.effort || null,
+    efforts: accountFixed ? [] : efforts.map(value => ({ value, label: chatEffortLabel(value, efforts) })),
+    ...(accountFixed && { accountFixed }),
   };
 }
 
 /** Apply an offered pick. null explicitly inherits/resets; undefined is not a pick. */
 export function applyProfileModelFormPick(form, field, value, context) {
   const view = profileModelFormView(form, context);
-  if (!view) return form;
+  if (!view || (view.accountFixed && field !== 'modelId')) return form;
   const model = { ...form.model };
   if (field === 'engineProfileId' && (value === null || view.accounts.some(option => option.value === value))) {
     if (value === null) delete model.engineProfileId;
@@ -2515,13 +2979,19 @@ export function applyProfileModelFormPick(form, field, value, context) {
   return { ...form, model };
 }
 /** The note under the engine choice: the engine's last reported readiness, from the bridge's engines[] (Settings projection). */
-export function profileEngineNote(form, { engines = null, auth = null, connected = true } = {}) {
-  const engine = profileFormEngine(form);
+export function profileEngineNote(form, { engines = null, auth = null, connected = true, boardMultiCollab = false } = {}) {
+  const engine = profileFormEngine(form, { boardMultiCollab });
   if (engine === 'none') return { engine, ready: null, text: '방에서 고른 엔진이나 최근에 쓴 엔진으로 답합니다.', modelText: null };
   const modelId = typeof form?.model?.modelId === 'string' && form.model.modelId ? form.model.modelId : null;
-  const modelText = modelId ? `모델: ${modelId}` : `모델: ${engine === 'claude' ? 'Claude' : 'Codex'} 기본 모델`;
+  const modelText = modelId ? `모델: ${modelId}` : `모델: ${lookup(PROFILE_ENGINE_LABELS, engine)} 기본 모델`;
   const lead = '새 대화는 이 엔진으로 답하고, 이미 시작한 대화는 원래 엔진을 유지합니다.';
   if (connected !== true) return { engine, ready: null, modelText, text: `${lead} EG-Desk에 연결되지 않아 엔진 상태는 확인할 수 없습니다.` };
+  if (engine === 'antigravity') {
+    const row = chatEngineChoices(engines, auth).find(entry => entry.id === engine), view = antigravitySettingsView(engines, { connected: true });
+    const ready = !!row?.selectable && view?.engineStatus === 'ready' && view.authStatus !== 'signedOut';
+    return { engine, ready, modelText, text: ready ? `${lead} Antigravity: 사용 가능`
+      : `${lead} Antigravity: ${[row?.note || '연결 안 됨', view?.authText].filter(Boolean).join(' · ')}. 준비되기 전에는 이 Agent의 새 대화가 시작 전에 멈춥니다.` };
+  }
   if (form.model.engineProfileId) {
     const { accountState, accountAuth } = profileModelFormView(form, { engines, connected });
     const ready = accountState === 'missing' || accountState === 'unavailable' || accountAuth === 'signedOut' ? false
@@ -2565,7 +3035,7 @@ export function profileReadinessView(body) {
  */
 export function agentWorkingView(run, { connected = true } = {}) {
   if (!isRunBusy(run) || (!connected && run?.engine !== 'antigravity' && run?.engineId !== 'antigravity') || run.stopUnconfirmed) return null;
-  if (run.pendingApprovals?.length) return { state: 'approval', text: '승인을 기다리는 중' };
+  if (run.pendingApprovals?.some(item => !item.stale)) return { state: 'approval', text: '승인을 기다리는 중' };
   if (pendingUserInputCount(run)) return { state: 'question', text: '답변을 기다리는 중' };
   if (run.stopPending || run.stopRequested || run.status === 'stopping') return { state: 'stopping', text: '중지하는 중' };
   // CU-01: while a computer-control call is in progress the bubble says so.
@@ -2618,10 +3088,13 @@ export function agentPeekView({ author = 'Agent', authorAvatar = null, profile =
 }
 
 /** Saved Agent model values, independent of live account availability. */
-export function profileModelSummary(model, { includeInheritedAccount = true } = {}) {
+export function profileModelSummary(model, { includeInheritedAccount = true, boardMultiCollab = false } = {}) {
   if (model == null) return '방 설정 따르기';
-  if (model.engine !== 'codex' && model.engine !== 'claude') return COMMON_STATUS_COPY.unknown;
-  const engine = model.engine === 'claude' ? 'Claude' : 'Codex';
+  if (!profileEngineKnown(model.engine, boardMultiCollab)) return COMMON_STATUS_COPY.unknown;
+  const engine = lookup(PROFILE_ENGINE_LABELS, model.engine);
+  if (model.engine === 'antigravity') {
+    return [typeof model.modelId === 'string' ? (includeInheritedAccount ? `${engine} · ${model.modelId}` : model.modelId) : `${engine} 기본 모델`, includeInheritedAccount ? '기본 계정' : null].filter(Boolean).join(' · ');
+  }
   return [typeof model.modelId === 'string' ? (includeInheritedAccount ? `${engine} · ${model.modelId}` : model.modelId) : `${engine} 기본 모델`,
     typeof model.engineProfileId === 'string' ? `지정 계정: ${model.engineProfileId}` : includeInheritedAccount ? '기본 계정 따르기' : null,
     typeof model.effort === 'string' ? `추론 강도: ${chatEffortLabel(model.effort)}` : null].filter(Boolean).join(' · ');
@@ -2631,7 +3104,7 @@ const PROFILE_DIFF_LABELS = [['name', '담당자 이름'], ['avatar', '아바타
   ['personality.traits', '성격 특징'], ['personality.speechNotes', '말투 메모'],
   ['personality.examples', '말투 예시'], ['personality.avoid', '피할 표현'], ['expertise', '맡길 일'],
   ['instructions', '지침'], ['toolPreferences', '선호 도구'], ['model', '실행 모델'], ['toolCeiling', '쓸 수 있는 도구'], ['owner', '소유']];
-function diffValueText(field, value) {
+function diffValueText(field, value, boardMultiCollab = false) {
   if (field === 'toolCeiling') return toolCeilingFullText(value);
   if (value === null || value === undefined) return '없음';
   if (field === 'personality.examples') {
@@ -2645,16 +3118,16 @@ function diffValueText(field, value) {
   }
   if (field === 'personality.tone') return PROFILE_TONE_OPTIONS.find(option => option.value === value)?.label || COMMON_STATUS_COPY.unknown;
   if (field === 'avatar') return value?.kind === 'emoji' ? `이모지 ${value.value}` : `이니셜 ${value?.value ?? ''}`;
-  if (field === 'model') return profileModelSummary(value, { includeInheritedAccount: false });
+  if (field === 'model') return profileModelSummary(value, { includeInheritedAccount: false, boardMultiCollab });
   if (Array.isArray(value)) return value.length ? value.join(', ') : '없음';
   const text = String(value);
   return text ? (text.length > 300 ? `${text.slice(0, 300)}…` : text) : '비어 있음';
 }
 /** Rows for GET /profiles/:id/diff changes; unknown fields are skipped. */
-export function profileDiffRows(changes) {
+export function profileDiffRows(changes, { boardMultiCollab = false } = {}) {
   return (Array.isArray(changes) ? changes : []).flatMap(change => {
     const label = lookup(PROFILE_DIFF_LABELS, change?.field);
-    return label ? [{ field: change.field, label, before: diffValueText(change.field, change.before), after: diffValueText(change.field, change.after) }] : [];
+    return label ? [{ field: change.field, label, before: diffValueText(change.field, change.before, boardMultiCollab), after: diffValueText(change.field, change.after, boardMultiCollab) }] : [];
   });
 }
 
@@ -2674,9 +3147,12 @@ export function profileRequestErrorText(error) {
 }
 // Round k 2nd lane (L83): the bridge's PROFILE_CEILING_UNSUPPORTED reached the screen in English (a proposal awaiting approval).
 export const PROFILE_CEILING_UNSUPPORTED_TEXT = '이 AI 엔진은 이 Agent의 도구 한도를 걸 수 없어 보내지 않았습니다. Agent의 도구 한도를 바꾸거나 Codex 엔진으로 보내 주세요.';
+// EGDESK_AGENT_PROJECTS: a conversation without a folder only reads, and Antigravity cannot be held to that yet. The bridge answers this code only then, never for the limits of the Agent itself.
+export const AGENT_PROJECT_FOLDERLESS_ENGINE_TEXT = '폴더가 없는 대화는 아직 Antigravity로 보낼 수 없습니다. 폴더를 잇거나 Codex·Claude로 보내 주세요.';
 /** Korean text for /chat/send profile failures (runtime runProfile codes). */
 export function profileSendErrorText(code) {
   if (code === 'PROFILE_CEILING_UNSUPPORTED') return PROFILE_CEILING_UNSUPPORTED_TEXT;
+  if (code === 'AGENT_PROJECT_FOLDERLESS_ENGINE_UNSUPPORTED') return AGENT_PROJECT_FOLDERLESS_ENGINE_TEXT;
   if (code === 'PROFILE_NOT_RUNNABLE') return '이 대화방의 Agent는 지금 사용 중이 아닙니다. 설정에서 사용을 시작하거나 다른 Agent를 골라 주세요.';
   if (code === 'PROFILE_NOT_FOUND') return '이 대화방의 Agent를 찾을 수 없습니다. 다른 Agent를 골라 주세요.';
   if (code === 'PROFILE_REVISION_NOT_FOUND') return '이 Agent의 해당 버전을 찾을 수 없습니다. 설정을 다시 불러온 뒤 보내 주세요.';
@@ -2700,6 +3176,13 @@ const engineRows = engines => (Array.isArray(engines) ? engines : []).filter(row
 const ENGINE_STATUS_TEXT = [['ready', '사용 가능'], ['starting', '준비 중'], ['offline', '연결 끊김'], ['notInstalled', '설치 안 됨'],
   ['versionUnsupported', '지원하지 않는 버전'], ['loginRequired', COMMON_STATUS_COPY.loginRequired], ['decisionPending', '연결 방식 결정 대기'], ['disabled', '사용 중지됨']];
 const RUNNABLE_ENGINE_STATUSES = ['ready', 'starting', 'offline', 'loginRequired'];
+// Signed out, and the Codex program is missing or its process is down: signing in fixes neither, so nothing asks for a login.
+const codexDownStatus = row => row?.installed === false || row?.status === 'notInstalled' ? 'notInstalled' : row?.status === 'offline' ? 'offline' : null;
+export function codexDownView(engines, auth = null) {
+  const down = auth?.isLoggedIn ? null : codexDownStatus(engineRows(engines).find(row => row.id === DEFAULT_CHAT_ENGINE_ID));
+  return down === 'notInstalled' ? { text: 'Codex 설치 필요', sub: '이 컴퓨터에 Codex를 설치한 뒤 다시 확인해 주세요.' }
+    : down ? { text: 'Codex 연결을 확인해 주세요', sub: null } : null;
+}
 
 /**
  * Settings is a passive projection of the bridge's public engines[] snapshot.
@@ -2756,6 +3239,16 @@ export function chatEventEngineId(event) {
   return isEngineId(event?.provider) ? event.provider : null;
 }
 
+/** What EG-Desk refused by itself while this answer was made, in one line; null when it refused nothing. */
+export function refusedWorkText(run) {
+  const notice = (Array.isArray(run?.activities) ? run.activities : []).find(row => row?.kind === 'hostNotice' && row.id === 'host:engine-refused');
+  return notice?.title ? [notice.title, notice.detail?.text].filter(Boolean).join(': ') : null;
+}
+
+/** What an Antigravity conversation can do with the cards of the Desk. Only what the bridge reports as given (engines[].runtime.mcp) counts; it never has a tool that acts on a card. */
+const antigravityDeskReach = row => row?.runtime?.mcp?.enabled !== true ? '책상의 카드를 읽거나 조작할 수 없습니다'
+  : `책상의 카드를 읽을 수 있지만 조작할 수는 없습니다. ${row.runtime.mcp.live?.enabled === true ? '웹 카드의 글은 함께 보낸 카드만 읽습니다' : '웹 카드는 제목과 주소만 읽습니다'}`;
+
 /**
  * Engine picker rows. Codex is always choosable and reads the live login, not
  * the engines[] snapshot; another engine is choosable only while it can run
@@ -2770,18 +3263,22 @@ export function chatEngineChoices(engines, auth = null) {
     if (row.id === DEFAULT_CHAT_ENGINE_ID) {
       const plan = auth?.isLoggedIn ? codexPlanLabel(auth.planType) : null;
       return { id: row.id, label, selectable: true, capabilities,
-        account: auth?.isLoggedIn ? `ChatGPT${plan ? ` ${plan}` : ''}` : null, note: auth?.isLoggedIn ? '사용 가능' : COMMON_STATUS_COPY.loginRequired };
+        account: auth?.isLoggedIn ? `ChatGPT${plan ? ` ${plan}` : ''}` : null,
+        note: auth?.isLoggedIn ? '사용 가능' : lookup(ENGINE_STATUS_TEXT, codexDownStatus(row)) || COMMON_STATUS_COPY.loginRequired };
     }
     const status = lookup(ENGINE_STATUS_TEXT, row.status) ? row.status : 'offline';
     const text = lookup(ENGINE_STATUS_TEXT, status);
     return { id: row.id, label, selectable: RUNNABLE_ENGINE_STATUSES.includes(status), capabilities, account: null,
-      note: text };
+      note: text, ...(row.id === 'antigravity' && RUNNABLE_ENGINE_STATUSES.includes(status) ? { deskReach: antigravityDeskReach(row) } : {}) };
   });
 }
 
 /** A room is tied to its engine once it has a conversation, a held record, or any message (D3). */
 export const chatThreadEngineLocked = thread => !!thread && (!!thread.conversationId || !!thread.retainedNativeBinding
   || (Array.isArray(thread.messages) && thread.messages.length > 0));
+// The first words, drawn before their request exists: no engine has them yet, so they do not make this an older (Codex) room.
+const firstWordsOnTheirWay = thread => !thread.conversationId && !thread.retainedNativeBinding
+  && thread.messages.every(message => message?.role === 'user' && message.status === 'submitting' && !message.requestId);
 /** Bridge-declared default engine when selectable, else Codex. */
 export function defaultChatEngineId(engines) {
   const choices = chatEngineChoices(engines);
@@ -2798,7 +3295,10 @@ export function defaultChatEngineId(engines) {
 export function chatThreadEngineId(thread, { recentEngineId = null, engines = null, profileEngines = null } = {}) {
   // An unavailable explicit choice still expresses intent; the server refuses it.
   if (isEngineId(thread?.engineId)) return thread.engineId;
-  if (chatThreadEngineLocked(thread)) return isEngineId(thread.engineId) ? thread.engineId : DEFAULT_CHAT_ENGINE_ID;
+  if (chatThreadEngineLocked(thread)) {
+    if (!firstWordsOnTheirWay(thread)) return DEFAULT_CHAT_ENGINE_ID;
+    if (isEngineId(thread.messages[0].engineId)) return thread.messages[0].engineId;
+  }
   // The Agent's saved engine is intent too: an offline one is refused by the
   // server rather than answered by another engine; the room can still pick.
   const agentEngine = chatThreadAgentEngineId(thread, profileEngines);
@@ -2860,6 +3360,8 @@ export function chatThreadReadiness(thread, context = {}) {
   const slotProfile = engineId === 'codex' ? codexSlotProfile(thread?.engineProfileId, context) : null;
   if (slotProfile) { const signedIn = slotProfile.auth?.status === 'signedIn';
     return { engineId, ready: signedIn && context.connected === true, reason: !signedIn ? 'Codex 연결 후 전송할 수 있습니다' : !context.connected ? 'Codex 연결을 확인해 주세요' : null }; }
+  const down = engineId === 'codex' ? codexDownView(context.engines, auth) : null;
+  if (down) return { engineId, ready: false, reason: down.text, down };
   if (engineId === 'codex') return { engineId, ready: !!auth?.isLoggedIn && context.connected === true,
     reason: !auth?.isLoggedIn ? 'Codex 연결 후 전송할 수 있습니다' : !context.connected ? 'Codex 연결을 확인해 주세요' : null };
   const row = engineRows(context.engines).find(entry => entry.id === engineId);
@@ -3713,6 +4215,20 @@ export const BRIDGE_ERROR_TEXTS = Object.freeze({
   CHAT_STORE_UNAVAILABLE: '이 컴퓨터의 대화 기록 저장소를 사용할 수 없어 보내지 않았습니다.',
   CHAT_STORE_CORRUPT: '이 컴퓨터의 대화 기록에 문제가 있어 처리하지 못했습니다.',
   EMPTY_MESSAGE: '보낼 내용을 입력해 주세요.',
+  CHAT_PICTURE_INPUT: '그림을 읽지 못했습니다. 그림을 빼고 다시 붙여 주세요.',
+  CHAT_PICTURE_PROTECTED: '비밀번호나 로그인 정보가 들어 있을 수 있는 파일이라 붙이지 않았습니다.',
+  CHAT_PICTURE_REDRAW: '이 그림은 보낼 수 있는 모양으로 바꾸지 못했습니다.',
+  CHAT_PICTURE_LIMIT: '한 번에 그림은 5장까지 보낼 수 있습니다. 몇 장을 빼고 다시 보내 주세요.',
+  CHAT_PICTURE_ENGINE: '이 대화의 AI 엔진에는 그림을 보낼 수 없습니다. 그림은 Codex나 Claude 대화에서 보낼 수 있습니다.',
+  CHAT_PICTURE_MODEL: '고른 모델은 그림을 보지 못해 보내지 않았습니다. 모델을 바꾸거나 그림을 빼고 다시 보내 주세요.',
+  CHAT_PICTURE_MISSING: '붙인 그림이 남아 있지 않아 보내지 않았습니다. 그림을 빼고 다시 붙여 주세요.',
+  CHAT_PICTURE_ROOM_LIMIT: '이 대화에 보낸 그림이 많아 더 보낼 수 없습니다. 그림을 빼고 보내거나 새 대화에서 보내 주세요.',
+  CHAT_PICTURE_STORE: '그림을 이 컴퓨터에 적어 두지 못해 보내지 않았습니다.',
+  CHAT_PICTURE_NOT_NOW: '진행 중인 실행에는 그림을 보낼 수 없습니다. 답이 끝난 뒤 보내 주세요.',
+  CHAT_PICTURE_FAILED: '그림을 처리하지 못했습니다. 다시 붙여 주세요.',
+  HELD_ASK_GONE: '이 물음은 더는 기다리지 않아 답을 보내지 않았습니다.',
+  APPROVAL_TEXT_UNREAD: '가려진 원래 글이 다 보이기 전이라 허용하지 않았습니다.',
+  APPROVAL_NOT_WHOLE: '너무 길어 끝까지 보여 드릴 수 없어서 허용하지 않았습니다. 거절하고 나누어 해 달라고 해 주세요.',
   MESSAGE_TOO_LONG: '메시지가 너무 깁니다. 줄여서 다시 보내 주세요.',
   INRUN_MESSAGE_UNAVAILABLE: '진행 중인 실행은 지금 메시지를 받지 않습니다.',
   INRUN_REPLY_UNAVAILABLE: '진행 중인 실행이 답을 받지 못했습니다. 실행이 끝난 뒤 다시 시도해 주세요.',
@@ -3726,16 +4242,87 @@ export const BRIDGE_ERROR_TEXTS = Object.freeze({
   CLAUDE_CONTROL_TIMEOUT: 'Claude가 제때 응답하지 않았습니다. 잠시 뒤 다시 시도해 주세요.',
   CLAUDE_VERSION_UNSUPPORTED: '설치된 Claude 버전을 지원하지 않습니다. Claude를 업데이트해 주세요.',
   CLAUDE_VERSION_UNKNOWN: '설치된 Claude 버전을 확인하지 못했습니다. 설치를 확인해 주세요.',
+  NATIVE_SCHEMA_MISMATCH: '지금 설치된 Codex로는 첨부를 함께 보낼 수 없습니다. 첨부를 빼고 보내 주세요.',
+  // EGDESK_MULTIMODAL_DOCS (default off): only a bridge that takes documents answers these. What it says in Korean itself is shown as it came.
+  ANTIGRAVITY_IMAGE_REJECTED: 'AI가 이 그림을 받지 않았습니다. 그림의 크기나 형식을 바꿔 다시 보내 주세요.',
+  ANTIGRAVITY_INPUT_TOO_LARGE: '보낼 내용이 너무 커서 AI에 보내지 못했습니다. 글이나 첨부를 줄여 다시 보내 주세요.',
+  ACP_WRITE_TOO_LARGE: '보낼 내용이 너무 커서 AI에 보내지 못했습니다. 글이나 첨부를 줄여 다시 보내 주세요.',
+  INVALID_DOCUMENT_REFS: '첨부한 문서를 확인하지 못해 보내지 않았습니다. 첨부를 빼고 다시 첨부해 주세요.',
+  DOCUMENT_REFS_ENGINE: '이 대화의 AI 엔진에는 문서를 이 방법으로 보낼 수 없습니다. 첨부를 빼고 다시 첨부해 주세요.',
+  DOCUMENT_REFS_NOT_NOW: '진행 중인 실행에는 문서를 보낼 수 없습니다. 답이 끝난 뒤 보내 주세요.',
 });
-/** Korean text for a bridge error whose message is still the bridge's English text; null leaves the message as is. */
-export function bridgeErrorDisplayText(error) {
-  const code = error?.code;
+// Reasons the bridge gives in English, said as what happened and what to do. One code can carry several meanings, so an entry is known by the
+// bridge's own words; `alone`: the code has one meaning and stands without them. `vague` names no cause: a Korean line already in front says more.
+// The bridge's words stay under 자세히. One constant; owner approval pending.
+export const BRIDGE_REASONS = Object.freeze([
+  { code: 'CLAUDE_API_KEY_DETECTED', words: /An Anthropic API key is set in/, text: '이 컴퓨터에 Claude API 키가 설정되어 있습니다. 구독으로 실행할지 설정의 계정에서 확인해 주세요.' },
+  { code: 'PROFILE_MODEL_UNAVAILABLE', words: /This Agent's model or reasoning effort is not offered to the signed-in account/, text: '이 Agent의 모델이나 추론 강도를 지금 계정에서 쓸 수 없습니다. 이 대화의 모델을 다시 골라 주세요.' },
+  { code: 'UNSUPPORTED_INPUT', words: /accepts only inline PNG, JPEG, GIF or WebP images here/, text: '이 그림 형식은 보낼 수 없습니다. PNG, JPEG, GIF, WebP로 바꿔 주세요.' },
+  { code: 'REQUEST_CONFLICT', words: /requestId was (?:already used for another request|reused with different content)/, text: '이미 보낸 요청입니다. 대화에서 확인해 주세요.' },
+  { code: 'QA_POLICY_UNAVAILABLE', words: /Bounded execution requires a verified native policy contract/, text: '지금 설치된 Codex로는 웹 카드를 함께 보낼 수 없습니다. 붙인 웹 카드를 떼고 보내 주세요.' },
+  { code: 'OWN_TOOLS_UNAVAILABLE', words: /EG-Desk tools are on but no engine folder is prepared/, text: 'EG-Desk 도구를 준비하지 못해 보내지 않았습니다. 앱을 다시 켜 주세요.' },
+  { code: 'BRIDGE_INTERNAL_ERROR', words: /Bridge request could not be completed/, vague: true, text: '요청을 마치지 못했습니다. 다시 시도해 주세요. 계속되면 앱을 다시 켜 주세요.' },
+  { code: 'CLAUDE_LINE_TOO_LONG', words: /Claude control response exceeded line limit/, text: 'Claude가 보낸 내용이 너무 길어 받지 못했습니다. 다시 시도해 주세요.' },
+  { code: 'UNSUPPORTED_INTERACTION', words: /Codex requested an unsupported interaction; no permission was granted/, text: 'Codex가 물은 것을 EG-Desk에서 보여 드릴 수 없어 허락하지 않았습니다. 다른 방법으로 시켜 주세요.' },
+  { code: 'UNSUPPORTED_APPROVAL_TARGET', words: /Approval target is unavailable; no permission was granted/, text: '무엇을 허락하는 요청인지 확인하지 못해 허락하지 않았습니다. 다시 시켜 주세요.' },
+  { code: 'TOOL_PROVIDER_FAILED', words: /A tool provider failed; its raw diagnostic was withheld/, text: 'Agent가 쓸 도구를 준비하지 못했습니다. 다시 시켜 주세요.' },
+  { code: 'BROWSER_WAIT_OUTCOME_UNKNOWN', words: /Browser action outcome is unknown; inspect the Card before retrying/, text: '웹 카드에서 한 일의 결과를 확인하지 못했습니다. 카드를 보고 다시 시켜 주세요.' },
+  { code: 'COMMAND_RISK_SESSION_FORBIDDEN', words: /This command is high risk; it can be approved one time only/, alone: true, text: '위험한 명령이라 이번 한 번만 허용할 수 있습니다.' },
+  { code: 'PROFILE_CEILING_FORBIDDEN', words: /This Agent profile does not allow that action/, alone: true, text: '이 Agent에게 막아 둔 일입니다. Agent 설정에서 바꿀 수 있습니다.' },
+  { code: 'CAPTURE_LIMIT', words: /This source exceeds the local capture byte limit/, text: '파일이 너무 커서 붙이지 못했습니다. 필요한 부분만 붙여 주세요.' },
+  { code: 'CAPTURE_LIMIT', words: /Captured content exceeds the byte limit/, text: '내용이 너무 길어 붙이지 못했습니다. 필요한 부분만 골라 붙여 주세요.' },
+  { code: 'SOURCE_UNAVAILABLE', words: /Selected local file is protected/, text: '비밀번호나 로그인 정보가 들어 있을 수 있는 파일이라 붙이지 않았습니다. 첨부를 빼고 보내 주세요.' },
+  { code: 'SOURCE_UNAVAILABLE', words: /Selected local file is missing or cannot be opened/, text: '파일을 찾을 수 없거나 열 수 없습니다. 첨부를 빼거나 파일을 다시 골라 주세요.' },
+  { code: 'SOURCE_OUTSIDE_ROOT', words: /Selected file is outside configured context roots/, text: '연결한 폴더 밖의 파일입니다. 폴더를 연결하거나 파일을 다시 골라 주세요.' },
+  { code: 'SOURCE_CHANGED', words: /The picked file was (?:changed|replaced); pick it again/, text: '고른 뒤 파일이 바뀌었습니다. 다시 골라 주세요.' },
+  { code: 'SOURCE_CHANGED', words: /File changed during capture; retry capture/, text: '붙이는 동안 파일이 바뀌었습니다. 다시 보내 주세요.' },
+  { code: 'CAPTURE_STALE', words: /The document changed; attach it again/, text: '붙인 뒤에 문서가 바뀌었습니다. 첨부를 빼고 다시 첨부해 주세요.' },
+  { code: 'INVALID_CAPTURE_REF', words: /The chosen page or sheet is not in this document/, text: '고른 시트나 쪽이 이 문서에 없습니다. 첨부를 빼고 다시 첨부해 주세요.' },
+  { code: 'INVALID_CAPTURE_REF', words: /This file is not read as a document/, text: '이 파일은 문서로 읽을 수 없습니다. 첨부를 빼고 보내 주세요.' },
+  { code: 'CONTEXT_NOT_FOUND', words: /The immutable snapshot is missing; attach the source again explicitly/, text: '붙였던 자료의 사본이 없습니다. 다시 붙여 주세요.' },
+  { code: 'CONTEXT_ENGINE_UNSUPPORTED', words: /Selected attachments are (?:unsupported|unavailable) for this engine|This bridge has no Claude context authority|Claude selected attachments are unavailable until/, alone: true,
+    text: '이 AI는 첨부를 받지 못합니다. 첨부를 빼거나 다른 Agent에게 보내 주세요.' },
+].map(Object.freeze));
+const CODEX_UNREAD_TEXT = 'Codex를 아직 확인하지 못해 첨부를 함께 보낼 수 없습니다. 잠시 뒤 다시 보내거나, 첨부를 빼고 보내 주세요.';
+// What the installed Codex refuses, Claude may take: it is named only where it can be used now, and for a web card only where this EG-Desk hands Claude web cards.
+const orWithClaude = (code, text, codex) => (code === 'NATIVE_SCHEMA_MISMATCH' || code === 'QA_POLICY_UNAVAILABLE' && claudeBrowserCapable(codex?.chatCapabilities)) && claudeReady(codex)
+  ? text.replace(/ 주세요\.$/, '거나, 새 대화에서 Claude로 보내 주세요.') : text;
+const bridgeReason = (message, code = null) => {
+  const words = typeof message === 'string' ? message : '';
+  return BRIDGE_REASONS.find(row => row.words.test(words)) || (/[가-힣]/.test(words) ? null : BRIDGE_REASONS.find(row => row.alone && row.code === code)) || null;
+};
+/** The Korean reason for a bridge error whose cause is known by its words or its one-meaning code, or null. */
+export const bridgeReasonText = error => bridgeReason(error?.message, error?.code)?.text ?? null;
+// Codex names no code when it no longer has the conversation (for example after its record was removed); only its words say so.
+const NATIVE_THREAD_GONE = /\b(?:no rollout found for thread id|thread not found)\b/i;
+/** Korean text for a bridge error whose message is still the bridge's English text; null leaves the message as is. `codex`: the chat state, for a step that depends on what this computer has. */
+export function bridgeErrorDisplayText(error, codex = null) {
+  const code = NATIVE_THREAD_GONE.test(String(error?.message || '')) && !Object.hasOwn(BRIDGE_ERROR_TEXTS, error.code) ? 'THREAD_NOT_FOUND' : error?.code;
   if (typeof code !== 'string' || !Object.hasOwn(BRIDGE_ERROR_TEXTS, code)) return null;
+  if (code === 'ENGINE_BUSY' && /one-time Claude conversations are open/.test(String(error?.message || ''))) return CLAUDE_FORK_EPHEMERAL_TEXTS.full; // claude-engine-adapter.mjs makeRoom
   if (/[가-힣]/.test(String(error?.message || ''))) return null;
-  return BRIDGE_ERROR_TEXTS[code];
+  if (code === 'CHAT_PICTURE_ENGINE' && multimodalDocsOn(codex?.chatCapabilities)) {
+    return /\bAntigravity\b/.test(String(error?.message || '')) ? ANTIGRAVITY_WITHOUT_PICTURES_TEXT : PICTURE_ENGINES_MULTIMODAL_TEXT; // antigravity-engine-adapter.mjs: a version that takes no pictures
+  }
+  const unread = code === 'NATIVE_SCHEMA_MISMATCH' && engineRows(codex?.engines).some(row => row.id === DEFAULT_CHAT_ENGINE_ID && row.versionSupported === null);
+  return orWithClaude(code, unread ? CODEX_UNREAD_TEXT : BRIDGE_ERROR_TEXTS[code], codex);
 }
 
-/** Run error copy by kind (helper contract: run.error.kind, retryAt); model/unknown keep the reported text. */
+// Why an engine stopped (helper contract: run.error.cause), said as what to do next. One constant; owner approval pending.
+export const RUN_STOP_TEXTS = Object.freeze({
+  'too-long': '대화가 너무 길어져 이어가지 못했습니다. 새 대화로 시작해 주세요.',
+  budget: '정해 둔 사용량을 다 써서 멈췄습니다. 새 대화로 시작해 주세요.',
+  'model-busy': '지금은 이 모델을 쓸 수 없습니다. 잠시 뒤 다시 보내 주세요.',
+  'model-missing': '고른 모델을 찾지 못했습니다. 모델을 바꿔 다시 보내 주세요.',
+  'answer-too-long': '답이 너무 길어 중간에 끊겼습니다. 나누어 요청해 주세요.',
+  steps: '한 번에 할 수 있는 단계를 다 써서 멈췄습니다. 이어서 요청해 주세요.',
+  refused: 'AI 엔진이 이 요청을 받아들이지 않았습니다. 내용을 바꿔 다시 보내 주세요.',
+});
+// The room itself is full or spent: the next step is another room. The same words sent again help only when the model was the trouble.
+const RUN_STOP_NEW_ROOM = new Set(['too-long', 'budget']);
+const RUN_STOP_RESEND = new Set(['model-busy', 'model-missing']);
+
+/** Run error copy by kind (helper contract: run.error.kind, retryAt); a known cause is said in Korean with the engine's words as `detail`, any other keeps the reported text. */
 export function runErrorNotice(error, usage = null, now = Date.now()) {
   if (!error) return null;
   if (typeof error === 'string') return { kind: 'unknown', text: redactChatSecrets(error), action: null };
@@ -3754,21 +4341,63 @@ export function runErrorNotice(error, usage = null, now = Date.now()) {
     const clock = formatResetClock(resetAt, now);
     return { kind, text: clock ? `사용 한도에 도달했습니다. ${clock}에 다시 쓸 수 있습니다.` : '사용 한도에 도달했습니다. 다시 쓸 수 있는 시각은 아직 확인되지 않았습니다.', action: null };
   }
+  const reason = bridgeReason(error.message);
+  if (reason) return { kind, text: reason.text, action: null, detail: redactChatSecrets(error.message) };
   if (kind === 'permission') return { kind, text: '권한이 부족합니다.', action: null };
   if (kind === 'network') return { kind, text: '연결이 불안정합니다. 다시 시도해 주세요.', action: 'retry' };
   const computerControl = computerControlSendErrorText(error.code);
   if (computerControl) return { kind, text: computerControl, action: null };
   const safeMessage = typeof error.message === 'string' && error.message ? redactChatSecrets(error.message) : '';
+  if (typeof error.cause === 'string' && Object.hasOwn(RUN_STOP_TEXTS, error.cause) && !/[가-힣]/.test(safeMessage)) {
+    return { kind, text: RUN_STOP_TEXTS[error.cause], action: RUN_STOP_NEW_ROOM.has(error.cause) ? 'new-room' : null, detail: safeMessage || null,
+      resend: RUN_STOP_RESEND.has(error.cause) };
+  }
   return { kind, text: bridgeErrorDisplayText(error) || safeMessage || error.code || '실행 오류', action: null };
 }
 
+// What Firefox itself says when a request never got an answer. It names no cause a person can act on, so after a Korean line that already says what happened it is left out.
+const BROWSER_REQUEST_ENGLISH = /[:\s]*(?:NetworkError when attempting to fetch resource|Failed to fetch|The operation was aborted|The operation timed out|The user aborted a request|signal is aborted without reason)[.\s]*$/;
+export function withoutBrowserEnglish(value) {
+  if (typeof value !== 'string' || !BROWSER_REQUEST_ENGLISH.test(value)) return value;
+  const said = value.replace(BROWSER_REQUEST_ENGLISH, '');
+  return !said || /[.!?]$/.test(said) ? said : `${said}.`;
+}
+
+// The app's own guidance is a Korean sentence, however long. An engine's words show as a run of English words, a structure or a path, and stay folded.
+const appKoreanGuidance = text => text.length <= 200 && /[가-힣]/.test(text) && !/[\r\n{}<>\\]|:\/\//.test(text)
+  && !/[A-Za-z][\w'’-]*(?:[\s,]+[A-Za-z][\w'’-]*){2}/.test(text) && /[.!?]$/.test(text);
+
+// A line that says nobody knows whether the message went must keep saying so: a reason with "try again" in its place would send it twice.
+const SEND_UNCONFIRMED = /^접수 여부를 확인하지 못했습니다/;
+
 /** Compact conversation copy; the original remains available as detail/activity. */
-export function chatOperationalNotice(value, { run = false } = {}) {
-  const detail = typeof value === 'string' ? redactChatSecrets(value) : '';
-  if (!detail.trim()) return null;
+// EG-Desk had already run the command of this message when the Agent's answer could not be begun (helper contract: ranCommand of the refusal). That stands
+// first: "not sent" alone would read as if nothing had happened.
+const COMMAND_RAN = /^명령(?:은 실행됐습니다\(종료 코드 -?\d+\)|은 실행하다 멈췄습니다|이 실행됐는지 알 수 없습니다)\.(?: Agent의 답은 시작하지 못했습니다\.)?/;
+const NOTICE_UNSAID = '문제가 발생했습니다. 자세히를 확인해 주세요.';
+export function sendFailureText(error, words) {
+  const ran = error?.ranCommand;
+  if (!ran || typeof ran !== 'object') return words;
+  const came = ran.stopped === true ? '명령은 실행하다 멈췄습니다.' : Number.isInteger(ran.exitCode) ? `명령은 실행됐습니다(종료 코드 ${ran.exitCode}).` : '명령이 실행됐는지 알 수 없습니다.'; // cut off by time it may still end with a code; without a code it may never have started
+  return [came, submissionFailureStatus(error) === 'unconfirmed' ? '' : 'Agent의 답은 시작하지 못했습니다.', words].filter(Boolean).join(' ');
+}
+export function chatOperationalNotice(value, { run = false, codex = null } = {}) {
+  const raw = typeof value === 'string' ? redactChatSecrets(value) : '';
+  if (!raw.trim()) return null;
+  const ran = COMMAND_RAN.exec(raw)?.[0];
+  if (ran) {
+    const why = chatOperationalNotice(raw.slice(ran.length).trim(), { codex });
+    return { text: why && why.text !== NOTICE_UNSAID ? `${ran} ${why.text}` : ran, detail: why?.detail ?? null };
+  }
+  const reason = bridgeReason(raw);
+  if (reason) {
+    const said = raw.slice(0, raw.search(reason.words)).replace(/[:\s]+$/, ''), korean = /[가-힣]/.test(said) && !/[A-Za-z]{3}/.test(said);
+    return { text: korean && (reason.vague || SEND_UNCONFIRMED.test(said)) ? /[.!?]$/.test(said) ? said : `${said}.` : orWithClaude(reason.code, reason.text, codex), detail: raw };
+  }
+  const detail = withoutBrowserEnglish(raw) || raw;
   const conciseKorean = detail.length <= 90 && !/[\r\n]/.test(detail) && /[가-힣]/.test(detail);
-  if (conciseKorean) return { text: detail, detail: null };
-  return { text: run ? '실행을 마치지 못했습니다. 활동에서 확인해 주세요.' : '문제가 발생했습니다. 자세히를 확인해 주세요.', detail };
+  if (conciseKorean || appKoreanGuidance(detail)) return { text: detail, detail: null };
+  return { text: run ? '실행을 마치지 못했습니다. 활동에서 확인해 주세요.' : NOTICE_UNSAID, detail };
 }
 
 // CHAT-09 one-time and branched conversations (helper contract: /chat/history
@@ -3787,7 +4416,7 @@ export function chatSessionKind(thread) {
 // u3 (D11): the number of a default room name ("Codex N", "Claude N") comes from one counter for every engine, but the counter is not saved: after a restart it starts again at 1 and a new room
 // was named like an existing one ("Claude 1" twice), and a room renamed for another engine could take a name another room already had. The number is now one above the highest number any
 // default-named room already has (never below the counter), so default names stay unique across engines and restarts. Names the person chose never count.
-const DEFAULT_ROOM_NAME = /^(?:Codex|Claude|Antigravity) (\d{1,6})$/;
+const DEFAULT_ROOM_NAME = /^(?:Codex|Claude|Antigravity|대화) (\d{1,6})$/;
 export function nextDefaultRoomNumber(threads, counter = 0) {
   let highest = Number.isFinite(counter) ? Math.max(0, Math.floor(counter)) : 0;
   for (const thread of Array.isArray(threads) ? threads : []) {
@@ -3807,6 +4436,31 @@ export function relabelDefaultRoom(thread, engineLabel, selfName = '나', { thre
   const peers = Array.isArray(thread.participants) ? thread.participants.filter(name => name !== selfName) : [];
   const from = peers.length === 1 && (peers[0] === match[1] || peers[0] === thread.title) ? peers[0] : null;
   return { title, from, to: from ? label : null };
+}
+
+/** The first line with words of what a person wrote, short enough for a name: no markdown signs, no @name in front, no https://, nothing secret. */
+function firstLineAsName(content, limit = 40) {
+  // Hidden before the lines are cut (a key block runs over many) and again without the markdown signs ("**비밀번호**: …").
+  for (const line of redactChatSecrets(sliceChatUtf16Safe(content, 2000), '…').split(/\r?\n/)) {
+    const plain = line.replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/https?:\/\/(?:www\.)?/gi, '')
+      .replace(/^\s*(?:(?:#{1,6}|>+|[-*+]|\d{1,3}[.)])\s+)+/, '').replace(/\*\*|__|~~|`/g, '').replace(/^\s*(?:@\S+\s+)+/, '');
+    const words = redactChatSecrets(plain, '…').replace(/\s+/g, ' ').trim();
+    if (/[\p{L}\p{N}]/u.test(words)) return words.length > limit ? `${sliceChatUtf16Safe(words, limit - 1).trimEnd()}…` : words;
+  }
+  return '';
+}
+/**
+ * The name a room is shown by. A room nobody named is stored under its engine alone ("Codex", "Claude 3"), so a list of them reads the same on every row:
+ * it goes by the first thing the person wrote in it. Only what is shown changes; the stored title stays, and a name the person gave always wins.
+ */
+export function roomShownName(thread) {
+  const title = typeof thread?.title === 'string' ? thread.title : '';
+  if (thread?.type !== 'dm' || !/^\s*(?:(?:Codex|Claude|Antigravity)(?: \d{1,6})?|새 대화)?\s*$/.test(title)) return title;
+  for (const message of Array.isArray(thread.messages) ? thread.messages : []) {
+    const name = message?.role === 'user' && typeof message.content === 'string' ? firstLineAsName(message.content) : '';
+    if (name) return name;
+  }
+  return title;
 }
 
 /** L92 (EGDESK_REMEMBER_ENGINE): true when the bridge lists 'remember-engine'. */
@@ -3844,10 +4498,11 @@ export const STATELESS_ENGINE_UNSUPPORTED_NOTE = '이 AI 엔진은 기록 없이
 // L81 (EGDESK_CLAUDE_FORK_EPHEMERAL), new texts awaiting approval; all new Claude-only wording lives in this one object.
 export const CLAUDE_FORK_EPHEMERAL_TEXTS = Object.freeze({
   statelessOn: 'Claude에 대화 기록을 남기지 않습니다. 앱을 닫거나 모델·추론 강도를 바꾸면 이어서 대화하지 못하고, 분기할 수 없습니다. 이 화면의 대화 내용은 이 컴퓨터에 남습니다.',
-  statelessOff: '켜면 Claude에 기록을 남기지 않는 일회성 대화로 시작합니다.',
+  statelessOff: '켜면 일회성 대화로 시작합니다. Claude에 기록이 남지 않아 나중에 이어서 대화하지 못할 수 있습니다.',
   forkPoint: '이 AI 엔진은 마지막 응답에서만 분기할 수 있습니다.',
   forkMoved: '원본 대화가 먼저 이어져 이 지점에서 분기하지 못했습니다. 다시 분기해 주세요.',
-  ended: '이 일회성 대화는 Claude 프로세스가 끝나 이어갈 수 없습니다. 앱을 닫았거나 모델·추론 강도를 바꿨거나 동시에 열 수 있는 수를 넘으면 끝납니다. 이 화면의 내용은 남아 있으니, 새 대화를 열어 이어서 질문해 주세요.',
+  ended: '이 일회성 대화는 Claude 프로세스가 끝나 이어갈 수 없습니다. 앱을 닫거나 모델·추론 강도를 바꾸면 끝나고, Claude 로그인이 바뀌거나 연결이 끊겨도 끝납니다. 이 화면의 내용은 남아 있으니, 새 대화를 열어 이어서 질문해 주세요.',
+  full: "'기록 없이 시작'한 Claude 대화가 너무 많이 열려 있습니다. 다 본 대화방을 삭제하면 새로 보낼 수 있습니다.",
 });
 
 /** L93: a Claude one-time (stateless) room whose process ended: THREAD_NOT_FOUND says why in Korean; any other room keeps its own text. */
@@ -3871,7 +4526,7 @@ export function chatStatelessStartView(thread, capabilities, codex = null) {
   const note = engineUnsupported ? STATELESS_ENGINE_UNSUPPORTED_NOTE : !Array.isArray(capabilities) ? 'Codex 연결을 확인한 뒤 고를 수 있습니다.'
     : !supported ? `지금 연결된 ${BRIDGE_PROGRAM_NAME}은 기록 없이 시작을 지원하지 않습니다.`
       : on ? (claudeEngine ? CLAUDE_FORK_EPHEMERAL_TEXTS.statelessOn : 'Codex에 대화 기록을 남기지 않습니다. 나중에 이어서 대화하지 못할 수 있고, 분기할 수 없습니다. 이 화면의 대화 내용은 이 컴퓨터에 남습니다.')
-        : (claudeEngine ? CLAUDE_FORK_EPHEMERAL_TEXTS.statelessOff : '켜면 Codex에 기록을 남기지 않는 일회성 대화로 시작합니다.');
+        : (claudeEngine ? CLAUDE_FORK_EPHEMERAL_TEXTS.statelessOff : '켜면 일회성 대화로 시작합니다. Codex에 기록이 남지 않아 나중에 이어서 대화하지 못할 수 있습니다.');
   return { available: supported && open, on, note };
 }
 
@@ -3880,16 +4535,31 @@ export function chatStatelessErrorText(code) {
   if (code === 'STATELESS_REQUIRES_NEW') return '기록 없이 시작은 새 대화에서만 할 수 있습니다. 새 대화를 열어 다시 보내 주세요.';
   if (code === 'INVALID_STATELESS') return '기록 없이 시작 요청을 확인하지 못해 보내지 않았습니다.';
   if (code === 'STATELESS_UNSUPPORTED') return '이 AI 엔진은 기록 없이 시작을 지원하지 않습니다. 선택을 끄고 다시 보내 주세요.';
+  if (code === 'STATELESS_SETTINGS_CHANGED') return '기록 없이 시작한 대화는 시작할 때의 Agent와 컴퓨터 조작 설정으로만 이어집니다. 되돌리거나 새 대화에서 보내 주세요.';
   if (code === 'STATELESS_UNVERIFIED') return 'Codex가 기록 없이 시작을 확인해 주지 않아 대화를 연결하지 않았습니다. 다시 보내거나 선택을 끄고 보내 주세요.';
   return null;
 }
 
 const BOUNDED_EXECUTION_MODES = ['readOnlyQa', 'browserBounded', 'fixtureBrowserQa'];
-/** A room that ran with a bounded policy (QA or a selected Browser): the bridge refuses to branch it. */
+/** Did a message with a web card leave the conversation as it was? Its limit is its own (thisRunOnly). */
+export const limitedToItsMessage = run => !run?.executionPolicy || run.executionPolicy.thisRunOnly === true;
+/** A room whose whole conversation is bounded (QA, or a selected Browser in an earlier version): the bridge refuses to branch it. A limit that was one message's only does not count. */
 export function chatThreadBounded(thread, runs = []) {
   if (thread?.executionBounded === true) return true;
-  return [...(Array.isArray(runs) ? runs : []), ...(Array.isArray(thread?.localRuns) ? thread.localRuns : [])]
-    .some(run => BOUNDED_EXECUTION_MODES.includes(run?.executionPolicy?.mode ?? run?.executionPolicy));
+  const lifted = thread?.liftedLimit && thread.liftedLimit === thread.conversationId ? thread.liftedLimit : null;
+  return [...(Array.isArray(runs) ? runs : []), ...(Array.isArray(thread?.localRuns) ? thread.localRuns : [])].some(run => {
+    if (limitedToItsMessage(run)) return false;
+    const mode = run.executionPolicy.mode ?? run.executionPolicy;
+    return BOUNDED_EXECUTION_MODES.includes(mode) && !(lifted && mode === 'browserBounded' && (run.conversationId ?? lifted) === lifted);
+  });
+}
+/** An earlier version limited a whole conversation because its first message had a web card. The stored runs keep that mark; the bridge says with the history whether the limit still holds. */
+export function withLiftedLimit(thread, history) {
+  if (!thread || history?.liftedLimit === undefined) return thread;
+  const { liftedLimit, ...room } = thread;
+  if (!history.liftedLimit) return room;
+  if ([room.conversationId, room.retainedNativeBinding?.conversationId].includes(history.liftedLimit)) delete room.executionBounded;
+  return { ...room, liftedLimit: history.liftedLimit };
 }
 
 /** Where a message can branch from: its turn in this room's current conversation, else null. */
@@ -3922,7 +4592,7 @@ export function chatForkAvailability(thread, { connected = false, auth = null, c
   const context = { engines };
   const signedIn = codexRoomOnOtherProfile(thread, context) ? !!codexSlotAccountKey(thread.engineProfileId, context) : !!auth?.isLoggedIn;
   if (!thread) return no('대화방을 찾지 못했습니다.');
-  if (chatSessionKind(thread) === 'stateless') return no('일회성 대화는 Codex에 기록이 남지 않아 분기할 수 없습니다.');
+  if (chatSessionKind(thread) === 'stateless') return no(`일회성 대화는 ${defaultRoomEngineLabel(chatThreadEngineId(thread, context), engines)}에 기록이 남지 않아 분기할 수 없습니다.`);
   if (chatThreadBounded(thread, runs)) return no('점검이나 브라우저 조작으로 제한해 실행한 대화는 분기할 수 없습니다.');
   if (!thread.conversationId) return no(nativeBindingHeld(thread) ? '이전 대화의 계정 소유를 확인한 뒤 분기할 수 있습니다.' : '아직 시작하지 않은 대화는 분기할 수 없습니다.');
   if (engineLacksFork(thread, engines)) return no(FORK_ENGINE_UNSUPPORTED_NOTE);
@@ -3977,18 +4647,21 @@ export function findForkSourceThread(threads, forkedFrom) {
   if (!forkedFrom || typeof forkedFrom !== 'object') return null;
   const rows = (Array.isArray(threads) ? threads : []).filter(thread => thread && typeof thread === 'object');
   const { conversationId, clientThreadId } = forkedFrom;
-  return (conversationId && rows.find(thread => thread.conversationId === conversationId || thread.retainedNativeBinding?.conversationId === conversationId))
-    || (clientThreadId && rows.find(thread => thread.id === clientThreadId || thread.clientBindingId === clientThreadId
-      || thread.retainedNativeBinding?.clientThreadId === clientThreadId || clientThreadId.startsWith(`${thread.id}-binding-`)))
+  const validClientId = typeof clientThreadId === 'string' && clientThreadId ? clientThreadId : null;
+  return (typeof conversationId === 'string' && conversationId && rows.find(thread => thread.conversationId === conversationId || thread.retainedNativeBinding?.conversationId === conversationId))
+    || (validClientId && rows.find(thread => thread.id === validClientId || thread.clientBindingId === validClientId
+      || thread.retainedNativeBinding?.clientThreadId === validClientId
+      || (typeof thread.id === 'string' && thread.id && validClientId.startsWith(`${thread.id}-binding-`))))
     || null;
 }
 
-/** Korean text for a failed /chat/fork; the bridge message stays internal. */
-export function chatForkErrorText(error) {
+/** Korean text for a failed /chat/fork; the bridge message stays internal. It names the AI of the room that was to be branched. */
+export function chatForkErrorText(error, thread = null, engines = null) {
   const code = error?.code;
+  const engineName = defaultRoomEngineLabel(chatThreadEngineId(thread, { engines }), engines);
   if (code === 'FORK_TARGET_EXISTS') return '분기할 새 대화방이 이미 쓰이고 있습니다. 다시 분기해 주세요.';
   if (code === 'FORK_BOUNDED_FORBIDDEN') return '점검이나 브라우저 조작으로 제한해 실행한 대화는 분기할 수 없습니다.';
-  if (code === 'FORK_STATELESS_FORBIDDEN') return '일회성 대화는 Codex에 기록이 남지 않아 분기할 수 없습니다.';
+  if (code === 'FORK_STATELESS_FORBIDDEN') return `일회성 대화는 ${engineName}에 기록이 남지 않아 분기할 수 없습니다.`;
   if (code === 'FORK_POINT_UNSUPPORTED') return CLAUDE_FORK_EPHEMERAL_TEXTS.forkPoint;
   if (code === 'FORK_SOURCE_MOVED') return CLAUDE_FORK_EPHEMERAL_TEXTS.forkMoved;
   if (code === 'FORK_UNSUPPORTED') return FORK_ENGINE_UNSUPPORTED_NOTE;
@@ -3997,7 +4670,7 @@ export function chatForkErrorText(error) {
   if (code === 'NATIVE_ACCOUNT_MISMATCH') return '지금 로그인한 계정의 대화가 아니어서 분기할 수 없습니다.';
   if (code === 'LOGIN_REQUIRED') return '로그인한 뒤 분기할 수 있습니다.';
   if (code === 'CHAT_STORE_UNAVAILABLE') return '이 컴퓨터의 대화 기록 저장소를 열 수 없어 분기하지 못했습니다.';
-  if (code === 'INVALID_THREAD_RESPONSE' || code === 'THREAD_MISMATCH') return 'Codex의 분기 결과를 확인하지 못했습니다. 원본 대화는 그대로입니다.';
+  if (code === 'INVALID_THREAD_RESPONSE' || code === 'THREAD_MISMATCH') return `${engineName}의 분기 결과를 확인하지 못했습니다. 원본 대화는 그대로입니다.`;
   if (!error?.status) return `${BRIDGE_PROGRAM_NAME}에 연결하지 못해 분기하지 못했습니다. 연결을 확인한 뒤 다시 시도해 주세요.`;
   return '대화를 분기하지 못했습니다. 원본 대화는 그대로입니다. 잠시 뒤 다시 시도해 주세요.';
 }
@@ -4107,6 +4780,15 @@ export function mcpControlBadge(activity) {
   if (activity?.kind !== 'mcpToolCall' || !activity.detail || typeof activity.detail !== 'object') return null;
   const label = lookup(MCP_CONTROL_BADGES, activity.detail.controlKind);
   return label ? { kind: activity.detail.controlKind, label } : null;
+}
+/** The name of an activity row. The bridge writes a few of its own in English, also in records already saved; the person reads them in Korean. */
+export function activityTitle(activity) {
+  const title = typeof activity?.title === 'string' ? activity.title : '';
+  if (activity?.kind === 'fileChange') return title.replace(/^File changes \((\d+)\)$/, '파일 변경 $1건');
+  if (activity?.kind === 'commandExecution') return title === 'Command' ? '명령' : title;
+  if (activity?.kind === 'summary') return title === 'Summary' ? '요약' : title;
+  if (activity?.kind === 'plan') return title === 'Plan' ? '계획' : title;
+  return title;
 }
 /**
  * The badge drawn beside an activity title: none when the title already names
@@ -4268,7 +4950,7 @@ function upsertTaskEntry(board, graphId, change) {
   const current = board && Array.isArray(board.graphs) ? board : createTaskBoard();
   const existing = taskBoardEntry(current, graphId);
   const seen = (current.seen || 0) + (existing ? 0 : 1);
-  const entry = { ...(existing || { graphId, graph: null, rev: 0, boardId: null, scope: null, titles: {}, planTitle: null, approvals: [], order: seen }), ...change(existing) };
+  const entry = { ...(existing || { graphId, graph: null, rev: 0, stateRev: 0, boardId: null, scope: null, titles: {}, planTitle: null, approvals: [], order: seen }), ...change(existing) };
   let graphs = existing ? current.graphs.map(row => row.graphId === graphId ? entry : row) : [...current.graphs, entry];
   // Over the limit: a finished graph leaves first, then one nobody started, then the oldest.
   while (graphs.length > TASK_BOARD_LIMIT) {
@@ -4302,8 +4984,12 @@ export function taskBoardWithState(board, payload, { ifRev } = {}) {
     .map(item => ({ approvalId: item.approvalId, taskId: item.taskId, status: item.status })) : null;
   return upsertTaskEntry(board, shaped.graphId, existing => {
     const fresh = ifRev === undefined || (existing?.rev || 0) === ifRev;
-    return { ...(fresh ? { graph: shaped, rev: (existing?.rev || 0) + 1 } : {}),
-      ...(boardId ? { boardId } : {}), ...(scope && scope.graphId === shaped.graphId ? { scope } : {}), ...(approvals ? { approvals } : {}) };
+    const nextRev = fresh ? (existing?.rev || 0) + 1 : (existing?.rev || 0);
+    const approvalsFresh = ifRev === undefined || (Number.isSafeInteger(ifRev) && ifRev >= (existing?.stateRev || 0));
+    const nextStateRev = ifRev === undefined ? nextRev : Math.max(existing?.stateRev || 0, Math.min(nextRev, ifRev + 1));
+    return { ...(fresh ? { graph: shaped, rev: nextRev } : {}),
+      ...(approvalsFresh && approvals ? { approvals, stateRev: nextStateRev } : {}),
+      ...(boardId ? { boardId } : {}), ...(scope && scope.graphId === shaped.graphId ? { scope } : {}) };
   });
 }
 
@@ -4641,9 +5327,14 @@ export const planRef = value => typeof value === 'string' && PLAN_REF.test(value
 // Step instructions keep their lines; other control characters go.
 const planInstructions = value => typeof value === 'string'
   ? value.replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000b-\u001f\u007f\u2028\u2029]/g, '').trim().slice(0, 4000) || null : null;
-// A decided plan never goes back to waiting on a late frame.
-const planStatusAfter = (previous, incoming) => !PLAN_STATUSES.includes(incoming) ? previous || 'proposed'
-  : previous && previous !== 'proposed' && incoming === 'proposed' ? previous : incoming;
+// A decided plan never goes back to waiting or rewinds a terminal state on a late frame.
+const PLAN_TERMINAL_STATUSES = ['rejected', 'cancelled', 'completed'];
+const planStatusAfter = (previous, incoming) => {
+  if (!PLAN_STATUSES.includes(incoming)) return previous || 'proposed';
+  if (PLAN_TERMINAL_STATUSES.includes(previous)) return previous;
+  if (previous && previous !== 'proposed' && incoming === 'proposed') return previous;
+  return incoming;
+};
 
 function planStepsShape(tasks) {
   if (!Array.isArray(tasks)) return null;
@@ -4738,8 +5429,8 @@ export const planOnTaskBoard = plan => !['proposed', 'rejected', 'missing'].incl
 export function planProposalsForThread(store, thread) {
   if (!thread) return [];
   const binding = clientThreadBinding(thread);
-  return (store?.plans || []).filter(entry => (thread.conversationId && entry.conversationId === thread.conversationId)
-    || (binding && entry.clientThreadId === binding)).sort((a, b) => a.order - b.order);
+  return (store?.plans || []).filter(entry => entry && typeof entry === 'object' && ((thread.conversationId && entry.conversationId === thread.conversationId)
+    || (binding && entry.clientThreadId === binding))).sort((a, b) => a.order - b.order);
 }
 
 /**
@@ -4750,8 +5441,9 @@ export function planProposalsForThread(store, thread) {
 export function planProposalPlacement(entries, messages) {
   const byMessageId = new Map();
   const trailing = [];
-  for (const entry of entries || []) {
-    const anchor = entry.runId ? (messages || []).findLast(message => message.role === 'assistant' && message.runId === entry.runId
+  for (const entry of Array.isArray(entries) ? entries : []) {
+    if (!entry || typeof entry !== 'object') continue;
+    const anchor = entry.runId ? (Array.isArray(messages) ? messages : []).findLast(message => message && message.role === 'assistant' && message.runId === entry.runId
       && !(message.status === 'streaming' && !message.content)
       && (!entry.conversationId || !message.conversationId || message.conversationId === entry.conversationId)) : null;
     if (anchor) byMessageId.set(anchor.id, [...(byMessageId.get(anchor.id) || []), entry]);
@@ -4882,12 +5574,14 @@ export function awaitResumeMessageView(message) {
 // BRW-13: 대표님 took a Browser Card back while an Agent held it. A room whose
 // run held that Card gets one quiet system line per hold; nothing is sent.
 export const BROWSER_USER_CONTROL_LINE = '사용자가 브라우저를 직접 조작 중입니다';
-export function addBrowserUserControlNotice(list, { clientThreadId, host = '', at = Date.now() } = {}, limit = 40) {
+export function addBrowserUserControlNotice(list, { clientThreadId, host = '', at = Date.now(), over = null } = {}, limit = 40) {
   const previous = Array.isArray(list) ? list : [];
   if (typeof clientThreadId !== 'string' || !clientThreadId || clientThreadId.length > 160) return previous;
   const seq = (previous.at(-1)?.seq || 0) + 1;
+  const max = Number.isFinite(limit) ? Math.max(0, Math.floor(limit)) : 40;
+  if (max === 0) return [];
   return [...previous, { id: `browser-user-control-${seq}`, seq, clientThreadId,
-    host: typeof host === 'string' ? host.slice(0, 253) : '', at: Number.isFinite(at) ? at : Date.now() }].slice(-limit);
+    host: typeof host === 'string' ? host.slice(0, 253) : '', at: Number.isFinite(at) ? at : Date.now(), ...(over ? { over: String(over).slice(0, 24) } : {}) }].slice(-max);
 }
 /** This room's lines, oldest first. */
 export function browserUserControlNoticesFor(list, clientThreadId) {
@@ -4897,13 +5591,15 @@ export function browserUserControlNoticesFor(list, clientThreadId) {
 }
 export function browserUserControlNoticeView(notice) {
   const refused = 'Agent의 조작 요청은 거절됩니다';
+  // What the person allowed ended by itself: why, and where it is allowed again.
+  if (notice?.over) return { line: '브라우저 조작 허용이 끝났습니다', detail: `${notice.host ? `${notice.host} · ` : ''}${notice.over === 'idle' ? '30분 동안 쓰지 않아' : '사이트나 계정이 바뀌어'} ${refused}. 카드의 ⋯에서 '대화 조작 허용'을 누르면 이어집니다` };
   return { line: BROWSER_USER_CONTROL_LINE, detail: notice?.host ? `${notice.host} · ${refused}` : refused };
 }
 
 // CHAT-04/08 result cards. Chat ends in conversation: a long result body is not
 // pasted into Chat but reached through a chip to its Canvas result. An Agent
 // answer becomes a result card only when 대표님 presses '카드로 보기' (or
-// '카드로 펼치기' on a long answer); nothing moves to the Canvas by itself. The
+// lays the answer on the desk by hand); nothing moves to the Canvas by itself. The
 // card is a Board memo holding a copy of that answer (no file is written; files
 // the answer pointed to open through the existing flow) and where it came from,
 // so it leads back to the answer in Chat. A long answer keeps its whole text in
@@ -4912,7 +5608,7 @@ export function browserUserControlNoticeView(notice) {
 // opening here and the rest stays in Chat (the card says so and links back).
 export const RESULT_CARD_TEXT_LIMIT = 20000;
 export const RESULT_CARD_ARTIFACT_LIMIT = 24;
-const resultRef = value => typeof value === 'string' && value.length > 0 && value.length <= 256 && !CHAT_UNSAFE_CTRL_RE.test(value) && !CHAT_LONE_SURROGATE_RE.test(value) ? value : null;
+const resultRef = value => typeof value === 'string' && value.length > 0 && value.length <= 256 && !CHAT_UNSAFE_CTRL_TEST_RE.test(value) && !CHAT_LONE_SURROGATE_TEST_RE.test(value) ? value : null;
 const resultLine = (value, max) => {
   if (typeof value !== 'string') return '';
   const cleaned = value
@@ -4951,16 +5647,28 @@ export function publishedOutputRecord(value) {
 
 /** run.outputs with one more published result folded in: one entry per outputKey, showing its latest version and keeping the versions behind it. */
 export function upsertPublishedOutput(list, value) {
-  const entries = (Array.isArray(list) ? list : []).map(copy);
+  const entries = (Array.isArray(list) ? list : []).filter(entry => entry && typeof entry === 'object').map(copy);
   const output = publishedOutputRecord(value);
   if (!output) return entries;
   const index = entries.findIndex(entry => entry.outputKey === output.outputKey);
   const current = index >= 0 ? entries[index] : null;
-  const versions = [...(current?.versions || []).filter(item => item.id !== output.id),
+  const rawVersions = Array.isArray(current?.versions)
+    ? current.versions
+      .map(item => (item && typeof item === 'object' ? publishedOutputRecord({ outputKey: current.outputKey, ...item }) : null))
+      .filter(Boolean)
+      .map(item => ({ id: item.id, version: item.version, title: item.title, charCount: item.charCount, createdAt: item.createdAt }))
+    : [];
+  const currentRecord = current ? publishedOutputRecord(current) : null;
+  const existingVersions = rawVersions.length
+    ? rawVersions
+    : currentRecord ? [{ id: currentRecord.id, version: currentRecord.version, title: currentRecord.title, charCount: currentRecord.charCount, createdAt: currentRecord.createdAt }] : [];
+  const versions = [...existingVersions.filter(item => item.id !== output.id),
     { id: output.id, version: output.version, title: output.title, charCount: output.charCount, createdAt: output.createdAt }]
     .sort((a, b) => a.version - b.version || (a.createdAt || 0) - (b.createdAt || 0));
   const latest = versions.at(-1);
-  const { versions: _known, ...head } = latest.id === output.id || !current ? output : current;
+  const latestRecord = latest.id === output.id || !current ? output
+    : (currentRecord?.id === latest.id ? currentRecord : publishedOutputRecord({ ...current, ...latest }) || output);
+  const { versions: _known, ...head } = latestRecord;
   const entry = { ...head, versions };
   if (index >= 0) entries[index] = entry; else entries.push(entry);
   return entries;
@@ -4970,8 +5678,13 @@ export function upsertPublishedOutput(list, value) {
 export function publishedOutputs(list) {
   let entries = [];
   for (const item of Array.isArray(list) ? list : []) {
-    if (Array.isArray(item?.versions) && item.versions.length) for (const version of item.versions) entries = upsertPublishedOutput(entries, { ...item, ...version });
-    else entries = upsertPublishedOutput(entries, item);
+    if (!item || typeof item !== 'object') continue;
+    const validVersions = Array.isArray(item.versions)
+      ? item.versions.map(version => (version && typeof version === 'object' ? publishedOutputRecord({ ...item, ...version }) : null)).filter(Boolean)
+      : [];
+    if (validVersions.length) {
+      for (const version of validVersions) entries = upsertPublishedOutput(entries, version);
+    } else entries = upsertPublishedOutput(entries, item);
   }
   return entries;
 }
@@ -5113,29 +5826,50 @@ export function resultCardKey(record) {
   return room && answer ? `${room}/${answer}` : null;
 }
 
-/** The card's '출처' line and the note for a copy cut at the limit. */
-export function resultCardSourceView(record, { formatTime = null } = {}) {
+/** The card's '출처' line and the note for a copy cut at the limit. `threads`: this computer's rooms, for the name the room is shown by now. */
+export function resultCardSourceView(record, { formatTime = null, threads = null } = {}) {
   const source = record?.source || {};
-  const room = source.threadTitle || '이름 없는';
-  const time = typeof formatTime === 'function' && Number.isFinite(source.answeredAt) ? formatTime(source.answeredAt) : '';
-  const parts = [`${room} 대화`, `${source.author || 'Codex'}의 답변`,
-    source.outputVersion ? `게시한 결과 · 버전 ${source.outputVersion}` : null, time].filter(Boolean);
+  const { room, when } = resultCardSource(source, formatTime, threads);
   return {
-    line: `출처 · ${parts.join(' · ')}`,
+    line: `출처 · ${[room, `${source.author || 'Codex'}의 답변`, ...when].join(' · ')}`,
     truncatedNote: record?.truncated ? `답변이 길어 앞부분 ${groupDigits(record.text.length)}자만 담았습니다. 전체는 대화에서 볼 수 있습니다.` : null,
   };
+}
+function resultCardSource(source, formatTime, threads) {
+  const found = threads ? findResultCardMessage(threads, source)?.thread : null, name = found ? roomShownName(found).trim() : '';
+  const time = typeof formatTime === 'function' && Number.isFinite(source.answeredAt) ? formatTime(source.answeredAt) : '';
+  // A room that goes by its Agent alone, or is gone from this computer, needs the word after it.
+  return { room: name && name !== source.author ? name : `${name || source.threadTitle || '이름 없는'} 대화`,
+    when: [source.outputVersion ? `게시한 결과 · 버전 ${source.outputVersion}` : null, time].filter(Boolean) };
+}
+/** The same in few words, for the foot of the card: the room (may be cut short on a narrow card), then who answered and when (never cut). `line` is all of it. */
+export function resultCardSourceParts(record, options = {}) {
+  const source = record?.source || {}, { room, when } = resultCardSource(source, options.formatTime, options.threads);
+  return { room, rest: [source.author || 'Codex', ...when].join(' · '), line: resultCardSourceView(record, options).line };
+}
+/** Whether the card's name only says the first line of its own answer again. */
+export function resultCardTitleRepeats(record) {
+  const author = record?.source?.author;
+  return !!record?.text?.trim() && record.title === resultCardTitle(record.text, author) && record.title !== `${author || 'Codex'}의 답변`;
 }
 
 /** The room and the answer a card came from, for '채팅에서 보기'; the message is null when the room no longer has it. */
 export function findResultCardMessage(threads, source) {
-  if (!source || !Array.isArray(threads)) return null;
-  const thread = threads.find(item => item?.id === source.threadId)
+  if (!source || typeof source !== 'object' || !Array.isArray(threads)) return null;
+  const threadId = typeof source.threadId === 'string' && source.threadId ? source.threadId : null;
+  const thread = (threadId && threads.find(item => item?.id === threadId))
     || (source.conversationId ? threads.find(item => item?.conversationId === source.conversationId) : null);
   if (!thread) return null;
   const messages = Array.isArray(thread.messages) ? thread.messages : [];
-  const message = (source.answerId && messages.find(item => item?.role === 'assistant' && item.answerId === source.answerId
+  const hasOutputId = (item, targetId) => Array.isArray(item?.outputs) && item.outputs.some(out =>
+    out?.id === targetId || (Array.isArray(out?.versions) && out.versions.some(ver => ver?.id === targetId)));
+  const message = (source.messageId && messages.find(item => item?.role === 'assistant' && item?.id === source.messageId
+      && (!source.answerId || !item.answerId || item.answerId === source.answerId)
       && (!source.runId || !item.runId || item.runId === source.runId)))
-    || (source.messageId && messages.find(item => item?.id === source.messageId)) || null;
+    || (source.outputId && messages.find(item => item?.role === 'assistant' && hasOutputId(item, source.outputId)))
+    || (source.answerId && messages.find(item => item?.role === 'assistant' && item.answerId === source.answerId
+      && (!source.runId || !item.runId || item.runId === source.runId)))
+    || (source.messageId && messages.find(item => item?.role === 'assistant' && item?.id === source.messageId)) || null;
   return { thread, message };
 }
 
@@ -5175,7 +5909,7 @@ export function longAnswerView(text, limits = LONG_ANSWER_LIMITS) {
 // record is still over maxBytes, the largest room fields go first (messages, then other non-identity fields) so the Cards are always saved.
 export const DESK_RECORD_MAX_BYTES = 256 * 1024;
 const DESK_ROOM_IDENTITY_KEYS = new Set(['id', 'type', 'title', 'engineId', 'engineProfileId', 'localConversationId', 'conversationId', 'clientBindingId',
-  'bindingAccountKey', 'bindingState', 'retainedNativeBinding', 'projectId', 'project', 'routing', 'createdAt', 'updatedAt', 'model', 'name', 'persistentPick']);
+  'bindingAccountKey', 'bindingState', 'retainedNativeBinding', 'earlierNativeBindings', 'projectId', 'project', 'routing', 'createdAt', 'updatedAt', 'model', 'name', 'persistentPick']);
 const safeRecordClone = (value, seen = new WeakSet()) => {
   if (value === null || value === undefined || typeof value !== 'object') return value;
   if (seen.has(value)) return Array.isArray(value) ? [] : {};
@@ -5219,13 +5953,16 @@ const ensureSerializableRow = row => {
     return safeRecordClone(row);
   }
 };
+// The chat store calls every question 'accepted', also one nobody knows to have got through. The person's words that did not go, and that doubt, have no copy but this record.
+export const messagesOutsideStore = thread => (Array.isArray(thread?.messages) ? thread.messages : [])
+  .filter(message => message?.role === 'user' && NOT_THROUGH.has(message.status) && (onItsWay(message) || !storePlace(message)));
 export function compactDeskChatForRecord(snapshot, { bridgeBacked = false, maxBytes = DESK_RECORD_MAX_BYTES } = {}) {
   const threads = snapshot?.chat?.threads;
   if (!Array.isArray(threads)) return snapshot;
   let rows = threads.map(rawThread => {
     const thread = ensureSerializableRow(rawThread);
     return bridgeBacked && thread?.localConversationId && Array.isArray(thread.messages) && thread.messages.length
-      ? { ...thread, messages: [] } : thread;
+      ? { ...thread, messages: messagesOutsideStore(thread) } : thread;
   });
   const rest = { ...snapshot, chat: { ...snapshot.chat, threads: [] } };
   const budget = Math.floor(maxBytes * 0.98) - utf8Bytes(rest);

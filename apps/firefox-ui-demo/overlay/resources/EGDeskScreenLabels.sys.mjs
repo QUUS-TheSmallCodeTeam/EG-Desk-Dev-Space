@@ -40,6 +40,143 @@ export function fixedBoardLabelScale(zoom) {
   return { far: true, scale };
 }
 
+// ---- Names on the world-fixed canvas ----
+// There a card shrinks with the camera, and its own title with it. What only names a thing keeps its screen size: the name of a frame at
+// every zoom below 100%, and the name of a card once the card's own title is too small to read. Sizes are screen px. The stylesheet draws
+// the same numbers ("names seen from far away").
+export const FRAME_NAME = Object.freeze({ rowHeight: 36, rowGap: 2, rowMinWidth: 230, rowTop: 10, rowTail: 150, height: 16, gap: 1.5, tightHeight: 13, inset: 12, padX: 6, foldedZoom: 0.42, tileWidth: 214, fontPx: 12 });
+export const CARD_NAME = Object.freeze({ readablePx: 7, height: 14, gap: 4, inset: 2, reach: 160, padX: 7, fontPx: 11, pairHeight: 24, pairFontPx: 10, pairPadX: 1.5 });
+// The title a card has itself, in canvas px: no kind of card starts it further in or writes it larger.
+export const CARD_TITLE = Object.freeze({ left: 62, fontPx: 14 });
+
+const finite = (value, fallback) => (Number.isFinite(value) ? value : fallback);
+
+// Close to the drawn width without asking the page for a layout. Box widths are written from it, so what is compared is what is drawn.
+export function nameTextWidth(text, fontPx) {
+  let em = 0;
+  for (const ch of String(text ?? '')) {
+    em += ch >= '\u1100' ? 0.87 : ch === ' ' ? 0.21 : /[MW@%]/.test(ch) ? 0.96 : /[A-Z0-9#&]/.test(ch) ? 0.69 : /[a-z]/.test(ch) ? 0.56 : 0.45;
+  }
+  return Math.ceil(em * finite(fontPx, 12));
+}
+
+// How wide a name must be to stand whole on two lines, broken where its words end. 0: it has one word only.
+export function nameTwoLineWidth(text, fontPx) {
+  const words = String(text ?? '').trim().split(/\s+/);
+  let least = 0;
+  for (let i = 1; i < words.length; i += 1) {
+    const wide = Math.max(nameTextWidth(words.slice(0, i).join(' '), fontPx), nameTextWidth(words.slice(i).join(' '), fontPx));
+    if (!least || wide < least) least = wide;
+  }
+  return least;
+}
+
+/**
+ * Where the name of a frame stands, in canvas px from the frame's top left corner. headRoom is the canvas distance from the frame's top edge
+ * to its first card. The row with its buttons is shown while it fits into that room, then the name alone; the name keeps to the middle of the
+ * room and reaches over the frame's edge when the room gets smaller than it is. It never comes down onto the card.
+ * room is the canvas distance from that first card up to the nearest card of another frame. Where the usual place would lie under that card, fit
+ * says what the name does: it goes down to its own card ('low'), there it is less high ('tight'), and far out, with room for neither, it lies on
+ * the edge of the card above ('over').
+ * A folded frame has no room above cards: from foldedZoom down its name covers the tile, which is smaller than the name by then. Nearer, cut says that
+ * its title is longer than the tile is wide.
+ */
+export function frameNameBox({ zoom = 1, headRoom = 96, room = Infinity, width = 0, height = 0, folded = false, text = '' } = {}) {
+  const z = Math.min(1, zoom > 0 && Number.isFinite(zoom) ? zoom : 1);
+  const head = Math.max(0, finite(headRoom, 96)), free = Math.max(0, finite(room, Infinity)) * z + 0.01;
+  const wide = Math.max(0, finite(width, 0));
+  const words = nameTextWidth(text, FRAME_NAME.fontPx) + FRAME_NAME.padX * 2 + 2;
+  if (folded) {
+    if (z >= FRAME_NAME.foldedZoom) return { nameOnly: false, cut: nameTextWidth(text, Math.max(13, 11 / z)) > FRAME_NAME.tileWidth, fit: '', x: 0, y: 0, width: wide, height: Math.max(0, finite(height, 0)) };
+    return { nameOnly: true, fit: '', x: 0, y: 0, width: Math.max(wide, words / z), height: Math.max(finite(height, 0), FRAME_NAME.height / z) };
+  }
+  const { rowHeight, rowGap, rowTop, rowTail, gap, inset } = FRAME_NAME;
+  if (free >= rowHeight + rowGap && (z >= 1 || (head * z >= rowHeight + rowGap && wide * z >= FRAME_NAME.rowMinWidth))) {
+    const lowest = head - (rowHeight + rowGap) / z, usual = z >= 1 ? rowTop : Math.min(rowTop, lowest), low = (head - usual) * z > free;
+    return { nameOnly: false, fit: low ? 'low' : '', x: inset, y: low ? lowest : usual, width: Math.min(Math.max(0, wide - inset * 2), (nameTextWidth(text, 13) + rowTail) / z), height: rowHeight / z };
+  }
+  let fit = '', tall = FRAME_NAME.height, below = Math.max(gap, (head * z - tall) / 2);
+  if (below + tall > free) { fit = 'low'; below = gap; }
+  if (below + tall > free) { fit = 'tight'; below = 0; tall = FRAME_NAME.tightHeight; }
+  // Nearer, a card is read down to its edge, and nothing lies on it.
+  if (tall > free && CARD_NAME.fontPx * z < CARD_NAME.readablePx) fit = 'over';
+  return { nameOnly: true, fit, x: inset, y: head - (below + tall) / z, width: Math.min(Math.max(0, wide - inset * 2), words / z), height: tall / z };
+}
+
+const meets = (a, b) => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+
+/**
+ * Names of frames against what lies around them. frames: [{ frameId, zoom, headRoom, width, height, folded, text, x, y, cardIds }] in canvas px, the
+ * one on top last; cards: [{ id, x, y, width, height }] in canvas px. A name keeps off the cards that end above it (room, see frameNameBox). Of two
+ * names in one place the one on top stays and the other is not drawn ('none'). Returns Map frameId -> { fit, room, box }.
+ */
+export function placeFrameNames({ frames = [], cards = [] } = {}) {
+  const out = new Map();
+  const used = [];
+  for (const frame of frames.slice().reverse()) {
+    const at = room => { const box = frameNameBox({ ...frame, room }); return { ...box, x: frame.x + box.x, y: frame.y + box.y }; };
+    let room = Infinity, box = at(room);
+    if (!frame.folded) {
+      const own = new Set(frame.cardIds || []), first = frame.y + Math.max(0, finite(frame.headRoom, 96));
+      for (const card of cards) {
+        const end = card.y + card.height;
+        if (end <= first && !own.has(card.id) && card.x < box.x + box.width && box.x < card.x + card.width) room = Math.min(room, first - end);
+      }
+      if (room < Infinity) box = at(room);
+    }
+    let { fit } = box;
+    if (used.some(name => meets(box, name))) fit = 'none';
+    else used.push(box);
+    out.set(frame.frameId, { fit, room, box });
+  }
+  return out;
+}
+
+/**
+ * Which card shows its name, and where. Everything is in screen px. cards: [{ id, x, y, width, height, z, picked, inFrame, folded, text, pair, title }], where text
+ * is the full width of the name (0: this card only takes up room) and title is how far in from the card's edge its own title ends; taken: names of frames, which are never covered. The picked card is placed
+ * first, then the card on top.
+ * A name stands above its card, and may be wider than the card where nothing lies beside it. With a card or a name in that place it goes to the
+ * card's own top edge, over the title it repeats, and covers all of that title; there too it may reach out over the bare desk, never over a card.
+ * On its card a name that would be cut on one line stands on two (pair: the width it needs for that), if all of it goes on them.
+ * Without a free place for two letters, and for a card inside a frame, it waits until the card is pointed at or picked (near). So does the name of
+ * a folded card (folded) that cannot stand above it: its tile is a picture, and no name is written over that.
+ * Of a name that is cut, or that waits, all is drawn while its card is pointed at. rest is the part of it that is there to press: what showed before, or
+ * what lies on the card. front is how far to the front the card may come for it: under the cards that lie on it, or null for all the way.
+ */
+export function placeCardNames({ cards = [], taken = [] } = {}) {
+  const { height, gap, inset, reach, pairHeight } = CARD_NAME;
+  const used = taken.filter(Boolean).map(box => ({ ...box }));
+  const out = new Map();
+  const order = cards.filter(card => card.text > 0).sort((a, b) => Number(Boolean(b.picked)) - Number(Boolean(a.picked)) || finite(b.z, 0) - finite(a.z, 0) || (a.id < b.id ? -1 : 1));
+  for (const card of order) {
+    const own = Math.min(card.text, card.width), wide = Math.min(card.text, Math.max(card.width, reach));
+    const above = width => ({ x: card.x, y: card.y - gap - height, width, height });
+    const cover = Math.max(card.text, Math.min(finite(card.title, 0), card.width) + 1 - inset);
+    const inside = (width, tall = height) => ({ x: card.x + inset, y: card.y + inset, width, height: tall });
+    const narrow = Math.min(cover, card.width - inset * 2), broad = Math.min(cover, Math.max(narrow, reach)), least = Math.min(card.text, CARD_NAME.fontPx * 2);
+    const pair = !card.folded && finite(card.pair, 0) > 0 ? card.pair : Infinity;
+    let spot = null;
+    const onTop = cards.filter(other => finite(other.z, 0) > finite(card.z, 0));
+    if (!card.inFrame) {
+      const clear = (box, others = cards) => !used.some(name => meets(box, name)) && !others.some(other => other !== card && meets(box, other));
+      // On its card a name lies over what is under the card. Where it hangs out beside or below the card, it lies over nothing.
+      const clearInside = box => {
+        const right = box.x + box.width - card.x - card.width, below = box.y + box.height - card.y - card.height;
+        return clear(box, onTop) && (right <= 0 || clear({ ...box, x: card.x + card.width, width: right })) && (below <= 0 || clear({ ...box, y: card.y + card.height, height: below }));
+      };
+      if (clear(above(wide))) spot = { at: 'above', box: above(wide) };
+      else if (own < wide && own >= least && clear(above(own))) spot = { at: 'above', box: above(own) };
+      else if (!clearInside(inside(broad)) && narrow < card.text && pair <= narrow && pairHeight + inset <= card.height && clearInside(inside(narrow, pairHeight))) spot = { at: 'inside', box: inside(narrow, pairHeight), pair: true };
+      else if (!card.folded) for (const width of [broad, narrow]) if (!spot && width >= least && clearInside(inside(width))) spot = { at: 'inside', box: inside(width) };
+    }
+    if (spot) used.push(spot.box);
+    const { at, box: { width } } = spot || { at: 'inside', box: inside(broad) }, lids = onTop.filter(other => meets(card, other)).map(other => other.z);
+    out.set(card.id, { at, near: !spot, width, cut: !spot?.pair && width < card.text, ...(spot?.pair ? { pair: true } : {}), rest: spot ? width : card.folded ? 0 : Math.min(width, card.width - inset), front: lids.length ? Math.min(...lids) - 1 : null });
+  }
+  return out;
+}
+
 // Size in canvas (world) px that holds a screen-size box at this zoom.
 export function screenSizeInWorld(size, zoom) {
   const z = Number.isFinite(zoom) && zoom > 0 ? zoom : 1;

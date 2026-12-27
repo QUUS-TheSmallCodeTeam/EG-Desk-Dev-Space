@@ -79,15 +79,20 @@ export const BRIDGE_COMPOSITION = Object.freeze({
     'EGDESK_WORKING_MEMORY', 'EGDESK_CONTEXT_RELEVANCE', 'EGDESK_OWN_TOOLS', 'EGDESK_INRUN_MESSAGES', 'EGDESK_FLOW_STALLED_COPY', 'EGDESK_FLOW_NOTE_WORDING', 'EGDESK_ROOM_ACCOUNT', 'EGDESK_DECISION_WARMUP', 'EGDESK_AGENT_RELOAD_REUSE', ...hookFlags(), ...registeredFlags()],
   // present in the bridge, deliberately not reproduced: each needs a window, the Desk, a store this check does not open, or another lane's module
   notReproduced: {
-    keys: ['browserEntry', 'reviewRevision', 'memoryEvidence', 'settingsGeneration', 'nunchi', 'browserSteps', 'placeContext', 'placeSource', 'placeTopics', 'placeTopicsGraph', 'ontologySelfSkip', 'ambiguityHint', 'ontologyEvidenceFingerprint', 'dmQuotedEvent', 'membrainOntology', 'screenContext'], // screenContext (round m, L171, flag EGDESK_SCREEN_CONTEXT): needs the screen map file and the overlay's snapshot, which the check has not; default off; nunchi (u1, flag EGDESK_NUNCHI): its guidance record and route live in the bridge; the check's own scripts do not exercise it
+    keys: ['browserEntry', 'reviewRevision', 'memoryEvidence', 'settingsGeneration', 'nunchi', 'browserSteps', 'placeContext', 'placeSource', 'placeTopics', 'placeTopicsGraph', 'ontologySelfSkip', 'ambiguityHint', 'ontologyEvidenceFingerprint', 'dmQuotedEvent', 'topicTwoPass', 'membrainOntology', 'screenContext'], // screenContext (round m, L171, flag EGDESK_SCREEN_CONTEXT): needs the screen map file and the overlay's snapshot, which the check has not; default off; nunchi (u1, flag EGDESK_NUNCHI): its guidance record and route live in the bridge; the check's own scripts do not exercise it
     // a1 (L1): browserSteps (flag EGDESK_BROWSER_STEPS_UI, read in egdesk-browser-steps-channel.mjs) only sends step lines to the screen; nothing in a turn changes
     // round g: procedures (flag EGDESK_BROWSER_PROCEDURES, default off) needs the workflow store and the act journal of the bridge's own browser tool service
     // round i (L66): placeContext/placeSource (flag EGDESK_PLACE_CONTEXT, default off) read the Desk store's Board tree; the check runs with no Boards, so the place layer is empty by design
     // round n (TALKFACTS): talkResultsOn gates the receipts reader (flag EGDESK_TALK_RESULTS_TO_ENGINE, default off); the check's turns make no receipts
-    runtimeKeys: ['talkResultsOn', 'procedures', 'localCapacity', 'engines', 'resolveProjectWorkspace', 'resolveRunProjectOrigin', 'expectedProcessConfiguration', 'qaReady', 'getNativeContractFingerprint', 'profiles', 'mcpServerKind', 'computerControlStore', 'onComputerControlChange', 'hostLease'],
+    // pictures: what a person puts on a message comes from the window; the check's turns carry words only
+    // agentProjectsOn gates the callbacks into the project store (flag EGDESK_AGENT_PROJECTS, default off); the check opens no project store
+    // agentMultiSearchOn (flag EGDESK_AGENT_MULTI_SEARCH, default off) needs those callbacks, so without a project store it does nothing here either
+    // boardMultiCollabOn (flag EGDESK_BOARD_MULTI_COLLAB, default off) gates the callbacks that say whose project a file on a Board message is in; the check has no Board rooms
+    runtimeKeys: ['pictures', 'talkResultsOn', 'agentProjectsOn', 'agentMultiSearchOn', 'boardMultiCollabOn', 'procedures', 'localCapacity', 'engines', 'resolveProjectWorkspace', 'resolveRunProjectOrigin', 'expectedProcessConfiguration', 'qaReady', 'getNativeContractFingerprint', 'profiles', 'mcpServerKind', 'computerControlStore', 'onComputerControlChange', 'hostLease'],
     flags: ['EGDESK_BROWSER_ENTRY', 'EGDESK_BROWSER_OPEN_ITEMS', 'EGDESK_BRIEFING_ORDER', 'EGDESK_BRIEFING_FILL_CHECK', 'EGDESK_BRIEFING_COVERAGE', // the briefing flow and its output schema are reproduced by the hook (hookFlags)
            'EGDESK_HUD_ROUTING', 'EGDESK_TERMINAL_JUDGE', 'EGDESK_TERMINAL_OPEN_URL', // c34: the terminal's opener and the sign-in-card rule need a window and a Terminal card (not part of this check's composition)
             'EGDESK_CONTEXT_ROOTS', 'EGDESK_FIREFOX_PROFILE', 'EGDESK_CLAUDE_READER', 'EGDESK_CLAUDE_DELETE_SESSION', 'EGDESK_CLAUDE_FORK_EPHEMERAL', 'EGDESK_CLAUDE_STABLE_RESUME', 'EGDESK_CLAUDE_DRAFT_REVISE', 'EGDESK_CLAUDE_PRIVATE_FORK', 'EGDESK_CHAT_CHOICE', 'EGDESK_BROWSER_STEPS_UI',
+           'EGDESK_BROWSER_PROCEDURE_AUTO', // saved Browser procedures used on their own: works only on the procedures above, which need the bridge's own stores and a Browser Card; default off
            'EGDESK_MEMORY_USED_MARK', // round n (MEMUSED): a screen-only capability (the mark under the latest answer), no chat runtime effect, default off
            'EGDESK_MEMORY_USED_FACTS', // round p (MEMUSED2): a screen-only capability (the mark also counts the ontology facts the run record says were given to the turn and opens the Ontology window on them), no chat runtime effect, default off
            'EGDESK_RECEIPT_VALUE', // round p (RCPTVALUE): the receipt line under an answer adds the fact's own value, read at receipt time; no chat runtime effect, default off
@@ -100,13 +105,23 @@ export const BRIDGE_COMPOSITION = Object.freeze({
            'EGDESK_SPAWN_BACK', // round p (SPAWNBACK): a screen-only capability (an untouched card made from the Dock and closed with its dot sends the camera back); no chat runtime effect, default off
            'EGDESK_REOPEN_CLOSED', // Window-local card history only.
            'EGDESK_BOARD_OPEN_ICON', // Screen-only stored Board glyph.
-           'EGDESK_MEMORY_QUIET', // Screen-only memory record visibility.
+           'EGDESK_MEMORY_QUIET', // Screen-only memory record visibility, default on (opt out =off/0/false).
            'EGDESK_MENU_IN_VIEW', // Screen-only card menu placement.
            'EGDESK_ONTOLOGY_LOG_LINK', // round p (CONFLICT2): the Ontology window's record rows link to their fact on the window's own graph; no chat runtime effect, default off
            'EGDESK_BOARD_AGENTS', // round i (L65): a screen-only capability, no chat runtime effect
+           'EGDESK_AGENT_CHAT_LIST', // one row per Agent in the list of conversations; a screen-only capability, no chat runtime effect, default off
+           'EGDESK_AGENT_PROJECTS', // which projects an Agent was given. In a conversation: a withdrawn project takes no new message, a room without a folder changes no file and runs no command, and the last words said in the Agent's other projects go along. The check has no project store and passes no agentProjects, so its turns have none of this; default off
+           'EGDESK_WIKI_AGENT_READ', // an Agent's own memory (files, commands, web pages of its work) as candidates in its one-to-one conversation. The check opens no wiki store and has no Agent profile, so its turns have none; default off
+           'EGDESK_MEMORY_UPKEEP', // memories that are wrong or past their time are put right in the background. The check opens no memory of a person and shows no window, so there is nothing to put right; default off
+           'EGDESK_AGENT_MULTI_SEARCH', // provisional name. The same words to several projects of an Agent at once, the search through its talk and the past words put on a message; works only on the projects above, which this check does not have; default off
+           'EGDESK_AGENT_REMINDERS', // provisional name. What a person asked an Agent to say again at a time they named: written into the conversation by the bridge's own timer, no engine and no turn; default off
+           'EGDESK_AGENT_SIDE_PLACE', // a conversation opens in one place of the screen; a screen-only capability, no chat runtime effect, default off
+           'EGDESK_MULTIMODAL_DOCS', // words of PDF, HWPX, XLSX and DOCX files in the File card, the search and the chat, and pictures and documents to Antigravity. The check attaches no file and asks no Antigravity, so its turns are the same; default off
+           'EGDESK_BROWSER_BACKGROUND_LIVE', // a closed Browser card's page kept running out of sight, and the read of the sign-ins the task graph waits on. The check opens no Browser card and no task graph, so its turns are the same; default off
            'EGDESK_BOARD_DRAW', // round i (L64): a screen-only capability, no chat runtime effect
            'EGDESK_ONTOLOGY_TURN_READ', // 가칭, 사용자 승인 필요. This check has no live ontology store.
            'EGDESK_DM_QUOTED_EVENT', // 가칭, 사용자 승인 필요. General DM quoted-time original event linking first slice, default off.
+           'EGDESK_CONTEXT_TOPIC_TWO_PASS', // 가칭, 사용자 승인 필요. Default off; what is attached follows the topic of a private conversation. This check has no topic memory and no live ontology store.
            'EGDESK_ONTOLOGY_EVIDENCE_FINGERPRINT', // 가칭, 사용자 승인 필요. Default off; records version fingerprint, source and scope for selected ontology items. This check has no live ontology store.
            'EGDESK_ONTOLOGY_AGENT_SCOPE', // round l (L104): Agent-only ontology records (the check has no Agent profile bindings), default off
            'EGDESK_ONTOLOGY_LINT', // round o (ONTOLINT): read-only structure findings of the ontology store for the window log (the check opens no ontology window), default off
@@ -147,6 +162,7 @@ export const BRIDGE_COMPOSITION = Object.freeze({
            'EGDESK_PERF_FAST_BRIDGE_BOOT', // x-07: in-process profile validation, deferred async bridge build hash, fast warm ontology open and health cache, and parallel engine probes, default off
            'EGDESK_VISUAL_BRIEF', // Visual Brief v2: external/internal visual brief endpoints (/v1/brief/*), SSE push, and 8-block canvas/side-dock renderer (default on, opt out =off/0/false/no/disabled)
            'EGDESK_DESK_TOOLS', // Phase 2 Unified Desk Canvas Design & Choreography tools (/v1/desk/* SSE RPC + 7 native desk_* MCP tools, default on, opt out =off/0/false/no/disabled)
+           'EGDESK_DESK_AUTHORING_PLUS', // Top 4 (default off): human widget structure/variant authoring, persisted Storyline authoring + step feedback to chat draft, and native widget routing for Resource/Ontology briefs (screen only, no chat runtime effect)
            'EGDESK_VPC', // Round 2026-12-17: Virtual PC Session & Owner Resource Broker HTTP routes (/v1/vpc/*, default on, opt out =off/0/false/no/disabled); runs in bridge HTTP handler, not reproduced in real-engine check
            'EGDESK_SCREEN_RECORDING', // Lane P6a (임시 이름): desk HUD recording button capability `screenRecording`, shown only when the flag is exactly 'on' (default off); the recording service itself runs in the bridge/overlay, not in the real-engine check
            'EGDESK_RECORDING_TIMELINE', // Lane P6c/TLFIX (임시 이름): recording-synchronized timeline capability `recordingTimeline`, advertised only when BOTH EGDESK_SCREEN_RECORDING and EGDESK_RECORDING_TIMELINE are 'on' (default off); runs in the bridge/overlay, not in the real-engine check
@@ -224,6 +240,8 @@ export const BRIDGE_COMPOSITION = Object.freeze({
            'EGDESK_TALK_UNDO_LAYOUT', // round z+ (Z-S4 / G2-10): a DM message that asks to undo or redo recent manual card placement runs the surface's shared undoLayout/redoLayout stack (one decision question, talk_undo_layout_intent); lives in the bridge's ontology route and the screen, default off; the check has no Desk
            'EGDESK_MEMBRAIN_AUTO', // round m follow-up: MemBrain records without a click and the next message may cancel or correct it (one decision question); lives in the bridge's ontology job, default off
            'EGDESK_MEMBRAIN_CONFLICT', // round o (lane ONTOCONFLICT): an automatic fact about a thing with a recorded value asks replace / add / conflict (one decision question); lives in the bridge's ontology job, default off
+           'EGDESK_MEMBRAIN_CORRECTED_VALUES', // a corrected value is told only as what the current one was before, and is not written back without the person's words (only with EGDESK_MEMBRAIN_CONFLICT); lives in the bridge's ontology store, default off
+           'EGDESK_MEMBRAIN_CORRECTION_FIRST', // what the person corrected in this conversation goes first in the attached material, also before its record is finished (no extra decision question); lives in the bridge's ontology job and the turn's context step, default off
            'EGDESK_MEMBRAIN_DREAM_ASK_NEXT', 'EGDESK_MEMBRAIN_DREAM', // round r: background ontology reasoning, default off
            'EGDESK_MEMBRAIN_FACT_SPLIT', // round w 10b: separates model-normalized displayFact from verbatim provenance quote in MemBrain/DREAM and W2 memory card, default off
            'EGDESK_MEMBRAIN_GUIDE', // round m (L200): a guideline the person leaves ("응대 매뉴얼로 기억해둬") is kept under its own name; lives in the bridge's ontology job, default off
@@ -236,6 +254,7 @@ export const BRIDGE_COMPOSITION = Object.freeze({
            'EGDESK_CLAUDE_AGENT_DM', // round k 2nd lane (L83): Claude Agent DM tool ceiling carried and [보기 추천] choice, default off
            'EGDESK_REMEMBER_ENGINE', // round k 2nd lane (L83): a person's engine pick is the next new conversation's default; a capability for the screen only, no chat runtime effect, default off
            'EGDESK_CLAUDE_PUBLISH', // round k (L84): result and briefing publication tools for Claude, default off; the check's Codex path does not use them
+           'EGDESK_BOARD_MULTI_COLLAB', // Agents of one Board Thread on different engines, with sources and open cards for each of them, default off; the check has no Board Thread rooms
            'EGDESK_CLAUDE_BOARD', // round k (L80): Agent members in a Claude Board Thread (@Agent, Lead), default off
            'EGDESK_CLAUDE_BOARD_PEERS', // round l (L111): Claude Board members answer in mention order and read earlier answers, default off
            'EGDESK_BOARD_CHAT_RESTORE', // round l (L127): a Board's chat card reopens its saved conversation (screen only), default off
@@ -270,7 +289,8 @@ export const BRIDGE_COMPOSITION = Object.freeze({
            'EGDESK_SINGLE_TOOL_MCP', // 임시 이름: single `egdesk` MCP tool auto-injection for Antigravity/Claude/Codex bridge adapters (default on in bridge, opt out =off/0/false/no/disabled); not reproduced in the real-engine check
            'EGDESK_LEGACY_TOOL_REDACT', // 임시 이름: apply guidance redaction and room scope to legacy read MCP tools (`desk_inspect`, `egdesk_canvas_context`, `egdesk_list_cards`, `egdesk_read_card`), default off; runs in MCP servers/bridge wiring, not in the check
            'EGDESK_DECISION_PROVIDER', 'EGDESK_GEMINI_DECISION_KEY_FILE',
-           'EGDESK_DECISION_FALLBACK', 'EGDESK_DECISION_OPENAI_TABLE', 'EGDESK_DECISION_PROVIDER_AUTO', 'EGDESK_DECISION_PROVIDER_UI', 'EGDESK_DECISION_GEMINI_TIER'], // Z-GEMINI-DUAL-KEY: dual paid/free Gemini API key slots and manual tier switching, default off; // round l (L121): provider status line and per-provider key save/clear on the settings screen, default off; // round l (L102): per-provider settings and the other provider as fallback, default off; the check runs the OpenAI client alone; // L41: which decision provider and its key file; the check runs the OpenAI client
+           'EGDESK_DECISION_FALLBACK', 'EGDESK_DECISION_OPENAI_TABLE', 'EGDESK_DECISION_PROVIDER_AUTO', 'EGDESK_DECISION_PROVIDER_UI', 'EGDESK_DECISION_GEMINI_TIER', // Z-GEMINI-DUAL-KEY: dual paid/free Gemini API key slots and manual tier switching, default off; // round l (L121): provider status line and per-provider key save/clear on the settings screen, default off; // round l (L102): per-provider settings and the other provider as fallback, default off; the check runs the OpenAI client alone; // L41: which decision provider and its key file; the check runs the OpenAI client
+           'EGDESK_DECISION_RELAY'], // POST /v1/decision/select for other local programs (the dev-wiki plugin); no chat runtime effect, default off
   },
 })
 
@@ -804,6 +824,7 @@ async function runConversationSegment({ options, set, conversation, deps = {}, c
     let warmed = false
     const decisionContext = {
       settingsGeneration: () => 0, mode: () => (options.decisions ? 'on' : 'off'), configured: () => options.decisions, client,
+      eligible: ({ clientThreadId: id }) => id === clientThreadId || id.startsWith(`check-${conversation.id}-alongside-`), // the check's conversations are one-time threads of made-up text: the Decision model may read these. The product never sets this key (egdesk-r1224-one-time-words-stay.test.mjs)
       budgetMs: TURN_CONTEXT_BUDGET_MS, coldBudgetMs: TURN_CONTEXT_COLD_BUDGET_MS, warm: () => warmed || (warmed = decisionCall.some(r => r.status === 200)),
       ...(['action', 'action+status'].includes(FLAG.EGDESK_CONTEXT_RELEVANCE) ? { relevanceRules: FLAG.EGDESK_CONTEXT_RELEVANCE } : {}),
       ...(warmup ? { warmup } : {}),
@@ -885,7 +906,8 @@ async function runConversationSegment({ options, set, conversation, deps = {}, c
       resetTurnNow(); runnerLog.length = 0
       const started = performance.now(); turnNow.t0 = started
       if (claudeMode && deps.claudeGuard) { refreshUsage(); const verdict = deps.claudeGuard.assess('turn', { conversationsDone: deps.claudeProgress?.done ?? 0 }); if (verdict.stop) throw Object.assign(new Error(`the usage guard stops the run: ${verdict.reason}`), { code: 'usage_guard_stop', guard: verdict }) } // c37: also between turns
-      const run = await chat.send({ message: text, clientThreadId, requestId: `req-${++requestSeq}`, cwd: scratch, ...(claudeMode ? { engineId: 'claude' } : {}), ...(agentRoom ? { profileId: agentRoom.id, replyDestination: 'direct' } : {}), ...Object.assign({}, ...attached.map(a => a.sendExtra?.({ text }) ?? {})), ...(first ? (persisted || claudeMode ? {} : { stateless: true }) : { conversationId: nativeThread }), ...(options.model ? { model: options.model } : {}), ...(options.effort ? { effort: options.effort } : {}) })
+      const waits = nativeThread ? wiring.ledger?.heldAsk?.(nativeThread)?.id : null // the script answers in the person's place: like the screen, its send names the question that stood there
+      const run = await chat.send({ message: text, clientThreadId, requestId: `req-${++requestSeq}`, cwd: scratch, ...(waits ? { heldAsksShown: [waits] } : {}), ...(claudeMode ? { engineId: 'claude' } : {}), ...(agentRoom ? { profileId: agentRoom.id, replyDestination: 'direct' } : {}), ...Object.assign({}, ...attached.map(a => a.sendExtra?.({ text }) ?? {})), ...(first ? (persisted || claudeMode ? {} : { stateless: true }) : { conversationId: nativeThread }), ...(options.model ? { model: options.model } : {}), ...(options.effort ? { effort: options.effort } : {}) })
       first = false; nativeThread = run.conversationId; turnNow.timing.sendMs = ms(started)
       return { run, started }
     }

@@ -106,17 +106,6 @@ export function quietSuggestRetryDelayMs(attempt = 0, delays = DEFAULT_QUIET_SUG
 }
 
 /**
- * Whether buildContextSuggestions should render the legacy error banner.
- * Under quiet mode, this is unconditionally false.
- */
-export function shouldShowSuggestErrorBanner(entry, opts = {}) {
-  const { quietEnabled = false } = opts && typeof opts === 'object' ? opts : {};
-  if (quietEnabled === true) return false;
-  if (!entry || typeof entry !== 'object' || entry.dismissed === true || entry.resolution) return false;
-  return entry.status === 'error' && typeof entry.error === 'string' && entry.error.length > 0;
-}
-
-/**
  * Pure state transition for a context-suggest entry on failure under quiet mode.
  * Never sets status='error' or error text.
  * - phase='retrying': keeps any prior valid resolution undisturbed while retrying silently.

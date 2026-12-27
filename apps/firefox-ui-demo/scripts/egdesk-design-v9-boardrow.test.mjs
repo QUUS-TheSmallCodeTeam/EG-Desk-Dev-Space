@@ -156,8 +156,14 @@ test('with the look off nothing applies: outside the marked block the files equa
   const ENTITY_FRAME_RECTS = "    if (state?.entityFrames?.getFrameForCard) {\n      const seenFrames = new Set();\n      for (const m of projection.members) {\n        const ef = state.entityFrames.getFrameForCard(m.viewId);\n        const fid = ef?.frameId || ef?.id;\n        if (fid && !seenFrames.has(fid) && ef.bounds) {\n          seenFrames.add(fid);\n          rects.push(ef.collapsed && ef.collapsedSize\n            ? { x: ef.bounds.x, y: ef.bounds.y, width: ef.collapsedSize.width, height: ef.collapsedSize.height }\n            : { x: ef.bounds.x, y: ef.bounds.y, width: ef.bounds.width, height: ef.bounds.height });\n        }\n      }\n    }\n";
   const TITLE_HEIGHT_NAMED = "    const titleHeightOpt = projection.jointAccess && jointDesk?.structure.is(projection)\n      ? { titleHeight: 82 }\n      : {};\n    const rect = (projection.source?.agenda?.region && boardDrawnRegion(projection, rects)) || SurfaceState.boardRegionRect(rects, { fallback: projection.offset, ...titleHeightOpt });";
   const TITLE_HEIGHT_INLINE = "    const rect = (projection.source?.agenda?.region && boardDrawnRegion(projection, rects)) || SurfaceState.boardRegionRect(rects, { fallback: projection.offset,...(projection.jointAccess&&jointDesk?.structure.is(projection)?{titleHeight:82}:{}) });";
+  // syncBoardRegionMarks has one line more: the faces of the Agents entrusted with the project of the Board (EGDESK_AGENT_PROJECTS, default off), which draws nothing while it is off.
+  const ENTRUSTED = "    if (typeof syncBoardRegionEntrusted === 'function') syncBoardRegionEntrusted(region, projection); // EGDESK_AGENT_PROJECTS: nothing while it is off\n";
   for (const name of ['refreshBoardRegion', 'syncBoardRegionMarks', 'renderBoardRegionTopics', 'syncBoardRegionAgents', 'buildBoardRegionProjectChip', 'syncBoardRegionProject']) {
     let actual = fn(js, name);
+    if (name === 'syncBoardRegionMarks') {
+      assert.equal(actual.split(ENTRUSTED).length, 2, 'one line for the entrusted');
+      actual = actual.replace(ENTRUSTED, '');
+    }
     if (name === 'refreshBoardRegion') {
       assert.equal(actual.split(ENTITY_FRAME_RECTS).length, 2, 'one Entity Frame block, as e578db6d wrote it');
       assert.equal(actual.split(TITLE_HEIGHT_NAMED).length, 2, 'one named title height option (6f26041f, 05a13bdb, 0b018828)');

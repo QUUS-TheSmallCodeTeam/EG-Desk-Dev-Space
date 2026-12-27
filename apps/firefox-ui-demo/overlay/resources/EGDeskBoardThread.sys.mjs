@@ -9,7 +9,7 @@
 // - The room's members as the chat store keeps them (GET/POST
 //   /chat/board/members, chat-store v3 room_members) and back.
 // Pure: no DOM, no fetch. The helper shares the same recipient classifier.
-import { isChatWorkNote, awaitResumeMessageView, clientThreadBinding, displayProfileAvatar, fillHistoryAnswerIds, isProfileId, isRunBusy } from './EGDeskChatState.sys.mjs';
+import { isChatWorkNote, awaitResumeMessageView, bridgeErrorDisplayText, bridgeReasonText, chatModelSendErrorText, chatOperationalNotice, clientThreadBinding, displayProfileAvatar, fillHistoryAnswerIds, isProfileId, isRunBusy, onItsWay, profileSendErrorText } from './EGDeskChatState.sys.mjs';
 
 export const BOARD_SEND_PATH = '/chat/board/send';
 export const BOARD_MEMBERS_PATH = '/chat/board/members';
@@ -23,7 +23,7 @@ const AFTER_MENTION = /[\s.,!?;:)\]}"'”’·…]/u;
 // A new field on a DM request is private to that path until explicitly reviewed for Board use.
 // The engine, target, persona, revision and conversation are resolved separately.
 const BOARD_TURN_FIELDS = ['message', 'cwd', 'model', 'effort', 'projectTarget', 'expectedRoomProject', 'boardId', 'placeBoardId', 'roomId', 'engineProfileId',
-  'attachments', 'selectedSources', 'contextSnapshotIds', 'expectedContextScope', 'contextResolution', 'contextCapabilities'];
+  'attachments', 'pictures', 'selectedSources', 'contextSnapshotIds', 'expectedContextScope', 'contextResolution', 'contextCapabilities', 'heldAsksShown', 'heldAnswer'];
 export function boardTurnFields(input) {
   return Object.fromEntries(BOARD_TURN_FIELDS.filter(key => own(input, key)).map(key => [key, input[key]]));
 }
@@ -58,6 +58,9 @@ function sliceBoardUtf16Safe(str, max) {
 
 function redactBoardSecrets(value, placeholder = '[REDACTED]') {
   if (typeof value !== 'string' || !value || !BOARD_SECRET_QUICK_RE.test(value)) return typeof value === 'string' ? value : '';
+  return coverBoardSecrets(value, placeholder);
+}
+function coverBoardSecrets(value, placeholder) {
   let out = value
     .replace(BOARD_SECRET_PEM_RE, placeholder)
     .replace(BOARD_SECRET_URL_CREDS_RE, `$1${placeholder}@`)
@@ -75,6 +78,11 @@ function redactBoardSecrets(value, placeholder = '[REDACTED]') {
   }
   return out;
 }
+/**
+ * Does this text carry something a Board send covers? The send refuses a card named so, and the filter of the open cards leaves it out by the same answer.
+ * Without the quick look of redactBoardSecrets, which takes seconds over a long line in one piece: a page chooses its own title.
+ */
+export const boardTextHasSecret = value => typeof value === 'string' && coverBoardSecrets(value, '') !== value;
 
 function sanitizeBoardBody(value, max = 0) {
   if (typeof value !== 'string' || !value) return '';
@@ -456,7 +464,7 @@ export function boardRecentMessages(thread) {
   const rows = [];
   for (const message of Array.isArray(thread?.messages) ? thread.messages : []) {
     if (!message || typeof message !== 'object') continue;
-    if (isChatWorkNote(message) || !['user', 'assistant'].includes(message.role) || !['complete', 'completed'].includes(message.status) || awaitResumeMessageView(message)) continue;
+    if (isChatWorkNote(message) || !['user', 'assistant'].includes(message.role) || !(['complete', 'completed'].includes(message.status) || (message.role === 'user' && message.status === 'accepted')) || awaitResumeMessageView(message)) continue;
     const body = sanitizeBoardBody(message.content, MAX_RECENT_TEXT);
     if (!body) continue;
     // The recipient is not the person whose screen calls them '나'. Never invent an author for an old answer.
@@ -467,7 +475,8 @@ export function boardRecentMessages(thread) {
 }
 
 export const BOARD_PROJECT_DISCLOSURE = '연결된 프로젝트와 기존 대화, 실행 설정에 따른 자료가 답변에 추가로 사용될 수 있습니다.';
-const hasInput = value => value != null && (!Array.isArray(value) || value.length > 0);
+// A picture is part of the words: it goes to whichever Agents they call, and opens nothing else of this room to them.
+const hasInput = value => value != null && (!Array.isArray(value) || value.some(item => item?.kind !== 'picture'));
 
 /** An empty suggestion response is only a room-scoped acknowledgement. */
 export const boardEmptyResolution = value => value != null && typeof value.resolutionId === 'string' && Array.isArray(value.chosen) && value.chosen.length === 0;
@@ -476,6 +485,64 @@ export function boardHasScopedResources(input) {
   return ['contextSnapshotIds', 'expectedContextScope', 'attachments', 'selectedSources', 'selectedResources', 'acceptedContextResources']
     .some(key => hasInput(input[key])) || (hasInput(input.contextResolution) && !boardEmptyResolution(input.contextResolution));
 }
+
+// ── EGDESK_BOARD_MULTI_COLLAB (bridge capability boardMultiCollab, default off): one message to Agents of different engines ──
+// Every function here acts only when its caller passes boardMultiCollab: true. The bridge decides again who may see what; these are the shapes it takes.
+export const boardMultiCollabEnabled = bridgeState => bridgeState?.capabilities?.boardMultiCollab === true;
+const ENGINE_LABELS = Object.freeze({ codex: 'Codex', claude: 'Claude', antigravity: 'Antigravity' });
+/** 'Codex' · 'Claude' · 'Antigravity', or null for anything else. */
+export const boardEngineLabel = id => (typeof id === 'string' && own(ENGINE_LABELS, id) ? ENGINE_LABELS[id] : null);
+const engineOr = (id, other = null) => (boardEngineLabel(id) ? id : other);
+/** The engine an Agent answers with in this room: its own, else the one it already answered with here, else the room's. The bridge refuses an Agent whose own engine differs from its earlier answers. */
+export function boardMemberEngineId(thread, profileId, { profiles = null, engine = null } = {}) {
+  const saved = Array.isArray(profiles) ? profiles.find(profile => profile?.id === profileId)?.engine : null;
+  const route = own(thread?.boardRoutes || {}, profileId) ? thread.boardRoutes[profileId] : null;
+  const answered = ['started', 'completed', 'ended'].includes(route?.status) ? route.engineId : null;
+  return engineOr(saved) ?? engineOr(answered) ?? engineOr(engine) ?? engineOr(thread?.engineId, 'codex');
+}
+
+export const BOARD_SHARED_ATTACHMENT_LIMIT = 16;
+export const BOARD_SHARED_CARD_LIMIT = 12;
+export const BOARD_CARD_KINDS = Object.freeze(['browser', 'file', 'widget', 'memo', 'terminal', 'brief', 'result', 'document']);
+const BOARD_CARDS_SOURCES = Object.freeze(['board-consent', 'one-shot']);
+export const boardCardIsFile = kind => kind === 'file' || kind === 'document';
+const CAPTURE_FIELDS = ['id', 'kind', 'label', 'capturedAt', 'sourceRef', 'captureScope', 'managedFileView', 'content', 'pickedFileId'];
+const CARD_FIELDS = ['cardId', 'kind', 'title', 'status', 'host', 'widgetType', 'projectId'];
+const ATTACHMENT_KINDS = Object.freeze(['file', 'browser', 'board']); // as captureAttachment makes them and the bridge takes them
+const CARD_FIELD_KINDS = Object.freeze({ host: ['browser'], widgetType: ['widget'], projectId: ['file', 'document'] });
+const PUBLIC_HOST = /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/;
+const shortText = (value, max) => typeof value === 'string' && !!value.trim() && value.length <= max;
+const onlyFields = (object, fields) => Object.keys(object).every(key => fields.includes(key));
+
+/** Captures (EGDeskInputContext captureAttachment, a picked file with its pickedFileId) as the bridge takes them: copies, in order. null: something in them is not a capture. */
+export function boardAttachmentsForSend(value) {
+  if (value == null) return [];
+  if (!Array.isArray(value) || value.length > BOARD_SHARED_ATTACHMENT_LIMIT) return null;
+  const captured = row => isPlainMap(row) && onlyFields(row, CAPTURE_FIELDS) && ['id', 'label'].every(key => shortText(row[key], 4096)) && ATTACHMENT_KINDS.includes(row.kind)
+    && isPlainMap(row.sourceRef) && isPlainMap(row.captureScope) && (row.managedFileView === undefined || isPlainMap(row.managedFileView))
+    && (row.content === undefined ? row.kind === 'file' : isPlainMap(row.content) && typeof row.content.text === 'string')
+    && (row.pickedFileId === undefined || shortText(row.pickedFileId, 512));
+  try { return value.every(captured) ? JSON.parse(JSON.stringify(value)) : null; } catch { return null; }
+}
+
+/** Summaries of open cards (EGDeskBoardMultiCollabView filterBoardCardsForContext) as the bridge takes them. null: a field, kind or length that is not in the agreed seven. */
+export function boardCardsForSend(value) {
+  if (value == null) return [];
+  if (!Array.isArray(value) || value.length > BOARD_SHARED_CARD_LIMIT) return null;
+  const ids = new Set(), rows = [];
+  for (const card of value) {
+    if (!isPlainMap(card) || !onlyFields(card, CARD_FIELDS) || !shortText(card.cardId, 512) || ids.has(card.cardId) || !BOARD_CARD_KINDS.includes(card.kind) || !shortText(card.title, 80)
+        || boardTextHasSecret(card.title) || boardTextHasSecret(card.status) || (card.status !== undefined && (typeof card.status !== 'string' || card.status.length > 40))
+        || Object.entries(CARD_FIELD_KINDS).some(([key, kinds]) => card[key] !== undefined && (!kinds.includes(card.kind) || !shortText(card[key], 253)))
+        || (card.host !== undefined && !PUBLIC_HOST.test(card.host))) return null;
+    ids.add(card.cardId);
+    rows.push(Object.fromEntries(CARD_FIELDS.filter(key => card[key] !== undefined).map(key => [key, card[key]])));
+  }
+  return rows;
+}
+
+// What a capture made for the room's own conversation and account leaves on a request. It opens nothing for another Agent, so it never travels to one.
+const ROOM_CAPTURE_FIELDS = ['attachments', 'selectedSources', 'contextSnapshotIds', 'expectedContextScope', 'contextResolution', 'contextCapabilities'];
 
 /** Shared route classification from concrete room inputs, not authentication. */
 export function classifyBoardDelivery({ message, members = [], leadProfileId = null, engine = 'codex', browserBounded = false, stateless = false, claudeBoard = false } = {}) {
@@ -496,6 +563,17 @@ export function classifyBoardDelivery({ message, members = [], leadProfileId = n
     recipientIds: named.length ? named.map(agent => agent.profileId) : leadProfileId ? [leadProfileId] : [] };
 }
 
+/** Words said to one Agent of the room: its name first, as a person calls it; the exact link where the name alone would not reach it. null: no words here reach it alone. */
+export function boardWordsTo(thread, profileId, words, { selfName = SELF_NAME } = {}) {
+  const members = isBoardRoom(thread) ? boardStoreMembers(thread, { selfName }) : [];
+  const member = isProfileId(profileId) ? members.find(row => row.profileId === profileId) : null;
+  if (!member) return null;
+  return [...(member.label ? [`@${member.label}`] : []), `[@${member.label || 'Agent'}](agent://${profileId})`].map(name => `${name} ${words}`).find(said => {
+    const { mentioned, invalid } = boardAddresses(said, members);
+    return !invalid && mentioned.length === 1 && mentioned[0].profileId === profileId;
+  }) || null;
+}
+
 /** The recipient preview and preflight; wire builders use this same result. */
 export function boardDeliveryIntent(thread, message, options = {}) {
   if (!isBoardRoom(thread)) return null;
@@ -508,38 +586,71 @@ export function boardDeliveryIntent(thread, message, options = {}) {
   const members = boardStoreMembers(thread, { selfName });
   const browserBounded = !!(options.browserScope || options.executionPolicy);
   const stateless = options.stateless === true;
-  const plan = classifyBoardDelivery({ message, members, leadProfileId, engine, browserBounded, stateless, claudeBoard: options.claudeBoard === true });
+  const collab = options.boardMultiCollab === true;
+  const plan = classifyBoardDelivery({ message, members, leadProfileId, engine, browserBounded, stateless, claudeBoard: options.claudeBoard === true || collab });
   const selected = options.selectedResources ?? options.acceptedContextResources ?? [];
   const selectedResources = (Array.isArray(selected) ? selected : []).flatMap(resource => {
     const name = label(resource?.label ?? resource?.title ?? resource?.name ?? resource);
     return name ? [{ label: name, kind: label(resource?.kind) || '자료' }] : [];
   });
   let code = plan.code ?? null;
-  if (!code && members.length > 64) code = 'INVALID_BOARD_MEMBERS';
+  const tooMany = !code && members.length > MAX_ROOM_MEMBERS;
+  if (tooMany) code = 'INVALID_BOARD_MEMBERS';
   if (!code && plan.route === 'board' && options.supportsBoardDelivery === false) code = 'BOARD_DELIVERY_UNAVAILABLE';
-  if (!code && plan.route === 'board' && boardHasScopedResources(options) && !(plan.recipientIds.length === 1 && plan.recipientIds[0] === leadProfileId)) code = 'BOARD_CONTEXT_SCOPE';
-  const recipients = (plan.recipientIds ?? []).map(profileId => ({ profileId, engine, kind: 'agent',
+  const leadAlone = !!leadProfileId && plan.recipientIds?.length === 1 && plan.recipientIds[0] === leadProfileId;
+  // With the switch on, material goes to every Agent as captures the bridge checks for each of them; only what was already captured for the room stays the room's.
+  if (!code && plan.route === 'board' && !leadAlone && (collab ? hasInput(options.contextSnapshotIds) : boardHasScopedResources(options))) code = 'BOARD_CONTEXT_SCOPE';
+  const sharedCards = collab && !code && plan.route === 'board' ? boardCardsForSend(options.boardCards) : [];
+  if (!sharedCards) code = 'INVALID_BOARD_CARDS';
+  else if (sharedCards.length && !boundBoardId(thread)) code = 'BOARD_CARDS_BIND_REQUIRED';
+  if (collab && !code && plan.route === 'board' && !boardAttachmentsForSend(options.boardAttachments)) code = 'INVALID_BOARD_ATTACHMENTS';
+  const recipients = (plan.recipientIds ?? []).map(profileId => ({ profileId, engine: collab ? boardMemberEngineId(thread, profileId, { profiles: options.profiles, engine }) : engine, kind: 'agent',
     label: members.find(member => member.profileId === profileId)?.label || label(options.profiles?.find?.(profile => profile?.id === profileId)?.name) || (profileId === leadProfileId && label(options.roomAgentName)) || 'Agent' }));
   if (!code && !recipients.length) recipients.push({ profileId: null, engine, kind: 'room-engine', label: engine === 'claude' ? 'Claude' : engine === 'antigravity' ? 'Antigravity' : 'Codex' });
   const roomBlock = !code && plan.route === 'board' ? { memberCount: members.filter(member => member.kind === 'user' || member.profileId).length + (leadProfileId && !members.some(member => member.profileId === leadProfileId) ? 1 : 0), recentTurnCount: boardRecentMessages(thread).length } : null;
   const expectedBoardDelivery = !code && options.supportsBoardDelivery !== false ? {
     version: 1, clientThreadId, engine, route: plan.route, reason: plan.reason, leadProfileId,
     recipientIds: plan.recipientIds, roster: boardRosterIdentity(members),
+    // Version 2 names each Agent's engine and the cards told about. The ordinary send of the room itself has neither and stays version 1, which the bridge takes in both states.
+    ...(collab && plan.route === 'board' && { version: 2, recipientEngines: recipients.map(recipient => [recipient.profileId, recipient.engine]), sharedCardIds: sharedCards.map(card => card.cardId) }),
   } : null;
-  return { ok: !code, code, error: boardSendErrorText(code), route: plan.route ?? null, reason: plan.reason ?? null,
+  return { ok: !code, code, error: tooMany ? BOARD_MEMBER_LIMIT_TEXT : boardSendErrorText(code), route: plan.route ?? null, reason: plan.reason ?? null,
     recipients, roomBlock, selectedResources, projectDisclosure: BOARD_PROJECT_DISCLOSURE, expectedBoardDelivery };
 }
+
+/** The plan calls Agents by name and not the room's own one: nothing of it goes into the room's own conversation. */
+export const planCallsOnlyMembers = plan => !!plan?.mentioned?.length && !plan.mentioned.includes(plan.body?.leadProfileId);
 
 /** null = ordinary /chat/send; Board preparation never silently falls back. */
 export function boardSendPlan(thread, chatRequest, options = {}) {
   if (!isBoardRoom(thread) || !chatRequest || typeof chatRequest.message !== 'string') return null;
   const selfName = options.selfName ?? SELF_NAME;
-  const intent = boardDeliveryIntent(thread, chatRequest.message, { ...options, ...chatRequest });
+  const wanted = { ...options, ...chatRequest };
+  const intent = boardDeliveryIntent(thread, chatRequest.message, wanted);
   if (!intent.ok) return { error: intent.code };
   if (options.intent && JSON.stringify(options.intent.expectedBoardDelivery) !== JSON.stringify(intent.expectedBoardDelivery)) return { error: 'BOARD_DELIVERY_CHANGED' };
   if (intent.route !== 'board') return null;
   const body = { ...boardTurnFields(chatRequest), clientThreadId: chatRequest.clientThreadId, requestId: chatRequest.requestId };
   if (!intent.recipients.some(recipient => recipient.profileId === intent.expectedBoardDelivery.leadProfileId)) delete body.engineProfileId;
+  if (options.boardMultiCollab === true) {
+    const leadAlone = intent.recipients.length === 1 && intent.recipients[0].profileId === intent.expectedBoardDelivery.leadProfileId;
+    const captures = wanted.boardAttachments ?? (leadAlone || !Array.isArray(chatRequest.attachments) ? null : chatRequest.attachments.filter(item => item?.kind !== 'picture'));
+    const boardAttachments = boardAttachmentsForSend(captures);
+    if (!boardAttachments) return { error: 'INVALID_BOARD_ATTACHMENTS' };
+    if (!leadAlone) {
+      // Material the person picked never drops out unseen: without its captures the message does not go.
+      if (!boardAttachments.length && boardHasScopedResources({ ...wanted, expectedContextScope: null })) return { error: 'BOARD_CONTEXT_SCOPE' };
+      for (const key of ROOM_CAPTURE_FIELDS) delete body[key];
+    }
+    const boardCards = boardCardsForSend(wanted.boardCards);
+    if (boardAttachments.length) body.boardAttachments = boardAttachments;
+    if (boardCards.length) {
+      body.boardCards = boardCards;
+      // On whose word they go, the Board's own permission or the person's for this message alone, and on which Board the person saw them. The bridge asks both again.
+      if (BOARD_CARDS_SOURCES.includes(wanted.boardCardsSource)) body.boardCardsSource = wanted.boardCardsSource;
+      if (boardIdText(wanted.boardCardsBoardId)) body.boardCardsBoardId = wanted.boardCardsBoardId;
+    }
+  }
   body.engineId = intent.expectedBoardDelivery.engine;
   body.expectedBoardDelivery = intent.expectedBoardDelivery;
   body.members = boardStoreMembers(thread, { selfName });
@@ -554,6 +665,53 @@ export function boardSendPlan(thread, chatRequest, options = {}) {
   return { path: BOARD_SEND_PATH, body, mentioned: intent.reason === 'mentions' ? intent.expectedBoardDelivery.recipientIds : [] };
 }
 
+// What the bridge says of one Agent beside its state (EGDESK_BOARD_MULTI_COLLAB): its engine, and the material it may not have.
+function deniedOf(row) {
+  return (Array.isArray(row?.deniedAttachments) ? row.deniedAttachments : []).slice(0, BOARD_SHARED_ATTACHMENT_LIMIT)
+    .flatMap(item => (label(item?.label) ? [{ label: label(item.label), code: typeof item.code === 'string' ? item.code : null }] : []));
+}
+function memberFacts(row) {
+  const deniedAttachments = deniedOf(row);
+  return { ...(boardEngineLabel(row?.engineId) && { engineId: row.engineId }), ...(deniedAttachments.length && { deniedAttachments }) };
+}
+// Nobody knows whether the Agent took it: the same question for the answer of a send and for the news that comes after it.
+const dispatchUnknown = row => row.status === 'unknown' || row.dispatchStatus === 'unknown' || row.resumeRequired === true;
+const dispatchFacts = row => ({ ...(typeof row.dispatchStatus === 'string' ? { dispatchStatus: row.dispatchStatus } : {}), ...(typeof row.resumeRequired === 'boolean' ? { resumeRequired: row.resumeRequired } : {}) });
+
+// EGDESK_BOARD_MULTI_COLLAB: what the bridge calls the conversation and the request of an Agent other than the Lead (boardMemberThreadId and boardMemberRequestId there).
+// Both are made of the room, the message and the Agent alone, so one of another room or of another Agent is told from its own. sha256Hex is handed in: nothing is loaded
+// for it while the switch is off. The request of a message with a name of more than 200 characters is made in another way; this screen makes none.
+export const boardMemberThreadName = (roomClientThreadId, profileId, sha256Hex) => `${MEMBER_THREAD_PREFIX}${sha256Hex(`${roomClientThreadId}\0${profileId}`).slice(0, 40)}`;
+export const boardMemberRequestName = (requestId, profileId, sha256Hex) => `${requestId}~${sha256Hex(profileId).slice(0, 16)}`;
+
+/**
+ * EGDESK_BOARD_MULTI_COLLAB: the Agents whose row in the answer of a send is not this message's. It names another message, conversation or engine than the one each was
+ * asked with, an Agent nobody asked, or the work of two at once; or, with sha256Hex, what the bridge made for another room or another Agent. Whatever such a row says,
+ * that Agent's own outcome is not known. A refusal starts nothing and is told as it is: the engine it names may be the very reason. recipients: whom the message was sent to ({ profileId, engine }); leadProfileId: the one that answers in the room itself.
+ */
+export function boardStrayRows(answer, { requestId, clientThreadId, recipients = [], leadProfileId = null, sha256Hex = null } = {}) {
+  const rows = (Array.isArray(answer?.recipients) ? answer.recipients : []).filter(row => isPlainMap(row) && isProfileId(row.profileId));
+  const other = (value, own) => typeof value === 'string' && value !== own;
+  const whole = other(answer?.requestId, requestId) || other(answer?.clientThreadId, clientThreadId), strays = new Set();
+  const twice = key => new Set(rows.map(row => row[key]).filter((value, at, all) => typeof value === 'string' && all.indexOf(value) !== at));
+  const agents = twice('profileId'), requests = twice('requestId'), threads = twice('clientThreadId');
+  // With sha256Hex, every member conversation and request must match this Agent in this room.
+  const foreign = row => typeof sha256Hex === 'function' && (
+    (row.clientThreadId != null && row.clientThreadId !== boardMemberThreadName(clientThreadId, row.profileId, sha256Hex))
+    || (row.requestId != null && row.requestId !== boardMemberRequestName(requestId, row.profileId, sha256Hex)));
+  for (const row of rows) {
+    const asked = recipients.find(recipient => recipient?.profileId === row.profileId), started = row.status === 'started';
+    const lead = row.profileId === leadProfileId;
+    const its = lead ? row.requestId === requestId : memberRequestOf(row.requestId, requestId);
+    const place = lead ? row.clientThreadId === clientThreadId : isBoardMemberThreadId(row.clientThreadId);
+    if (whole || !asked || agents.has(row.profileId) || requests.has(row.requestId) || threads.has(row.clientThreadId)
+        || started && (!its || !place || (engineOr(row.engineId) ?? 'codex') !== asked.engine)
+        || row.status === 'deferred' && (row.requestId != null && !its || row.clientThreadId != null && !place || engineOr(row.engineId) && row.engineId !== asked.engine)
+        || !lead && (started || row.status === 'deferred') && foreign(row)) strays.add(row.profileId);
+  }
+  return strays;
+}
+
 /**
  * A /chat/board/send answer split for the screen: `lead` is a /chat/send-like
  * answer for the Lead's run in the room's own conversation (null when the
@@ -566,20 +724,17 @@ export function boardSendOutcome(result, requestId, { now = Date.now() } = {}) {
   const leadRow = rows.find(row => row.status === 'started' && row.requestId === requestId && (!room || row.clientThreadId === room)) || null;
   const lead = leadRow && leadRow.conversationId && leadRow.runId ? {
     accepted: true, requestId, clientThreadId: leadRow.clientThreadId, conversationId: leadRow.conversationId, runId: leadRow.runId,
-    ...(leadRow.duplicate ? { duplicate: true } : {}),
+    ...(leadRow.duplicate ? { duplicate: true } : {}), ...(boardEngineLabel(leadRow.engineId) && { engineId: leadRow.engineId }),
   } : null;
   const members = rows.filter(row => row !== leadRow && row.status === 'started' && row.conversationId && row.runId && typeof row.requestId === 'string');
-  const uncertain = row => row.status === 'unknown' || row.dispatchStatus === 'unknown' || row.resumeRequired === true;
   const routes = Object.create(null);
   for (const row of rows) {
-    routes[row.profileId] = { status: uncertain(row) ? 'unknown' : ['started', 'deferred', 'failed'].includes(row.status) ? row.status : 'failed',
-      ...(typeof row.dispatchStatus === 'string' ? { dispatchStatus: row.dispatchStatus } : {}),
-      ...(typeof row.resumeRequired === 'boolean' ? { resumeRequired: row.resumeRequired } : {}),
+    routes[row.profileId] = { status: dispatchUnknown(row) ? 'unknown' : ['started', 'deferred', 'failed', 'cancelled'].includes(row.status) ? row.status : 'failed', ...dispatchFacts(row),
       reason: row.reason === 'mentioned' ? 'mentioned' : 'lead', requestId: typeof row.requestId === 'string' ? row.requestId : null,
-      code: typeof row.code === 'string' ? row.code : null, at: now };
+      code: typeof row.code === 'string' ? row.code : null, at: now, ...memberFacts(row) };
   }
   return { accepted: result?.accepted === true && rows.some(row => row.status === 'started'), lead, members, routes,
-    unknown: rows.find(uncertain) || null, failure: rows.find(row => row.status !== 'started' && !uncertain(row)) || null };
+    unknown: rows.find(dispatchUnknown) || null, failure: rows.find(row => row.status !== 'started' && !dispatchUnknown(row)) || null };
 }
 
 /** The pending request a member's answer is shown under: in this room, as that Agent. */
@@ -607,30 +762,196 @@ export function noteBoardRun(run, board, { member = false } = {}) {
 // L124 (EGDESK_CLAUDE_BOARD_PEERS): a member held for the earlier member's turn (code BOARD_PEER_TURN_WAIT) starts after the send answer.
 // Its run.started names the room and the member's own request; it is that held route's start, not a stranger's event.
 export const BOARD_PEER_TURN_WAIT = 'BOARD_PEER_TURN_WAIT';
-const peerWait = route => route?.status === 'deferred' && route.code === BOARD_PEER_TURN_WAIT;
-/** { room, row } when this run.started is a held peer-turn member beginning (row = a boardSendOutcome member row), else null. */
-export function lateBoardMemberStart(event, threads, bindingOf) {
+/**
+ * Is the run of this route still to come? Its turn is awaited, or a board.route.updated already told that it started (the code stays until the run's own start
+ * clears it). With requestId: and is it that request's run? Every place that takes a run.started for a held Agent asks this one question.
+ */
+export const boardRouteAwaitsRun = (route, requestId = route?.requestId) => (route?.status === 'deferred' || route?.status === 'started') && route.code === BOARD_PEER_TURN_WAIT && route.requestId === requestId;
+/**
+ * { room, row } when this run.started is a held peer-turn member beginning (row = a boardSendOutcome member row), else null. With boardMultiCollab the Lead named
+ * after another Agent is told too: it runs in the room's own conversation under the message's own request, and its row says `lead`. A start on another engine than
+ * the one the Agent waits with is not its start, and with sha256Hex neither is one in the conversation of another room or Agent.
+ */
+export function lateBoardMemberStart(event, threads, bindingOf, { boardMultiCollab = false, sha256Hex = null } = {}) {
   const board = event?.details?.board;
   if (event?.event !== 'run.started' || !board || !isProfileId(board.profileId) || typeof board.roomClientThreadId !== 'string'
       || typeof event.requestId !== 'string' || typeof event.conversationId !== 'string' || typeof event.runId !== 'string'
-      || !isBoardMemberThreadId(event.clientThreadId)) return null;
+      || !(isBoardMemberThreadId(event.clientThreadId) || boardMultiCollab === true && event.clientThreadId === board.roomClientThreadId && !roomRequestOf(event.requestId))) return null;
   const room = (Array.isArray(threads) ? threads : []).find(thread => thread?.type === 'group' && bindingOf(thread) === board.roomClientThreadId);
   const route = room && own(room.boardRoutes || {}, board.profileId) ? room.boardRoutes[board.profileId] : null;
-  if (!peerWait(route) || route.requestId !== event.requestId) return null;
+  if (!boardRouteAwaitsRun(route, event.requestId) || boardMultiCollab === true && engineOr(route.engineId, event.engineId) !== event.engineId) return null;
+  if (boardMultiCollab === true && typeof sha256Hex === 'function' && isBoardMemberThreadId(event.clientThreadId)
+      && event.clientThreadId !== boardMemberThreadName(board.roomClientThreadId, board.profileId, sha256Hex)) return null;
   return { room, row: { profileId: board.profileId, label: label(board.label) || null, reason: 'mentioned', clientThreadId: event.clientThreadId,
-    requestId: event.requestId, conversationId: event.conversationId, runId: event.runId, status: 'started' } };
+    requestId: event.requestId, conversationId: event.conversationId, runId: event.runId, status: 'started',
+    ...(boardMultiCollab === true && { engineId: engineOr(event.engineId) ?? engineOr(route.engineId), ...(!isBoardMemberThreadId(event.clientThreadId) && { lead: true }) }) } };
 }
-/** The room's submit notice after one held member started: its name leaves the '보류' group (the notice goes away when only '접수' is left). */
-export function boardNoticeAfterLateStart(notice, memberRequestId, name) {
-  if (!notice || !Array.isArray(notice.groups) || !memberRequestOf(memberRequestId, notice.requestId)) return notice;
+// EGDESK_BOARD_MULTI_COLLAB: why one of the things attached could not go, by the bridge's own code for it and in the bridge's own words.
+const DENIED_TEXT = Object.freeze({
+  PROJECT_WITHDRAWN: '회수된 프로젝트 자료가 포함돼 보내지 않았습니다.',
+  BOARD_SCOPE_MISMATCH: '다른 보드의 카드이거나 함께 볼 수 없는 카드가 포함돼 보내지 않았습니다.',
+  SOURCE_UNAVAILABLE: '보호된 파일이거나 지금 열 수 없는 파일이 포함돼 보내지 않았습니다.',
+  SOURCE_OUTSIDE_ROOT: '이 대화에서 고른 파일인지 확인하지 못해 보내지 않았습니다.',
+  SOURCE_CHANGED: '붙인 뒤에 파일이 바뀌어 보내지 않았습니다.',
+  CAPTURE_STALE: '붙인 뒤에 작업사본이 바뀌어 보내지 않았습니다.',
+  UNKNOWN_DRAFT: '붙인 작업사본을 찾지 못해 보내지 않았습니다.',
+  FILE_TOO_LARGE: '붙인 파일이 너무 커서 보내지 않았습니다.',
+  CAPTURE_LIMIT: '이 Agent가 한 번에 받을 수 있는 자료보다 많거나 커서 보내지 않았습니다.',
+  UNSUPPORTED_SOURCE_FORMAT: '이 Agent의 엔진이 읽을 수 없는 형식의 파일이 포함돼 보내지 않았습니다.',
+  CONTEXT_CAPTURE_INCOMPLETE: '일부만 담긴 웹 페이지가 포함돼 이 Agent에게 보내지 않았습니다.',
+  CONTEXT_ENGINE_UNSUPPORTED: '지금 이 Agent의 엔진 연결에서는 붙인 자료를 읽을 수 없어 보내지 않았습니다.',
+});
+const DENIED_UNKNOWN = '이 자료를 보낼 수 없어요';
+const deniedText = code => (own(DENIED_TEXT, code) ? DENIED_TEXT[code] : null);
+const firstSentence = words => words.split(/(?<=[.!?])\s/)[0].replace(/\.$/, '');
+/**
+ * Why one Agent did not take a message: one short Korean sentence for the place beside its name, or null when no Korean reason is known. The steps that follow it are left
+ * out. What it could not have (deniedAttachments) stands by name after the reason it was refused for, each reason once: '까닭: 이름, 이름 / 다른 까닭: 이름'.
+ */
+export function boardRefusalReason(row) {
+  const code = row?.code, error = { code, message: row?.error }, said = chatOperationalNotice(row?.error);
+  const words = boardSendErrorText(code) || profileSendErrorText(code) || chatModelSendErrorText(code) || bridgeErrorDisplayText(error) || bridgeReasonText(error)
+    || (said && !said.detail ? said.text : null);
+  const groups = new Map();
+  for (const item of deniedOf(row)) {
+    const why = firstSentence((item.code && item.code !== code ? boardSendErrorText(item.code) : words) || deniedText(item.code || code) || DENIED_UNKNOWN);
+    groups.set(why, [...(groups.get(why) || []), item.label]);
+  }
+  if (groups.size) return [...groups].map(([why, names]) => `${why}: ${names.slice(0, 3).join(', ')}${names.length > 3 ? ` 외 ${names.length - 3}개` : ''}`).join(' / ');
+  return words ? firstSentence(words) : null;
+}
+/**
+ * '접수: 솔빛 · 거절: 물결 (까닭)' from [group, names] pairs and the recipients that carry a `why`. Names refused for one reason stand together before it, and a
+ * name without a known reason comes last, so no reason reads as another's. When everyone was refused for one reason, the refusal of the message says it
+ * (sayWhy: nothing else says it).
+ */
+export function boardOutcomeText(groups, recipients = [], { sayWhy = false } = {}) {
+  const reasons = new Map();
+  for (const entry of Array.isArray(recipients) ? recipients : []) {
+    if (entry?.group === '거절') reasons.set(entry.why || null, [...(reasons.get(entry.why || null) || []), entry.label]);
+  }
+  const unsaid = reasons.get(null) || [];
+  reasons.delete(null);
+  const plain = !reasons.size || !sayWhy && groups.length === 1 && reasons.size === 1 && !unsaid.length;
+  return groups.map(([group, names]) => `${group}: ${group !== '거절' || plain ? names.join(', ')
+    : [...[...reasons].map(([why, refused]) => `${refused.join(', ')} (${why})`), ...unsaid].join(', ')}`).join(' · ');
+}
+// More were called than answer to one message: those past the last one do not wait for a turn, for none will come. They are called again.
+export const BOARD_LEFT_OUT = '인원 초과로 미실행';
+// What a notice adds after its names.
+const noticeSuffix = groups => (groups.some(([g]) => g === 'CPU 포화로 미실행') ? ' · 자동으로 시작하지 않습니다. CPU 사용량이 줄면 미실행 Agent만 다시 @로 불러 주세요.' : '')
+  + (groups.some(([g]) => g === '접수 미확인') ? ' · 같은 요청을 다시 보내기 전에 활동 기록을 확인하세요.' : '')
+  + (groups.some(([g]) => g === BOARD_LEFT_OUT) ? ` · ${SEND_ERROR_TEXT.BOARD_CHAIN_LIMIT}` : '');
+/** The room's submit notice after one held member or Lead started: only that recipient leaves the '보류' group (the notice goes away when only '접수' is left). */
+export function boardNoticeAfterLateStart(notice, memberRequestId, name, profileId = null) {
+  if (!notice || !Array.isArray(notice.groups)) return notice;
+  const sameRequest = typeof memberRequestId === 'string' && typeof notice.requestId === 'string' && notice.requestId && memberRequestId === notice.requestId;
+  if (!sameRequest && !memberRequestOf(memberRequestId, notice.requestId)) return notice;
+  if (Array.isArray(notice.recipients) && isProfileId(profileId)) {
+    let matched = false;
+    const recipients = notice.recipients.map(entry => {
+      if (!matched && entry && entry.profileId === profileId && entry.group === '보류') {
+        matched = true;
+        return { ...entry, group: '접수' };
+      }
+      return entry;
+    });
+    if (!matched) return notice;
+    const grouped = new Map();
+    for (const entry of recipients) {
+      if (!entry || typeof entry.group !== 'string' || typeof entry.label !== 'string') continue;
+      if (!grouped.has(entry.group)) grouped.set(entry.group, []);
+      grouped.get(entry.group).push(entry.label);
+    }
+    const groups = [...grouped];
+    if (groups.length === 1 && groups[0][0] === '접수') return null;
+    return { ...notice, recipients, groups, text: boardOutcomeText(groups, recipients) + noticeSuffix(groups) };
+  }
+  let matched = false;
   const groups = notice.groups
     .filter(entry => Array.isArray(entry) && typeof entry[0] === 'string' && Array.isArray(entry[1]))
-    .map(([groupLabel, names]) => [groupLabel, groupLabel === '보류' ? names.filter(n => n !== name) : [...names]])
+    .map(([groupLabel, names]) => {
+      const next = [...names];
+      if (!matched && groupLabel === '보류') {
+        const idx = next.indexOf(name);
+        if (idx >= 0) {
+          matched = true;
+          next.splice(idx, 1);
+        }
+      }
+      return [groupLabel, next];
+    })
     .filter(([, names]) => names.length);
+  if (!matched) return notice;
   const started = groups.find(([groupLabel]) => groupLabel === '접수');
   if (!started) groups.unshift(['접수', [name]]); else started[1].push(name);
   if (groups.length === 1 && groups[0][0] === '접수') return null;
-  return { ...notice, groups, text: groups.map(([groupLabel, names]) => groupLabel + ': ' + names.join(', ')).join(' · ') };
+  let recipientSynced = false;
+  const nextRecipients = Array.isArray(notice.recipients)
+    ? notice.recipients.map(entry => {
+      if (!recipientSynced && entry && entry.label === name && entry.group === '보류') {
+        recipientSynced = true;
+        return { ...entry, group: '접수' };
+      }
+      return entry;
+    })
+    : undefined;
+  return { ...notice, ...(nextRecipients ? { recipients: nextRecipients } : {}), groups, text: boardOutcomeText(groups, nextRecipients) + noticeSuffix(groups) };
+}
+
+// board.route.updated (EGDESK_BOARD_MULTI_COLLAB): what became of an Agent that waited for its turn, also when no run of it will ever start.
+export const BOARD_ROUTE_UPDATED = 'board.route.updated';
+// A route only moves forward: a replayed or late event never puts a member back to waiting, nor takes back an answer that ended.
+// 'unknown' comes after the wait, for the turn did come, and gives way to whatever is known then.
+const ROUTE_STEP = Object.freeze({ deferred: 0, unknown: 1, started: 2, failed: 3, cancelled: 3, completed: 3, ended: 3 });
+const routeStep = status => (typeof status === 'string' && own(ROUTE_STEP, status) ? ROUTE_STEP[status] : -1);
+const routeGroup = route => (route.status === 'deferred' ? route.code === 'local-host-pressure' ? 'CPU 포화로 미실행' : route.code === 'BOARD_CHAIN_LIMIT' ? BOARD_LEFT_OUT : '보류'
+  : ({ failed: '거절', cancelled: '중지됨', unknown: '접수 미확인' })[route.status] ?? '접수');
+function noticeAfterRoutes(thread, routes, requestId, changed) {
+  const notice = thread.boardSubmitNotice ?? null;
+  if (notice && notice.requestId !== requestId) return notice;
+  const names = new Map(boardStoreMembers(thread).filter(member => member.profileId).map(member => [member.profileId, member.label]));
+  const entryOf = (profileId, row = null) => {
+    const route = routes[profileId], group = routeGroup(route), why = group === '거절' ? boardRefusalReason(row ?? route) : null;
+    return { profileId, label: names.get(profileId) || label(row?.label) || 'Agent', group, ...(why && { why }), ...(group === '보류' && route.code && { code: route.code }) };
+  };
+  const entries = Array.isArray(notice?.recipients) ? notice.recipients.filter(entry => entry && typeof entry.group === 'string' && typeof entry.label === 'string')
+    : notice ? Object.keys(routes).filter(id => routes[id]?.requestId === requestId || memberRequestOf(routes[id]?.requestId, requestId)).map(id => entryOf(id)) : [];
+  for (const [profileId, row] of changed) {
+    const at = entries.findIndex(entry => entry.profileId === profileId), next = entryOf(profileId, row);
+    if (at >= 0) entries[at] = { ...next, label: entries[at].label };
+    else entries.push(next);
+  }
+  const groups = new Map();
+  for (const entry of entries) groups.set(entry.group, [...(groups.get(entry.group) || []), entry.label]);
+  if ([...groups.keys()].every(group => group === '접수')) return null;
+  const list = [...groups];
+  return { ...notice, unknown: groups.has('접수 미확인'), requestId, text: boardOutcomeText(list, entries, { sayWhy: true }) + noticeSuffix(list), groups: list, recipients: entries };
+}
+/**
+ * The room after a board.route.updated of its own message: the routes behind each Agent's chip and the submit notice. The same object when the event is another
+ * room's or message's, names an Agent this message did not go to, or says nothing new.
+ */
+export function applyBoardRouteUpdate(thread, event, { clientThreadId = thread ? clientThreadBinding(thread) : null, now = Date.now() } = {}) {
+  const details = event?.event === BOARD_ROUTE_UPDATED && isPlainMap(event.details) ? event.details : null;
+  if (!details || !isBoardRoom(thread) || !clientThreadId || event.clientThreadId !== clientThreadId || (details.roomClientThreadId ?? clientThreadId) !== clientThreadId) return thread;
+  const requestId = details.requestId ?? event.requestId;
+  if (typeof requestId !== 'string' || !requestId || (event.requestId ?? requestId) !== requestId || !Array.isArray(details.recipients)) return thread;
+  const routes = { ...thread.boardRoutes }, changed = new Map();
+  for (const row of details.recipients.slice(0, MAX_ROOM_MEMBERS)) {
+    const route = isProfileId(row?.profileId) && own(routes, row.profileId) ? routes[row.profileId] : null;
+    if (!route || !['started', 'failed', 'cancelled', 'deferred', 'unknown'].includes(row.status) || route.requestId !== row.requestId
+        || (row.requestId !== requestId && !memberRequestOf(row.requestId, requestId))) continue;
+    const status = dispatchUnknown(row) ? 'unknown' : row.status;
+    const code = status === 'started' ? BOARD_PEER_TURN_WAIT : typeof row.code === 'string' ? row.code : null;
+    // Told that it started, and then that nobody knows: as long as no run of it is here, that is news too.
+    const from = status === 'unknown' && boardRouteAwaitsRun(route) ? 0 : routeStep(route.status), to = routeStep(status);
+    if (to < from || (to === from && (to > 0 || route.code === code))) continue;
+    const { dispatchStatus: _sent, resumeRequired: _resume, deniedAttachments: _denied, ...rest } = route;
+    routes[row.profileId] = { ...rest, status, code, at: now, ...(status === 'unknown' && dispatchFacts(row)), ...memberFacts(row) };
+    changed.set(row.profileId, row);
+  }
+  return changed.size ? { ...thread, boardRoutes: routes, boardSubmitNotice: noticeAfterRoutes(thread, routes, requestId, changed) } : thread;
 }
 
 /** An answer of a member other than the Lead: it never rebinds the room's own conversation. */
@@ -644,7 +965,7 @@ export function boardMemberState(profileId, { runs = [], routes = {}, connectedR
   if (!isProfileId(profileId)) return null;
   const run = (Array.isArray(runs) ? runs : []).findLast(candidate => candidate?.board?.profileId === profileId) || null;
   const route = own(routes, profileId) ? routes[profileId] : null;
-  const routeNewer = route && run && route.requestId && run.requestId !== route.requestId && route.status !== 'started';
+  const routeNewer = route && run && route.requestId && run.requestId !== route.requestId && (!['started', 'completed', 'ended'].includes(route.status) || boardRouteAwaitsRun(route));
   if (run && !routeNewer) {
     if (isRunBusy(run)) {
       const working = typeof connectedRunView === 'function' ? connectedRunView(run) : { state: 'working' };
@@ -661,12 +982,18 @@ export function boardMemberState(profileId, { runs = [], routes = {}, connectedR
   if (!route) return null;
   if (route.status === 'unknown') return { kind: 'waiting', label: '접수 미확인' };
   if (route.status === 'deferred' && route.code === 'local-host-pressure') return { kind: 'waiting', label: 'CPU 포화로 미실행' };
+  if (route.status === 'deferred' && route.code === 'BOARD_CHAIN_LIMIT') return { kind: 'blocked', label: BOARD_LEFT_OUT };
   if (route.status === 'deferred') return { kind: 'waiting', label: '차례 대기' };
   if (route.status === 'failed') return { kind: 'blocked', label: '막힘' };
+  if (route.status === 'cancelled') return { kind: 'blocked', label: '중지됨' };
   if (route.status === 'started') return { kind: 'active', label: '작업 중' };
+  if (route.status === 'completed') return { kind: 'done', label: '완료' };
   return null;
 }
 
+// The store holds at most this many people and Agents in one room (egdesk-chat-store MAX_ROOM_MEMBERS). Owner approval pending.
+const MAX_ROOM_MEMBERS = 64;
+export const BOARD_MEMBER_LIMIT_TEXT = `한 방에는 ${MAX_ROOM_MEMBERS}명까지 넣을 수 있습니다. 몇을 빼고 다시 보내 주세요.`;
 const SEND_ERROR_TEXT = Object.freeze({
   CHAT_CHANNEL_CHANGED: '이 대화의 답변 목적지가 바뀌었습니다. 대화방과 받는 사람을 확인한 뒤 다시 보내 주세요.',
   BOARD_DELIVERY_CHANGED: '보드 참여자나 전송 대상이 바뀌었습니다. 대화방을 다시 열고 전송 대상을 확인해 주세요.',
@@ -685,6 +1012,16 @@ const SEND_ERROR_TEXT = Object.freeze({
   'local-host-pressure': '이 컴퓨터의 CPU 사용량이 높아 시작하지 않았습니다. 사용량이 줄면 보류된 Agent만 다시 @로 불러 주세요.',
   BOARD_CONCURRENCY_LIMIT: '이 보드 스레드에서는 Agent 2명까지 동시에 일합니다. 앞 작업이 끝난 뒤 다시 보내 주세요.',
   BOARD_BROWSER_BOUNDED: '브라우저 조작을 맡긴 메시지는 보드 스레드의 한 Agent에게만 보낼 수 있습니다. @부름을 빼고 보내 주세요.',
+  // EGDESK_BOARD_MULTI_COLLAB: the same words the bridge answers with.
+  BOARD_MEMBER_ENGINE_DRIFT: '이 Agent의 엔진 설정이 이 보드 방의 이전 답변과 달라 보내지 않았습니다. 새 보드 대화를 열거나 Agent 엔진을 원래대로 맞춰 주세요.',
+  BOARD_ATTACHMENT_ACCESS_DENIED: '이 Agent에게 맡기지 않은 프로젝트 파일이 포함돼 보내지 않았습니다.',
+  BOARD_ATTACHMENT_CEILING_DENIED: '이 Agent의 도구 제한 때문에 첨부한 자료를 볼 수 없어 보내지 않았습니다.',
+  BOARD_ATTACHMENT_OPAQUE: '로그인이나 사생활 보호 화면은 보드 대화에 첨부할 수 없습니다.',
+  BOARD_CARDS_BIND_REQUIRED: '보드를 먼저 묶으면 그 보드의 열린 카드 요약을 함께 보낼 수 있습니다.',
+  BOARD_CHAIN_LIMIT: '한 번에 최대 6명까지 차례로 답할 수 있습니다. 나머지는 다시 @로 불러 주세요.',
+  BOARD_CHAIN_STOPPED: '중지 요청으로 아직 시작하지 않은 멤버의 차례를 취소했습니다.',
+  INVALID_BOARD_CARDS: '열린 카드 요약 형식이 올바르지 않아 보내지 않았습니다.',
+  INVALID_BOARD_ATTACHMENTS: '보드 첨부 자료 형식이 올바르지 않아 보내지 않았습니다.',
 });
 /** Korean text for a refused Board Thread send, or null for other codes. */
 export const boardSendErrorText = code => (own(SEND_ERROR_TEXT, code) ? SEND_ERROR_TEXT[code] : null);
@@ -694,6 +1031,9 @@ export const boardSendErrorText = code => (own(SEND_ERROR_TEXT, code) ? SEND_ERR
 // request `${roomRequestId}~<hash>`, so while that send is pending its
 // members' events are held (bounded per send, short TTL) and replayed once
 // the runs are registered. Anything else is not held.
+// EGDESK_BOARD_MULTI_COLLAB: the room's own Agent called after another one (`lead`) begins on its own turn, and that too can come before the answer. Its events wait
+// in the same line, or its answer would stand before the first one's and the answer of the send would put it back to waiting. They are its only copy: none of them is
+// dropped, and when no answer of the send ever comes they are handed back (`left`).
 const EARLY_EVENTS_MAX = 64;
 const EARLY_EVENTS_TTL_MS = 15000;
 const memberRequestOf = (requestId, roomRequestId) => typeof requestId === 'string' && typeof roomRequestId === 'string' && roomRequestId
@@ -706,29 +1046,41 @@ export function createBoardEarlyEvents({ max = EARLY_EVENTS_MAX, ttlMs = EARLY_E
   const safeTtlMs = Number.isFinite(ttlMs) && ttlMs >= 0 ? ttlMs : EARLY_EVENTS_TTL_MS;
   const safeNow = () => { try { const t = Number(now()); return Number.isFinite(t) ? t : Date.now(); } catch { return Date.now(); } };
   const pending = new Map();  // room requestId → [{ event, at }]
+  const leads = new Map();    // room requestId → what takes the Lead's events when the send ends without an answer
+  const drop = requestId => { pending.delete(requestId); leads.delete(requestId); };
   const prune = rows => { const cutoff = safeNow() - safeTtlMs; while (rows.length && rows[0].at < cutoff) rows.shift(); return rows; };
   return {
-    open(requestId) {
-      if (typeof requestId !== 'string' || !requestId || pending.has(requestId)) return;
-      while (pending.size >= EARLY_PENDING_MAX) pending.delete(pending.keys().next().value);
-      pending.set(requestId, []);
+    open(requestId, { lead = false } = {}) {
+      if (typeof requestId !== 'string' || !requestId) return;
+      if (!pending.has(requestId)) {
+        while (pending.size >= EARLY_PENDING_MAX) drop(pending.keys().next().value);
+        pending.set(requestId, []);
+      }
+      if (lead === true) leads.set(requestId, null);
     },
-    /** true when the event was kept for a pending board send. */
-    hold(event) {
+    /** true when the event was kept for a pending board send. left(event): where an event of the Lead goes when that send ends without an answer. */
+    hold(event, left = null) {
       for (const [requestId, rows] of pending) {
-        if (!memberRequestOf(event?.requestId, requestId)) continue;
-        prune(rows).push({ event, at: safeNow() });
-        if (rows.length > safeMax) rows.splice(0, rows.length - safeMax);
+        // A route update names the message itself, not one member of it.
+        const lead = leads.has(requestId);
+        if (!memberRequestOf(event?.requestId, requestId) && !(event?.requestId === requestId && (lead || event.event === BOARD_ROUTE_UPDATED))) continue;
+        if (lead) leads.set(requestId, left);
+        (lead ? rows : prune(rows)).push({ event, at: safeNow() });
+        if (!lead && rows.length > safeMax) rows.splice(0, rows.length - safeMax);
         return true;
       }
       return false;
     },
     /** The held events of this send in arrival order (expired ones dropped); the send is no longer pending. */
-    release(requestId) { const rows = pending.get(requestId) || []; pending.delete(requestId); return prune(rows).map(row => row.event); },
-    close(requestId) { pending.delete(requestId); },
-    size(requestId) { return pending.has(requestId) ? prune(pending.get(requestId)).length : 0; },
-    clear() { pending.clear(); },
-    dispose() { pending.clear(); },
+    release(requestId) { const rows = pending.get(requestId) || [], lead = leads.has(requestId); drop(requestId); return (lead ? rows : prune(rows)).map(row => row.event); },
+    close(requestId) {
+      const rows = pending.get(requestId) || [], left = leads.get(requestId);
+      drop(requestId);
+      if (typeof left === 'function') for (const { event } of rows) if (event.requestId === requestId && event.event !== BOARD_ROUTE_UPDATED) left(event);
+    },
+    size(requestId) { return pending.has(requestId) ? (leads.has(requestId) ? pending.get(requestId) : prune(pending.get(requestId))).length : 0; },
+    clear() { pending.clear(); leads.clear(); },
+    dispose() { pending.clear(); leads.clear(); },
   };
 }
 
@@ -797,6 +1149,18 @@ export function foldBoardMemberWork(room, messages, runs, member, scope) {
   return result;
 }
 
+/**
+ * The room's routes with one member's stored runs told: a route only says the Agent started, and after a restart no live run
+ * is left to say that it finished. `ended`: the store cannot tell how.
+ */
+export function settleBoardRoutes(room, runs, member) {
+  const routes = room?.boardRoutes, route = own(routes || {}, member?.profileId) ? routes[member.profileId] : null;
+  if (route?.status !== 'started' || !route.requestId) return routes;
+  const status = (Array.isArray(runs) ? runs : []).findLast(run => run?.requestId === route.requestId)?.status;
+  const settled = status === 'completed' ? 'completed' : ['failed', 'interrupted', 'cancelled', 'unavailable'].includes(status) ? 'failed' : status === 'unknown' ? 'ended' : null;
+  return settled ? { ...routes, [member.profileId]: { ...route, status: settled } } : routes;
+}
+
 const timeOf = value => (typeof value === 'number' ? value : typeof value === 'string' ? Date.parse(value) : NaN);
 const MESSAGE_IDENTITY_FIELDS = ['providerItemId', 'runId', 'conversationId', 'boardMemberProfileId'];
 function sameMessage(a, b) {
@@ -811,17 +1175,55 @@ function sameMessage(a, b) {
   return !!(a.runId && a.runId === b.runId && a.role === b.role && a.boardMemberProfileId && a.boardMemberProfileId === b.boardMemberProfileId);
 }
 
+// The room's own request ID inside a member's (helper boardMemberRequestId: `<room request>~<16 hex>`); the shortened form of a very long ID names no request.
+const roomRequestOf = id => (typeof id === 'string' && !/~[0-9a-f]{16}~[0-9a-f]{16}$/.test(id) && /^(.+)~[0-9a-f]{16}$/.exec(id)?.[1]) || null;
+const placeByTime = (messages, row) => {
+  const at = timeOf(row.createdAt);
+  let index = messages.length;
+  if (Number.isFinite(at)) { const after = messages.findIndex(message => message && timeOf(message.createdAt) > at); if (after >= 0) index = after; }
+  messages.splice(index, 0, row);
+};
+
+// What the called Agents did with a question still marked as on its way: one took it, it got through; every one it names refused it,
+// it did not. Each Agent's word is kept, because they are read one by one, also while the send is still going out to the next one:
+// a refusal is only shown once none of them can have it, or the person would send it again to one that does.
+function withMemberOutcome(room, message, profileId, known) {
+  const mark = message.memberOutcomes;
+  if (!known || !onItsWay(message) && !(mark && message.status === 'failed')) return message;
+  const { memberOutcomes: _mark, refused: _refused, ...asked } = message;
+  if (known === 'taken') return { ...asked, status: 'accepted' };
+  const memberOutcomes = { ...mark, [profileId]: known };
+  // Its Lead was asked too: the room's own store says what became of it.
+  if (Number.isSafeInteger(message.localSeq)) return message;
+  const named = known === 'refused' ? boardAddresses(message.content, boardStoreMembers(room)).mentioned.flatMap(agent => agent.profileId || []) : [];
+  return [...named.map(id => memberOutcomes[id]), ...Object.values(memberOutcomes)].every(word => word === 'refused') ? { ...asked, memberOutcomes, refused: true, status: 'failed' }
+    : { ...asked, memberOutcomes, status: message.status === 'failed' ? 'unconfirmed' : message.status };
+}
+
 /**
  * The room's messages with one member's stored answers folded in: only that
- * member's finished answers (its copy of the person's message stays out),
- * under its own name and face, placed by time, never twice.
+ * member's finished answers, under its own name and face, placed by time,
+ * never twice. A message that only called members is stored in their
+ * conversations alone, so the person's words come back from there too,
+ * unless the room already shows that request. `outcomes` (questionOutcomes of
+ * the member's events) tells which of them a member took.
  */
-export function foldBoardMemberAnswers(roomThread, memberMessages, member, { profiles = [] } = {}) {
+export function foldBoardMemberAnswers(roomThread, memberMessages, member, { profiles = [], outcomes = null } = {}) {
   const current = Array.isArray(roomThread?.messages) ? roomThread.messages : [];
   if (!member || !isProfileId(member.profileId)) return current;
   const who = boardMemberRequest({ profileId: member.profileId, label: member.label }, roomThread || {}, { profiles });
   const messages = [...current];
   for (const stored of Array.isArray(memberMessages) ? memberMessages : []) {
+    const asked = stored?.role === 'user' && text(stored.content) ? roomRequestOf(stored.requestId) : null;
+    const shown = asked ? messages.findIndex(message => message?.role === 'user' && message.requestId === asked) : -1;
+    if (shown >= 0) messages[shown] = withMemberOutcome(roomThread, messages[shown], member.profileId, outcomes?.get(stored.requestId));
+    // The room's own store counts it when its Lead was asked too; else its place is its time, also after the room's messages are merged again.
+    if (shown >= 0 && !Number.isSafeInteger(messages[shown].localSeq) && messages[shown].boardMembersOnly !== true) {
+      placeByTime(messages, { ...messages.splice(shown, 1)[0], boardMembersOnly: true });
+    } else if (asked && shown < 0 && stored.refused !== true) { // refused: it never went, and its text is still in the composer
+      const { localSeq: _order, seq: _seq, clientId: _client, conversationId: _conversation, runId: _run, localRunId: _localRun, answerId: _answer, ...mine } = stored;
+      placeByTime(messages, { ...mine, requestId: asked, localHistory: true, boardMembersOnly: true });
+    }
     if (!stored || typeof stored !== 'object' || isChatWorkNote(stored) || stored.role !== 'assistant' || !['complete', 'completed'].includes(stored.status ?? 'complete') || !text(stored.content)) continue;
     const { localSeq: _seq, ...rest } = stored;
     const answer = { ...rest, authorName: who.authorName, ...(who.authorAvatar ? { authorAvatar: who.authorAvatar } : {}),
@@ -836,10 +1238,7 @@ export function foldBoardMemberAnswers(roomThread, memberMessages, member, { pro
           && previous.localRunId && previous.localRunId === answer.localRunId) messages[match] = fillHistoryAnswerIds(previous, answer);
       continue;
     }
-    const at = timeOf(answer.createdAt);
-    let index = messages.length;
-    if (Number.isFinite(at)) { const after = messages.findIndex(message => message && timeOf(message.createdAt) > at); if (after >= 0) index = after; }
-    messages.splice(index, 0, answer);
+    placeByTime(messages, answer);
   }
   return messages;
 }

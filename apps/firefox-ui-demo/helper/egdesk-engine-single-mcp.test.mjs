@@ -438,7 +438,7 @@ test('P5b Claude: flag OFF matches legacy byte-for-byte; flag ON injects 1 tool 
   await hOn.adapter.startTurn({ threadId: startedOn.thread.id, input: [{ type: 'text', text: 'hello' }] })
 
   assert.ok(hOn.captured.argv.includes('--strict-mcp-config'))
-  assert.deepEqual(hOn.captured.transportOpts.mcpConfig, { mcpServers: { egdesk: { type: 'sdk', name: 'egdesk' } } })
+  assert.deepEqual(hOn.captured.transportOpts.mcpConfig, { mcpServers: { egdesk: { type: 'sdk', name: 'egdesk', alwaysLoad: true } } })
 
   const onList = await hOn.captured.controlHandlers.mcp_message(
     { subtype: 'mcp_message', server_name: 'egdesk', message: { jsonrpc: '2.0', id: 1, method: 'tools/list' } },

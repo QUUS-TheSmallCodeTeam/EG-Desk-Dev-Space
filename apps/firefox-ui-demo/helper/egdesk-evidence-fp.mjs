@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { candidatesFromOntologyGraph, isOntologySelfDescription } from './egdesk-context-setup.mjs'
+import { leftOutIds } from './egdesk-memory-expiry.mjs'
 
 // Provisional (default off; owner approval required before any UI/product naming).
 // Records only identifier, version fingerprint (revision/hash), source identifier and allowed scope
@@ -13,6 +14,7 @@ export const ONTOLOGY_EVIDENCE_FINGERPRINT_REJECT_REASONS = Object.freeze([
   'malformed_scope',
   'self_description_excluded',
   'superseded_excluded',
+  'expired_excluded',
   'forged_candidate',
   'forged_client_source',
   'consent_or_scope_denied',
@@ -201,7 +203,7 @@ export function ontologyEvidenceFingerprintAppliedRevision(rawGraph, agentScope 
 
 function collectGraphRejections(rawGraph, candidates, agentId, opts = {}) {
   if (!record(rawGraph)) return []
-  const allowedIds = new Set((Array.isArray(candidates) ? candidates : []).map(c => c?.id).filter(Boolean))
+  const allowedIds = new Set((Array.isArray(candidates) ? candidates : []).map(c => c?.id).filter(Boolean)), leftOut = leftOutIds(rawGraph, opts)
   const out = []
   for (const node of Array.isArray(rawGraph.nodes) ? rawGraph.nodes : []) {
     if (!record(node) || typeof node.id !== 'string') continue
@@ -215,7 +217,9 @@ function collectGraphRejections(rawGraph, candidates, agentId, opts = {}) {
       out.push({ id: ref, reason: 'self_description_excluded' })
       continue
     }
-    if (opts?.conflictRead === true && !allowedIds.has(`ontology:${node.id}`)) {
+    if (leftOut.has(node.id)) {
+      out.push({ id: ref, reason: 'expired_excluded' })
+    } else if (opts?.conflictRead === true && !allowedIds.has(`ontology:${node.id}`)) {
       out.push({ id: ref, reason: 'superseded_excluded' })
     }
   }
@@ -454,13 +458,14 @@ export function sanitizeOntologyEvidenceFingerprintCallRecord(detail) {
  * for one ontology item in a scoped graph. Returns null when absent, hidden or unauthorized.
  * Never returns raw body, summary or title text.
  */
-export function ontologyItemFingerprint(rawGraph, ref, { selfSkip = false, agentScope = null, snapshotParts = false, conflictRead = false } = {}) {
+export function ontologyItemFingerprint(rawGraph, ref, { selfSkip = false, agentScope = null, snapshotParts = false, conflictRead = false, excludeExpired = false, nowMs = Date.now() } = {}) {
   if (!record(rawGraph) || typeof ref !== 'string' || !(ref.startsWith('ontology:') || ref.startsWith('ontology-snapshot:'))) return null
   const agentId = typeof agentScope?.agentProfileId === 'string' && agentScope.agentProfileId ? agentScope.agentProfileId : null
   const list = candidatesFromOntologyGraph(rawGraph, {
     selfSkip: selfSkip === true,
     ...(snapshotParts === true ? { snapshotParts: true } : {}),
     ...(conflictRead === true ? { conflictRead: true } : {}),
+    ...(excludeExpired === true ? { excludeExpired: true, nowMs } : {}),
     ...(agentId ? { agentScope: { agentProfileId: agentId } } : {}),
   })
   const candidate = list.find(item => item.id === ref)

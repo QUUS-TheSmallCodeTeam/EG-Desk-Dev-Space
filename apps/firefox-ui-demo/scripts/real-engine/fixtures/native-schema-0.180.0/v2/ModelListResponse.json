@@ -1,0 +1,159 @@
+{
+ "$schema": "http://json-schema.org/draft-07/schema#",
+ "properties": {
+  "data": {
+   "items": {
+    "$ref": "#/definitions/Model"
+   },
+   "type": "array"
+  },
+  "nextCursor": {
+   "type": [
+    "string",
+    "null"
+   ]
+  }
+ },
+ "required": [
+  "data"
+ ],
+ "title": "ModelListResponse",
+ "type": "object",
+ "definitions": {
+  "Model": {
+   "properties": {
+    "additionalSpeedTiers": {
+     "default": [],
+     "items": {
+      "type": "string"
+     },
+     "type": "array"
+    },
+    "availabilityNux": {
+     "anyOf": [
+      {
+       "$ref": "#/definitions/ModelAvailabilityNux"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "availableAccessPrograms": {
+     "anyOf": [
+      {
+       "$ref": "#/definitions/ModelAccessPrograms"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "defaultReasoningEffort": {
+     "$ref": "#/definitions/ReasoningEffort"
+    },
+    "defaultServiceTier": {
+     "default": null,
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "description": {
+     "type": "string"
+    },
+    "displayName": {
+     "type": "string"
+    },
+    "hidden": {
+     "type": "boolean"
+    },
+    "id": {
+     "type": "string"
+    },
+    "inputModalities": {
+     "default": [
+      "text",
+      "image"
+     ],
+     "items": {
+      "$ref": "#/definitions/InputModality"
+     },
+     "type": "array"
+    },
+    "isDefault": {
+     "type": "boolean"
+    },
+    "model": {
+     "type": "string"
+    },
+    "modelSpecialty": {
+     "default": null,
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "multiAgentVersion": {
+     "anyOf": [
+      {
+       "$ref": "#/definitions/MultiAgentVersion"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "serviceTiers": {
+     "default": [],
+     "items": {
+      "$ref": "#/definitions/ModelServiceTier"
+     },
+     "type": "array"
+    },
+    "supportedReasoningEfforts": {
+     "items": {
+      "$ref": "#/definitions/ReasoningEffortOption"
+     },
+     "type": "array"
+    },
+    "supportsPersonality": {
+     "default": false,
+     "type": "boolean"
+    },
+    "upgrade": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "upgradeInfo": {
+     "anyOf": [
+      {
+       "$ref": "#/definitions/ModelUpgradeInfo"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    }
+   },
+   "required": [
+    "defaultReasoningEffort",
+    "description",
+    "displayName",
+    "hidden",
+    "id",
+    "isDefault",
+    "model",
+    "supportedReasoningEfforts"
+   ],
+   "type": "object"
+  },
+  "ReasoningEffort": {
+   "minLength": 1,
+   "type": "string"
+  }
+ }
+}

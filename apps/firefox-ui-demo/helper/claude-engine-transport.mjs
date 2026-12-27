@@ -757,13 +757,17 @@ export function createClaudeTransport(rawOptions = {}) {
       return
     }
     const abort = new AbortController()
-    incoming.set(requestId, { subtype, abort })
+    const entry = { subtype, abort }
+    incoming.set(requestId, entry)
     Promise.resolve()
-      .then(() => handler(request, { requestId, subtype, signal: abort.signal }))
-      .then(value => { if (isAnswer(value) && incoming.has(requestId)) respondControl(requestId, value) })
+      .then(() => {
+        if (incoming.get(requestId) !== entry || abort.signal.aborted) return undefined
+        return handler(request, { requestId, subtype, signal: abort.signal })
+      })
+      .then(value => { if (isAnswer(value) && incoming.get(requestId) === entry && !abort.signal.aborted) respondControl(requestId, value) })
       .catch(error => {
         stats.handlerErrors++
-        if (incoming.has(requestId)) {
+        if (incoming.get(requestId) === entry && !abort.signal.aborted) {
           try { respondControl(requestId, { error: extractErrorText(error) || 'EG-Desk could not answer this request' }) } catch {}
         }
       })
@@ -795,7 +799,7 @@ export function createClaudeTransport(rawOptions = {}) {
 
   function request(subtype, fields = {}, reqOptions = {}) {
     const { timeoutMs = T.controlMs } = plainObject(reqOptions) || {}
-    const safeTimeout = typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0 && timeoutMs <= MAX_TIMER_MS ? Math.trunc(timeoutMs) : T.controlMs
+    const safeTimeout = typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs >= 1 && timeoutMs <= MAX_TIMER_MS ? Math.trunc(timeoutMs) : T.controlMs
     if (!CLAUDE_OUTGOING_CONTROL_SUBTYPES.includes(subtype)) return Promise.reject(optionError(`Unsupported outgoing control request: ${subtype}`))
     if (state !== 'running') return Promise.reject(transportError('CLAUDE_TRANSPORT_STATE', 'Claude is not running'))
     if (outgoing.size >= L.maxPendingOutgoing) return Promise.reject(transportError('CLAUDE_TRANSPORT_BUSY', 'Too many Claude control requests in flight'))
@@ -894,7 +898,18 @@ export function createClaudeTransport(rawOptions = {}) {
     // [추정] The CLI writes `type` then `request_id` first; answering keeps it from waiting forever.
     if (/^\s*\{\s*"type"\s*:\s*"control_request"/.test(prefix)) {
       const match = /"request_id"\s*:\s*"([^"\\]{1,300})"/.exec(prefix)
-      if (match) { try { writeLine(controlError(match[1], 'Request too large for EG-Desk')) } catch {} }
+      if (match) {
+        if (incoming.has(match[1])) stats.duplicateControl++
+        else { try { writeLine(controlError(match[1], 'Request too large for EG-Desk')) } catch {} }
+      }
+    } else if (/^\s*\{\s*"type"\s*:\s*"control_response"/.test(prefix)) {
+      const match = /"request_id"\s*:\s*"([^"\\]{1,300})"/.exec(prefix)
+      const entry = match && outgoing.get(match[1])
+      if (entry) {
+        outgoing.delete(match[1])
+        clearTimeout(entry.timer)
+        entry.reject(transportError('CLAUDE_LINE_TOO_LONG', 'Claude control response exceeded line limit', { subtype: entry.subtype }))
+      }
     }
   }
 
@@ -918,6 +933,11 @@ export function createClaudeTransport(rawOptions = {}) {
     clearTimeout(exitFallbackTimer)
     const tail = stdoutFramer.flush()
     if (tail.trim()) { try { handleLine(tail) } catch { stats.handlerErrors++ } }
+    const stderrTail = stderrFramer.flush()
+    if (stderrTail.trim()) {
+      stats.stderrLines++
+      safeCall(onStderr, publicText(stderrTail.toWellFormed(), L.maxStderrLineChars))
+    }
     finalized = true
     state = 'exited'
     stdinWritable = false
@@ -1016,6 +1036,7 @@ export function createClaudeTransport(rawOptions = {}) {
       if (state !== 'starting' || closeRequested || finalized) {
         killChild('SIGKILL')
         for (const stream of [child?.stdin, child?.stdout, child?.stderr]) { try { stream?.destroy() } catch {} }
+        finalize(null, 'SIGKILL')
         throw transportError('CLAUDE_TRANSPORT_CLOSED', 'Closed while starting')
       }
       spawnedOk = true
@@ -1071,6 +1092,7 @@ export function createClaudeTransport(rawOptions = {}) {
         state = 'exited'
         stdinWritable = false
         for (const stream of [child?.stdin, child?.stdout, child?.stderr]) { try { stream?.destroy() } catch {} }
+        if (closeRequested && child) finalize(null, null)
         child = null
       }
       throw error

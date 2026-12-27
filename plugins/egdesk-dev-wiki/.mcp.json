@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "egdesk-dev-wiki": {
+      "command": "${CLAUDE_PLUGIN_ROOT}/bin/egdesk-dev-wiki",
+      "args": [
+        "mcp"
+      ]
+    }
+  }
+}

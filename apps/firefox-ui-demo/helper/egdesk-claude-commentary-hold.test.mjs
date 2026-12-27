@@ -62,12 +62,21 @@ test('unchanged: the harness off in an Agent room with the check on keeps postin
   assert.deepEqual(bubbles(off), [ANSWER]); assert.ok(notes(off, b).includes(NARRATION)); assert.deepEqual(off.decisionBodies, [])
 })
 
-test('scope (claudeHarnessHold): only a Claude direct or plain thread under the harness; never Codex, a stateless or Board send, an unverified binding, a thread outside the harness', t => {
+test("r1224: '기록 없이 시작'한 Claude 대화도 첫 말부터 마지막 답 하나만 말풍선으로 오고, 도중의 말은 일한 기록으로 간다. 붙잡아 두어도 판단 모델에는 가지 않는다", async t => {
+  const w = harnessWorld(t, { env: { EGDESK_DRAFT_CHECK: 'on' }, judge: { unsupported: /배포/ }, claudeOptions: { forkEphemeral: () => true }, script: n => [...text(n, `파일을 볼게요 ${n}`), ...text(n + 10, `${ANSWER} ${n}`), ...result()] })
+  const a = await w.send('알려줘', { stateless: true }); await settle(w, a)
+  assert.deepEqual(bubbles(w), [`${ANSWER} 1`])
+  const b = await w.send('더 알려줘', { conversationId: a.conversationId }); await settle(w, b)
+  assert.deepEqual(bubbles(w), [`${ANSWER} 1`, `${ANSWER} 2`]); assert.deepEqual([a, b].map(sent => notes(w, sent)), [['파일을 볼게요 1'], ['파일을 볼게요 2']])
+  assert.deepEqual(w.decisionBodies, [])
+})
+
+test('scope (claudeHarnessHold): only a Claude direct or plain thread under the harness, a one-time one too; never Codex, a Board send, an unverified binding, a thread outside the harness', t => {
   const w = harnessWorld(t, { script: n => [...text(n, 'x'), ...result()] }), chat = w.chat, hold = (context, body = {}) => chat.claudeHarnessHold(body, context)
   const claude = { engine: { id: 'claude' } }, codex = { engine: { id: 'codex' } }
-  assert.deepEqual([hold({ channelKind: null, ...claude }), hold({ channelKind: 'direct', ...claude })], [true, true])
-  assert.deepEqual([hold({ channelKind: null, ...codex }), hold({ channelKind: 'direct', ...codex }), hold({ channelKind: null, stateless: true, ...claude }), hold({ channelKind: null, board: true, ...claude }), hold({ channelKind: null, ...claude }, { boardId: 'b' }),
-    hold({ channelKind: 'unverified', ...claude }), hold({ channelKind: null, topicAnswerGuard: {}, ...claude })], [false, false, false, false, false, false, false])
+  assert.deepEqual([hold({ channelKind: null, ...claude }), hold({ channelKind: 'direct', ...claude }), hold({ channelKind: null, stateless: true, ...claude })], [true, true, true])
+  assert.deepEqual([hold({ channelKind: null, ...codex }), hold({ channelKind: 'direct', ...codex }), hold({ channelKind: null, board: true, ...claude }), hold({ channelKind: null, ...claude }, { boardId: 'b' }),
+    hold({ channelKind: 'unverified', ...claude }), hold({ channelKind: null, topicAnswerGuard: {}, ...claude })], [false, false, false, false, false, false])
   const own = chat.ownTools; chat.ownTools = { ...own, claudeHarness: () => null }
   assert.equal(hold({ channelKind: null, ...claude }), false, 'a thread outside the harness'); chat.ownTools = own
 })

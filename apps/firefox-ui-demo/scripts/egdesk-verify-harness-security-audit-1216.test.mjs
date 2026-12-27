@@ -79,6 +79,7 @@ const PROFILE_OVERLAY_FILES = [
   'resources/EGDeskInputContext.sys.mjs', 'resources/EGDeskBriefingState.sys.mjs',
   'resources/EGDeskBrowserAgentRuntimeParent.sys.mjs', 'resources/EGDeskBrowserAgentRuntimeChild.sys.mjs',
   ...QA_STAGE1_MODULES,
+  'resources/surface/EGDeskSurfaceOntologyReader.mjs',
 ];
 
 function makeIsolatedQaProfile({ env = null } = {}) {

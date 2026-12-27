@@ -827,13 +827,15 @@ test('Low-1: antigravity-engine-adapter resumeThread revalidates neutral cwd whe
   assert.equal(spawnedCwds.length, 1);
 
   // 2. Simulate proc NOT exited yet, but client.state() degraded to 'closing' (so isProcUsable === false),
-  //    AND the neutral folder became polluted (non-empty) so validateResumeCwd returns false.
+  //    AND the neutral folder is gone, so validateResumeCwd returns false: without the check it would work in a folder that is not there.
+  //    A file the conversation made there itself is no such reason (r1224, helper/egdesk-r1224-antigravity-talk.test.mjs): its own folder is opened again.
   clientState = 'closing';
-  fs.writeFileSync(path.join(firstCwd, 'polluted.txt'), 'dirty');
+  fs.rmdirSync(firstCwd);
 
   const resumed = await adapter.resumeThread({ threadId: started.thread.id });
   assert.equal(spawnedCwds.length, 2, 'unusable proc triggers fresh spawn');
-  assert.notEqual(resumed.cwd, firstCwd, 'polluted managed neutral cwd must be revalidated and replaced when !isProcUsable');
+  assert.equal(spawnedCwds[1], resumed.cwd);
+  assert.equal(fs.existsSync(resumed.cwd), true, 'a managed neutral cwd must be revalidated and replaced when !isProcUsable');
   assert.deepEqual(fs.readdirSync(resumed.cwd), [], 'replacement neutral folder is empty');
 });
 

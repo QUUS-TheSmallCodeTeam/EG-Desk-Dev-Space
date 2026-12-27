@@ -21,6 +21,7 @@ const css = read(CSS_REL), js = read(JS_REL);
 const CB = '/* EGD-DESIGN-V9-RCPTACTOR-BEGIN */', CE = '/* EGD-DESIGN-V9-RCPTACTOR-END */';
 const JB = '// EGD-DESIGN-V9-RCPTACTOR-JS-BEGIN', JE = '// EGD-DESIGN-V9-RCPTACTOR-JS-END';
 const HOOK = "receiptActorMark(receiptBlock, activeThread, message, author);";
+const LIVE_HOOK = "receiptActorMark(receiptBlock, thread, message, author);";
 const cutRange = (src, a, b) => { const from = src.indexOf(a), to = src.indexOf(b, from); assert.ok(from >= 0 && to > from, a); const lineStart = src.lastIndexOf('\n', from) + 1; return src.slice(0, lineStart) + src.slice(src.indexOf('\n', to) + 1); };
 const cutHook = src => src.split('\n').filter(line => !line.includes(HOOK)).join('\n');
 
@@ -80,7 +81,7 @@ test('a Direct message room (one Agent) gets no mark: the surface calls the mark
 
 test('the JS is one marked section and one typeof-guarded hook line; look off reads only', () => {
   assert.equal(js.split(JB).length - 1, 1); assert.equal(js.split(JE).length - 1, 1);
-  const hooks = js.split('\n').filter(l => l.includes(HOOK));
+  const hooks = js.split('\n').filter(l => l.includes(LIVE_HOOK));
   assert.equal(hooks.length, 1);
   assert.match(hooks[0], /if \(receiptBlock && typeof receiptActorMark === 'function'\) receiptActorMark\(/);
   const section = js.slice(js.indexOf(JB), js.indexOf(JE));
@@ -115,7 +116,7 @@ test('off identity: outside the marked ranges and the hook line the lane commit 
 });
 
 test('added lines carry no em dash, home path or email', () => {
-  for (const [rel, src] of [[CSS_REL, css.slice(css.indexOf(CB), css.indexOf(CE))], [JS_REL, js.slice(js.indexOf(JB), js.indexOf(JE)) + js.split('\n').filter(l => l.includes(HOOK)).join('\n')]]) {
+  for (const [rel, src] of [[CSS_REL, css.slice(css.indexOf(CB), css.indexOf(CE))], [JS_REL, js.slice(js.indexOf(JB), js.indexOf(JE)) + js.split('\n').filter(l => l.includes(LIVE_HOOK)).join('\n')]]) {
     assert.doesNotMatch(src, /\u2014|\/Users\/|@[a-z0-9-]+\.[a-z]{2,}/i, rel);
   }
 });

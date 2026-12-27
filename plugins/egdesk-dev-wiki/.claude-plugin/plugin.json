@@ -1,0 +1,15 @@
+{
+  "name": "egdesk-dev-wiki",
+  "version": "0.1.0",
+  "description": "Rules, vision, protocols and ontology notes of the EG-Desk repository as a local wiki. MCP tools read it and record corrections; hooks bring the right pages in at session start, after compaction, per prompt, before file edits and big commands, and for subagents.",
+  "author": {
+    "name": "QUUS-TheSmallCodeTeam"
+  },
+  "keywords": [
+    "wiki",
+    "egdesk",
+    "mcp",
+    "hooks",
+    "sqlite"
+  ]
+}

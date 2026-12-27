@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { types as utilTypes } from 'node:util';
 import {
   OWNER_HOST_ID,
   VPC_FORBIDDEN_SCOPES,
@@ -8,6 +9,7 @@ import {
   VPC_MAX_LEASE_BYTES,
 } from './egdesk-vpc-session.mjs';
 import { isAuthOpaqueUrl } from './egdesk-auth-opaque.mjs';
+import { hasProtectedPathSegment, isHardLinkToProtected, isProtectedFileName, isProtectedSegment } from './egdesk-protected-path.mjs';
 import {
   hasSymlinkAncestorSync,
   isOwnedAndPrivate,
@@ -40,44 +42,6 @@ const RECEIPT_BOARD_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
 const MAX_LIST_ENTRIES = 500;
 const DEFAULT_LIST_ENTRIES = 200;
 
-const SENSITIVE_EXACT_SEGMENTS = new Set([
-  '.env',
-  '.ssh',
-  '.aws',
-  '.gnupg',
-  '.netrc',
-  '.npmrc',
-  '.pypirc',
-  '.git-credentials',
-  '.credentials',
-  'credentials',
-  'key4.db',
-  'key4.db-wal',
-  'key4.db-shm',
-  'key4.db-journal',
-  'cookies.sqlite',
-  'cookies.sqlite-wal',
-  'cookies.sqlite-shm',
-  'cookies.sqlite-journal',
-  'logins.json',
-  'cert9.db',
-  'pkcs11.txt',
-  'gemini-decision-key.txt',
-  'id_rsa',
-  'id_ed25519',
-  'id_ecdsa',
-  'id_dsa',
-]);
-
-const SENSITIVE_SEGMENT_PATTERNS = [
-  /^\.env(?:\..+)?$/i,
-  /^credentials(?:\..+)?$/i,
-  /^\.?.*[_-]credentials(?:\..+)?$/i,
-  /^key4\.db(?:-(?:wal|shm|journal))?$/i,
-  /^cookies\.sqlite(?:-(?:wal|shm|journal))?$/i,
-  /\.(?:pem|p12|pfx|key|jks|keystore)$/i,
-];
-
 const FORBIDDEN_PAYLOAD_FIELD_KEYS = new Set([
   'owner_private_dm',
   'ownerprivatedm',
@@ -107,6 +71,7 @@ const EXTRA_FILE_URI_RE = /file:\/\/\/[^\s"'<>]+/gi;
 const EXTRA_LOCAL_PATH_RE = /(?:\/Users\/|\/home\/|\/private\/(?:var|tmp)\/|[A-Za-z]:[\\/]Users[\\/])[^\s"'<>|]+/gi;
 const IS_CASE_INSENSITIVE_FS = process.platform === 'darwin' || process.platform === 'win32';
 const CONTROL_CHAR_KEY_RE = /[\u0000-\u001f\u007f]/g;
+const HAS_CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
 
 function defaultSanitizeString(text) {
   const raw = typeof text === 'string' ? text : String(text ?? '');
@@ -142,27 +107,43 @@ function makeSanitizerFn(customSanitizer) {
 
 const MAX_FILTER_VISITS = 10000;
 const MAX_SANITIZE_VISITS = 10000;
-const MAX_ONTOLOGY_CASCADE_PASSES = 16;
 
 function sanitizePayloadValue(
   value,
   sanitizeStr,
   depth = 0,
   seen = new WeakSet(),
-  budget = { visits: 0, maxVisits: MAX_SANITIZE_VISITS },
+  budget = { visits: 0, maxVisits: MAX_SANITIZE_VISITS, keys: new Map(), strings: new Map() },
 ) {
   if (depth > 48) {
     return { value: '[TRUNCATED]', redacted: true };
   }
   if (typeof value === 'string') {
+    // Only the built-in pure sanitizer can reuse short strings within this read.
+    const cacheable = sanitizeStr === defaultSanitizeString && value.length <= 128;
+    const cached = cacheable && budget.strings.get(value);
+    if (cached) return cached;
     const res = sanitizeStr(value);
-    return { value: res.text, redacted: res.redacted };
+    const result = { value: res.text, redacted: res.redacted };
+    if (cacheable && budget.strings.size < 256) budget.strings.set(value, result);
+    return result;
   }
   if (value === null || typeof value === 'boolean' || typeof value === 'number') {
     return { value, redacted: false };
   }
   if (typeof value !== 'object') {
     return { value: null, redacted: false };
+  }
+  const special = coerceSpecialDeskValue(value);
+  if (special.handled) {
+    if (!special.keep) {
+      return { value: null, redacted: true };
+    }
+    if (typeof special.value === 'string') {
+      const res = sanitizeStr(special.value);
+      return { value: res.text, redacted: res.redacted };
+    }
+    return { value: special.value, redacted: false };
   }
   if (seen.has(value)) {
     return { value: '[CYCLE]', redacted: true };
@@ -189,56 +170,29 @@ function sanitizePayloadValue(
       return { value: out, redacted };
     }
     const out = {};
-    for (const [key, childVal] of Object.entries(value)) {
-      const cleanKey = key.replace(CONTROL_CHAR_KEY_RE, '');
-      if (
-        key === '__proto__' || key === 'constructor' || key === 'prototype'
-        || cleanKey === '__proto__' || cleanKey === 'constructor' || cleanKey === 'prototype'
-      ) continue;
-      const normKey = cleanKey.toLowerCase().replace(/[_-]/g, '');
-      if (
-        FORBIDDEN_PAYLOAD_FIELD_KEYS.has(key.toLowerCase())
-        || FORBIDDEN_PAYLOAD_FIELD_KEYS.has(cleanKey.toLowerCase())
-        || FORBIDDEN_PAYLOAD_FIELD_KEYS.has(normKey)
-      ) {
+    for (const key of Object.keys(value)) {
+      const desc = Object.getOwnPropertyDescriptor(value, key);
+      if (!desc || !('value' in desc)) continue;
+      const childVal = desc.value;
+      const policy = payloadKeyPolicy(key, budget.keys);
+      if (policy.skip) continue;
+      if (shouldStripField(policy, childVal)) {
         redacted = true;
         continue;
       }
       if (budget.visits >= budget.maxVisits) {
         redacted = true;
-        Object.defineProperty(out, key, {
-          value: '[TRUNCATED]',
-          enumerable: true,
-          writable: true,
-          configurable: true,
-        });
+        out[key] = '[TRUNCATED]';
         break;
       }
       const child = sanitizePayloadValue(childVal, sanitizeStr, depth + 1, seen, budget);
       if (child.redacted) redacted = true;
-      Object.defineProperty(out, key, {
-        value: child.value,
-        enumerable: true,
-        writable: true,
-        configurable: true,
-      });
+      out[key] = child.value;
     }
     return { value: out, redacted };
   } finally {
     seen.delete(value);
   }
-}
-
-function isSensitiveSegment(segment) {
-  if (!segment) return false;
-  const lower = segment.toLowerCase();
-  if (SENSITIVE_EXACT_SEGMENTS.has(lower)) return true;
-  return SENSITIVE_SEGMENT_PATTERNS.some((re) => re.test(lower));
-}
-
-function hasSensitivePathSegment(filePath) {
-  const parts = String(filePath || '').split(/[\\/]+/).filter(Boolean);
-  return parts.some(isSensitiveSegment);
 }
 
 function hasRawTraversalSegment(rawPath) {
@@ -315,8 +269,55 @@ function trimIncompleteUtf8Tail(buffer) {
   return buffer;
 }
 
+// Characters that render as nothing (zero width, bidi marks, joiners, fillers, variation selectors, tag characters).
+// They must never change how a key, a scope name or a flag value is read, so the classes are Unicode properties
+// rather than a hand-kept list of code points.
+const INVISIBLE_CHARS_SRC = '\\p{Default_Ignorable_Code_Point}\\p{Cf}\\p{Variation_Selector}';
+const PRIVATE_KEY_STRIP_RE = new RegExp(`[\\u0000-\\u001f\\u007f${INVISIBLE_CHARS_SRC}]`, 'gu');
+const HAS_KEY_NOISE_RE = new RegExp(`[\\u0000-\\u001f\\u007f${INVISIBLE_CHARS_SRC}\\s]`, 'u');
+const HAS_NON_LOWER_ASCII_RE = /[^a-z]/;
+const FORBIDDEN_SCOPE_COMPACT_SET = new Set(
+  [...FORBIDDEN_SCOPE_SET].map((scope) => scope.replace(/_/g, '')),
+);
+const URL_HREF_GETTER = Object.getOwnPropertyDescriptor(URL.prototype, 'href')?.get ?? null;
+const MAP_SIZE_GETTER = Object.getOwnPropertyDescriptor(Map.prototype, 'size')?.get ?? null;
+const SET_SIZE_GETTER = Object.getOwnPropertyDescriptor(Set.prototype, 'size')?.get ?? null;
+
+function unboxUrlHref(val) {
+  if (!URL_HREF_GETTER || !val || typeof val !== 'object') return null;
+  try {
+    return URL_HREF_GETTER.call(val);
+  } catch {
+    return null;
+  }
+}
+
+function maybeUnboxUrlHref(val) {
+  if (!URL_HREF_GETTER || !val || typeof val !== 'object') return null;
+  const proto = Object.getPrototypeOf(val);
+  if (proto !== Object.prototype && proto !== null) {
+    return unboxUrlHref(val);
+  }
+  let hasOwnKey = false;
+  for (const _ in val) {
+    hasOwnKey = true;
+    break;
+  }
+  if (!hasOwnKey || Object.hasOwn(val, 'href') || Object.getOwnPropertySymbols(val).length > 0) {
+    return unboxUrlHref(val);
+  }
+  return null;
+}
+
+function isForbiddenScopeToken(raw) {
+  if (raw && typeof raw === 'object' && utilTypes.isProxy(raw)) return true;
+  const str = unboxIfStringObject(raw);
+  if (str === null) return false;
+  return FORBIDDEN_SCOPE_COMPACT_SET.has(normalizeKeyCompact(str));
+}
+
 function requestsForbiddenScope(tool, params) {
-  if (FORBIDDEN_SCOPE_SET.has(tool)) return true;
+  if (isForbiddenScopeToken(tool)) return true;
   if (!params || typeof params !== 'object') return false;
   const candidates = [
     params.scope,
@@ -327,7 +328,7 @@ function requestsForbiddenScope(tool, params) {
     ...(Array.isArray(params.scopes) ? params.scopes : []),
     ...(Array.isArray(params.boardIds) ? params.boardIds : []),
   ];
-  return candidates.some((item) => typeof item === 'string' && FORBIDDEN_SCOPE_SET.has(item.trim().toLowerCase()));
+  return candidates.some(isForbiddenScopeToken);
 }
 
 const DESK_PRIVATE_FIELD_KEYS = new Set([
@@ -341,9 +342,9 @@ const DESK_PRIVATE_FIELD_KEYS = new Set([
 const ONTOLOGY_PROHIBITED_STATES = new Set([
   'prohibited',
   'forbidden',
-  'do_not_remember',
+  'donotremember',
   'forbid',
-  'memory_forbid',
+  'memoryforbid',
   'prohibit',
   'tombstoned',
   'tombstone',
@@ -366,35 +367,78 @@ function isObjectRecord(value) {
   return Object.getPrototypeOf(proto) === null && Object.prototype.toString.call(value) === '[object Object]';
 }
 
+const UNHANDLED_SPECIAL_VALUE = Object.freeze({ handled: false });
+
+function unboxIfStringObject(val) {
+  if (typeof val === 'string') return val;
+  if (val && typeof val === 'object' && utilTypes.isStringObject(val)) {
+    try {
+      return String.prototype.valueOf.call(val);
+    } catch {
+      return '';
+    }
+  }
+  return null;
+}
+
+function isOpaqueUrlCandidate(rawUrl) {
+  if (rawUrl === undefined || rawUrl === null) return false;
+  if (typeof rawUrl === 'object' && utilTypes.isProxy(rawUrl)) return true;
+  const unboxed = unboxIfStringObject(rawUrl);
+  if (unboxed !== null) return isAuthOpaqueUrl(unboxed);
+  const urlHref = unboxUrlHref(rawUrl);
+  if (urlHref !== null) return isAuthOpaqueUrl(urlHref);
+  return isAuthOpaqueUrl(rawUrl);
+}
+
 function coerceSpecialDeskValue(value) {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) {
-    return { handled: false };
+    return UNHANDLED_SPECIAL_VALUE;
   }
-  const tag = Object.prototype.toString.call(value);
-  if (value instanceof Date || tag === '[object Date]') {
-    const t = typeof value.getTime === 'function' ? value.getTime() : NaN;
-    return { handled: true, keep: true, value: Number.isFinite(t) ? value.toISOString() : null, stripped: false };
+  if (utilTypes.isProxy(value)) {
+    return { handled: true, keep: false, value: undefined, stripped: true };
   }
-  if (tag === '[object URL]') {
-    if (isAuthOpaqueUrl(value)) {
+  if (utilTypes.isStringObject(value)) {
+    let strVal = '';
+    try {
+      strVal = String.prototype.valueOf.call(value);
+    } catch {
       return { handled: true, keep: false, value: undefined, stripped: true };
     }
-    return { handled: true, keep: true, value: typeof value.href === 'string' ? value.href : '', stripped: false };
+    if (isAuthOpaqueUrl(strVal)) {
+      return { handled: true, keep: false, value: undefined, stripped: true };
+    }
+    return { handled: true, keep: true, value: strVal, stripped: false };
   }
-  if (
-    value instanceof RegExp
-    || tag === '[object RegExp]'
-    || value instanceof ArrayBuffer
-    || tag === '[object ArrayBuffer]'
-    || tag === '[object SharedArrayBuffer]'
-    || tag === '[object DataView]'
-    || Buffer.isBuffer(value)
-    || ArrayBuffer.isView(value)
-    || /^\[object (?:Int|Uint|Float|BigInt|BigUint)\d+(?:Clamped)?Array\]$/.test(tag)
-  ) {
+  if (utilTypes.isNumberObject(value)) {
+    try {
+      return { handled: true, keep: true, value: Number.prototype.valueOf.call(value), stripped: false };
+    } catch {
+      return { handled: true, keep: false, value: undefined, stripped: true };
+    }
+  }
+  if (utilTypes.isBooleanObject(value)) {
+    try {
+      return { handled: true, keep: true, value: Boolean.prototype.valueOf.call(value), stripped: false };
+    } catch {
+      return { handled: true, keep: false, value: undefined, stripped: true };
+    }
+  }
+  if (utilTypes.isDate(value)) {
+    const t = Date.prototype.getTime.call(value);
+    return { handled: true, keep: true, value: Number.isFinite(t) ? Date.prototype.toISOString.call(value) : null, stripped: false };
+  }
+  if (utilTypes.isRegExp(value) || utilTypes.isAnyArrayBuffer(value) || utilTypes.isArrayBufferView(value)) {
     return { handled: true, keep: false, value: undefined, stripped: false };
   }
-  return { handled: false };
+  const urlHref = maybeUnboxUrlHref(value);
+  if (urlHref !== null) {
+    if (isAuthOpaqueUrl(urlHref)) {
+      return { handled: true, keep: false, value: undefined, stripped: true };
+    }
+    return { handled: true, keep: true, value: urlHref, stripped: false };
+  }
+  return UNHANDLED_SPECIAL_VALUE;
 }
 
 function isFilterableDeskObject(value) {
@@ -405,18 +449,30 @@ function isFilterableDeskObject(value) {
 }
 
 function normOntologyStateKey(value) {
-  return typeof value === 'string'
-    ? value.normalize('NFKC').trim().toLowerCase().replace(/[-\s]+/g, '_')
-    : '';
+  const str = unboxIfStringObject(value);
+  return str === null ? '' : normalizeKeyCompact(str);
+}
+
+const EMPTY_BOARD_IDS = Object.freeze([]);
+
+function readTrimmedBoardId(candidate) {
+  if (candidate === undefined || candidate === null) return null;
+  if (typeof candidate === 'object' && utilTypes.isProxy(candidate)) return '<invalid-proxy-board>';
+  const str = unboxIfStringObject(candidate);
+  if (str === null) return null;
+  const trimmed = str.trim();
+  return trimmed || null;
 }
 
 function collectDeclaredBoardIds(obj) {
-  if (!obj || typeof obj !== 'object') return [];
+  if (!obj || typeof obj !== 'object') return EMPTY_BOARD_IDS;
+  if (obj.boardId === undefined && obj.board === undefined && obj.agenda === undefined) {
+    return EMPTY_BOARD_IDS;
+  }
   const ids = [];
   const add = (candidate) => {
-    if (typeof candidate === 'string' && candidate.trim()) {
-      ids.push(candidate.trim());
-    }
+    const clean = readTrimmedBoardId(candidate);
+    if (clean) ids.push(clean);
   };
   add(obj.boardId);
   if (obj.board && typeof obj.board === 'object' && !Array.isArray(obj.board)) {
@@ -427,50 +483,167 @@ function collectDeclaredBoardIds(obj) {
     add(obj.agenda.id);
     add(obj.agenda.boardId);
   }
-  return [...new Set(ids)];
+  return ids.length < 2 ? ids : [...new Set(ids)];
 }
 
-function hasOpaqueOrPrivateMarker(obj) {
+// A flag text reads as true when, after invisible characters and padding are removed and compatibility forms
+// (fullwidth letters) are folded, it spells true. Text that is still long after that is ordinary content, not a flag.
+function readsAsTrueFlagText(text) {
+  const stripped = text.replace(PRIVATE_KEY_STRIP_RE, '').trim();
+  if (stripped.length > 16) return false;
+  return stripped.normalize('NFKC').replace(PRIVATE_KEY_STRIP_RE, '').trim().toLowerCase() === 'true';
+}
+
+function isTruthyPrivateFlag(val) {
+  if (val === true) return true;
+  if (typeof val === 'string') return readsAsTrueFlagText(val);
+  if (val && typeof val === 'object') {
+    if (utilTypes.isProxy(val)) return true;
+    if (utilTypes.isBooleanObject(val)) {
+      try {
+        return Boolean.prototype.valueOf.call(val) === true;
+      } catch {
+        return true;
+      }
+    }
+    if (utilTypes.isStringObject(val)) {
+      try {
+        return readsAsTrueFlagText(String.prototype.valueOf.call(val));
+      } catch {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function normalizeKeyCompact(key) {
+  if (!HAS_NON_LOWER_ASCII_RE.test(key)) return key;
+  return key
+    .normalize('NFKC')
+    .replace(PRIVATE_KEY_STRIP_RE, '')
+    .toLowerCase()
+    // Keep letters and digits only, so any punctuation or mark used as a separator (dot, colon, semicolon, pipe, ...)
+    // folds to the same compact name.
+    .replace(/[^\p{L}\p{N}]+/gu, '');
+}
+
+const MARKER_SCOPE_KEYS = new Set(['scope', 'kind', 'type', 'visibility']);
+const MARKER_URL_KEYS = new Set(['url', 'uri', 'href', 'lastobservedurl', 'currenturl']);
+
+// A private flag with no content is ordinary data even when its name is also a forbidden field.
+function isEmptyPrivateFlag(value) {
+  if (value && typeof value === 'object') {
+    if (utilTypes.isProxy(value)) return false;
+    if (utilTypes.isBooleanObject(value)) value = Boolean.prototype.valueOf.call(value);
+    else if (utilTypes.isStringObject(value)) value = String.prototype.valueOf.call(value);
+    else if (utilTypes.isNumberObject(value)) value = Number.prototype.valueOf.call(value);
+  }
+  return value === null || value === false || value === 0 || value === '';
+}
+
+// Keep the cache local to one payload. Never retain keys or data across sessions.
+function payloadKeyPolicy(key, cache) {
+  const cached = cache.get(key);
+  if (cached) return cached;
+  const clean = HAS_KEY_NOISE_RE.test(key) ? key.replace(PRIVATE_KEY_STRIP_RE, '').trim() : key;
+  const norm = normalizeKeyCompact(key);
+  const policy = {
+    skip: clean === '__proto__' || clean === 'constructor' || clean === 'prototype',
+    privateFlag: DESK_PRIVATE_FIELD_KEYS.has(norm),
+    forbidden: FORBIDDEN_PAYLOAD_FIELD_KEYS.has(norm) || (clean !== norm && FORBIDDEN_PAYLOAD_FIELD_KEYS.has(clean.toLowerCase())),
+  };
+  if (cache.size < 256 && key.length <= 128) cache.set(key, policy);
+  return policy;
+}
+
+function shouldStripField(policy, value) {
+  return policy.privateFlag ? !isEmptyPrivateFlag(value) : policy.forbidden;
+}
+
+const ONTOLOGY_FLAG_KEYS = new Set(['prohibited', 'forbidden', 'forbid', 'donotremember', 'tombstoned', 'tombstone']);
+const ONTOLOGY_STATE_KEYS = new Set(['status', 'snapshotstatus', 'type', 'kind', 'memorypolicy', 'policy', 'scope']);
+
+function isMarkerEntry(target, key, ontology) {
+  const norm = normalizeKeyCompact(key);
+  if (ontology && ONTOLOGY_FLAG_KEYS.has(norm)) return isTrueFlag(target[key]);
+  if (ontology && ONTOLOGY_STATE_KEYS.has(norm)) {
+    const value = target[key];
+    if (value && typeof value === 'object' && utilTypes.isProxy(value)) return true;
+    const state = norm === 'scope' ? unboxIfStringObject(value) ?? value?.kind : value;
+    return ONTOLOGY_PROHIBITED_STATES.has(normOntologyStateKey(state))
+      || (MARKER_SCOPE_KEYS.has(norm) && isForbiddenScopeToken(state));
+  }
+  if (MARKER_SCOPE_KEYS.has(norm)) return isForbiddenScopeToken(target[key]);
+  if (MARKER_URL_KEYS.has(norm)) return isOpaqueUrlCandidate(target[key]);
+  return (norm === 'sensitive' || DESK_PRIVATE_FIELD_KEYS.has(norm)) && isTruthyPrivateFlag(target[key]);
+}
+
+function hasDirectOpaqueOrPrivateMarker(target, ontology = false) {
+  if (utilTypes.isProxy(target)) return true;
+  const ownKeys = Object.getOwnPropertyNames(target);
+  for (const key of ownKeys) {
+    if (isMarkerEntry(target, key, ontology)) return true;
+  }
+  let cur = Object.getPrototypeOf(target);
+  if (!cur || cur === Object.prototype) return false;
+  // Shadowing applies to the original spelling, not a different alias with the same compact name.
+  const shadowed = new Set(ownKeys);
+  while (cur && cur !== Object.prototype) {
+    if (utilTypes.isProxy(cur)) return true;
+    for (const key of Object.getOwnPropertyNames(cur)) {
+      if (shadowed.has(key)) continue;
+      shadowed.add(key);
+      if (isMarkerEntry(target, key, ontology)) return true;
+    }
+    cur = Object.getPrototypeOf(cur);
+  }
+  return false;
+}
+
+function hasOpaqueOrPrivateMarker(obj, ontology = false) {
   if (!obj || typeof obj !== 'object') return false;
-  if (
-    obj.opaque === true
-    || obj.authOpaque === true
-    || obj.sensitive === true
-    || obj.privateDm === true
-    || obj.isOwnerPrivateDm === true
-    || obj.ownerPrivateDm === true
-  ) {
+  try {
+    return scanForOpaqueOrPrivateMarker(obj, ontology);
+  } catch {
+    // A marker that cannot be read cannot be shown to be absent, so only this entry is treated as marked
+    // (the rest of the payload is still delivered).
     return true;
   }
-  for (const field of [obj.scope, obj.kind, obj.type, obj.visibility]) {
-    if (typeof field === 'string' && FORBIDDEN_SCOPE_SET.has(field.trim().toLowerCase())) {
-      return true;
-    }
+}
+
+function scanForOpaqueOrPrivateMarker(obj, ontology) {
+  if (hasDirectOpaqueOrPrivateMarker(obj, ontology)) return true;
+  const rs = obj.runtimeState;
+  if (rs && typeof rs === 'object') {
+    if (hasDirectOpaqueOrPrivateMarker(rs)) return true;
+    const rsSr = rs.sourceRef;
+    if (rsSr && typeof rsSr === 'object' && hasDirectOpaqueOrPrivateMarker(rsSr)) return true;
+    const rsMeta = rs.meta;
+    if (rsMeta && typeof rsMeta === 'object' && hasDirectOpaqueOrPrivateMarker(rsMeta)) return true;
   }
-  const rs = obj.runtimeState && typeof obj.runtimeState === 'object' ? obj.runtimeState : null;
-  const sr = obj.sourceRef && typeof obj.sourceRef === 'object' ? obj.sourceRef : null;
-  for (const urlCandidate of [
-    obj.url,
-    obj.uri,
-    obj.href,
-    rs?.uri,
-    rs?.url,
-    rs?.href,
-    sr?.uri,
-    sr?.url,
-    sr?.href,
-  ]) {
-    if (isAuthOpaqueUrl(urlCandidate)) {
-      return true;
-    }
+  const sr = obj.sourceRef;
+  if (sr && typeof sr === 'object') {
+    if (hasDirectOpaqueOrPrivateMarker(sr)) return true;
+    const srRs = sr.runtimeState;
+    if (srRs && typeof srRs === 'object' && hasDirectOpaqueOrPrivateMarker(srRs)) return true;
+    const srMeta = sr.meta;
+    if (srMeta && typeof srMeta === 'object' && hasDirectOpaqueOrPrivateMarker(srMeta)) return true;
+  }
+  const meta = obj.meta;
+  if (meta && typeof meta === 'object' && hasDirectOpaqueOrPrivateMarker(meta)) return true;
+  const extra = obj.extra;
+  if (extra && typeof extra === 'object') {
+    if (hasDirectOpaqueOrPrivateMarker(extra)) return true;
+    const extraMeta = extra.meta;
+    if (extraMeta && typeof extraMeta === 'object' && hasDirectOpaqueOrPrivateMarker(extraMeta)) return true;
   }
   return false;
 }
 
 function isForbiddenCard(card, allowBoardIdSet, inheritedBoardId = null) {
   if (!card || typeof card !== 'object') return true;
-  if (hasOpaqueOrPrivateMarker(card)) return true;
-  const ownBoardId = typeof card.boardId === 'string' && card.boardId.trim() ? card.boardId.trim() : null;
+  const ownBoardId = readTrimmedBoardId(card.boardId);
   const effectiveCardBoardId = ownBoardId
     ?? (typeof inheritedBoardId === 'string' && inheritedBoardId.trim() ? inheritedBoardId.trim() : null);
   if (allowBoardIdSet.size > 0) {
@@ -481,6 +654,16 @@ function isForbiddenCard(card, allowBoardIdSet, inheritedBoardId = null) {
   return false;
 }
 
+// Repeated board IDs and labels need only one URL check per read, not one per card.
+function isOpaqueDeskString(value, cache) {
+  if (value.length > 128) return isAuthOpaqueUrl(value);
+  const cached = cache.get(value);
+  if (cached !== undefined) return cached;
+  const opaque = isAuthOpaqueUrl(value);
+  if (cache.size < 256) cache.set(value, opaque);
+  return opaque;
+}
+
 function filterDeskPayload(
   raw,
   allowBoardIdSet,
@@ -489,7 +672,7 @@ function filterDeskPayload(
     depth = 0,
     isRoot = true,
     seen = new WeakSet(),
-    budget = { visits: 0, maxVisits: MAX_FILTER_VISITS },
+    budget = { visits: 0, maxVisits: MAX_FILTER_VISITS, keys: new Map(), urls: new Map() },
   } = {},
 ) {
   if (depth > 24) {
@@ -504,14 +687,16 @@ function filterDeskPayload(
   if (budget.visits >= budget.maxVisits) {
     return { blocked: false, filtered: '[TRUNCATED]', strippedOpaqueOrPrivateCount: 1, truncated: true };
   }
-  const rootSpecial = coerceSpecialDeskValue(raw);
-  if (rootSpecial.handled) {
-    return {
-      blocked: false,
-      filtered: rootSpecial.keep ? rootSpecial.value : Object.create(null),
-      strippedOpaqueOrPrivateCount: rootSpecial.stripped ? 1 : 0,
-      strippedWhole: !rootSpecial.keep,
-    };
+  if (isRoot) {
+    const rootSpecial = coerceSpecialDeskValue(raw);
+    if (rootSpecial.handled) {
+      return {
+        blocked: false,
+        filtered: rootSpecial.keep ? rootSpecial.value : Object.create(null),
+        strippedOpaqueOrPrivateCount: rootSpecial.stripped ? 1 : 0,
+        strippedWhole: !rootSpecial.keep,
+      };
+    }
   }
 
   budget.visits += 1;
@@ -564,10 +749,6 @@ function filterDeskPayload(
               keptArr.push('[CYCLE]');
               continue;
             }
-            if (hasOpaqueOrPrivateMarker(item)) {
-              strippedCount += 1;
-              continue;
-            }
             const child = filterDeskPayload(item, allowBoardIdSet, {
               inheritedBoardId: parentBoardId,
               depth: nextDepth + 1,
@@ -583,7 +764,7 @@ function filterDeskPayload(
             keptArr.push(child.filtered);
             continue;
           }
-          if (typeof item === 'string' && isAuthOpaqueUrl(item)) {
+          if (typeof item === 'string' && isOpaqueDeskString(item, budget.urls)) {
             strippedCount += 1;
             continue;
           }
@@ -620,7 +801,7 @@ function filterDeskPayload(
           if (!card || typeof card !== 'object') {
             if (strictCards) {
               strippedCount += 1;
-            } else if (typeof card === 'string' && isAuthOpaqueUrl(card)) {
+            } else if (typeof card === 'string' && isOpaqueDeskString(card, budget.urls)) {
               strippedCount += 1;
             } else if (typeof card !== 'function' && typeof card !== 'symbol') {
               kept.push(card);
@@ -652,9 +833,7 @@ function filterDeskPayload(
             strippedCount += 1;
             continue;
           }
-          const cardBoardId = typeof card.boardId === 'string' && card.boardId.trim()
-            ? card.boardId.trim()
-            : parentBoardId;
+          const cardBoardId = readTrimmedBoardId(card.boardId) ?? parentBoardId;
           const cleaned = filterDeskPayload(card, allowBoardIdSet, {
             inheritedBoardId: cardBoardId,
             depth: depth + 1,
@@ -732,7 +911,7 @@ function filterDeskPayload(
       && effectiveBoardId === null
       && Array.isArray(raw.cards)
       && raw.cards.length > 0
-      && raw.cards.every((c) => !c || typeof c !== 'object' || typeof c.boardId !== 'string' || !c.boardId.trim())
+      && raw.cards.every((c) => !c || typeof c !== 'object' || !readTrimmedBoardId(c.boardId))
     ) {
       return {
         blocked: true,
@@ -745,50 +924,28 @@ function filterDeskPayload(
 
     // Convert plain objects and class instances alike to null-prototype plain records so prototype hooks (e.g., toJSON) never bypass checks.
     const out = Object.create(null);
-    for (const [key, value] of Object.entries(raw)) {
-      const cleanKey = key.replace(CONTROL_CHAR_KEY_RE, '');
-      if (
-        key === '__proto__' || key === 'constructor' || key === 'prototype'
-        || cleanKey === '__proto__' || cleanKey === 'constructor' || cleanKey === 'prototype'
-      ) continue;
-      const norm = cleanKey.toLowerCase().replace(/[_-]/g, '');
-      if (
-        FORBIDDEN_PAYLOAD_FIELD_KEYS.has(key.toLowerCase())
-        || FORBIDDEN_PAYLOAD_FIELD_KEYS.has(cleanKey.toLowerCase())
-        || FORBIDDEN_PAYLOAD_FIELD_KEYS.has(norm)
-        || DESK_PRIVATE_FIELD_KEYS.has(norm)
-      ) {
-        if (value !== false && value !== null && value !== undefined) {
-          strippedCount += 1;
-        }
+    for (const key of Object.keys(raw)) {
+      // Accessors were inspected only if they could decide visibility. Never run them to copy data.
+      const desc = Object.getOwnPropertyDescriptor(raw, key);
+      if (!desc || !('value' in desc)) continue;
+      const value = desc.value;
+      const policy = payloadKeyPolicy(key, budget.keys);
+      if (policy.skip) continue;
+      if (shouldStripField(policy, value)) {
+        if (value !== false && value !== null && value !== undefined) strippedCount += 1;
         continue;
       }
       if (budget.visits >= budget.maxVisits) {
         strippedCount += 1;
-        Object.defineProperty(out, key, {
-          value: '[TRUNCATED]',
-          enumerable: true,
-          writable: true,
-          configurable: true,
-        });
+        out[key] = '[TRUNCATED]';
         break;
       }
       if (key === 'cards' && Array.isArray(value)) {
-        Object.defineProperty(out, key, {
-          value: filterCardList(value, effectiveBoardId, { strictCards: true }),
-          enumerable: true,
-          writable: true,
-          configurable: true,
-        });
+        out[key] = filterCardList(value, effectiveBoardId, { strictCards: true });
         continue;
       }
       if ((key === 'items' || key === 'windows') && Array.isArray(value)) {
-        Object.defineProperty(out, key, {
-          value: filterCardList(value, effectiveBoardId, { strictCards: false }),
-          enumerable: true,
-          writable: true,
-          configurable: true,
-        });
+        out[key] = filterCardList(value, effectiveBoardId, { strictCards: false });
         continue;
       }
       if (key === 'boards' && Array.isArray(value)) {
@@ -807,14 +964,14 @@ function filterDeskPayload(
                 strippedCount += 1;
                 continue;
               }
-              const bId = typeof board.boardId === 'string' && board.boardId.trim()
-                ? board.boardId.trim()
-                : (typeof board.id === 'string' && board.id.trim() ? board.id.trim() : null);
-              if (!bId || (allowBoardIdSet.size > 0 && !allowBoardIdSet.has(bId))) {
+              const declared = readTrimmedBoardId(board.boardId);
+              const id = readTrimmedBoardId(board.id);
+              if (declared && id && declared !== id) {
                 strippedCount += 1;
                 continue;
               }
-              if (hasOpaqueOrPrivateMarker(board)) {
+              const bId = declared ?? id;
+              if (!bId || (allowBoardIdSet.size > 0 && !allowBoardIdSet.has(bId))) {
                 strippedCount += 1;
                 continue;
               }
@@ -836,36 +993,20 @@ function filterDeskPayload(
             seen.delete(value);
           }
         }
-        Object.defineProperty(out, key, {
-          value: keptBoards,
-          enumerable: true,
-          writable: true,
-          configurable: true,
-        });
+        out[key] = keptBoards;
         continue;
       }
       if (Array.isArray(value)) {
-        const nextArr = seen.has(value)
+        out[key] = seen.has(value)
           ? (strippedCount += 1, '[CYCLE]')
           : filterNestedArray(value, effectiveBoardId, depth + 1);
-        Object.defineProperty(out, key, {
-          value: nextArr,
-          enumerable: true,
-          writable: true,
-          configurable: true,
-        });
         continue;
       }
       if (value && typeof value === 'object') {
         const special = coerceSpecialDeskValue(value);
         if (special.handled) {
           if (special.keep) {
-            Object.defineProperty(out, key, {
-              value: special.value,
-              enumerable: true,
-              writable: true,
-              configurable: true,
-            });
+            out[key] = special.value;
           } else if (special.stripped) {
             strippedCount += 1;
           }
@@ -873,12 +1014,7 @@ function filterDeskPayload(
         }
         if (seen.has(value)) {
           strippedCount += 1;
-          Object.defineProperty(out, key, {
-            value: '[CYCLE]',
-            enumerable: true,
-            writable: true,
-            configurable: true,
-          });
+          out[key] = '[CYCLE]';
           continue;
         }
         const child = filterDeskPayload(value, allowBoardIdSet, {
@@ -902,27 +1038,17 @@ function filterDeskPayload(
           continue;
         }
         strippedCount += child.strippedOpaqueOrPrivateCount;
-        Object.defineProperty(out, key, {
-          value: child.filtered,
-          enumerable: true,
-          writable: true,
-          configurable: true,
-        });
+        out[key] = child.filtered;
         continue;
       }
-      if (typeof value === 'string' && isAuthOpaqueUrl(value)) {
+      if (typeof value === 'string' && isOpaqueDeskString(value, budget.urls)) {
         strippedCount += 1;
         continue;
       }
       if (typeof value === 'function' || typeof value === 'symbol') {
         continue;
       }
-      Object.defineProperty(out, key, {
-        value,
-        enumerable: true,
-        writable: true,
-        configurable: true,
-      });
+      out[key] = value;
     }
     return { blocked: false, filtered: out, strippedOpaqueOrPrivateCount: strippedCount };
   } finally {
@@ -930,50 +1056,36 @@ function filterDeskPayload(
   }
 }
 
+// A boolean flag as stored on ontology records: true, a boxed true, or a Proxy (which cannot be inspected safely).
+function isTrueFlag(value) {
+  if (value === true) return true;
+  if (!value || typeof value !== 'object') return false;
+  if (utilTypes.isProxy(value)) return true;
+  if (!utilTypes.isBooleanObject(value)) return false;
+  try {
+    return Boolean.prototype.valueOf.call(value) === true;
+  } catch {
+    return true;
+  }
+}
+
 function isProhibitedOntologyItem(item) {
-  if (!item || typeof item !== 'object' || Array.isArray(item)) return false;
-  if (
-    item.prohibited === true
-    || item.forbidden === true
-    || item.forbid === true
-    || item.doNotRemember === true
-    || item.do_not_remember === true
-    || item.tombstoned === true
-    || item.tombstone === true
-  ) {
-    return true;
-  }
-  for (const field of [
-    item.status,
-    item.snapshotStatus,
-    item.type,
-    item.kind,
-    item.memoryPolicy,
-    item.memory_policy,
-    item.policy,
-  ]) {
-    if (ONTOLOGY_PROHIBITED_STATES.has(normOntologyStateKey(field))) return true;
-  }
-  const scopeStr = typeof item.scope === 'string'
-    ? normOntologyStateKey(item.scope)
-    : (item.scope && typeof item.scope === 'object' ? normOntologyStateKey(item.scope.kind) : '');
-  if (scopeStr && (FORBIDDEN_SCOPE_SET.has(scopeStr) || ONTOLOGY_PROHIBITED_STATES.has(scopeStr))) {
-    return true;
-  }
-  return false;
+  return hasOpaqueOrPrivateMarker(item, true);
 }
 
 function addOntologyIds(set, values) {
   for (const val of values) {
-    if (typeof val === 'string' && val.trim()) {
-      set.add(val.trim());
+    const str = unboxIfStringObject(val);
+    if (str !== null && str.trim()) {
+      set.add(str.trim());
     }
   }
 }
 
 function hasAnyBlockedOntologyRef(blockedIds, values) {
   for (const val of values) {
-    if (typeof val === 'string' && val.trim() && blockedIds.has(val.trim())) {
+    const str = unboxIfStringObject(val);
+    if (str !== null && str.trim() && blockedIds.has(str.trim())) {
       return true;
     }
   }
@@ -982,68 +1094,162 @@ function hasAnyBlockedOntologyRef(blockedIds, values) {
 
 function isSnapshotDocNode(node) {
   if (!node || typeof node !== 'object' || Array.isArray(node)) return false;
-  return node.type === 'snapshot'
-    || node.type === 'composite_snapshot'
-    || node.snapshotStatus !== undefined
-    || typeof node.rootRef === 'string';
+  try {
+    const nodeType = unboxIfStringObject(node.type);
+    return nodeType === 'snapshot'
+      || nodeType === 'composite_snapshot'
+      || node.snapshotStatus !== undefined
+      || unboxIfStringObject(node.rootRef) !== null;
+  } catch {
+    // A prohibited node with unreadable type may also identify a snapshot.
+    return true;
+  }
 }
 
-function filterOntologyPayload(raw) {
+function filterOntologyPayload(raw, { filterEdgesInNodes = false } = {}) {
   if (!raw || typeof raw !== 'object') {
     return { filtered: raw, strippedCount: 0 };
   }
+  // A Proxy cannot be inspected safely, so nothing it holds is passed on.
+  if (utilTypes.isProxy(raw)) {
+    return { filtered: null, strippedCount: 1 };
+  }
   if (Array.isArray(raw)) {
-    let stripped = 0;
-    const kept = [];
-    for (const item of raw) {
-      if (isProhibitedOntologyItem(item)) {
-        stripped += 1;
-        continue;
-      }
-      kept.push(item);
-    }
-    return { filtered: kept, strippedCount: stripped };
+    const nested = filterOntologyPayload({ nodes: raw }, { filterEdgesInNodes: true });
+    return {
+      filtered: Array.isArray(nested.filtered?.nodes) ? nested.filtered.nodes : [],
+      strippedCount: nested.strippedCount,
+    };
   }
 
   let strippedCount = 0;
   const blockedIds = new Set();
 
+  const harvestRuleIds = (rule) => {
+    const ruleStr = unboxIfStringObject(rule);
+    if (ruleStr !== null) {
+      addOntologyIds(blockedIds, [ruleStr]);
+    } else if (rule && typeof rule === 'object') {
+      addOntologyIds(blockedIds, [
+        rule.factId,
+        rule.nodeId,
+        rule.targetId,
+        rule.entityId,
+        rule.conceptId,
+        rule.snapshotId,
+        rule.documentId,
+        rule.snapshotDocId,
+        rule.rootRef,
+        rule.rootConceptId,
+        rule.aboutConceptId,
+        rule.refId,
+        rule.subjectId,
+        rule.id,
+      ]);
+    }
+  };
+
+  // The blocked set is keyed by identity. Share a snapshot between indexing and output,
+  // including when several fields point to a single array with accessor-backed slots.
+  const blocked = new WeakSet();
+  const collectionCache = new WeakMap();
+  const arrayCache = new WeakMap();
+  const nestedKeys = ['occurrences', 'referenceEdges', 'relationEdges', 'relations'];
+  const rootKeys = ['nodes', 'facts', 'snapshots', 'edges', ...nestedKeys];
+  const readArray = (array) => {
+    const cached = arrayCache.get(array);
+    if (cached) return cached;
+    const snapshot = [];
+    const length = array.length;
+    for (let i = 0; i < length; i += 1) {
+      try {
+        snapshot.push(array[i]);
+      } catch {
+        // A slot that cannot be inspected must not discard its readable siblings.
+        strippedCount += 1;
+      }
+    }
+    arrayCache.set(array, snapshot);
+    return snapshot;
+  };
+  const readLists = (item, root = false) => {
+    const cached = collectionCache.get(item);
+    if (cached) return cached;
+    const lists = Object.create(null);
+    for (const key of root ? rootKeys : nestedKeys) {
+      let value;
+      try {
+        value = item[key];
+      } catch (error) {
+        if (root) throw error;
+        // Include this container's IDs in the cascade even when a nested list is unreadable.
+        blocked.add(item);
+        continue;
+      }
+      if (utilTypes.isProxy(value)) {
+        // The relations sanitizer removes a Proxy outright; never iterate one here.
+        if (key === 'relations') lists[key] = value;
+        else {
+          strippedCount += 1;
+          lists[key] = [];
+        }
+        continue;
+      }
+      lists[key] = Array.isArray(value) ? readArray(value) : value;
+    }
+    collectionCache.set(item, lists);
+    return lists;
+  };
+  const rootLists = readLists(raw, true);
+  const rootEntries = Object.keys(raw).map((key) => [key, Object.hasOwn(rootLists, key) ? rootLists[key] : raw[key]]);
+
   // 1. Collect all blocked IDs from prohibitions, tombstones, doNotRemember, forbidRules, and membrainLog forbid entries
   //    (matching normalized key names so case/separator/control-char variants are also harvested before stripping).
-  for (const [key, value] of Object.entries(raw)) {
-    if (!Array.isArray(value)) continue;
-    const norm = key.replace(CONTROL_CHAR_KEY_RE, '').toLowerCase().replace(/[_-]/g, '');
+  for (const [key, value] of rootEntries) {
+    const norm = normalizeKeyCompact(key);
     if (norm === 'prohibitions' || norm === 'tombstones' || norm === 'donotremember' || norm === 'forbidrules') {
-      for (const rule of value) {
-        if (typeof rule === 'string') {
-          addOntologyIds(blockedIds, [rule]);
-        } else if (rule && typeof rule === 'object') {
-          addOntologyIds(blockedIds, [
-            rule.factId,
-            rule.nodeId,
-            rule.targetId,
-            rule.entityId,
-            rule.conceptId,
-            rule.snapshotId,
-            rule.refId,
-            rule.subjectId,
-            rule.id,
-          ]);
+      if (Array.isArray(value)) {
+        for (const rule of value) {
+          harvestRuleIds(rule);
+        }
+      } else if (utilTypes.isSet(value)) {
+        for (const rule of Set.prototype.values.call(value)) {
+          harvestRuleIds(rule);
+        }
+      } else if (utilTypes.isMap(value)) {
+        for (const [entryKey, entryVal] of Map.prototype.entries.call(value)) {
+          const keyStr = unboxIfStringObject(entryKey);
+          if (keyStr !== null) addOntologyIds(blockedIds, [keyStr]);
+          harvestRuleIds(entryVal);
+        }
+      } else if (isObjectRecord(value)) {
+        for (const [entryKey, entryVal] of Object.entries(value)) {
+          if (entryKey === '__proto__' || entryKey === 'constructor' || entryKey === 'prototype') continue;
+          addOntologyIds(blockedIds, [entryKey]);
+          harvestRuleIds(entryVal);
         }
       }
     } else if (norm === 'membrainlog') {
-      for (const row of value) {
+      const logRows = Array.isArray(value)
+        ? value
+        : (utilTypes.isSet(value)
+          ? Array.from(Set.prototype.values.call(value))
+          : (utilTypes.isMap(value)
+            ? Array.from(Map.prototype.values.call(value))
+            : (isObjectRecord(value) ? Object.values(value) : null)));
+      if (!logRows) continue;
+      for (const row of logRows) {
         if (!row || typeof row !== 'object') continue;
-        const isForbidRow = ONTOLOGY_PROHIBITED_STATES.has(normOntologyStateKey(row.kind))
-          || isProhibitedOntologyItem(row)
-          || row.provenance?.prohibited === true
-          || row.provenance?.forbidden === true;
+        const isForbidRow = isProhibitedOntologyItem(row)
+          || isTrueFlag(row.provenance?.prohibited)
+          || isTrueFlag(row.provenance?.forbidden);
         if (!isForbidRow) continue;
         addOntologyIds(blockedIds, [
           row.targetId,
           row.factId,
           row.nodeId,
           row.snapshotId,
+          row.documentId,
           row.refId,
           row.entityId,
         ]);
@@ -1058,6 +1264,7 @@ function filterOntologyPayload(raw) {
             entry.record?.factId,
             entry.record?.nodeId,
             entry.record?.snapshotId,
+            entry.record?.documentId,
             entry.record?.refId,
           ]);
         }
@@ -1065,163 +1272,115 @@ function filterOntologyPayload(raw) {
     }
   }
 
-  const rawNodes = Array.isArray(raw.nodes) ? raw.nodes : [];
-  const rawFacts = Array.isArray(raw.facts) ? raw.facts : [];
-  const rawSnapshots = Array.isArray(raw.snapshots) ? raw.snapshots : [];
-  const rawOccurrences = Array.isArray(raw.occurrences) ? raw.occurrences : [];
-  const rawEdges = Array.isArray(raw.edges) ? raw.edges : [];
-  const rawReferenceEdges = Array.isArray(raw.referenceEdges) ? raw.referenceEdges : [];
+  const rawNodes = Array.isArray(rootLists.nodes) ? rootLists.nodes : [];
+  const rawFacts = Array.isArray(rootLists.facts) ? rootLists.facts : [];
+  const rawSnapshots = Array.isArray(rootLists.snapshots) ? rootLists.snapshots : [];
+  const rawOccurrences = Array.isArray(rootLists.occurrences) ? rootLists.occurrences : [];
+  const rawEdges = Array.isArray(rootLists.edges) ? rootLists.edges : [];
+  const rawReferenceEdges = Array.isArray(rootLists.referenceEdges) ? rootLists.referenceEdges : [];
+  const rawRelationEdges = Array.isArray(rootLists.relationEdges) ? rootLists.relationEdges : [];
 
-  const allOccurrences = [
-    ...rawOccurrences,
-    ...rawSnapshots.flatMap((snap) => (snap && typeof snap === 'object' && Array.isArray(snap.occurrences) ? snap.occurrences : [])),
-    ...rawNodes.flatMap((node) => (node && typeof node === 'object' && Array.isArray(node.occurrences) ? node.occurrences : [])),
-  ];
-
-  // 2. Pre-scan BOTH top-level and nested collections so every directly prohibited/tombstoned record contributes its IDs to blockedIds.
-  for (const node of rawNodes) {
-    if (!isProhibitedOntologyItem(node)) continue;
-    addOntologyIds(blockedIds, [node.id, node.factId, node.nodeId, node.refId]);
-    if (isSnapshotDocNode(node)) {
-      addOntologyIds(blockedIds, [node.snapshotId, node.rootRef]);
+  // 2. Index each collection before emitting any records. A Set visits newly added occurrences
+  // while iterating, so shared or cyclic containers do not expand the scan indefinitely.
+  const allOccurrences = new Set(rawOccurrences);
+  const allEdges = new Set([...rawEdges, ...rawReferenceEdges, ...rawRelationEdges]);
+  const relationObjects = new WeakSet();
+  let scanned = 0;
+  const collectRelationEdges = (value, depth = 0) => {
+    if (depth > 48 || !value || typeof value !== 'object' || utilTypes.isProxy(value)
+      || relationObjects.has(value) || utilTypes.isStringObject(value)) return;
+    relationObjects.add(value);
+    if (!Array.isArray(value) && ('id' in value || 'refId' in value)) allEdges.add(value);
+    for (const key of Object.keys(value)) {
+      if (++scanned > MAX_SANITIZE_VISITS) break;
+      const desc = Object.getOwnPropertyDescriptor(value, key);
+      if (desc && 'value' in desc) collectRelationEdges(desc.value, depth + 1);
     }
+  };
+  collectRelationEdges(rootLists.relations);
+  for (const list of [rawNodes, rawFacts, rawSnapshots, allOccurrences]) {
+    for (const item of list) {
+      if (!item || typeof item !== 'object' || utilTypes.isProxy(item)) continue;
+      const lists = readLists(item);
+      if (Array.isArray(lists.occurrences)) for (const occ of lists.occurrences) allOccurrences.add(occ);
+      if (Array.isArray(lists.referenceEdges)) for (const edge of lists.referenceEdges) allEdges.add(edge);
+      if (Array.isArray(lists.relationEdges)) for (const edge of lists.relationEdges) allEdges.add(edge);
+      collectRelationEdges(lists.relations);
+    }
+  }
+
+  // 3. Reverse references let each blocked ID propagate once, even in long reverse-ordered chains.
+  const nodeRefs = [
+    'id', 'factId', 'nodeId', 'entityId', 'about', 'aboutConceptId',
+    'partId', 'subjectId', 'targetId', 'snapshotId', 'documentId', 'snapshotDocId',
+    'rootConceptId', 'conceptId', 'rootRef', 'continuesFrom', 'parentRef', 'refId',
+  ];
+  const snapshotRefs = [
+    'snapshotId', 'id', 'documentId', 'snapshotDocId', 'subjectId', 'about',
+    'aboutConceptId', 'partId', 'rootRef', 'rootConceptId', 'conceptId', 'continuesFrom',
+    'nodeId', 'entityId', 'factId', 'targetId',
+  ];
+  const occurrenceRefs = [
+    'refId', 'id', 'conceptId', 'rootConceptId', 'about', 'aboutConceptId',
+    'partId', 'subjectId', 'snapshotId', 'documentId', 'snapshotDocId', 'parentRef',
+    'nodeId', 'entityId', 'factId', 'targetId',
+  ];
+  const edgeRefs = [
+    'id', 'from', 'to', 'fromRef', 'toRef', 'source',
+    'target', 'sourceId', 'targetId', 'sourceRef', 'targetRef', 'declaredBy',
+    'snapshotId', 'documentId', 'snapshotDocId', 'conceptId', 'subjectId', 'about',
+    'aboutConceptId', 'partId', 'nodeId', 'entityId', 'factId', 'refId',
+  ];
+  const dependents = new Map();
+  // An item can occur in multiple collections. Propagation visits it only once, so every
+  // dependent reference must point to the same record containing IDs from all its roles.
+  const records = new WeakMap();
+  const index = (item, fields, ids) => {
+    if (!item || typeof item !== 'object') return;
+    let record = records.get(item);
+    if (!record) {
+      record = { item, ids: new Set() };
+      records.set(item, record);
+    }
+    addOntologyIds(record.ids, ids);
+    if (blocked.has(item) || isProhibitedOntologyItem(item)) {
+      blocked.add(item);
+      addOntologyIds(blockedIds, record.ids);
+      return;
+    }
+    for (const field of fields) {
+      const ref = unboxIfStringObject(item[field])?.trim();
+      if (!ref) continue;
+      const list = dependents.get(ref);
+      if (list) list.push(record);
+      else dependents.set(ref, [record]);
+    }
+  };
+  const nodeFields = filterEdgesInNodes ? [...new Set([...nodeRefs, ...edgeRefs])] : nodeRefs;
+  for (const node of rawNodes) {
+    if (!node || typeof node !== 'object') continue;
+    const ids = [node.id, node.factId, node.nodeId, node.refId];
+    if (isSnapshotDocNode(node)) ids.push(node.snapshotId, node.documentId, node.rootRef);
+    index(node, nodeFields, ids);
   }
   for (const fact of rawFacts) {
-    if (!isProhibitedOntologyItem(fact)) continue;
-    addOntologyIds(blockedIds, [fact.id, fact.factId, fact.nodeId, fact.refId]);
+    if (fact) index(fact, nodeRefs, [fact.id, fact.factId, fact.nodeId, fact.refId]);
   }
   for (const snap of rawSnapshots) {
-    if (!isProhibitedOntologyItem(snap)) continue;
-    addOntologyIds(blockedIds, [snap.snapshotId, snap.id, snap.documentId, snap.rootRef]);
+    if (snap) index(snap, snapshotRefs, [snap.snapshotId, snap.id, snap.documentId, snap.rootRef]);
   }
   for (const occ of allOccurrences) {
-    if (!isProhibitedOntologyItem(occ)) continue;
-    addOntologyIds(blockedIds, [occ.refId, occ.id]);
+    if (occ) index(occ, occurrenceRefs, [occ.refId, occ.id]);
   }
-  for (const edge of [...rawEdges, ...rawReferenceEdges]) {
-    if (!isProhibitedOntologyItem(edge)) continue;
-    addOntologyIds(blockedIds, [edge.id]);
+  for (const edge of allEdges) {
+    if (edge) index(edge, edgeRefs, [edge.id, edge.refId]);
   }
-
-  const isNodeBlocked = (item) => isProhibitedOntologyItem(item)
-    || hasAnyBlockedOntologyRef(blockedIds, [
-      item.id,
-      item.factId,
-      item.nodeId,
-      item.entityId,
-      item.about,
-      item.aboutConceptId,
-      item.partId,
-      item.subjectId,
-      item.targetId,
-      item.snapshotId,
-      item.snapshotDocId,
-      item.rootConceptId,
-      item.conceptId,
-      item.rootRef,
-      item.continuesFrom,
-      item.parentRef,
-      item.refId,
-    ]);
-
-  const isSnapshotBlocked = (snap) => isProhibitedOntologyItem(snap)
-    || hasAnyBlockedOntologyRef(blockedIds, [
-      snap.snapshotId,
-      snap.id,
-      snap.documentId,
-      snap.snapshotDocId,
-      snap.subjectId,
-      snap.about,
-      snap.aboutConceptId,
-      snap.partId,
-      snap.rootRef,
-      snap.rootConceptId,
-      snap.conceptId,
-      snap.continuesFrom,
-      snap.nodeId,
-      snap.entityId,
-      snap.factId,
-      snap.targetId,
-    ]);
-
-  const isOccurrenceBlocked = (occ) => isProhibitedOntologyItem(occ)
-    || hasAnyBlockedOntologyRef(blockedIds, [
-      occ.refId,
-      occ.id,
-      occ.conceptId,
-      occ.rootConceptId,
-      occ.about,
-      occ.aboutConceptId,
-      occ.partId,
-      occ.subjectId,
-      occ.snapshotId,
-      occ.snapshotDocId,
-      occ.parentRef,
-      occ.nodeId,
-      occ.entityId,
-      occ.factId,
-      occ.targetId,
-    ]);
-
-  const isEdgeBlocked = (edge) => isProhibitedOntologyItem(edge)
-    || hasAnyBlockedOntologyRef(blockedIds, [
-      edge.id,
-      edge.from,
-      edge.to,
-      edge.fromRef,
-      edge.toRef,
-      edge.source,
-      edge.target,
-      edge.sourceId,
-      edge.targetId,
-      edge.sourceRef,
-      edge.targetRef,
-      edge.declaredBy,
-      edge.snapshotId,
-      edge.snapshotDocId,
-      edge.conceptId,
-      edge.subjectId,
-      edge.about,
-      edge.aboutConceptId,
-      edge.partId,
-      edge.nodeId,
-      edge.entityId,
-      edge.factId,
-      edge.refId,
-    ]);
-
-  // 3. Bounded fixpoint cascade loop over nodes, facts, snapshots, top-level occurrences, AND nested
-  //    snapshot.occurrences / node.occurrences so reverse-ordered and multi-hop dependencies are caught cleanly.
-  for (let pass = 0; pass < MAX_ONTOLOGY_CASCADE_PASSES && blockedIds.size > 0; pass += 1) {
-    const before = blockedIds.size;
-    for (const node of rawNodes) {
-      if (!node || typeof node !== 'object') continue;
-      if (isNodeBlocked(node)) {
-        addOntologyIds(blockedIds, [node.id, node.factId, node.nodeId]);
-        if (isSnapshotDocNode(node)) {
-          addOntologyIds(blockedIds, [node.snapshotId, node.rootRef]);
-        }
-      }
+  for (const id of blockedIds) {
+    for (const record of dependents.get(id) ?? []) {
+      if (blocked.has(record.item)) continue;
+      blocked.add(record.item);
+      addOntologyIds(blockedIds, record.ids);
     }
-    for (const fact of rawFacts) {
-      if (!fact || typeof fact !== 'object') continue;
-      if (isNodeBlocked(fact)) {
-        addOntologyIds(blockedIds, [fact.id, fact.factId, fact.nodeId]);
-      }
-    }
-    for (const snap of rawSnapshots) {
-      if (!snap || typeof snap !== 'object') continue;
-      if (isSnapshotBlocked(snap)) {
-        addOntologyIds(blockedIds, [snap.snapshotId, snap.id, snap.documentId, snap.rootRef]);
-      }
-    }
-    for (const occ of allOccurrences) {
-      if (!occ || typeof occ !== 'object') continue;
-      if (isOccurrenceBlocked(occ)) {
-        addOntologyIds(blockedIds, [occ.refId, occ.id]);
-      }
-    }
-    if (blockedIds.size === before) break;
   }
 
   // 4. Nested relation & container sanitizers (always cloning cleanly without mutating caller input).
@@ -1232,7 +1391,7 @@ function filterOntologyPayload(raw) {
         kept.push(edge);
         continue;
       }
-      if (isEdgeBlocked(edge)) {
+      if (blocked.has(edge)) {
         strippedCount += 1;
         continue;
       }
@@ -1241,127 +1400,75 @@ function filterOntologyPayload(raw) {
     return kept;
   };
 
-  const sanitizeRelationsValue = (relations) => {
-    if (Array.isArray(relations)) {
-      const kept = [];
-      for (const entry of relations) {
-        if (typeof entry === 'string') {
-          if (blockedIds.has(entry.trim())) {
-            strippedCount += 1;
-            continue;
-          }
-          kept.push(entry);
-        } else if (entry && typeof entry === 'object') {
-          if (isEdgeBlocked(entry)) {
-            strippedCount += 1;
-            continue;
-          }
-          kept.push(entry);
-        } else {
-          kept.push(entry);
-        }
+  const drop = Symbol();
+  let relationVisits = 0;
+  const remove = () => {
+    strippedCount += 1;
+    return drop;
+  };
+  const sanitizeRelationsValue = (value, depth = 0) => {
+    if (depth > 48 || ++relationVisits > MAX_SANITIZE_VISITS) return remove();
+    if (value && typeof value === 'object' && utilTypes.isProxy(value)) return remove();
+    const text = unboxIfStringObject(value);
+    if (text !== null) return blockedIds.has(text.trim()) ? remove() : text;
+    if (!value || typeof value !== 'object') return value;
+    const array = Array.isArray(value);
+    if (!array && (blocked.has(value) || isProhibitedOntologyItem(value)
+      || (depth && hasAnyBlockedOntologyRef(blockedIds, edgeRefs.map((field) => value[field]))))) return remove();
+    const result = array ? [] : {};
+    let dropped = false;
+    for (const key of Object.keys(value)) {
+      if (relationVisits >= MAX_SANITIZE_VISITS) {
+        strippedCount += 1;
+        dropped = true;
+        break;
       }
-      return kept;
-    }
-    if (!relations || typeof relations !== 'object') return relations;
-    const outRel = {};
-    for (const [relKey, relVal] of Object.entries(relations)) {
-      if (relKey === '__proto__' || relKey === 'constructor' || relKey === 'prototype') continue;
-      if (blockedIds.has(relKey.trim())) {
+      if (['__proto__', 'constructor', 'prototype'].includes(key) || (!array && blockedIds.has(key.trim()))) {
+        dropped = true;
         strippedCount += 1;
         continue;
       }
-      if (typeof relVal === 'string') {
-        if (blockedIds.has(relVal.trim())) {
-          strippedCount += 1;
-          continue;
-        }
-        outRel[relKey] = relVal;
-      } else if (Array.isArray(relVal)) {
-        const nextArr = [];
-        let bucketPruned = 0;
-        for (const v of relVal) {
-          if (typeof v === 'string' && blockedIds.has(v.trim())) {
-            bucketPruned += 1;
-            continue;
-          }
-          if (v && typeof v === 'object' && isEdgeBlocked(v)) {
-            bucketPruned += 1;
-            continue;
-          }
-          nextArr.push(v);
-        }
-        strippedCount += bucketPruned;
-        if (nextArr.length > 0 || (relVal.length === 0 && bucketPruned === 0)) {
-          outRel[relKey] = nextArr;
-        }
-      } else if (relVal && typeof relVal === 'object') {
-        if (isEdgeBlocked(relVal)) {
-          strippedCount += 1;
-          continue;
-        }
-        const subEntries = Object.entries(relVal);
-        const subOut = {};
-        let subPruned = 0;
-        for (const [subKey, subVal] of subEntries) {
-          if (subKey === '__proto__' || subKey === 'constructor' || subKey === 'prototype') continue;
-          if (blockedIds.has(subKey.trim())) {
-            subPruned += 1;
-            continue;
-          }
-          if (typeof subVal === 'string' && blockedIds.has(subVal.trim())) {
-            subPruned += 1;
-            continue;
-          }
-          if (subVal && typeof subVal === 'object' && !Array.isArray(subVal) && isEdgeBlocked(subVal)) {
-            subPruned += 1;
-            continue;
-          }
-          if (Array.isArray(subVal)) {
-            const subArr = subVal.filter((el) => {
-              if (typeof el === 'string' && blockedIds.has(el.trim())) {
-                subPruned += 1;
-                return false;
-              }
-              if (el && typeof el === 'object' && isEdgeBlocked(el)) {
-                subPruned += 1;
-                return false;
-              }
-              return true;
-            });
-            if (subArr.length > 0 || subVal.length === 0) subOut[subKey] = subArr;
-            continue;
-          }
-          subOut[subKey] = subVal;
-        }
-        strippedCount += subPruned;
-        if (Object.keys(subOut).length > 0 || (subEntries.length === 0 && subPruned === 0)) {
-          outRel[relKey] = subOut;
-        }
-      } else {
-        outRel[relKey] = relVal;
-      }
+      const desc = Object.getOwnPropertyDescriptor(value, key);
+      if (!desc || !('value' in desc)) continue;
+      const clean = sanitizeRelationsValue(desc.value, depth + 1);
+      if (clean === drop) dropped = true;
+      else if (array) result.push(clean);
+      else result[key] = clean;
     }
-    return outRel;
+    return dropped && depth && !Object.keys(result).length ? drop : result;
   };
 
+  let containerVisits = 0;
   const sanitizeOntologyContainer = (item, nestedDepth = 0) => {
-    if (!item || typeof item !== 'object' || Array.isArray(item) || nestedDepth > 4) return item;
-    const hasNestedOccs = Array.isArray(item.occurrences);
-    const hasNestedRefs = Array.isArray(item.referenceEdges);
-    const hasNestedRels = item.relations !== null && typeof item.relations === 'object';
-    const hasNestedRelEdges = Array.isArray(item.relationEdges);
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return item;
+    if (nestedDepth > 48 || ++containerVisits > MAX_SANITIZE_VISITS) {
+      strippedCount += 1;
+      return '[TRUNCATED]';
+    }
+    const lists = readLists(item);
+    const hasNestedOccs = Array.isArray(lists.occurrences);
+    const hasNestedRefs = Array.isArray(lists.referenceEdges);
+    const hasNestedRels = lists.relations != null;
+    const hasNestedRelEdges = Array.isArray(lists.relationEdges);
     if (!hasNestedOccs && !hasNestedRefs && !hasNestedRels && !hasNestedRelEdges) return item;
 
-    const cloned = { ...item };
+    const cloned = Object.create(null);
+    for (const key of Object.keys(item)) {
+      const desc = Object.getOwnPropertyDescriptor(item, key);
+      if (desc && 'value' in desc) cloned[key] = desc.value;
+    }
     if (hasNestedOccs) {
       const keptOccs = [];
-      for (const occ of item.occurrences) {
+      for (const occ of lists.occurrences) {
         if (!occ || typeof occ !== 'object') {
           keptOccs.push(occ);
           continue;
         }
-        if (isOccurrenceBlocked(occ)) {
+        if (containerVisits >= MAX_SANITIZE_VISITS) {
+          strippedCount += 1;
+          break;
+        }
+        if (blocked.has(occ)) {
           strippedCount += 1;
           continue;
         }
@@ -1370,13 +1477,15 @@ function filterOntologyPayload(raw) {
       cloned.occurrences = keptOccs;
     }
     if (hasNestedRefs) {
-      cloned.referenceEdges = filterNestedEdgeList(item.referenceEdges);
+      cloned.referenceEdges = filterNestedEdgeList(lists.referenceEdges);
     }
     if (hasNestedRels) {
-      cloned.relations = sanitizeRelationsValue(item.relations);
+      const clean = sanitizeRelationsValue(lists.relations);
+      if (clean === drop) delete cloned.relations;
+      else cloned.relations = clean;
     }
     if (hasNestedRelEdges) {
-      cloned.relationEdges = filterNestedEdgeList(item.relationEdges);
+      cloned.relationEdges = filterNestedEdgeList(lists.relationEdges);
     }
     return cloned;
   };
@@ -1389,7 +1498,7 @@ function filterOntologyPayload(raw) {
         kept.push(item);
         continue;
       }
-      if (isNodeBlocked(item)) {
+      if (blocked.has(item)) {
         strippedCount += 1;
         continue;
       }
@@ -1398,67 +1507,47 @@ function filterOntologyPayload(raw) {
     return kept;
   };
 
-  const filteredNodes = Array.isArray(raw.nodes) ? filterEntityList(raw.nodes) : null;
-  const filteredFacts = Array.isArray(raw.facts) ? filterEntityList(raw.facts) : null;
-
-  let filteredSnapshots = null;
-  if (Array.isArray(raw.snapshots)) {
-    filteredSnapshots = [];
-    for (const snap of raw.snapshots) {
-      if (!snap || typeof snap !== 'object') {
-        filteredSnapshots.push(snap);
-        continue;
-      }
-      if (isSnapshotBlocked(snap)) {
-        strippedCount += 1;
-        continue;
-      }
-      filteredSnapshots.push(sanitizeOntologyContainer(snap));
-    }
-  }
-
-  let filteredOccurrences = null;
-  if (Array.isArray(raw.occurrences)) {
-    filteredOccurrences = [];
-    for (const occ of raw.occurrences) {
-      if (!occ || typeof occ !== 'object') {
-        filteredOccurrences.push(occ);
-        continue;
-      }
-      if (isOccurrenceBlocked(occ)) {
-        strippedCount += 1;
-        continue;
-      }
-      filteredOccurrences.push(sanitizeOntologyContainer(occ));
-    }
-  }
-
-  const filteredEdges = Array.isArray(raw.edges) ? filterNestedEdgeList(raw.edges) : null;
-  const filteredReferenceEdges = Array.isArray(raw.referenceEdges) ? filterNestedEdgeList(raw.referenceEdges) : null;
+  const filteredNodes = Array.isArray(rootLists.nodes) ? filterEntityList(rootLists.nodes) : null;
+  const filteredFacts = Array.isArray(rootLists.facts) ? filterEntityList(rootLists.facts) : null;
+  const filteredSnapshots = Array.isArray(rootLists.snapshots) ? filterEntityList(rootLists.snapshots) : null;
+  const filteredOccurrences = Array.isArray(rootLists.occurrences) ? filterEntityList(rootLists.occurrences) : null;
+  const filteredEdges = Array.isArray(rootLists.edges) ? filterNestedEdgeList(rootLists.edges) : null;
+  const filteredReferenceEdges = Array.isArray(rootLists.referenceEdges) ? filterNestedEdgeList(rootLists.referenceEdges) : null;
+  const filteredRelationEdges = Array.isArray(rootLists.relationEdges) ? filterNestedEdgeList(rootLists.relationEdges) : null;
 
   // 6. Construct output omitting membrainLog, prohibitions, tombstones, doNotRemember, forbidRules completely,
   //    and recomputing nodeCount / edgeCount if present on root.
   const out = {};
-  for (const [key, value] of Object.entries(raw)) {
-    const cleanKey = key.replace(CONTROL_CHAR_KEY_RE, '');
+  for (const [key, value] of rootEntries) {
+    const cleanKey = HAS_KEY_NOISE_RE.test(key) ? key.replace(PRIVATE_KEY_STRIP_RE, '').trim() : key;
     if (
       key === '__proto__' || key === 'constructor' || key === 'prototype'
       || cleanKey === '__proto__' || cleanKey === 'constructor' || cleanKey === 'prototype'
     ) continue;
-    const norm = cleanKey.toLowerCase().replace(/[_-]/g, '');
+    const norm = normalizeKeyCompact(key);
     if (ONTOLOGY_STRIPPED_ROOT_KEYS.has(norm)) {
-      if ((Array.isArray(value) && value.length > 0) || (isObjectRecord(value) && Object.keys(value).length > 0)) {
+      if (
+        (Array.isArray(value) && value.length > 0)
+        || (utilTypes.isMap(value) && (MAP_SIZE_GETTER ? MAP_SIZE_GETTER.call(value) : value.size) > 0)
+        || (utilTypes.isSet(value) && (SET_SIZE_GETTER ? SET_SIZE_GETTER.call(value) : value.size) > 0)
+        || (isObjectRecord(value) && Object.keys(value).length > 0)
+      ) {
         strippedCount += 1;
       }
       continue;
     }
     let nextVal = value;
+    if (key === 'relations') {
+      nextVal = sanitizeRelationsValue(value);
+      if (nextVal === drop) continue;
+    }
     if (key === 'nodes' && filteredNodes !== null) nextVal = filteredNodes;
     else if (key === 'facts' && filteredFacts !== null) nextVal = filteredFacts;
     else if (key === 'snapshots' && filteredSnapshots !== null) nextVal = filteredSnapshots;
     else if (key === 'occurrences' && filteredOccurrences !== null) nextVal = filteredOccurrences;
     else if (key === 'edges' && filteredEdges !== null) nextVal = filteredEdges;
     else if (key === 'referenceEdges' && filteredReferenceEdges !== null) nextVal = filteredReferenceEdges;
+    else if (key === 'relationEdges' && filteredRelationEdges !== null) nextVal = filteredRelationEdges;
     else if (key === 'nodeCount' && typeof value === 'number' && filteredNodes !== null) nextVal = filteredNodes.length;
     else if (key === 'edgeCount' && typeof value === 'number' && filteredEdges !== null) nextVal = filteredEdges.length;
     Object.defineProperty(out, key, {
@@ -1560,23 +1649,23 @@ function assertPrivateReceiptsFileSync(filePath) {
 
 function normalizePersistedReceipt(raw, sanitizeStr) {
   if (!isPlainObject(raw)) return null;
-  if (typeof raw.receiptId !== 'string' || !raw.receiptId.trim() || raw.receiptId.length > 96 || CONTROL_CHAR_KEY_RE.test(raw.receiptId)) {
+  if (typeof raw.receiptId !== 'string' || !raw.receiptId.trim() || raw.receiptId.length > 96 || HAS_CONTROL_CHAR_RE.test(raw.receiptId)) {
     return null;
   }
   const vpcId = typeof raw.vpcId === 'string' && (VPC_ID_PATTERN.test(raw.vpcId) || raw.vpcId === '<invalid>')
     ? raw.vpcId
     : null;
   if (!vpcId) return null;
-  const resourceHost = typeof raw.resourceHost === 'string' && raw.resourceHost.trim() && raw.resourceHost.length <= 96 && !CONTROL_CHAR_KEY_RE.test(raw.resourceHost)
+  const resourceHost = typeof raw.resourceHost === 'string' && raw.resourceHost.trim() && raw.resourceHost.length <= 96 && !HAS_CONTROL_CHAR_RE.test(raw.resourceHost)
     ? raw.resourceHost.trim()
     : null;
   if (!resourceHost) return null;
-  const tool = typeof raw.tool === 'string' && raw.tool.trim() && raw.tool.length <= 64 && !CONTROL_CHAR_KEY_RE.test(raw.tool)
+  const tool = typeof raw.tool === 'string' && raw.tool.trim() && raw.tool.length <= 64 && !HAS_CONTROL_CHAR_RE.test(raw.tool)
     ? raw.tool.trim()
     : null;
   if (!tool) return null;
   if (typeof raw.ok !== 'boolean') return null;
-  const code = typeof raw.code === 'string' && raw.code.trim() && raw.code.length <= 64 && !CONTROL_CHAR_KEY_RE.test(raw.code)
+  const code = typeof raw.code === 'string' && raw.code.trim() && raw.code.length <= 64 && !HAS_CONTROL_CHAR_RE.test(raw.code)
     ? raw.code.trim()
     : null;
   if (!code) return null;
@@ -1780,17 +1869,27 @@ export function createOwnerResourceBroker({
   }
 
   function persistReceiptRecord(receipt) {
-    if (!resolvedReceiptsPath) return;
+    if (!resolvedReceiptsPath) {
+      receipts.push(receipt);
+      if (receipts.length > MAX_AUDIT_RECEIPTS) {
+        receipts.splice(0, receipts.length - MAX_AUDIT_RECEIPTS);
+      }
+      return;
+    }
     const lineBuf = Buffer.from(`${JSON.stringify(receipt)}\n`, 'utf8');
     if (
       receiptsFileNeedsRepair
       || persistedLineCount + 1 >= RECEIPT_COMPACT_LINES
       || persistedByteSize + lineBuf.length >= RECEIPT_COMPACT_BYTES
     ) {
-      const compacted = compactReceiptsAtomicallySync(resolvedReceiptsPath, receipts);
-      if (receipts.length > compacted.lineCount) {
-        receipts.splice(0, receipts.length - compacted.lineCount);
-      }
+      const candidate = receipts.length >= MAX_AUDIT_RECEIPTS
+        ? [...receipts.slice(-(MAX_AUDIT_RECEIPTS - 1)), receipt]
+        : [...receipts, receipt];
+      const compacted = compactReceiptsAtomicallySync(resolvedReceiptsPath, candidate);
+      const retained = compacted.lineCount > 0
+        ? (candidate.length > compacted.lineCount ? candidate.slice(-compacted.lineCount) : candidate)
+        : [];
+      receipts.splice(0, receipts.length, ...retained);
       persistedLineCount = compacted.lineCount;
       persistedByteSize = compacted.byteSize;
       receiptsFileNeedsRepair = false;
@@ -1822,6 +1921,10 @@ export function createOwnerResourceBroker({
         try { fs.closeSync(fd); } catch {}
       }
     }
+    receipts.push(receipt);
+    if (receipts.length > MAX_AUDIT_RECEIPTS) {
+      receipts.splice(0, receipts.length - MAX_AUDIT_RECEIPTS);
+    }
   }
 
   function recordReceipt({
@@ -1851,6 +1954,15 @@ export function createOwnerResourceBroker({
     const safeResourceHost = cleanResourceHost || OWNER_HOST_ID;
     const safeTargetLabel = sanitizeReceiptTargetLabel(targetLabel, sanitizeStr);
     const safeBoardId = sanitizeReceiptBoardId(boardId);
+    const rawTs = clock();
+    const flooredTs = typeof rawTs === 'number' && Number.isFinite(rawTs) && rawTs >= 0
+      ? Math.floor(rawTs)
+      : Number.NaN;
+    const safeTs = Number.isSafeInteger(rawTs) && rawTs >= 0
+      ? (rawTs === 0 ? 0 : rawTs)
+      : (Number.isSafeInteger(flooredTs) && flooredTs >= 0
+        ? (flooredTs === 0 ? 0 : flooredTs)
+        : Math.max(0, Math.floor(Date.now())));
     const receipt = Object.freeze({
       receiptId: `rcpt-${randomUUID()}`,
       vpcId: safeVpcId,
@@ -1860,14 +1972,10 @@ export function createOwnerResourceBroker({
       code: safeCode,
       bytesFed: Number.isSafeInteger(bytesFed) && bytesFed >= 0 ? bytesFed : 0,
       redacted: Boolean(redacted),
-      ts: clock(),
+      ts: safeTs,
       ...(safeTargetLabel ? { targetLabel: safeTargetLabel } : {}),
       ...(safeBoardId ? { boardId: safeBoardId } : {}),
     });
-    receipts.push(receipt);
-    if (receipts.length > MAX_AUDIT_RECEIPTS) {
-      receipts.splice(0, receipts.length - MAX_AUDIT_RECEIPTS);
-    }
     persistReceiptRecord(receipt);
     return receipt;
   }
@@ -1876,7 +1984,7 @@ export function createOwnerResourceBroker({
     if (!session || typeof requestedPath !== 'string' || !requestedPath.trim() || requestedPath.includes('\0')) {
       return false;
     }
-    if (hasRawTraversalSegment(requestedPath) || hasSensitivePathSegment(requestedPath)) {
+    if (hasRawTraversalSegment(requestedPath) || hasProtectedPathSegment(requestedPath)) {
       return false;
     }
     const rawRoots = Array.isArray(session.lease?.allowPaths) ? session.lease.allowPaths : [];
@@ -1938,7 +2046,7 @@ export function createOwnerResourceBroker({
       if (hasRawTraversalSegment(safeParams.path)) {
         return { targetLabel: '[path-traversal]', boardId };
       }
-      if (hasSensitivePathSegment(safeParams.path)) {
+      if (hasProtectedPathSegment(safeParams.path)) {
         return { targetLabel: '[sensitive-path]', boardId };
       }
       if (isRequestedPathWithinSessionRoots(session, safeParams.path)) {
@@ -1999,7 +2107,7 @@ export function createOwnerResourceBroker({
     if (hasRawTraversalSegment(requestedPath)) {
       return { ok: false, code: 'PATH_TRAVERSAL_BLOCKED', error: 'Path traversal (..) is blocked' };
     }
-    if (hasSensitivePathSegment(requestedPath)) {
+    if (hasProtectedPathSegment(requestedPath)) {
       return { ok: false, code: 'SENSITIVE_PATH_BLOCKED', error: 'Access to sensitive file or dotfile is blocked' };
     }
 
@@ -2039,8 +2147,14 @@ export function createOwnerResourceBroker({
     }
 
     const targetInput = resolvedTargetOverride ?? requestedPath;
-    if (hasRawTraversalSegment(targetInput)) {
+    if (typeof targetInput !== 'string' || !targetInput.trim()) {
+      return { ok: false, code: 'INVALID_PATH', error: 'params.path must be a non-empty string' };
+    }
+    if (targetInput.includes('\0') || hasRawTraversalSegment(targetInput)) {
       return { ok: false, code: 'PATH_TRAVERSAL_BLOCKED', error: 'Path traversal (..) is blocked' };
+    }
+    if (hasProtectedPathSegment(targetInput)) {
+      return { ok: false, code: 'SENSITIVE_PATH_BLOCKED', error: 'Access to sensitive file or dotfile is blocked' };
     }
     let candidatePath;
     if (path.isAbsolute(targetInput)) {
@@ -2080,7 +2194,7 @@ export function createOwnerResourceBroker({
           if (!canonicalRoots.some((root) => isPathWithinRoot(segReal, root))) {
             return { ok: false, code: 'SYMLINK_ESCAPE_BLOCKED', error: 'Symlink escapes leased allowed paths' };
           }
-          if (hasSensitivePathSegment(segReal)) {
+          if (hasProtectedPathSegment(segReal)) {
             return { ok: false, code: 'SENSITIVE_PATH_BLOCKED', error: 'Symlink targets sensitive file or dotfile' };
           }
         }
@@ -2095,7 +2209,7 @@ export function createOwnerResourceBroker({
       }
       if (err?.code === 'ENOENT') {
         const leafBase = path.basename(candidatePath);
-        const safeMissingLabel = leafBase && !isSensitiveSegment(leafBase) ? leafBase : '';
+        const safeMissingLabel = leafBase && !isProtectedSegment(leafBase) ? leafBase : '';
         return {
           ok: false,
           code: 'PATH_NOT_FOUND',
@@ -2125,7 +2239,7 @@ export function createOwnerResourceBroker({
     }
 
     // Re-check sensitive segment rules against the resolved realTarget (blocks symlink -> .env).
-    if (hasSensitivePathSegment(realTarget)) {
+    if (hasProtectedPathSegment(realTarget)) {
       return { ok: false, code: 'SENSITIVE_PATH_BLOCKED', error: 'Resolved path targets sensitive file or dotfile' };
     }
 
@@ -2157,6 +2271,9 @@ export function createOwnerResourceBroker({
           error: 'file_read requires a regular file',
           ...(resolved.relativePath !== '.' ? { targetLabel: resolved.relativePath } : {}),
         };
+      }
+      if (isProtectedFileName(path.basename(resolved.realTarget)) || isHardLinkToProtected(resolved.realTarget)) {
+        return { ok: false, code: 'SENSITIVE_PATH_BLOCKED', error: 'Access to sensitive file or dotfile is blocked' };
       }
       const toRead = Math.min(stat.size, effectiveMaxBytes);
       const buffer = Buffer.allocUnsafe(toRead);
@@ -2241,16 +2358,18 @@ export function createOwnerResourceBroker({
     const dirents = fs.readdirSync(resolved.realTarget, { withFileTypes: true })
       .sort((a, b) => a.name.localeCompare(b.name));
 
+    const safeRel = sanitizeStr(resolved.relativePath);
     const entries = [];
     let truncated = false;
-    let redacted = false;
-    let approxBytes = 128;
+    let redacted = safeRel.redacted;
+    let usedBytes = Buffer.byteLength(JSON.stringify({
+      relativePath: safeRel.text,
+      entries: [],
+      truncated: false,
+      maxBytes: effectiveMaxBytes,
+    }), 'utf8');
     for (const dirent of dirents) {
-      if (entries.length >= maxEntries) {
-        truncated = true;
-        break;
-      }
-      if (isSensitiveSegment(dirent.name)) {
+      if (isProtectedSegment(dirent.name)) {
         // Silently omit sensitive files so their existence is not leaked.
         continue;
       }
@@ -2264,7 +2383,7 @@ export function createOwnerResourceBroker({
       if (!resolved.canonicalRoots.some((root) => isPathWithinRoot(entryReal, root))) {
         continue;
       }
-      if (hasSensitivePathSegment(entryReal)) {
+      if (hasProtectedPathSegment(entryReal)) {
         continue;
       }
       let entryStat;
@@ -2274,24 +2393,27 @@ export function createOwnerResourceBroker({
         continue;
       }
       if (!entryStat.isFile() && !entryStat.isDirectory()) continue;
+      if (entryStat.isFile() && (isProtectedFileName(dirent.name) || isProtectedFileName(path.basename(entryReal)))) continue;
+      if (entries.length >= maxEntries) {
+        truncated = true;
+        break;
+      }
       const safeName = sanitizeStr(dirent.name);
-      if (safeName.redacted) redacted = true;
       const item = {
         name: safeName.text,
         kind: entryStat.isDirectory() ? 'directory' : 'file',
         size: entryStat.isFile() ? entryStat.size : null,
       };
-      const itemBytes = Buffer.byteLength(JSON.stringify(item), 'utf8') + 2;
-      if (approxBytes + itemBytes > effectiveMaxBytes) {
+      const itemBytes = Buffer.byteLength(JSON.stringify(item), 'utf8') + (entries.length > 0 ? 1 : 0);
+      if (usedBytes + itemBytes > effectiveMaxBytes) {
         truncated = true;
         break;
       }
-      approxBytes += itemBytes;
+      if (safeName.redacted) redacted = true;
+      usedBytes += itemBytes;
       entries.push(item);
     }
 
-    const safeRel = sanitizeStr(resolved.relativePath);
-    if (safeRel.redacted) redacted = true;
     const data = {
       relativePath: safeRel.text,
       entries,
@@ -2307,7 +2429,10 @@ export function createOwnerResourceBroker({
     if (!allowBoardIdSet.size) {
       return { ok: false, code: 'BOARD_NOT_PERMITTED', error: 'Lease permits no board IDs' };
     }
-    const requestedBoardId = params.boardId === undefined || params.boardId === null ? null : String(params.boardId).trim();
+    if (params.boardId !== undefined && params.boardId !== null && typeof params.boardId !== 'string') {
+      return { ok: false, code: 'BOARD_NOT_PERMITTED', error: 'params.boardId must be a string' };
+    }
+    const requestedBoardId = typeof params.boardId === 'string' ? params.boardId.trim() : null;
     if (tool === 'board_read' && !requestedBoardId) {
       return { ok: false, code: 'BOARD_ID_REQUIRED', error: 'board_read requires params.boardId' };
     }

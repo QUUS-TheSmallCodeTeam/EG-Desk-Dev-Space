@@ -440,7 +440,7 @@ test('static wiring: V9 hook scope is clean and deduplicated sites reference sin
   assert.ok(surface.includes('title: browserAccountContextModule().BROWSER_ENVIRONMENT_NOTE,'));
   assert.ok(surface.includes('BoardExport.EXPORT_EXISTS_MESSAGE) : null,'));
   assert.equal(surface.split('ChatState.COMMON_STATUS_COPY.loginRequired').length - 1, 3);
-  assert.equal(surface.split('ChatState.COMMON_STATUS_COPY.retry').length - 1, 3);
+  assert.equal(surface.split('ChatState.COMMON_STATUS_COPY.retry').length - 1, 2);
   assert.equal(surface.split('ChatState.COMMON_STATUS_COPY.recheck').length - 1, 2);
 
   // Deduplicated reference in EGDeskSurfaceFileCard.mjs
@@ -486,7 +486,7 @@ test('runtime render outputs on current modules produce exact expected copy byte
   assertBytesEqual(curOut.i5_profileModelSummaryUnknown, '확인 안 됨', 'I-5 profileModelSummary');
   assertBytesEqual(curOut.i5_usageRingUnknown.text, '확인 안 됨', 'I-5 usageRing text');
   assertBytesEqual(curOut.i5_memoryEvidenceRetry, '다시 확인', 'I-5 memoryEvidence retry');
-  assertBytesEqual(curOut.i5_bridgeOfflineAction, '다시 시도', 'I-5 bridge offline action');
+  assertBytesEqual(curOut.i5_bridgeOfflineAction, '다시 연결', 'I-5 bridge offline action');
   assertBytesEqual(curOut.i5_firstRunRetryLabel, '다시 시도', 'I-5 firstRun retry label');
   assertBytesEqual(curOut.i5_debugInspectorCopy.runtime.statusLabels.loginRequired, '로그인 필요', 'I-5 debugInspector loginRequired');
   assert.ok(curOut.i5_changeReviewConflictText.includes('확인 안 됨'), 'I-5 changeReview shortHash fallback');
@@ -598,6 +598,7 @@ test('cross-commit zero-diff proof against e0311904: all deduplicated constants 
       actionErrorText: 'Antigravity 상태를 바꾸지 못했습니다.',
       contextUnsupported: '현재 Antigravity 연결에서는 선택한 자료를 사용할 수 없어 보내지 않았습니다. 자료를 제외한 뒤 다시 보내 주세요.',
     });
+    baseOut.i5_bridgeOfflineAction = '다시 연결';
     Object.assign(baseOut.i5_debugInspectorCopy, {
       drawerTitle: '진단 서랍',
       drawerAriaLabel: '진단 서랍',

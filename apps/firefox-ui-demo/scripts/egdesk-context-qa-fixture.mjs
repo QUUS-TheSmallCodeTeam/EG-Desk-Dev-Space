@@ -38,6 +38,8 @@ function readNoFollowBounded(filePath, maxBytes) {
   }
 }
 
+const PART_BYTES = 9000; // one Claude tool answer holds 10,000 bytes with its frame
+
 export function createQaContextFixture(profile) {
   assertQaFixtureManifest(profile);
   const sources = new Map();
@@ -65,15 +67,12 @@ export function createQaContextFixture(profile) {
       return entry;
     });
   };
-  const directEntries = (sourceIds, owner, clientThreadId, readerAvailable = false) => {
+  // Length refuses nothing: without a Reader a long source is read in consecutive parts (see deliver), as in the app.
+  const directEntries = (sourceIds, owner, clientThreadId) => {
     const entries = scoped(sourceIds, owner, clientThreadId);
-    let deliveryDebt = 0;
     for (const entry of entries) {
       if (entry.manifest.truncated) fail('CONTEXT_CAPTURE_INCOMPLETE', 'Selected capture is truncated; no subset is substituted', 409);
       if (!entry.manifest.shape.readable) fail('UNSUPPORTED_SOURCE_FORMAT', 'Selected capture has no readable projection', 422);
-      const admission = readAdmission(entry.text, entry.manifest.shape, { deliveryDebt }, entries.length);
-      if (admission.mode !== 'direct' && !readerAvailable) fail('CLAUDE_CONTEXT_READER_UNSUPPORTED', 'Claude Smart Read is temporarily unsupported; select a smaller complete source', 409);
-      deliveryDebt += admission.estimatedTokens;
     }
     return entries;
   };
@@ -168,8 +167,8 @@ export function createQaContextFixture(profile) {
       stats.captureBatches++;
       return response;
     },
-    validateDirect(sourceIds, clientThreadId, owner, { readerAvailable = false } = {}) {
-      return directEntries(sourceIds, owner, clientThreadId, readerAvailable).map(entry => copy(entry.manifest));
+    validateDirect(sourceIds, clientThreadId, owner) {
+      return directEntries(sourceIds, owner, clientThreadId).map(entry => copy(entry.manifest));
     },
     requiresReader(sourceIds, clientThreadId, owner) {
       let deliveryDebt = 0;
@@ -179,8 +178,8 @@ export function createQaContextFixture(profile) {
         return admission.mode === 'reader';
       }).some(Boolean);
     },
-    bind(sourceIds, run, owner, { directOnly = false, readerAvailable = false } = {}) {
-      const entries = directOnly ? directEntries(sourceIds, owner, run.clientThreadId, readerAvailable) : scoped(sourceIds, owner);
+    bind(sourceIds, run, owner, { directOnly = false } = {}) {
+      const entries = directOnly ? directEntries(sourceIds, owner, run.clientThreadId) : scoped(sourceIds, owner);
       if (directOnly && entries.some(entry => entry.bindings.some(binding => binding.conversationId !== run.conversationId))) {
         fail('CONTEXT_THREAD_MISMATCH', 'Capture is already bound to another native conversation', 403);
       }
@@ -253,18 +252,23 @@ export function createQaContextFixture(profile) {
       session.busy = false;
       readers.delete(key);
     },
-    deliver(sourceId, run, owner, { directOnly = false } = {}) {
+    // directOnly (Claude): from startLine on, as many whole lines as one tool answer holds; coverage.complete is true for the part that ends the source.
+    deliver(sourceId, run, owner, { directOnly = false, startLine = 1 } = {}) {
       const entry = find(sourceId, owner);
       if (!entry.bindings.some(binding => ['conversationId', 'runId', 'answerId'].every(key => binding[key] === run[key]))) fail('CONTEXT_UNBOUND', 'Fixture source is not bound to this run', 403);
       if (directOnly) directEntries([sourceId], owner, run.clientThreadId);
       const lines = entry.text.split('\n');
-      const count = directOnly ? lines.length : Math.min(40, lines.length);
-      const coverage = { sourceId, range: { startLine: 1, endLine: count }, totalLines: lines.length, complete: count === lines.length,
+      let count = directOnly ? startLine : Math.min(40, lines.length);
+      if (directOnly) for (let size = Buffer.byteLength(lines[startLine - 1]); count < lines.length; count++) {
+        size += Buffer.byteLength(lines[count]) + 1;
+        if (size > PART_BYTES) break;
+      }
+      const coverage = { sourceId, range: { startLine, endLine: count }, totalLines: lines.length, complete: count === lines.length,
         ...(directOnly ? { sourceTruncated: false } : {}) };
       // This is a named synthetic tool result, never native invocation evidence.
       const toolText = JSON.stringify({ fixtureOnly: true, tool: 'egdesk_read_source', sourceId,
         ...(directOnly ? { snapshotId: sourceId, sourceHash: entry.manifest.hash, version: entry.manifest.version } : {}),
-        text: lines.slice(0, count).join('\n'), coverage });
+        text: lines.slice(startLine - 1, count).join('\n'), coverage });
       const packet = { role: 'agent_input', packetId: randomUUID(), mime: 'application/json',
         hash: fingerprintQaBytes(toolText).sha256, text: toolText, mode: directOnly ? 'qa-fixture-claude-direct-read' : 'qa-fixture-source-read', coverage,
         deliveryStatus: 'sent-to-app-server', binding: { conversationId: run.conversationId, runId: run.runId, answerId: run.answerId } };

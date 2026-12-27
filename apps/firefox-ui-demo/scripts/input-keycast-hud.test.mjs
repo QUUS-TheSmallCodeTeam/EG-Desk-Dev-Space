@@ -516,7 +516,7 @@ function keycastSettings() {
     querySelector: selector => group.children.find(r => selector === `[data-testid="${r.props.data.testid}"]`),
   };
   const env = { el, contentArea, DisplaySettings, activeTab: 'display', readDisplaySettings: () => DisplaySettings.DISPLAY_DEFAULTS,
-    displayChoiceGroup: () => null, contextSuggestSettingsSection: () => null, displayResetRow: () => null,
+    displayChoiceGroup: () => null, contextSuggestSettingsSection: () => null, keycastSaveWarning: () => '',
     displayFeedback: {}, readKeycastMode: () => mode, saveKeycastMode: id => { mode = id; } };
   new Function(...Object.keys(env), `${source}\nrenderDisplayTab();`)(...Object.values(env));
   return { get group() { return group; }, get focused() { return focused; }, get mode() { return mode; } };
@@ -718,7 +718,8 @@ for (const failure of ['throws', 'ignored']) {
     assert.equal(u.controller.getMode(), 'off');
     assert.equal(u.doc.activeElement, u.node('display-keycast-off'));
     assert.equal(u.node('display-theme-dark').props['aria-checked'], 'true');
-    assert.match(u.node('display-reset-note').children[0], /저장하지 못/);
+    assert.match(u.node('display-keycast-status').children[0], /저장하지 못/, 'the reason stands under the choice that did not hold');
+    assert.equal(u.node('display-keycast-status').props.hidden, null);
   });
 }
 
@@ -727,7 +728,8 @@ test('Keycast stops on failed clear, shows no false success, and can retry from 
   u.click('keycast-shortcuts');
   assert.equal(u.listeners.size, 10);
   const note = () => u.node('display-reset-note').children[0];
-  assert.match(note(), /키 입력 표시.*끔/);
+  assert.equal(u.node('display-reset'), undefined, 'the reset lives on 데이터와 초기화 only');
+  assert.equal(u.node('display-keycast-status').props.hidden, 'true');
   const clear = u.prefs.clearUserPref;
   u.prefs.clearUserPref = () => { throw Error('read only'); };
   u.show('data');
@@ -740,6 +742,16 @@ test('Keycast stops on failed clear, shows no false success, and can retry from 
   assert.equal(u.node('display-reset').props.disabled, null);
   u.show('display');
   assert.equal(u.node('display-keycast-off').props['aria-checked'], 'true');
+  assert.match(u.node('display-keycast-status').children[0], /다시 시작/);
+  u.prefs.clearUserPref = clear;
+  u.click('keycast-off');
+  assert.equal(u.store.size, 0, 'pressing 끔 again retries on 화면·입력');
+  assert.equal(u.node('display-keycast-status').props.hidden, 'true');
+  u.click('keycast-shortcuts');
+  u.prefs.clearUserPref = () => { throw Error('read only'); };
+  u.show('data');
+  u.click('reset');
+  assert.match(note(), /저장하지 못/);
   u.prefs.clearUserPref = clear;
   u.click('reset');
   assert.equal(u.store.size, 0);
@@ -747,7 +759,7 @@ test('Keycast stops on failed clear, shows no false success, and can retry from 
   assert.equal(u.node('display-reset-note').props.data.state, 'done');
 });
 
-for (const action of ['keycast-shortcuts', 'motion-reduce', 'reset', 'data']) {
+for (const action of ['keycast-shortcuts', 'motion-reduce', 'keycast-off', 'data']) {
   test(`Late suggestion response preserves current focus after ${action}`, async () => {
     const u = keycastLifecycle();
     u.click('keycast-shortcuts');
@@ -797,7 +809,8 @@ test('Keycast does not leave an explicit off preference enabled after a failed r
   u.click('keycast-shortcuts');
   assert.equal(u.listeners.size, 0);
   assert.equal(normalizeKeycastMode(u.store.get(InputKeycast.KEYCAST_PREF_KEY)), 'off');
-  assert.doesNotMatch(u.node('display-reset-note').children[0], /다시 시작/);
+  assert.match(u.node('display-keycast-status').children[0], /꺼짐으로 유지/);
+  assert.doesNotMatch(u.node('display-keycast-status').children[0], /다시 시작/);
 });
 
 test('Selecting the active preference twice preserves it, but an ignored clear always stops capture', () => {
@@ -811,6 +824,8 @@ test('Selecting the active preference twice preserves it, but an ignored clear a
   u.click('keycast-off');
   assert.equal(u.listeners.size, 0);
   assert.equal(u.doc.activeElement, u.node('display-keycast-off'));
+  assert.match(u.node('display-keycast-status').children[0], /다시 시작/);
+  u.show('data');
   assert.match(u.node('display-reset-note').children[0], /다시 시작/);
   assert.equal(u.node('display-reset').props.disabled, null);
 });

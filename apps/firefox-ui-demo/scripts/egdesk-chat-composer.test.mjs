@@ -7,6 +7,8 @@ import {
   applyMention, mentionKeyAction, ATTACHMENT_CHIP_REMOVE_GLYPH, formatAttachmentChipLabel, formatAttachmentChipTitle,
 } from '../overlay/resources/EGDeskChatComposer.sys.mjs';
 import { mentionSpans, threadAgentNames } from '../overlay/resources/EGDeskThreadRouting.sys.mjs';
+import * as ChatState from '../overlay/resources/EGDeskChatState.sys.mjs';
+import { boardDeliveryIntent } from '../overlay/resources/EGDeskBoardThread.sys.mjs';
 
 const board = { id: 'room-b', type: 'group', participants: ['나', '코덱스 어시스턴트', '디자인 리뷰어', 'Rio', '옛 멤버', 'Codex'],
   participantAgents: { '코덱스 어시스턴트': { profileId: 'helper' }, '디자인 리뷰어': { profileId: 'design' }, Rio: { profileId: 'rio' } } };
@@ -26,6 +28,8 @@ test('candidates: a Board Thread offers only routable linked names; a DM offers 
   assert.deepEqual(mentionNames({ ...board, participants: ['대표', 'Rio'] }, '대표'), ['Rio']);
   assert.deepEqual(mentionNames(board, '나', { profiles: [profiles[0], { ...profiles[2], lifecycle: 'archived' }] }), ['코덱스 어시스턴트']);
   assert.deepEqual(mentionNames({ ...board, engineId: 'claude' }), []);
+  assert.deepEqual(mentionNames(board, '나', { engineId: 'claude' }), [], 'no AI chosen for the room: the one its words go to');
+  assert.deepEqual(mentionNames(board, '나', { engineId: 'codex' }), mentionNames(board));
   assert.deepEqual(mentionNames({ ...board, participants: ['나', 'Codex', '옛 멤버'] }), []);
   assert.deepEqual(mentionNames({ ...board, participants: ['나', 'all', 'Rio'],
     participantAgents: { ...board.participantAgents, all: { profileId: 'design' } } }), ['Rio']);
@@ -184,15 +188,18 @@ class FakeNode {
   get textContent() { return this.text ?? this.children.map(child => child.textContent).join(''); }
 }
 
-function mentionHarness({ thread = board, value = '', memory = {} } = {}) {
+function mentionHarness({ thread = board, value = '', memory = {}, codex = null } = {}) {
   const document = { activeElement: null, createElement: tag => new FakeNode(tag, document), createTextNode: text => ({ textContent: text, text }) };
   const start = surfaceSource.indexOf('  function mountComposerMention(');
   const end = surfaceSource.indexOf('\n  }\n', start);
   assert.ok(start >= 0 && end > start, 'production @ list');
   const elStart = surfaceSource.indexOf('  function el(tag, props = {}, ...children) {');
   const elSource = surfaceSource.slice(elStart, surfaceSource.indexOf('\n  }\n', elStart) + 4);
-  const mount = vm.runInNewContext(`(function (document, ChatComposer, SELF_MEMBER, codexProfileCatalog) {\n${elSource}\n${surfaceSource.slice(start, end + 4)}\nreturn mountComposerMention; })`)(
-    document, { MENTION_LIST_LABEL, mentionNames, emptyMention, nextMention, moveMention, dismissMention, applyMention, mentionKeyAction }, '나', { status: 'ready', profiles });
+  // `codex`: the conversation state behind the screen, with the surface's own answer to which AI a word goes to.
+  const engineStart = surfaceSource.indexOf('  function chatSendEngineId(thread, codex) {');
+  const engineSource = codex ? `const state = { codex };\n${surfaceSource.slice(engineStart, surfaceSource.indexOf('\n  }\n', engineStart) + 4)}` : '';
+  const mount = vm.runInNewContext(`(function (document, ChatComposer, SELF_MEMBER, codexProfileCatalog, codex, ChatState) {\n${elSource}\n${engineSource}\n${surfaceSource.slice(start, end + 4)}\nreturn mountComposerMention; })`)(
+    document, { MENTION_LIST_LABEL, mentionNames, emptyMention, nextMention, moveMention, dismissMention, applyMention, mentionKeyAction }, '나', { status: 'ready', profiles }, codex, ChatState);
   const changes = [];
   const attach = (text = value) => {
     const input = new FakeNode('textarea', document);
@@ -206,6 +213,26 @@ function mentionHarness({ thread = board, value = '', memory = {} } = {}) {
   const rows = h => h.menu.children.map(row => [row.textContent, row.getAttribute('aria-selected')]);
   return { document, memory, changes, attach, type, rows };
 }
+
+test('screen: @ lists the names a word sent now would reach: a room with no AI chosen follows the one it would go to, as the send does', () => {
+  const engines = ['codex', 'claude', 'antigravity'].map(id => ({ id, status: 'ready', isLoggedIn: true, enabled: true }));
+  const names = ['코덱스 어시스턴트', '디자인 리뷰어', 'Rio'];
+  const listed = (thread, codex) => {
+    const h = mentionHarness({ thread, codex: { engines, chatCapabilities: [], ...codex } }), c = h.attach();
+    if (c.mention) h.type(c, '@');
+    return c.menu ? c.menu.children.map(row => row.children[0].textContent.slice(1)) : [];
+  };
+  const sent = (engine, claudeBoard) => boardDeliveryIntent(board, '@디자인 리뷰어 봐 줘', { engine, selfName: '나', claudeBoard }).ok;
+  for (const recentEngineId of ['codex', 'claude', 'antigravity']) {
+    const engine = ChatState.chatThreadEngineId(board, { recentEngineId, engines });
+    assert.equal(engine, recentEngineId, 'the room follows the AI used last');
+    assert.deepEqual(listed(board, { recentEngineId }), sent(engine, false) ? names : [], recentEngineId);
+  }
+  assert.deepEqual(listed(board, { recentEngineId: 'claude' }), [], 'nothing is offered that the send refuses');
+  assert.deepEqual(listed(board, { recentEngineId: 'claude', chatCapabilities: ['claude-board'] }), names);
+  assert.deepEqual(listed({ ...board, engineId: 'codex' }, { recentEngineId: 'claude' }), names, 'the AI chosen for the room wins');
+  assert.deepEqual(listed({ ...board, engineId: 'claude' }, { recentEngineId: 'codex' }), []);
+});
 
 test('screen: @ in a Board Thread lists the room; ↓ and Enter put the name in the draft without sending', () => {
   const h = mentionHarness(), c = h.attach();

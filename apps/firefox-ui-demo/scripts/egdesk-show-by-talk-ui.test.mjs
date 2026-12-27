@@ -15,6 +15,8 @@ const END = '  // EGD-DESIGN-V9-SHOWBYTALK-JS-END';
 const section = source.slice(source.indexOf(BEGIN), source.indexOf(END));
 const decl = name => { const start = section.indexOf(`  function ${name}(`); assert.ok(start >= 0, `found: ${name}`); return section.slice(start, section.indexOf('\n  }', start) + 4); };
 
+const chatCards = ['chatCardsOnDesk', 'chatCardRoom', 'chatCardShowing', 'chatCardIdOf'].map(name => { const start = source.indexOf(`  function ${name}(`); assert.ok(start >= 0, `found: ${name}`); return source.slice(start, source.indexOf('\n  }', start) + 4); }).join('\n');
+
 function card(id, classes, box) {
   const writes = [];
   const style = new Proxy({ left: `${box.x}px`, top: `${box.y}px`, width: `${box.width}px`, height: `${box.height}px`, zIndex: '3' }, {
@@ -34,8 +36,8 @@ function world({ look = true, panModifier = false, fullscreen = null } = {}) {
   const timers = [];
   const stateObj = { panTarget: Object.freeze({ x: 0, y: 0 }), zoomTarget: 1, panModifier, activeEntityId: 'near', codex: { chatCardEntityId: null }, setCanvasPanTarget: pan => pans.push(pan), setCanvasViewportTarget: () => assert.fail('the zoom is never moved') };
   const deps = {
-    ShowByTalk, SurfaceState, state: stateObj, TAG: 'x',
-    document: { getElementById: id => cards[id] || null, querySelectorAll: () => Object.values(cards) },
+    ShowByTalk, SurfaceState, state: stateObj, TAG: 'x', normalizeHudView: view => view,
+    document: { getElementById: id => cards[id] || null, querySelectorAll: selector => Object.values(cards).filter(node => selector !== '.egd-chat-card' || node.classList.contains('egd-chat-card')) },
     persistentEntityGeometry: node => ({ x: parseInt(node.style.left, 10), y: parseInt(node.style.top, 10), width: parseInt(node.style.width, 10), height: parseInt(node.style.height, 10), zIndex: 0 }),
     safeViewportRect: () => ({ left: 0, top: 0, right: 1000, bottom: 700 }),
     isCardFullscreen: node => node.id === fullscreen,
@@ -46,7 +48,7 @@ function world({ look = true, panModifier = false, fullscreen = null } = {}) {
     window: { setTimeout: (fn, ms) => { timers.push(ms); fn(); return 1; } },
   };
   const names = Object.keys(deps);
-  const api = new Function(...names, `let cardZ = 100;\n${['showByTalkCards', 'showByTalkPlan', 'applyShowByTalk'].map(decl).join('\n')}\nreturn { showByTalkCards, showByTalkPlan, applyShowByTalk, zOf: () => cardZ };`)(...names.map(name => deps[name]));
+  const api = new Function(...names, `let cardZ = 100;\n${chatCards}\n${['showByTalkCards', 'showByTalkPlan', 'applyShowByTalk'].map(decl).join('\n')}\nreturn { showByTalkCards, showByTalkPlan, applyShowByTalk, zOf: () => cardZ };`)(...names.map(name => deps[name]));
   return { cards, pans, rings, timers, state: stateObj, api };
 }
 const boxes = w => Object.fromEntries(Object.entries(w.cards).map(([id, node]) => [id, ['left', 'top', 'width', 'height'].map(key => node.style[key]).join('|')]));
@@ -102,6 +104,16 @@ test('the facts the screen sends are numbers-ready: id, kind, focus; never a nam
   const cards = w.api.showByTalkCards();
   assert.deepEqual(cards.map(c => [c.id, c.kind, c.focused, c.self]), [['near', 'memo', true, false], ['far', 'memo', false, false], ['huge', 'browser', false, false]]);
   assert.equal(JSON.stringify(cards).includes('title'), false);
+});
+
+test("'this conversation' is the card of the room that was asked, also when its answer ends while the person writes on another", () => {
+  const w = world(), chat = (id, room) => { w.cards[id] = Object.assign(card(id, ['egd-desk-window', 'egd-chat-card'], { x: 0, y: 0, width: 10, height: 10 }), { _chatRoom: { id: room, view: 'conversation' } }); };
+  chat('chat-a', 'a'); chat('chat-b', 'b');
+  Object.assign(w.state.codex, { chatCardEntityId: 'chat-b', activeThreadId: 'b', hudView: 'conversation' });
+  const self = room => w.api.showByTalkCards(room).filter(item => item.self).map(item => item.id);
+  assert.deepEqual([self('a'), self('b'), self('nowhere')], [['chat-a'], ['chat-b'], ['chat-b']]);
+  assert.match(source, /facts: boardMembershipTalkFacts\(activeThread\.id\) \}\)/, 'putting this conversation into a Board asks for the same card');
+  assert.match(source, /selfId: chatCardIdOf\(threadId\) \}\);\n  \} \/\/ \(EGDESK_BOARD_MEMBERSHIP_BY_TALK\)/);
 });
 
 test('the one allowed camera mover: this section writes no card place or size, no Board, no selection, no scroll; its camera call is the pan target only', () => {

@@ -44,6 +44,140 @@ test('a small card (38% zoom thumbnail) sleeps; coming back large wakes it after
   assert.equal(h.cards.get('s').awake, true)
 })
 
+test('a sleeping card given another size gets one new picture, after the size has come to rest and the card is in view', async () => {
+  let t = 1000, r = rectAt(100, 100, 430, 232), size = '800x430'
+  const pictures = [], stale = []
+  const card = { id: 'c', rect: () => r, size: () => size, excluded: () => false, setAwake: () => {},
+    prepareSleep: async () => { pictures.push(size); return { framed: true } },
+    refreshFrame: async () => { if (size !== pictures.at(-1)) stale.push(size); return { framed: true } } }
+  const sleeper = Sleep.createCardSleeper({ cards: () => [card], viewport: () => VP, now: () => t })
+  const advance = async (ms) => { for (let i = 0; i < ms; i += Sleep.TICK_MS) { t += Sleep.TICK_MS; sleeper.tick(); await flush() } }
+  await advance(3000)
+  assert.deepEqual(pictures, ['800x430'])
+  for (let h = 440; h <= 600; h += 20) { size = `800x${h}`; r = rectAt(100, 100, 430, h * 0.54); await advance(Sleep.TICK_MS) }
+  assert.equal(sleeper.isAsleep('c'), true, 'nothing while the size still changes')
+  await advance(Sleep.TICK_MS)
+  assert.equal(sleeper.isAsleep('c'), false, 'at rest: the page wakes, to be laid out at the new size')
+  await advance(6000)
+  assert.equal(sleeper.isAsleep('c'), true)
+  assert.deepEqual(pictures, ['800x430', '800x600'], 'one new picture')
+  r = rectAt(3000, 100, 430, 232); size = '800x430'; await advance(6000)
+  assert.equal(pictures.length, 2, 'out of view it waits')
+  r = rectAt(100, 100, 430, 232); await advance(6000)
+  assert.deepEqual(pictures.slice(2), ['800x430'], 'in view again: once')
+  r = rectAt(100, 100, 344, 186); await advance(6000)
+  assert.equal(pictures.length, 3, 'the zoom does not change the size of the page')
+  assert.deepEqual(stale, [], 'no picture of the old shape meanwhile')
+})
+
+function sizedCards(count, sizeOf) {
+  let t = 1000
+  const cards = Array.from({ length: count }, (_, i) => {
+    const c = { id: `c${i}`, size: '800x430', asleep: false, ex: false, pictures: 0, wakes: 0, r: rectAt(100, 100, 300, 200) }
+    c.entry = { id: c.id, rect: () => c.r, size: () => (sizeOf ? sizeOf(c) : c.size), excluded: () => c.ex,
+      setAwake: (awake) => { c.asleep = !awake; if (awake) c.wakes += 1 }, prepareSleep: async () => { c.pictures += 1; return { framed: true } } }
+    return c
+  })
+  const sleeper = Sleep.createCardSleeper({ cards: () => cards.map(c => c.entry), viewport: () => VP, now: () => t })
+  const advance = async (ms, each) => { for (let i = 0; i < ms; i += Sleep.TICK_MS) { t += Sleep.TICK_MS; sleeper.tick(); await flush(); each?.() } }
+  return { cards, advance }
+}
+
+test('twelve sleeping cards given another size at once wake a few at a time, each once; one that stays awake holds nobody up', async () => {
+  const { cards, advance } = sizedCards(12)
+  await advance(3000)
+  assert.ok(cards.every(c => c.asleep))
+  for (const c of cards) c.size = '800x600'
+  let most = 0
+  const count = () => { most = Math.max(most, cards.filter(c => !c.asleep).length) }
+  await advance(20000, count)
+  assert.ok(most > 0 && most <= 3, `${most} awake at once`)
+  assert.ok(cards.every(c => c.asleep))
+  assert.deepEqual(cards.map(c => [c.wakes, c.pictures]), cards.map(() => [1, 2]))
+  for (const c of cards) c.size = '800x500'
+  await advance(1000)
+  const woken = cards.filter(c => !c.asleep)
+  assert.equal(woken.length, 3)
+  woken[0].ex = true; woken[1].r = rectAt(0, 0, 1200, 800); woken[2].r = rectAt(0, 0, 1200, 800) // taken in use, and grown large
+  await advance(20000)
+  assert.deepEqual(cards.filter(c => !c.asleep), woken)
+  assert.ok(cards.every(c => woken.includes(c) || c.pictures === 3))
+})
+
+test('a card whose size differs between awake and asleep wakes once for it, and again for a really new size', async () => {
+  let extra = 40
+  const { cards: [c], advance } = sizedCards(1, card => `800x${430 + (card.asleep ? extra : 0)}`)
+  await advance(60000)
+  assert.equal(c.wakes, 1)
+  assert.equal(c.asleep, true)
+  extra = 90; await advance(60000)
+  assert.equal(c.wakes, 2)
+  // The same size, given again after the person has used the card, counts again.
+  c.ex = true; await advance(500); c.ex = false; await advance(60000)
+  assert.equal(c.wakes, 4)
+})
+
+test('a size taken back while the card was awake for it, then given again, still gets its new picture', async () => {
+  const { cards: [c], advance } = sizedCards(1)
+  await advance(3000)
+  c.size = '800x600'; await advance(1000)
+  assert.equal(c.asleep, false, 'awake for the new size')
+  c.size = '800x430'; await advance(6000)
+  assert.equal(c.asleep, true, 'undone: asleep at the old size')
+  const pictures = c.pictures
+  c.size = '800x600'; await advance(6000)
+  assert.deepEqual([c.asleep, c.pictures], [true, pictures + 1])
+})
+
+test('three cards whose picture never comes give up their turn, stay awake as they are, and are not asked over and over', async () => {
+  const { cards, advance } = sizedCards(8)
+  await advance(3000)
+  assert.ok(cards.every(c => c.asleep))
+  const stuck = cards.slice(0, 3), answers = []
+  for (const c of stuck) c.entry.prepareSleep = () => { c.pictures += 1; return new Promise(resolve => answers.push(resolve)) }
+  for (const c of cards) c.size = '800x600'
+  await advance(30000)
+  assert.deepEqual(cards.slice(3).map(c => [c.asleep, c.wakes, c.pictures]), cards.slice(3).map(() => [true, 1, 2]))
+  assert.deepEqual(stuck.map(c => [c.asleep, c.pictures]), stuck.map(() => [false, 2]))
+  // A picture that comes after all, and is still wanted, lets the card rest.
+  for (const answer of answers) answer({ framed: true })
+  await flush(); await advance(500)
+  assert.ok(stuck.every(c => c.asleep))
+})
+
+test('a picture that comes late never replaces a newer one', async () => {
+  const doc = { createElementNS: () => ({ style: {}, setAttribute() {}, getContext: () => ({ drawImage() {} }), remove() { this.gone = true } }) }
+  const closed = [], shots = []
+  const browser = { clientWidth: 800, clientHeight: 600, offsetWidth: 800, offsetHeight: 600, offsetLeft: 0, offsetTop: 0, ownerDocument: doc, parentNode: { appendChild() {} },
+    docShellIsActive: true, renderLayers: true, getBoundingClientRect: () => rectAt(100, 100, 300, 200),
+    browsingContext: { currentWindowGlobal: { drawSnapshot: () => new Promise(resolve => { const name = shots.length; shots.push(() => resolve({ name, width: 300, height: 225, close() { closed.push(name) } })) }) } } }
+  let t = 1000, ex = false
+  const sleeper = Sleep.createCardSleeper({ viewport: () => VP, now: () => t, cards: () => [{ id: 'c', rect: () => rectAt(100, 100, 300, 200), size: () => '800x600', excluded: () => ex,
+    prepareSleep: wanted => Sleep.sleepBrowserWithFrame(browser, { wanted }), setAwake: awake => Sleep.setBrowserAwake(browser, awake) }] })
+  const run = async (ms) => { for (let i = 0; i < ms; i += Sleep.TICK_MS) { t += Sleep.TICK_MS; sleeper.tick(); await flush() } }
+  await run(3000); assert.equal(shots.length, 1)      // asked, no answer
+  ex = true; await run(500); ex = false; await run(3000) // used meanwhile, asked again
+  assert.equal(shots.length, 2)
+  shots[1](); await new Promise(resolve => setTimeout(resolve)); await run(500)
+  const newer = browser._egdSleepFrame
+  assert.ok(newer && sleeper.isAsleep('c'))
+  shots[0](); await new Promise(resolve => setTimeout(resolve)); await run(500)
+  assert.equal(browser._egdSleepFrame, newer)
+  assert.ok(!newer.gone && sleeper.isAsleep('c') && browser.docShellIsActive === false)
+  assert.ok(closed.includes(0)) // the late one is let go of
+})
+
+test('a sharper picture that never comes does not keep the card from asking again after it was awake', async () => {
+  const { cards: [c], advance } = sizedCards(1)
+  let asked = 0; const answers = []
+  c.entry.refreshFrame = () => { asked += 1; return new Promise(resolve => answers.push(resolve)) }
+  await advance(5000); assert.equal(asked, 1)
+  c.ex = true; await advance(500); c.ex = false; await advance(5000)
+  assert.equal(asked, 2)
+  answers[0]({ framed: true }); await advance(2000) // the old answer says nothing about the new one
+  assert.equal(asked, 2)
+})
+
 test('hysteresis: a size between sleep and wake limits changes nothing; a brief shrink never sleeps', () => {
   const h = harness({ a: rectAt(0, 0, 600, 380) })
   h.advance(5000)
@@ -149,6 +283,24 @@ test('snapshot: scaled to the on-screen size, shown over the page, removed after
   assert.equal(b._egdSleepFrame, null); assert.equal(canvas.removed, true); assert.equal(canvas.width, 0)
 })
 
+test('snapshot: a card that is not a whole number of px tall is shown px for px, with no bare strip at its foot', async () => {
+  // The card a new desk opens with at 100%: the page is 598 x 331.8 px on screen and its snapshot 598 x 331.
+  let onScreenW = 598
+  const b = fakeBrowser({ cw: 1440, ch: 799, drawSnapshot: async (_rect, s) => ({ width: Math.floor(1440 * s + 1e-6), height: Math.floor(799 * s + 1e-6), close() {} }) })
+  b.getBoundingClientRect = () => ({ width: onScreenW, height: onScreenW * 799 / 1440 })
+  const shown = () => { const style = b._egdSleepFrame.style, px = name => Number(style[name]?.replace('px', '') ?? new RegExp(`${name}:([\\d.]+)px`).exec(style.cssText)[1]); return { width: px('width'), height: px('height') } }
+  const exact = () => {
+    const scale = onScreenW / 1440, canvas = b._egdSleepFrame, { width, height } = shown()
+    assert.ok(Math.abs(width * scale - canvas.width) < 1e-6 && Math.abs(height * scale - canvas.height) < 1e-6, `${width * scale} x ${height * scale} px for ${canvas.width} x ${canvas.height}`)
+    assert.ok(canvas.height >= 799 * scale - 0.02 && canvas.height < 799 * scale + 1, 'covers the page and no more than its last px')
+  }
+  assert.equal((await Sleep.sleepBrowserWithFrame(b, { dpr: 1 })).framed, true)
+  exact()
+  onScreenW = 700.4
+  assert.deepEqual(await Sleep.refreshSleepFrame(b, { dpr: 1 }), { framed: true })
+  exact()
+})
+
 test('snapshot: small card gets a small bitmap; huge card is capped by the pixel budget', async () => {
   const calls = []
   const small = fakeBrowser({ drawSnapshot: async (r, s) => { calls.push(s); return { width: 450, height: 300, close() {} } }, onScreenW: 450 })
@@ -190,7 +342,7 @@ test('sleep waits for the snapshot; woken or closed meanwhile cancels it; onForg
 })
 
 test('L48 wiring: frame helpers, effective zoom, frame release on close, diagnostics hook', () => {
-  assert.match(js, /prepareSleep: \(\) => CardSleep\.sleepBrowserWithFrame/)
+  assert.match(js, /prepareSleep: wanted => CardSleep\.sleepBrowserWithFrame\(browser, \{ \.\.\.frameOptions\(\), wanted \}\)/)
   assert.match(js, /wakeBrowserWithFrame\(browser\)/)
   assert.match(js, /onForget: \(id\)/)
   assert.match(js, /state\.cardSleepReport = \(\) => cardSleepReport\(\)/)

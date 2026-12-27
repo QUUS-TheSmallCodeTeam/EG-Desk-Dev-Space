@@ -85,6 +85,23 @@
       }
     }
     /* EGD-DESIGN-V9-VISQAFIX-FRAME-END */
+
+    /* EGD-DESIGN-V9-R1222-POLISH-FRAME-BEGIN what the card says is in the desk's own letters; only what the shell prints is monospaced. */
+    :root.egd-design-virtual #status-overlay { font-family: system-ui, sans-serif; }
+    /* The state on the right stands as far from the edge as the shell name on the left. */
+    :root.egd-design-virtual #terminal-toolbar { padding-inline-end: 14px; }
+    /* A box in the middle looked like the button. The words stand on the terminal's own ground, which still covers whatever was printed behind them. */
+    @media not ((prefers-contrast: more) or (forced-colors: active)) {
+      :root.egd-design-virtual #status-overlay {
+        border-color: transparent;
+        background: var(--egd-terminal-bg);
+        box-shadow: 0 0 12px 8px var(--egd-terminal-bg);
+      }
+    }
+    /* Before anything runs the button is all there is to press on a dark empty sheet, so it looks like one. */
+    :root.egd-design-virtual #terminal-shell-start[data-alone]:not(:hover) { background: var(--egd-terminal-control); border-color: var(--egd-terminal-control-line); }
+    :root.egd-design-virtual #terminal-shell-start[data-alone] { color: var(--egd-terminal-ink); padding-inline: 12px; }
+    /* EGD-DESIGN-V9-R1222-POLISH-FRAME-END */
   </style>
 </head>
 <body>

@@ -1,6 +1,7 @@
 import { PAGE_TOOLS_FLAG, createPageToolsProvider, pageToolsEnabled } from './egdesk-page-tools.mjs'
 import { pageTextOn } from './egdesk-browser-reflex.mjs'
 import { createProcedureTools, procedureToolsEnabled } from './egdesk-browser-procedure-tools.mjs'
+import { procedureAutoOn } from './egdesk-browser-procedure-auto-store.mjs'
 import { BROWSER_TASK_TOOL_FLAG, browserTaskToolEnabled, createBrowserTaskTool } from './egdesk-browser-task-tool.mjs'
 
 // L8 u1: the bridge's wiring of the page tools (helper/egdesk-page-tools.mjs). Developer flag EGDESK_PAGE_TOOLS=on, default off: without it this returns null and the bridge
@@ -42,6 +43,7 @@ export function createPageToolsWiring(options = {}) {
     onStep: reportStep,
     storeOf: () => { try { return pageProvider?.runtime?.browserTasks?.() ?? null } catch { return null } },
     pageText: pageTextOn(env),
+    procedures, procedureAuto: () => procedureAutoOn(env), // flag EGDESK_BROWSER_PROCEDURE_AUTO: a saved procedure of the site first; off, the procedures are never read
   }) : null
   // round g: the browser procedure tools (EGDESK_BROWSER_PROCEDURES=on and the procedure service host injected as `procedures`, an object or a getter); none otherwise
   // The host is read lazily (the bridge builds the service after this wiring): the tools exist once it is present.

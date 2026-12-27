@@ -84,6 +84,20 @@ test('timeouts: a soft notice, then the hard limit sends SIGTERM to the group an
   assert.deepEqual(g.spawned[0].killed, [], 'no kill after it ended')
 })
 
+test('a command that could not be started says so, with the reason; an error of a running one does not', async () => {
+  const f = fakes()
+  const runner = createCommandRunner({ spawn: f.spawn, env: BRIDGE_ENV, setTimer: f.setTimer, clearTimer: f.clearTimer, now: f.now })
+  const never = runner({ command: 'ls', cwd: '/work/gone' })
+  f.spawned[0].pid = undefined
+  f.spawned[0].emit('error', Object.assign(new Error('spawn /bin/sh ENOENT'), { code: 'ENOENT' }))
+  f.spawned[0].emit('close', -2, null)
+  const result = await never
+  assert.deepEqual([result.started, result.code, result.exitCode, result.stdout], [false, 'ENOENT', null, ''])
+  const begun = runner({ command: 'ls', cwd: '/work' })
+  f.spawned[1].emit('error', Object.assign(new Error('kill EPERM'), { code: 'EPERM' }))
+  assert.equal((await begun).started, undefined)
+})
+
 test('the executor with the real runner: facts carry exit code and duration; a risky command never reaches spawn', async () => {
   const f = fakes()
   const runner = createCommandRunner({ spawn: f.spawn, env: BRIDGE_ENV, setTimer: f.setTimer, clearTimer: f.clearTimer, now: f.now })

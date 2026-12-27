@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { accessSync, constants } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { types } from 'node:util';
@@ -294,8 +295,11 @@ export function createEGDeskNativeCreateOnlyAdapter(options = {}) {
   if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > MAX_TIMEOUT_MS) {
     throw new RangeError(`timeoutMs must be between 1 and ${MAX_TIMEOUT_MS}`);
   }
+  // A fresh checkout has no compiled tool. Say so, so the card does not offer a save that can only fail.
+  let capability = 'descriptor-relative-create-only';
+  try { accessSync(executable, constants.X_OK); } catch { capability = 'unavailable'; }
   return {
-    capability: 'descriptor-relative-create-only',
+    capability,
     createFile(args) {
       return execute(executable, timeoutMs, validateArgs(args));
     },

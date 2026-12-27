@@ -14,7 +14,6 @@ import { runUiFlow, chrome, loopbackJson, newQaThread, selectQaThread, sendFromC
   replaceComposerText, visible, waitUntil, openChat, chatShellUsable } from './egdesk-qa-ui-flow.mjs';
 
 export const CLAUDE_CONTEXT_ERROR = '현재 Claude 연결에서는 선택한 자료를 사용할 수 없어 보내지 않았습니다. 자료를 제외한 뒤 다시 보내 주세요.';
-export const CLAUDE_READER_ERROR = '현재 Claude 연결에서는 이 자료의 자동 부분 읽기를 지원하지 않아 보내지 않았습니다. 더 작은 완전한 자료를 선택하거나 Codex 대화에서 다시 시도해 주세요. 초안과 선택 자료는 유지됩니다.';
 const PANEL = '#egd-codex-activity-panel';
 const INPUT_PANEL = '#egd-codex-input-panel';
 const ENGINE_PICKER = '[data-testid="chat-engine-panel"][role="dialog"][aria-label="AI 엔진 설정"]';
@@ -98,7 +97,8 @@ export function assertClaudeQuestionUi(input, card) {
     assert.equal(options.length, question.options.length);
     for (const [index, option] of options.entries()) {
       assert.equal(option.optionIndex, String(index));
-      assert.equal(option.type, question.multiSelect ? 'checkbox' : 'radio');
+      assert.equal(option.type, 'button');
+      assert.equal(option.checked, false);
       assert.equal(option.disabled, false);
       assert.ok(card.text.includes(question.options[index].label) && card.text.includes(question.options[index].description));
     }
@@ -230,25 +230,6 @@ export function assertClaudeContextBlocked(before, after, beforeFixture, afterFi
   assertNoAutomaticRequests(beforeFixture, afterFixture);
 }
 
-export function assertClaudeReaderBlocked(before, after, beforeFixture, afterFixture, { message = CLAUDE_READER_ERROR, code = 'CLAUDE_CONTEXT_READER_UNSUPPORTED' } = {}) {
-  assertContextDraftPreserved(before, after, message);
-  for (const key of ['sends', 'resumes', 'interrupts', 'approvals', 'userInputs', 'authWrites', 'blockedContexts']) {
-    assert.deepEqual(afterFixture.observed[key], beforeFixture.observed[key], `Rejected source cannot cause ${key}`);
-  }
-  assert.equal(afterFixture.runs.length, beforeFixture.runs.length);
-  assert.deepEqual(afterFixture.context.deliveries, beforeFixture.context.deliveries);
-  assert.deepEqual(afterFixture.context.inspectorReads, beforeFixture.context.inspectorReads);
-  assert.equal(afterFixture.context.captureBatches, beforeFixture.context.captureBatches + 1);
-  assert.equal(afterFixture.context.fileCaptureOperations, beforeFixture.context.fileCaptureOperations + 1);
-  assert.deepEqual(afterFixture.observed.captures.slice(0, -1), beforeFixture.observed.captures);
-  const attempt = afterFixture.observed.captures.at(-1);
-  assertClaudeContextRoute(attempt.request, before.thread);
-  assert.equal(attempt.request.attachments.length, 1);
-  assert.equal(attempt.request.attachments[0].sourceRef.path, before.thread.inputSources[0].sourceRef.path);
-  assert.deepEqual(afterFixture.observed.contextRefusals, [...beforeFixture.observed.contextRefusals,
-    { route: '/chat/send', code }]);
-}
-
 export function assertClaudeContextRoute(request, thread, { reader = false } = {}) {
   assert.equal(request.engineId, 'claude');
   assert.equal(request.engineProfileId, 'claude-default');
@@ -311,6 +292,28 @@ export function assertClaudeImmutablePacket(delivery, captured, run, originalTex
   assert.deepEqual(value, { fixtureOnly: true, tool: 'egdesk_read_source', sourceId: captured.sourceId,
     snapshotId: captured.sourceId, sourceHash: captured.hash, version: captured.version, text: originalText, coverage });
   assert.deepEqual(packet.coverage, coverage);
+}
+
+/** Without a Reader a long source is received as consecutive parts of the captured text; only the part that ends it says it is complete. */
+export function assertClaudeSourceParts(deliveries, captured, run, originalText) {
+  assert.ok(deliveries.length > 1, 'One tool answer does not hold a long source');
+  const lines = originalText.split('\n');
+  let next = 1;
+  for (const [index, delivery] of deliveries.entries()) {
+    const packet = delivery.packet, value = JSON.parse(packet.text);
+    assert.equal(delivery.fixtureOnly, true);
+    assert.equal(delivery.sourceId, captured.sourceId);
+    assert.equal(delivery.toolName, 'egdesk_read_source');
+    assert.equal(packet.mode, 'qa-fixture-claude-direct-read');
+    assert.deepEqual(packet.binding, { conversationId: run.conversationId, runId: run.runId, answerId: run.answerId });
+    assert.equal(value.sourceHash, captured.hash);
+    assert.ok(Buffer.byteLength(packet.text) <= 10000, 'A part fits in one tool answer');
+    assert.deepEqual(packet.coverage, { sourceId: captured.sourceId, range: { startLine: next, endLine: packet.coverage.range.endLine },
+      totalLines: lines.length, complete: index === deliveries.length - 1, sourceTruncated: false });
+    assert.equal(value.text, lines.slice(next - 1, packet.coverage.range.endLine).join('\n'));
+    next = packet.coverage.range.endLine + 1;
+  }
+  assert.equal(next, lines.length + 1, 'Nothing of the source is left out');
 }
 
 export function assertClaudeReaderDescriptor(descriptor, thread, reader) {
@@ -497,7 +500,7 @@ export const observeClaudeUi = harness => chrome(harness, () => {
       text: node.querySelector('.egd-codex-bubble-content')?.textContent || '', author: node.querySelector('.egd-codex-message-role')?.textContent || '' })),
     questions: nodes('#egd-codex-activity-panel [data-testid="chat-user-input"]').map(node => ({ id: node.dataset.userInputId,
       status: node.dataset.status, text: node.textContent, options: [...node.querySelectorAll('[data-testid="chat-user-input-option"]')].map(control => ({
-        questionId: control.dataset.questionId, optionIndex: control.dataset.optionIndex, type: control.type, checked: control.checked, disabled: control.disabled })) })),
+        questionId: control.dataset.questionId, optionIndex: control.dataset.optionIndex, type: control.type, checked: control.getAttribute('aria-pressed') === 'true', disabled: control.disabled })) })),
     rates: nodes('[data-testid="chat-run-rate-limit"]').map(node => ({ level: node.dataset.level, text: node.textContent })),
     contextActivities: nodes('[data-testid="chat-context-activity"]').map(node => ({ event: node.dataset.event, sourceId: node.dataset.sourceId, text: node.textContent })),
     alerts: nodes('.egd-codex-error[role="alert"]').map(node => node.textContent),
@@ -722,7 +725,8 @@ export async function runClaudeFixtureFlow(options, env = process.env) {
       assertSessionOffer(approval, run.fixtureApprovalOffer, offered);
       await openActivity(harness);
       const selector = `${approvalCard(approval.approvalId)} [data-testid="chat-approval-choice"]`;
-      const buttons = await visible(harness, selector);
+      // The session choice opens once what it would allow has been read.
+      const buttons = await waitUntil(() => visible(harness, selector), rows => rows.length && rows.every(row => !row.disabled));
       assert.deepEqual(buttons.map(row => row.dataset.decision).sort(), [...approval.choices].sort());
       assert.ok(buttons.every(row => !row.disabled));
       const before = await readFixture();
@@ -757,17 +761,17 @@ export async function runClaudeFixtureFlow(options, env = process.env) {
     ui = await waitUi(ui => ui.questions.some(card => card.id === input.userInputId), 'restored questions');
     assert.deepEqual(ui.runs.find(row => row.runId === questionsRun.runId)?.pendingUserInputs[0]?.questions, CLAUDE_FIXTURE_QUESTIONS);
     assertClaudeQuestionUi(input, ui.questions.find(card => card.id === input.userInputId));
-    check('room history snapshot preserves every question, option and multiSelect checkbox', true);
+    check('room history snapshot preserves every question, option and choices of several', true);
     await selectClaudeQuestionAnswers(harness, input);
     ui = await observeClaudeUi(harness);
     assert.deepEqual(ui.questions.find(card => card.id === input.userInputId).options.filter(row => row.checked)
       .map(row => [row.questionId, row.optionIndex]), [['q0', '0'], ['q0', '2'], ['q1', '1']]);
-    assert.equal((await readFixture()).observed.userInputs.length, 0, 'Checkbox selection cannot auto-submit');
+    assert.equal((await readFixture()).observed.userInputs.length, 0, 'Choices of several cannot auto-submit');
     await harness.click(`${inputCard(input.userInputId)} [data-testid="chat-user-input-submit"]`);
     const answered = await waitUntil(readFixture, state => state.observed.userInputs.length > 0);
     assert.equal(answered.observed.userInputs.length, 1);
     assertClaudeAnswers(answered.observed.userInputs[0], questionsRun, input);
-    check('native checkbox choices submit optionIndices [0,2], preserving the single-choice optionIndex', true);
+    check('choice buttons submit optionIndices [0,2], preserving the single-choice optionIndex', true);
     await capture('claude-checkbox-answer');
     await control(questionsRun.runId, 'userInput');
     await control(questionsRun.runId, 'run');
@@ -897,6 +901,22 @@ export async function runClaudeFixtureFlow(options, env = process.env) {
     assert.deepEqual(observeQaFixtureFile(options.profile, sourceFile), changedFile);
     check('room restore keeps Claude and the same immutable capture/receipt without recapture; not full-process restart proof', true);
 
+    // A large source while no Reader is ready: the draft goes out, the text comes in parts, no Reader starts.
+    const sendInParts = async (thread, label, text, picture) => {
+      const before = await readFixture(), run = await send(thread, 'CONTEXT', label);
+      const source = assertClaudeContextCapture(before, await readFixture(), thread, run, largeFile, text);
+      await waitUi(ui => ui.thread.inputSources.length === 0 && !ui.thread.sendError && !ui.composer, 'large source left with the message');
+      await contextControl(run.runId, 'read');
+      const read = await readFixture();
+      assertClaudeSourceParts(read.context.deliveries.slice(before.context.deliveries.length), source, run, text);
+      assert.equal(read.observed.events.some(row => row.runId === run.runId && row.event.startsWith('reader.')), false);
+      await contextControl(run.runId, 'complete');
+      await waitUi(ui => ui.runs.find(row => row.runId === run.runId)?.status === 'completed', `${label} completion`);
+      await capture(picture);
+      const ended = await readFixture();
+      assertNoAutomaticRequests(ended, await readFixture());
+    };
+
     let b3 = null;
     if (readerEnabled) {
       const thread = await newClaude('large-reader');
@@ -1018,31 +1038,16 @@ export async function runClaudeFixtureFlow(options, env = process.env) {
       await attach(capacityThread, scene[1], largeFile);
       const unavailable = await readerDescriptor(capacityThread, false);
       assert.equal(unavailable.reader.code, 'ENGINE_CAPACITY_UNKNOWN');
-      const prompt = `EGDESK_QA_CLAUDE_CONTEXT ${nonce} capacity-unknown`;
-      await replaceComposerText(harness, prompt);
-      const beforeUi = await observeClaudeUi(harness), beforeFixture = await readFixture();
-      await sendFromComposer(harness, prompt);
-      const rejected = await waitUi(ui => !!ui.thread.sendError, 'capacity unknown is a visible actionable error');
-      assert.ok(rejected.thread.sendError.includes('용량') && rejected.thread.sendError.includes('초안'));
-      assertClaudeReaderBlocked(beforeUi, rejected, beforeFixture, await readFixture(), { message: rejected.thread.sendError, code: 'ENGINE_CAPACITY_UNKNOWN' });
-      check('unknown capacity is an explicit visible server error with draft/source retained and no guessed Reader run', true);
-      await capture('claude-reader-capacity-unknown-draft-retained');
+      await sendInParts(capacityThread, 'capacity-unknown', largeChanged, 'claude-reader-capacity-unknown-read-in-parts');
+      check('unknown capacity starts no guessed Reader: the large source is sent and read in parts', true);
       await loopbackJson('/__qa/context-config', { method: 'POST', token, env, body: { claudeCapacityKnown: true, claudeReader: false } });
     }
 
-    const largeThread = await newClaude('context-reader-blocked');
+    const largeThread = await newClaude('context-without-reader');
     await readerDescriptor(largeThread, false);
     await attach(largeThread, scene[1], largeFile);
-    const largePrompt = `EGDESK_QA_CLAUDE_CONTEXT ${nonce} reader-must-block`;
-    await replaceComposerText(harness, largePrompt);
-    const beforeLarge = await observeClaudeUi(harness), beforeLargeFixture = await readFixture();
-    await sendFromComposer(harness, largePrompt);
-    const largeBlocked = await waitUi(ui => ui.thread.sendError === CLAUDE_READER_ERROR, 'exact Claude Smart Read refusal');
-    const largeRefused = await readFixture();
-    assertClaudeReaderBlocked(beforeLarge, largeBlocked, beforeLargeFixture, largeRefused);
-    await capture('claude-context-reader-blocked-draft-retained');
-    assertNoAutomaticRequests(largeRefused, await readFixture());
-    check('large complete source is explicitly refused without Reader/Codex fallback, truncation, send acceptance or draft/attachment loss', true);
+    await sendInParts(largeThread, 'without-reader', readerEnabled ? largeChanged : largeOriginal, 'claude-context-large-read-in-parts');
+    check('large complete source is sent without a Reader or Codex fallback and received whole, in consecutive parts', true);
 
     // Retain the original unsupported-server negative as a separate contract:
     // no verified B2 descriptor means no capture or send, even for small text.

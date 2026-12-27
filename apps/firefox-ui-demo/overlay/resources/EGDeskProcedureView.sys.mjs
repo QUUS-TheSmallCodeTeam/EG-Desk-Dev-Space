@@ -6,6 +6,7 @@
 // All visible words are PROPOSALS (the owner confirms them) and live in COPY below, in one place.
 
 import { COMMON_STATUS_COPY } from './EGDeskChatState.sys.mjs';
+import { AUTO_COPY, formatProcedureStats, procedureStaleView, procedureSuggestionView, recordingDraftNotices, recordingListRows } from './EGDeskProcedureAutoView.sys.mjs';
 
 export const COPY = Object.freeze({
   saveButton: '절차로 저장',
@@ -427,4 +428,130 @@ export function createProcedureTalkController(options = {}) {
       redraw();
     },
   };
+}
+
+// Flag EGDESK_BROWSER_PROCEDURE_AUTO (default off; EGDeskProcedureAutoView): what the panel draws while saved procedures keep themselves in
+// shape. Without { procedureAuto: true } each of the three gives what the panel had before. They stand here and leave the functions above
+// untouched because scripts/egdesk-design-v9-longtask.test.mjs holds that text byte for byte.
+const optionsOf = (options) => (options !== null && typeof options === 'object' ? options : {});
+/** procedureListRows(), and for a procedure with a record (auto): how it is doing, whether it is worn out, the path it is offered. */
+export function procedureAutoListRows(summaries, options) {
+  const { now, procedureAuto } = optionsOf(options);
+  if (procedureAuto !== true) return procedureListRows(summaries, { now });
+  // One summary at a time, so that a row and its record stay together even when two summaries share an id.
+  return (Array.isArray(summaries) ? summaries : []).flatMap((summary) => procedureListRows([summary], { now }).map((row) => {
+    const auto = summary.auto;
+    if (!auto || typeof auto !== 'object' || Array.isArray(auto)) return row;
+    return { ...row, auto, stats: formatProcedureStats(auto), stale: procedureStaleView(auto), suggestion: procedureSuggestionView(auto) };
+  })).sort((a, b) => b.updatedAt - a.updatedAt);
+}
+/** The list's section of recorded demonstrations a procedure can be made from; null while the flag is off (no section). */
+export function procedureRecordingsView(recordings, options) {
+  const { now, procedureAuto } = optionsOf(options);
+  if (procedureAuto !== true) return null;
+  return { title: AUTO_COPY.recordingsTitle, emptyText: AUTO_COPY.recordingsEmpty, createLabel: AUTO_COPY.recordingCreateBtn, rows: recordingListRows(recordings, { now }) };
+}
+/** procedureEditorModel(), and for a draft made from a recording the notes to read before saving (recordingNotices). */
+export function procedureAutoEditorModel(procedure, options) {
+  const { procedureAuto, recordingStats } = optionsOf(options);
+  const model = procedureEditorModel(procedure);
+  const recordingNotices = procedureAuto === true ? recordingDraftNotices(recordingStats) : [];
+  return recordingNotices.length ? { ...model, recordingNotices } : model;
+}
+
+// What the panel says when the bridge does not do what was pressed there. The keys of recording are the bridge's own words for it
+// (POST /v1/procedures/from-recording in helper/egdesk-browser-procedure-http.mjs). PROPOSED copy, like the rest.
+export const AUTO_REFUSED_COPY = Object.freeze({
+  recording: Object.freeze({
+    corrupt: '녹화 기록이 손상되어 절차를 만들지 못했습니다. 다른 녹화를 골라 주세요.',
+    'too-large': '녹화가 너무 길어 절차를 만들지 못했습니다. 필요한 부분만 짧게 다시 녹화해 주세요.',
+    'recording-active': '아직 끝나지 않은 녹화입니다. 녹화를 마친 뒤 다시 눌러 주세요.',
+    'not-found': '녹화를 찾지 못했습니다. 이 창을 닫았다가 다시 열어 주세요.',
+    'no-safe-steps': '이 녹화에는 절차로 만들 수 있는 단계가 없습니다.',
+    'no-safe-start-url': '이 녹화에서는 안전한 시작 주소를 찾지 못했습니다.',
+  }),
+  recordingsUnread: '녹화 목록을 불러오지 못했습니다.',
+  recordingHasPerson: '직접 입력할 단계 포함',
+  dismissFailed: '제안을 무시하지 못했습니다.',
+  staleClearFailed: '다시 활성화하지 못했습니다.',
+  suggestionGone: '이미 적용했거나 사라진 제안입니다.',
+  suggestionChanged: '그사이 제안이 바뀌어 처리하지 않았습니다. 새 제안을 확인한 뒤 다시 눌러 주세요.',
+  suggestionChangedUnread: '그사이 제안이 바뀌어 처리하지 않았습니다. 이 창을 닫았다가 다시 열어 새 제안을 확인해 주세요.',
+  procedureGone: '이미 삭제된 절차입니다.',
+});
+/** Why a recording gave no draft: { text, detail }. error: the failed request, with the bridge's words in error.answer { status, reason }.
+ * detail is what a person is not expected to read: only for a failure that has no words of its own. */
+export function procedureRecordingRefusal(error) {
+  const { status, reason } = optionsOf(error?.answer), known = AUTO_REFUSED_COPY.recording;
+  const word = [status === 'empty' ? reason : status, { 413: 'too-large', 422: 'corrupt' }[error?.status]].find((key) => typeof key === 'string' && Object.hasOwn(known, key));
+  return word ? { text: known[word], detail: '' } : { text: AUTO_COPY.recordingConvertFailed, detail: text(error?.message) };
+}
+const offerRefused = (act, error) => act !== 'stale/clear' && error?.status === 409;
+/** Why a press on a procedure of the list did nothing: { text, detail }. act: 'suggestion/accept', 'suggestion/dismiss' or 'stale/clear'.
+ * offer: what the procedure is offered now that the list was read again (null: nothing); left out when it could not be read. */
+export function procedureAutoRefusal(act, error, offer) {
+  if (offerRefused(act, error)) {
+    const changed = offer === undefined ? optionsOf(error.answer).status === 'suggestion-changed' && AUTO_REFUSED_COPY.suggestionChangedUnread : offer && AUTO_REFUSED_COPY.suggestionChanged;
+    return { text: changed || AUTO_REFUSED_COPY.suggestionGone, detail: '' };
+  }
+  const failed = act === 'stale/clear' ? AUTO_REFUSED_COPY.staleClearFailed : act === 'suggestion/dismiss' ? AUTO_REFUSED_COPY.dismissFailed : AUTO_COPY.suggestionFailed;
+  return { text: failed, detail: text(error?.message) };
+}
+/** The row of a procedure that was changed when the list could not be read again: by the answer to the change itself, so that no number from before stands beside
+ * the word that it is done. Without a record in the answer the row says nothing of how it is doing. A refused offer goes, whatever took its place. */
+export function procedureAutoAnsweredRow(row, act, options) {
+  const { answer, error, now } = optionsOf(options);
+  if (error) return offerRefused(act, error) ? { ...row, suggestion: null } : row;
+  const { procedure, auto } = optionsOf(answer), { auto: before, stats, stale, suggestion, ...rest } = row;
+  const plain = procedure && typeof procedure === 'object'
+    ? { ...rest, ...procedureListRows([{ id: row.id, name: procedure.name, host: procedure.start?.host, stepCount: stepsOf(procedure).length, paramNames: paramsOf(procedure).map((param) => param?.name), updatedAt: procedure.updatedAt }], { now })[0] } : rest;
+  if (!auto || typeof auto !== 'object' || Array.isArray(auto)) return plain;
+  return { ...plain, auto, stats: formatProcedureStats(auto), stale: procedureStaleView(auto), suggestion: procedureSuggestionView(auto) };
+}
+
+// What a draft, and the recordings one can be made from, say beyond EGDeskProcedureAutoView. PROPOSED copy, like the rest.
+export const AUTO_DRAFT_COPY = Object.freeze({
+  personSteps: (n, places) => `직접 해야 하는 단계 ${n}개: ${places}`,
+  confirmSteps: (n, places) => `실행 때 확인할 단계 ${n}개: ${places}`,
+  stepPlace: (number, label) => (label ? `${number}번째 ‘${label}’` : `${number}번째`),
+  more: (n) => `외 ${n}개`,
+  saving: '저장하는 중입니다. 끝날 때까지 이 절차는 고칠 수 없습니다.',
+  cardNumber: (n) => `카드 ${n}`,
+  sameName: (name, n) => `${name}, 같은 이름 중 ${n}번째`,
+  recordingHasPersonSomewhere: (title) => `‘${title}’ 녹화에는 직접 해야 하는 단계가 있습니다. 어느 카드에 있는지는 초안을 만들면 보입니다.`,
+});
+const PLACES_MAX = 5, PLACE_LABEL_MAX = 40;
+function stepPlaces(rows) {
+  const clip = (label) => { const letters = [...label]; return letters.length > PLACE_LABEL_MAX ? `${letters.slice(0, PLACE_LABEL_MAX).join('')}…` : label; };
+  const places = rows.slice(0, PLACES_MAX).map((row) => AUTO_DRAFT_COPY.stepPlace(row.number, clip(row.targetLabel))).join(', ');
+  return rows.length > PLACES_MAX ? `${places} ${AUTO_DRAFT_COPY.more(rows.length - PLACES_MAX)}` : places;
+}
+/** The editor's model while the switch is on. notices: what to know before saving. For a new draft first the steps the person does and the ones a run asks about,
+ * counted and placed as the draft stands now (the step list may rest behind "고급"); then what the conversion of a recording left out or guessed, which no edit changes. */
+export function procedureAutoDraftModel(procedure, options) {
+  const { isNew, recordingStats } = optionsOf(options);
+  const { recordingNotices = [], ...model } = procedureAutoEditorModel(procedure, { procedureAuto: true, recordingStats: { ...optionsOf(recordingStats), personSteps: 0 } });
+  const person = isNew === true ? model.steps.filter((row) => row.person) : [], confirm = isNew === true ? model.steps.filter((row) => row.confirmOn && !row.person) : [];
+  return { ...model, notices: [
+    person.length ? AUTO_DRAFT_COPY.personSteps(person.length, stepPlaces(person)) : '',
+    confirm.length ? AUTO_DRAFT_COPY.confirmSteps(confirm.length, stepPlaces(confirm)) : '',
+    ...recordingNotices,
+  ].filter(Boolean) };
+}
+/** recordingListRows() told apart: metaText to read and spokenName for a button, with the card's number where one recording gives several rows. That a person has steps
+ * to do is known of the whole recording only, so with several cards it is said once (groupNote, on the first of them) and on none of the rows. */
+export function procedureRecordingRowsNamed(rows) {
+  const list = Array.isArray(rows) ? rows : [], spoken = new Map();
+  return list.map((row) => {
+    const cards = list.filter((one) => one.recordingId === row.recordingId), number = cards.indexOf(row) + 1, several = cards.length > 1;
+    const about = [several ? AUTO_DRAFT_COPY.cardNumber(number) : '', row.site === row.title ? '' : row.site, row.stepsText, row.timeText].filter(Boolean);
+    const name = [row.title, ...about].join(', '), times = (spoken.get(name) || 0) + 1;
+    spoken.set(name, times);
+    return {
+      ...row,
+      metaText: [...about, !several && row.hasSensitiveSteps ? AUTO_REFUSED_COPY.recordingHasPerson : ''].filter(Boolean).join(' · '),
+      spokenName: times > 1 ? AUTO_DRAFT_COPY.sameName(name, times) : name,
+      groupNote: several && number === 1 && row.hasSensitiveSteps ? AUTO_DRAFT_COPY.recordingHasPersonSomewhere(row.title) : '',
+    };
+  });
 }

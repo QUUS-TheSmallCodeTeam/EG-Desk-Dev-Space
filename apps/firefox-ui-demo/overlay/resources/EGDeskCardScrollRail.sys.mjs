@@ -194,6 +194,8 @@ export function findPrimaryScrollableElement(card, getComputedStyleFn = null, pr
     const ch = Number(node.clientHeight) || 0;
     const sh = Number(node.scrollHeight) || 0;
     if (ch <= 0 || (sh - ch) <= SCROLL_OVERFLOW_EPSILON) return false;
+    // The inside of a folded <details> keeps its size, and its own style does not say that it is hidden.
+    if (node.checkVisibility?.() === false) return false;
     if (typeof getComputedStyleFn === 'function') {
       try {
         const st = getComputedStyleFn(node);
@@ -769,6 +771,12 @@ export function createDeskCardScrollRailController({
     }
   };
 
+  // The wheel pans the Desk, so the rail is how a card scrolls there: it shows while the pointer is on its card.
+  const onCardPointer = (ev) => {
+    if (ev?.type === 'pointerenter') rail.dataset.cardHover = '1';
+    else delete rail.dataset.cardHover;
+  };
+
   const detachCardObserver = () => {
     if (boundCardObserver) {
       try { boundCardObserver.disconnect(); } catch {}
@@ -777,6 +785,8 @@ export function createDeskCardScrollRailController({
     detachResizeObserver();
     if (boundCardPaneListenerCard) {
       try { boundCardPaneListenerCard.removeEventListener('mousedown', onBoundCardPaneInteract, true); } catch {}
+      for (const type of ['pointerenter', 'pointerleave']) try { boundCardPaneListenerCard.removeEventListener(type, onCardPointer); } catch {}
+      delete rail.dataset.cardHover;
       boundCardPaneListenerCard = null;
     }
     preferredPaneScroller = null;
@@ -790,6 +800,8 @@ export function createDeskCardScrollRailController({
     try {
       card.addEventListener('mousedown', onBoundCardPaneInteract, true);
       boundCardPaneListenerCard = card;
+      for (const type of ['pointerenter', 'pointerleave']) card.addEventListener(type, onCardPointer);
+      if (card.matches?.(':hover')) rail.dataset.cardHover = '1';
     } catch {}
     if (cameraDeferEnabled) attachResizeObserver(card);
     const MO = window?.MutationObserver || globalThis.MutationObserver;
@@ -1070,13 +1082,13 @@ export function createDeskCardScrollRailController({
       const measured = track.clientHeight || 0;
       if (measured > 0) {
         trackH = measured;
-        if (cameraDeferEnabled && !compact && railH > measured) {
+        if (!compact && railH > measured) {
           lastTrackOverhead = Math.max(0, Math.min(120, railH - measured));
         }
       }
     }
     if (!(trackH > 0)) {
-      const overhead = compact ? 10 : (cameraDeferEnabled ? lastTrackOverhead : RAIL_DEFAULT_TRACK_OVERHEAD_PX);
+      const overhead = compact ? 10 : lastTrackOverhead;
       trackH = Math.max(compact ? 12 : 60, railH - overhead);
     }
     const computed = computeRailThumbMetrics({
@@ -1555,7 +1567,8 @@ export function createDeskCardScrollRailController({
       if (boundCard && rail.dataset.visible === '1') {
         const prevHeight = rail.style.height;
         const ok = applyPosition(boundCard, precomputedScreenGeom, { fromApply: true });
-        if (ok && cameraDeferEnabled && lastMetrics.scrollable && rail.style.height !== prevHeight) {
+        // A thumb left at its old length sticks out of a rail the zoom has shortened.
+        if (ok && lastMetrics.scrollable && rail.style.height !== prevHeight) {
           applyThumbFromLastMetrics({ skipTrackDomRead: true });
         }
       }
